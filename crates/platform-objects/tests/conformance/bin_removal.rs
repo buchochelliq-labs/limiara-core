@@ -3,6 +3,8 @@
 //! answer says exactly what went and what stayed.
 
 use super::{body, caller, context, field, object, service, ADMIN_PERMISSIONS};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 use platform_objects::source::Assistant;
 use platform_objects::*;
 use serde_json::{json, Value};
@@ -11,12 +13,12 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
-const PLUGIN: &str = "example.tracker";
-const TICKET: &str = "example.tracker:ticket";
-const NOTE: &str = "custom:note";
-const JOB: &str = "custom:job";
-const CREW: &str = "custom:crew";
-const VISIT: &str = "custom:visit";
+pub(super) const PLUGIN: &str = "example.tracker";
+pub(super) const TICKET: &str = "example.tracker:ticket";
+pub(super) const NOTE: &str = "custom:note";
+pub(super) const JOB: &str = "custom:job";
+pub(super) const CREW: &str = "custom:crew";
+pub(super) const VISIT: &str = "custom:visit";
 const NEVER_SEEN: &str = "nothing-of-the-kind";
 
 /// What the store's own test checks in its audit log and outbox.
@@ -31,12 +33,12 @@ pub struct Evidence {
 }
 
 /// What a change from the web app carries.
-fn person() -> MutationContext {
+pub(super) fn person() -> MutationContext {
     context().with_source(MutationSource::web())
 }
 
 /// A member who may change every record, at the web app.
-fn admin(store: &Arc<dyn ObjectStore>, tenant: Uuid) -> ObjectService {
+pub(super) fn admin(store: &Arc<dyn ObjectStore>, tenant: Uuid) -> ObjectService {
     admin_as(store, tenant, Uuid::now_v7())
 }
 
@@ -47,20 +49,20 @@ fn admin_as(store: &Arc<dyn ObjectStore>, tenant: Uuid, member: Uuid) -> ObjectS
     )
 }
 
-async fn add(who: &ObjectService, object: &str, values: Value) -> Record {
+pub(super) async fn add(who: &ObjectService, object: &str, values: Value) -> Record {
     who.create_record(object, &body(values), context())
         .await
         .unwrap_or_else(|error| panic!("{object}: {error:?}"))
 }
 
-async fn delete(who: &ObjectService, object: &str, id: &str) -> Record {
+pub(super) async fn delete(who: &ObjectService, object: &str, id: &str) -> Record {
     let record = who.get_record(object, id, false).await.expect("live");
     who.delete_record(object, id, record.version, context())
         .await
         .expect("delete")
 }
 
-async fn undelete(who: &ObjectService, object: &str, id: &str) -> Record {
+pub(super) async fn undelete(who: &ObjectService, object: &str, id: &str) -> Record {
     let record = who.get_record(object, id, true).await.expect("in the bin");
     who.undelete_record(object, id, record.version, context())
         .await
@@ -68,12 +70,12 @@ async fn undelete(who: &ObjectService, object: &str, id: &str) -> Record {
 }
 
 /// A record made and deleted at once.
-async fn binned(who: &ObjectService, object: &str, name: &str) -> Record {
+pub(super) async fn binned(who: &ObjectService, object: &str, name: &str) -> Record {
     let made = add(who, object, json!({"name": name})).await;
     delete(who, object, &made.public_id).await
 }
 
-fn choice(object: &str, record: &Record) -> BinChoice {
+pub(super) fn choice(object: &str, record: &Record) -> BinChoice {
     BinChoice {
         object: object.into(),
         public_id: record.public_id.clone(),
@@ -81,14 +83,14 @@ fn choice(object: &str, record: &Record) -> BinChoice {
     }
 }
 
-fn deletion(object: &str, record: &Record, linked: i64) -> BinDeletion {
+pub(super) fn deletion(object: &str, record: &Record, linked: i64) -> BinDeletion {
     BinDeletion {
         record: choice(object, record),
         linked,
     }
 }
 
-async fn delete_one(
+pub(super) async fn delete_one(
     who: &ObjectService,
     object: &str,
     record: &Record,
@@ -106,13 +108,13 @@ async fn delete_one(
 
 /// Where a record is now.
 #[derive(Debug, PartialEq)]
-enum Place {
+pub(super) enum Place {
     Live,
     Bin,
     Gone,
 }
 
-async fn place(store: &Arc<dyn ObjectStore>, tenant: Uuid, record: &Record) -> Place {
+pub(super) async fn place(store: &Arc<dyn ObjectStore>, tenant: Uuid, record: &Record) -> Place {
     let mut tx = store.begin_read(tenant).await.expect("read");
     match tx.record_by_id(record.id).await.expect("record") {
         None => Place::Gone,
@@ -122,7 +124,7 @@ async fn place(store: &Arc<dyn ObjectStore>, tenant: Uuid, record: &Record) -> P
 }
 
 /// Jobs and crews, each with visits: a visit belongs to one of both.
-async fn jobs(admin: &ObjectService) {
+pub(super) async fn jobs(admin: &ObjectService) {
     for name in ["job", "crew", "visit"] {
         admin
             .create_object(object(name, name), context())
@@ -139,7 +141,12 @@ async fn jobs(admin: &ObjectService) {
     }
 }
 
-async fn visit(admin: &ObjectService, name: &str, job: &Record, crew: &Record) -> Record {
+pub(super) async fn visit(
+    admin: &ObjectService,
+    name: &str,
+    job: &Record,
+    crew: &Record,
+) -> Record {
     add(
         admin,
         VISIT,
@@ -149,7 +156,7 @@ async fn visit(admin: &ObjectService, name: &str, job: &Record, crew: &Record) -
 }
 
 /// Installs the tracker plugin and gives its tickets a job to belong to.
-async fn tickets(
+pub(super) async fn tickets(
     store: &Arc<dyn ObjectStore>,
     tenant: Uuid,
     admin: &ObjectService,
@@ -179,14 +186,20 @@ async fn tickets(
     installer
 }
 
+/// The first batch after `asked`.
+pub(super) fn first(asked: &BinContents) -> BinBatch {
+    BinBatch {
+        cutoff: asked.cutoff,
+        count: asked.counts.going,
+        fingerprint: Some(asked.fingerprint.clone()),
+        cursor: None,
+    }
+}
+
 /// Empties the bin as the page does and returns each batch.
 async fn empty(who: &ObjectService, asked: BinContents) -> Vec<BinEmptied> {
     let mut batches = Vec::new();
-    let mut batch = BinBatch {
-        cutoff: asked.cutoff,
-        count: asked.counts.going,
-        cursor: None,
-    };
+    let mut batch = first(&asked);
     loop {
         let done = who.empty_bin(&batch, person()).await.expect("batch");
         batch.count = done.remaining;
@@ -199,7 +212,7 @@ async fn empty(who: &ObjectService, asked: BinContents) -> Vec<BinEmptied> {
     }
 }
 
-fn assert_conflict<T: std::fmt::Debug>(result: Result<T, ObjectError>, code: &str) {
+pub(super) fn assert_conflict<T: std::fmt::Debug>(result: Result<T, ObjectError>, code: &str) {
     assert!(
         matches!(&result, Err(ObjectError::Conflict(found)) if *found == code),
         "{code}: {result:?}"
@@ -236,11 +249,7 @@ pub async fn who_may(store: Arc<dyn ObjectStore>, tenant: Uuid, other_tenant: Uu
     let gone = binned(&owner, NOTE, "Mine").await;
     let asked = admin.ask_to_empty_bin().await.expect("question");
     assert_eq!(asked.counts.going, 1);
-    let batch = BinBatch {
-        cutoff: asked.cutoff,
-        count: 1,
-        cursor: None,
-    };
+    let batch = first(&asked);
     let chosen = [deletion(NOTE, &gone, 0)];
     for who in [&owner, &viewer, &manager] {
         let refused = [
@@ -556,11 +565,7 @@ pub async fn races(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             let (admin, gone) = (admin.clone(), gone.clone());
             async move {
                 if emptying {
-                    let batch = BinBatch {
-                        cutoff: asked.cutoff,
-                        count: 1,
-                        cursor: None,
-                    };
+                    let batch = first(&asked);
                     match admin.empty_bin(&batch, person()).await {
                         Ok(done) => assert_eq!((done.deleted, done.remaining), (0, 0)),
                         // Where the restore was seen before the count.
@@ -687,37 +692,65 @@ pub async fn emptying(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Evidence {
             staying: 0,
         }
     );
-    let first = BinBatch {
-        cutoff: asked.cutoff,
-        count: asked.counts.going,
-        cursor: None,
-    };
+    let opening = first(&asked);
 
     // The count is made again before anything goes.
     let taken_back = undelete(&admin, NOTE, &going[0].public_id).await;
     assert_conflict(
-        admin.empty_bin(&first, person()).await,
+        admin.empty_bin(&opening, person()).await,
         "recycle_bin.changed",
     );
-    for wrong in [first.count + 1, first.count - 2, 0] {
+    for wrong in [opening.count + 1, opening.count - 2, 0] {
         let batch = BinBatch {
             count: wrong,
-            ..first.clone()
+            ..opening.clone()
         };
         assert_conflict(
             admin.empty_bin(&batch, person()).await,
             "recycle_bin.changed",
         );
     }
-    for cursor in ["", "nonsense", "e30"] {
-        let batch = BinBatch {
-            cursor: Some(cursor.into()),
-            ..first.clone()
-        };
+    let long_ago = "-9999-01-01T00:00:00Z".parse().expect("a moment");
+    let other = BinBatch {
+        fingerprint: Some(NEVER_SEEN.into()),
+        ..opening.clone()
+    };
+    assert_conflict(
+        admin.empty_bin(&other, person()).await,
+        "recycle_bin.changed",
+    );
+    let mut malformed = vec![
+        BinBatch {
+            fingerprint: None,
+            ..opening.clone()
+        },
+        BinBatch {
+            cutoff: long_ago,
+            ..opening.clone()
+        },
+    ];
+    let at = |moment: &str| {
+        let token = json!({"t": moment, "i": Uuid::nil(), "f": opening.fingerprint});
+        URL_SAFE_NO_PAD.encode(token.to_string())
+    };
+    // Moments a store cannot compare with, and those no batch can reach.
+    for cursor in [
+        String::new(),
+        "nonsense".into(),
+        "e30".into(),
+        at("-9999-01-01T00:00:00Z"),
+        at("+200000-01-01T00:00:00Z"),
+    ] {
+        malformed.push(BinBatch {
+            cursor: Some(cursor),
+            ..opening.clone()
+        });
+    }
+    for batch in malformed {
         let refused = admin.empty_bin(&batch, person()).await;
         assert!(
             matches!(refused, Err(ObjectError::Validation(_))),
-            "{cursor}: {refused:?}"
+            "{batch:?}: {refused:?}"
         );
     }
     for record in &going[1..] {
@@ -732,16 +765,12 @@ pub async fn emptying(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Evidence {
         delete(&admin, NOTE, &taken_back.public_id).await,
         binned(&admin, NOTE, "Later").await,
     ];
-    let mut batch = BinBatch {
-        cutoff: asked.cutoff,
-        count: asked.counts.going,
-        cursor: None,
-    };
+    let mut batch = first(&asked);
     // A moment that has not come would take what is not deleted yet.
     let ahead = BinBatch {
         cutoff: asked.cutoff + chrono::TimeDelta::hours(1),
         count: asked.counts.going + 2,
-        cursor: None,
+        ..batch.clone()
     };
     assert_conflict(
         admin.empty_bin(&ahead, person()).await,
@@ -811,10 +840,11 @@ pub async fn emptying(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Evidence {
         assert_eq!(place(&store, tenant, record).await, Place::Bin);
     }
     assert_eq!(place(&store, tenant, &north).await, Place::Live);
-    // The last batch asked for again does nothing.
-    let again = admin.empty_bin(&batch, person()).await.expect("again");
-    assert_eq!((again.deleted, again.remaining), (0, 0));
-    assert_eq!(again.next_cursor, None);
+    // The last batch asked for again finds another bin than it was told of.
+    assert_conflict(
+        admin.empty_bin(&batch, person()).await,
+        "recycle_bin.changed",
+    );
     Evidence {
         member,
         deleted,
@@ -891,11 +921,7 @@ pub async fn staying(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .resume_plugin_objects(PLUGIN, context())
         .await
         .expect("on");
-    let batch = BinBatch {
-        cutoff: asked.cutoff,
-        count: asked.counts.going,
-        cursor: None,
-    };
+    let batch = first(&asked);
     assert_conflict(
         admin.empty_bin(&batch, person()).await,
         "recycle_bin.changed",
@@ -907,11 +933,7 @@ pub async fn staying(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .suspend_plugin_objects(PLUGIN, context())
         .await
         .expect("off");
-    let batch = BinBatch {
-        cutoff: asked.cutoff,
-        count: 210,
-        cursor: None,
-    };
+    let batch = first(&asked);
     assert_conflict(
         admin.empty_bin(&batch, person()).await,
         "recycle_bin.changed",

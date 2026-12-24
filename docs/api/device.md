@@ -146,11 +146,13 @@ server. That needs no date and sets none. The cut-off is the device's clock,
 which also stamped the deletions: records deleted before it was set back can
 lie ahead of it, and stay until it passes them. A batch, or a record with its
 linked ones, still under way when the phone locks or the workspace is closed
-or deleted is undone and answers `409 storage.workspace_locked`; what earlier
-transactions removed stays removed. On a synced device all four routes answer
+or deleted answers `409 storage.workspace_locked`. It is undone, unless the
+lock came just after it had committed: ask again what the bin holds before
+saying what became of it. What earlier transactions removed stays removed. On a synced device all four routes answer
 `403 sync.server_only`, the `GET` included. It drops the records at its next
 sync, and counts a restore still waiting there as `unrestored` in the [draft
-notices](objects.md#drafts-on-a-device).
+notices](objects.md#drafts-on-a-device), once for a record and the details
+that came back with it.
 
 ## Address lookup on a device
 

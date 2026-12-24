@@ -1437,11 +1437,14 @@ expect 200 "$(call "$member_cookie" POST "$workspace/recycle-bin/delete" "{\"rec
 expect 200 "$(call "$member_cookie" GET "$workspace/recycle-bin/empty")" "what emptying would take"
 in_bin=$(field '.count')
 cutoff=$(field '.cutoff')
+fingerprint=$(field '.fingerprint')
 [[ "$in_bin" -gt 0 ]] || fail "the bin holds something by now: $(cat "$body")"
-expect 409 "$(call "$member_cookie" POST "$workspace/recycle-bin/empty" "{\"cutoff\":\"$cutoff\",\"count\":$((in_bin + 1))}")" "another count"
+expect 409 "$(call "$member_cookie" POST "$workspace/recycle-bin/empty" "{\"cutoff\":\"$cutoff\",\"count\":$((in_bin + 1)),\"fingerprint\":\"$fingerprint\"}")" "another count"
 [[ "$(field '.code')" == recycle_bin.changed ]] || fail "a changed count: $(cat "$body")"
+expect 409 "$(call "$member_cookie" POST "$workspace/recycle-bin/empty" "{\"cutoff\":\"$cutoff\",\"count\":$in_bin,\"fingerprint\":\"other\"}")" "as many, but other records"
+expect 400 "$(call "$member_cookie" POST "$workspace/recycle-bin/empty" "{\"cutoff\":\"$cutoff\",\"count\":$in_bin}")" "no fingerprint"
 before=$(sql --command="SELECT count(*) FROM records WHERE tenant_id = '$tenant';")
-batch="{\"cutoff\":\"$cutoff\",\"count\":$in_bin}"
+batch="{\"cutoff\":\"$cutoff\",\"count\":$in_bin,\"fingerprint\":\"$fingerprint\"}"
 emptied=0
 for _ in $(seq 50); do
   expect 200 "$(call "$member_cookie" POST "$workspace/recycle-bin/empty" "$batch")" "empty the bin"

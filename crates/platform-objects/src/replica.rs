@@ -365,7 +365,8 @@ impl ObjectService {
     /// open edit and action drafts of the records lose the record name and
     /// start values the server sent (ADR 0036 §10). A conflict held for
     /// such a record keeps no copy of it. A restore still waiting to be sent
-    /// is counted for the member's next notice (ADR 0056 §5). This is the one place a record
+    /// is counted for the member's next notice (ADR 0056 §5), as one with
+    /// the details that came back with it. This is the one place a record
     /// hands the member's work over as it leaves. Ids the replica does not
     /// hold are passed over.
     pub async fn forget_remote(
@@ -391,11 +392,11 @@ impl ObjectService {
         let mut unrestored = 0;
         for public_id in public_ids {
             if let Some(record) = tx.record(object.id, public_id).await? {
-                // Live here and deleted as the server last sent it: a
-                // restore that was waiting, and now cannot be done.
-                let taken = tx.remote_version(record.id).await?;
-                if record.deleted_at.is_none() && taken.is_some_and(|taken| taken.deleted) {
-                    unrestored += 1;
+                if waits_to_be_restored(tx.as_mut(), &record).await? {
+                    if !came_with_its_master(tx.as_mut(), &object, &record).await? {
+                        unrestored += 1;
+                    }
+                    told_with_its_master(tx.as_mut(), &record).await?;
                 }
                 self.keep_unsent_edits(tx.as_mut(), &object, &record, &hidden)
                     .await?;
@@ -1304,6 +1305,64 @@ impl ObjectService {
             server_values,
         })
     }
+}
+
+/// Whether a restore of `record` waits to be sent: it is in use here, and
+/// deleted as the server last sent it.
+async fn waits_to_be_restored(tx: &mut dyn ObjectTx, record: &Record) -> Result<bool, ObjectError> {
+    Ok(record.deleted_at.is_none()
+        && tx
+            .remote_version(record.id)
+            .await?
+            .is_some_and(|taken| taken.deleted))
+}
+
+/// Whether a master of `record` waits to be restored as well.
+async fn came_with_its_master(
+    tx: &mut dyn ObjectTx,
+    object: &ObjectDefinition,
+    record: &Record,
+) -> Result<bool, ObjectError> {
+    for field in object.masters() {
+        let Some(public_id) = record.values.get(&field.api_name).and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(master) = tx.record_by_public_id(public_id).await? {
+            if waits_to_be_restored(tx, &master).await? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Marks the details of `master`, whose restore is told of now, so that
+/// they are not told of again when they leave later: their object may come
+/// in another call, when the master is no longer there to ask.
+async fn told_with_its_master(tx: &mut dyn ObjectTx, master: &Record) -> Result<(), ObjectError> {
+    for (field_id, detail) in tx.referencing_all(master.id).await? {
+        let Some(detail) = tx.record_by_id(detail).await? else {
+            continue;
+        };
+        let Some(object) = tx.object_by_id(detail.object_id).await? else {
+            continue;
+        };
+        if !object.masters().iter().any(|field| field.id == field_id) {
+            continue;
+        }
+        if let Some(taken) = tx
+            .remote_version(detail.id)
+            .await?
+            .filter(|taken| taken.deleted)
+        {
+            let told = crate::RemoteVersion {
+                deleted: false,
+                ..taken
+            };
+            tx.set_remote_version(detail.id, told).await?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

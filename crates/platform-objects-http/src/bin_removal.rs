@@ -48,6 +48,9 @@ pub struct Deletion {
 pub struct Batch {
     cutoff: DateTime<Utc>,
     count: i64,
+    /// As the question gave it; the first batch is refused without it.
+    #[serde(default)]
+    fingerprint: Option<String>,
     #[serde(default)]
     cursor: Option<String>,
 }
@@ -172,6 +175,7 @@ pub async fn contents<H: ObjectsHost>(
             "linked": asked.counts.linked,
             "unrestorable": asked.counts.unrestorable,
             "staying": asked.counts.staying,
+            "fingerprint": asked.fingerprint,
         }))
         .into_response(),
         Err(error) => error_response(error),
@@ -195,6 +199,7 @@ pub async fn empty<H: ObjectsHost>(
     let batch = BinBatch {
         cutoff: batch.cutoff,
         count: batch.count,
+        fingerprint: batch.fingerprint,
         cursor: batch.cursor,
     };
     match service

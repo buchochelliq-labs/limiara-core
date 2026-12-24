@@ -3560,18 +3560,31 @@ async fn a_local_workspace_deletes_for_good_and_empties_its_bin() {
         &controller,
         "POST",
         &empty,
-        Some(json!({"cutoff": asked["cutoff"], "count": 1})),
+        Some(json!({"cutoff": asked["cutoff"], "count": 1, "fingerprint": asked["fingerprint"]})),
     )
     .await;
     assert_eq!(
         (status, &refused["code"]),
         (409, &json!("recycle_bin.changed"))
     );
+    // Without what stands for the records counted, nothing goes.
+    let (status, refused) = call(
+        &controller,
+        "POST",
+        &empty,
+        Some(json!({"cutoff": asked["cutoff"], "count": 2})),
+    )
+    .await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (400, &json!("validation.failed"))
+    );
+    assert_eq!(refused["errors"][0]["field"], "fingerprint", "{refused}");
     let (status, done) = call(
         &controller,
         "POST",
         &empty,
-        Some(json!({"cutoff": asked["cutoff"], "count": 2, "cursor": null})),
+        Some(json!({"cutoff": asked["cutoff"], "count": 2, "fingerprint": asked["fingerprint"], "cursor": null})),
     )
     .await;
     assert_eq!(status, 200, "{done}");
@@ -3907,7 +3920,8 @@ async fn emptying_the_bin_gives_way_to_a_lock_a_close_and_a_wipe() {
         let empty = format!("/api/v1/workspaces/{}/recycle-bin/empty", local.id);
         let (status, asked) = call(&controller, "GET", &empty, None).await;
         assert_eq!((status, &asked["count"]), (200, &json!(1)), "{asked}");
-        let batch = json!({"cutoff": asked["cutoff"], "count": 1});
+        let batch =
+            json!({"cutoff": asked["cutoff"], "count": 1, "fingerprint": asked["fingerprint"]});
 
         // Someone else writes for longer than the lock may take.
         let databases = beside(&phone, local.id);

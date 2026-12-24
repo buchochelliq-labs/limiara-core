@@ -379,10 +379,38 @@ The engine and its routes:
   also asks that the member is there, in a browser session or on the phone
   that alone keeps the workspace, as the host that verified them says. An API
   client, a device's token, an assistant and a job are refused.
-- **The count is made again in every batch,** not only before the first.
-  Later batches refuse only when more is left than the batch before said, as
-  a restore meanwhile only leaves fewer. The count and the removal share a
-  transaction, which is undone if they do not add up.
+- **The records, not only their number, must be the ones counted.** A number
+  can agree by chance: a deletion under way at the question commits later
+  with a moment before the cut-off, while another record is restored. So the
+  question comes with a fingerprint, a digest over the workspace, the cut-off
+  and the internal id and version of every record in the count. The first
+  batch must bring it, and removes nothing when the bin answers to another.
+  Those ids hold 74 random bits and no answer lists them, so nobody can try
+  out which records a fingerprint stands for: it says no more than the counts
+  beside it.
+- **Every later batch holds on to what the one before left.** Its cursor
+  carries the fingerprint of the records that remained when that batch
+  committed, with the engine's own edits to them, so the client has nothing
+  more to keep. Any change since stops it with `recycle_bin.changed`: a
+  restore too, though it only leaves fewer, and the 15-day purge taking some.
+  The member is asked again about what is there. That is dearer to them than
+  letting a restore pass, and it leaves no case where a record goes that no
+  question counted.
+- **While a batch runs,** whatever it takes, and whatever it leaves, must
+  have been in the count it began with. One transaction holds the count and
+  the removal, and is undone otherwise. A record restored while it runs is
+  simply not among what is left.
+- **Emptying can end with records left.** Those that keep each other in the
+  bin (below) were counted, so the last batch says `remaining` with no next
+  cursor.
+- **A link set meanwhile stands.** Removing a record clears the links to it
+  from records that stay, and only while they still point to it: a member
+  who chose another one keeps their save. This holds for the 15-day purge as
+  well.
+- **A chosen detail goes as it was shown, or keeps its master.** When the
+  answer says that a chosen detail stays, its master chosen in the same
+  request stays too, with `recycle_bin.linked_changed`, whichever is named
+  first. The question says the same.
 - **A batch holds 100 records, or more when the last of them has details.**
   A record and its details go in one transaction, so that a page closed half
   way leaves no master that can be restored without them. The size of that
@@ -399,11 +427,13 @@ The engine and its routes:
 - **A clock set back** on a phone-only workspace leaves records whose
   deletion lies ahead of the cut-off for another time.
 - **Records a synced phone cannot restore** are counted whenever a record
-  with a restore waiting leaves it, also when only access was taken away.
+  with a restore waiting leaves it, also when only access was taken away. A
+  master restored with its details counts as one.
 - **Photos and signatures** go with their records, through the same store
   function as the purge's: their keys in the transaction, their files and
   thumbnails after it. A lock, a close or deleting the workspace cuts a batch
-  on a phone short, which undoes it (ADR 0055 §5). A file that a live record
+  on a phone short, which undoes it unless it had just committed (ADR 0055
+  §5). A file that a live record
   stopped holding is not in the bin, and waits for its own 15 days.
 
 The page:

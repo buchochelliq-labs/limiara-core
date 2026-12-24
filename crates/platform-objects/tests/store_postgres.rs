@@ -3267,3 +3267,69 @@ fn postgres_store_counts_a_detail_of_an_unshown_master_when_emptying() {
         conformance::bin_removal::unshown_master(store, tenant).await;
     });
 }
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_keeps_a_link_set_while_deleting_for_good() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::bin_removal_meanwhile::links(store, tenant).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_takes_no_chosen_detail_that_stays_when_deleting_for_good() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::bin_removal_meanwhile::chosen_details(store, tenant).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_empties_the_bin_of_nothing_that_was_not_counted() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::bin_removal_meanwhile::others(store, tenant).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_keeps_a_master_with_a_detail_that_stays_when_emptying() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::bin_removal_meanwhile::details_that_stay(store, tenant).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_keeps_what_was_deleted_again_from_deleting_for_good() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::bin_removal_meanwhile::deleted_again(store, tenant).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_keeps_what_a_plugin_turned_off_meanwhile_ties_when_emptying() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::bin_removal_meanwhile::turned_off(store, tenant).await;
+    });
+}

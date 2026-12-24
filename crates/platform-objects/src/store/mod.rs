@@ -113,6 +113,19 @@ pub struct BinDetail {
     pub master_deleted_at: chrono::DateTime<chrono::Utc>,
 }
 
+/// A record in the bin, as far as emptying it asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BinEntry {
+    pub id: Uuid,
+    pub version: i64,
+    /// Held there ([`ObjectTx::held_in_bin`]).
+    pub kept: bool,
+    /// Of an object in use, so it could be restored.
+    pub active: bool,
+    /// In the bin with its master, so without a row of its own.
+    pub linked: bool,
+}
+
 /// One roll-up summary for one master record (ADR 0026).
 #[derive(Debug, Clone, Copy)]
 pub struct RollupQuery {
@@ -849,12 +862,11 @@ pub trait ObjectTx: Send {
     /// The pairs of a detail and its master, both in the bin, of which
     /// either is one of `ids`.
     async fn bin_details(&mut self, ids: &[Uuid]) -> Result<Vec<BinDetail>, ObjectError>;
-    /// How many records went to the bin before `before`, those held there
-    /// ([`Self::held_in_bin`]) apart from the rest.
-    async fn bin_counts(
+    /// Every record that went to the bin before `before`, in no order.
+    async fn bin_contents(
         &mut self,
         before: chrono::DateTime<chrono::Utc>,
-    ) -> Result<crate::BinCounts, ObjectError>;
+    ) -> Result<Vec<BinEntry>, ObjectError>;
     /// The rows of the workspace's one recycle bin a plan asks for (ADR 0056
     /// §3), in its order: see [`crate::query::bin::page`].
     async fn bin_page(

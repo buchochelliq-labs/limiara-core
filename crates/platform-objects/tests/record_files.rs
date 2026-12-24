@@ -486,6 +486,7 @@ async fn deleting_for_good_and_emptying_erase_the_files_of_what_goes() {
     let mut batch = BinBatch {
         cutoff: asked.cutoff,
         count: 1,
+        fingerprint: Some(asked.fingerprint.clone()),
         cursor: None,
     };
     assert!(engine.empty_bin(&batch, context()).await.is_err());
@@ -519,6 +520,7 @@ async fn deleting_for_good_that_is_undone_erases_no_file() {
     let batch = BinBatch {
         cutoff: asked.cutoff,
         count: 1,
+        fingerprint: Some(asked.fingerprint.clone()),
         cursor: None,
     };
     let engine = &workspace.engine;
@@ -548,6 +550,7 @@ async fn emptying_cut_short_at_any_moment_loses_and_orphans_nothing() {
     let batch = BinBatch {
         cutoff: asked.cutoff,
         count: 1,
+        fingerprint: Some(asked.fingerprint.clone()),
         cursor: None,
     };
     let mut cuts = 0;

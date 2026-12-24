@@ -295,6 +295,7 @@ pub async fn empties(store: Arc<dyn ObjectStore>, tenant: Uuid, going: i64) -> u
     let mut batch = BinBatch {
         cutoff: asked.cutoff,
         count: going,
+        fingerprint: Some(asked.fingerprint.clone()),
         cursor: None,
     };
     let (mut batches, mut slowest, mut largest, mut deleted) = (0, Default::default(), 0, 0);

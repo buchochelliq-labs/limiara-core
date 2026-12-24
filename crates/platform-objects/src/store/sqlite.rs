@@ -2,7 +2,7 @@
 //! (ADR 0013). The file is the tenant boundary; every row still carries
 //! `tenant_id` and every query filters on it.
 
-use super::{BinMaster, BinRecord, ObjectStore, ObjectTx};
+use super::{BinEntry, BinMaster, BinRecord, ObjectStore, ObjectTx};
 use crate::query::bin::{self, BinPlan, BinScope};
 use crate::query::plan::{AggregatePlan, Cell, CellKind, Param, RecordPlan};
 use crate::query::sql::{self, Dialect, Rendered};
@@ -1733,29 +1733,24 @@ const BIN_DETAILS: &str = "\
        AND f.field_type = 'master_detail' \
      CROSS JOIN records d ON d.tenant_id = ?1 AND d.id = l.record_id AND d.deleted_at IS NOT NULL";
 
-/// [`ObjectTx::bin_counts`] of workspace `?1` before `?2`.
-fn bin_counts_sql() -> String {
+/// [`ObjectTx::bin_contents`] of workspace `?1` before `?2`.
+fn bin_contents_sql() -> String {
     format!(
-        "{HELD}, bin (active, linked, kept) AS ( \
-           SELECT o.status = 'active', \
+        "{HELD} \
+           SELECT r.id, r.version, r.id IN (SELECT id FROM held), o.status = 'active', \
              r.deleted_with IS NOT NULL AND EXISTS (SELECT 1 FROM records m \
                JOIN object_definitions mo ON mo.tenant_id = ?1 AND mo.id = m.object_id \
                  AND mo.status = 'active' \
-               WHERE m.tenant_id = ?1 AND m.id = r.deleted_with AND m.deleted_at IS NOT NULL), \
-             r.id IN (SELECT id FROM held) \
+               WHERE m.tenant_id = ?1 AND m.id = r.deleted_with AND m.deleted_at IS NOT NULL) \
            FROM records r JOIN object_definitions o ON o.tenant_id = ?1 AND o.id = r.object_id \
-           WHERE r.tenant_id = ?1 AND r.deleted_at IS NOT NULL AND r.deleted_at < ?2) \
-         SELECT count(*) FILTER (WHERE NOT kept), \
-           count(*) FILTER (WHERE NOT kept AND active AND linked), \
-           count(*) FILTER (WHERE NOT kept AND NOT active), \
-           count(*) FILTER (WHERE kept) FROM bin"
+           WHERE r.tenant_id = ?1 AND r.deleted_at IS NOT NULL AND r.deleted_at < ?2"
     )
 }
 
 /// The reads of deleting for good, for the tests of how SQLite runs them.
 #[doc(hidden)]
 pub fn bin_removal_reads() -> [String; 2] {
-    [bin_counts_sql(), BIN_DETAILS.to_owned()]
+    [bin_contents_sql(), BIN_DETAILS.to_owned()]
 }
 
 fn id_from(text: &str) -> Result<Uuid, ObjectError> {
@@ -6087,18 +6082,23 @@ impl ObjectTx for SqliteObjectTx {
             .collect()
     }
 
-    async fn bin_counts(&mut self, before: DateTime<Utc>) -> Result<crate::BinCounts, ObjectError> {
-        let (going, linked, unrestorable, staying) = sqlx::query_as(&bin_counts_sql())
+    async fn bin_contents(&mut self, before: DateTime<Utc>) -> Result<Vec<BinEntry>, ObjectError> {
+        let rows: Vec<(String, i64, bool, bool, bool)> = sqlx::query_as(&bin_contents_sql())
             .bind(&self.tenant)
             .bind(timestamp(before))
-            .fetch_one(&mut *self.tx)
+            .fetch_all(&mut *self.tx)
             .await?;
-        Ok(crate::BinCounts {
-            going,
-            linked,
-            unrestorable,
-            staying,
-        })
+        rows.into_iter()
+            .map(|(id, version, kept, active, linked)| {
+                Ok(BinEntry {
+                    id: id_from(&id)?,
+                    version,
+                    kept,
+                    active,
+                    linked,
+                })
+            })
+            .collect()
     }
 
     async fn bin_page(&mut self, plan: &BinPlan) -> Result<Vec<BinRecord>, ObjectError> {

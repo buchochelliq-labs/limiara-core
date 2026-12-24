@@ -210,13 +210,14 @@ well where it can be known:
 | `resource.unavailable` | It is not there: unknown, of another type, of an object out of service, or gone already |
 | `recycle_bin.restored` | It is out of the bin |
 | `records.version_conflict` | It is not at the version that was shown, as after a restore and a second deletion |
-| `recycle_bin.linked_changed` | More would go with it than was shown, or a detail of it is out of the bin: ask again |
+| `recycle_bin.linked_changed` | More would go with it than was shown, a detail of it is out of the bin, or one chosen in the same request stays: ask again |
 | `recycle_bin.feature_off` | It is tied to records of a turned-off plugin: turn that on first |
 | `platform.unavailable` | The server failed after others had gone; the rest was not tried |
 
 What goes is what the [purge](#recycle-bin) removes, photos and signatures
 included: their files and thumbnails are erased once the transaction is
-through, and never by one that is refused or undone. A record that went with
+through, and never by one that is refused or undone. A link to it from a
+record that stays is cleared, unless it was set to another one meanwhile. A record that went with
 another of the same request answers `"deleted": true` with `"linked": 0`,
 and counts once in `deleted`. Sending a request again is safe: what went
 answers `resource.unavailable`, and no second audit entry is written. A body
@@ -228,34 +229,40 @@ of another shape answers `400 validation.failed`, and nothing is done.
 member about:
 
 ```json
-{"cutoff": "2026-12-24T10:15:00.123456Z", "count": 214, "linked": 31, "unrestorable": 6, "staying": 2}
+{"cutoff": "2026-12-24T10:15:00.123456Z", "count": 214, "linked": 31, "unrestorable": 6, "staying": 2,
+ "fingerprint": "q3Jm8mCq0dJ1n0c1l1Hq5o7m1l7Jp2w4b9b0Yk3uX5E"}
 ```
 
 `count` is every record that would go. Of those, `linked` were deleted with
 another that is in the bin as well, so they have no row of their own, and
 `unrestorable` are of deleted objects, which the list does not show and
 nothing can restore. `staying` are those tied to a turned-off plugin, and
-are not in `count`.
+are not in `count`. `fingerprint` stands for the very records in `count`,
+each at its version, and tells nothing else about them.
 
-`POST /recycle-bin/empty` with `{"cutoff": "...", "count": 214}` removes the
-first batch, in one transaction:
+`POST /recycle-bin/empty` with `{"cutoff": "...", "count": 214,
+"fingerprint": "..."}` removes the first batch, in one transaction:
 
 ```json
 {"deleted": 103, "feature_off": 2, "remaining": 111, "next_cursor": "eyJ0Ijo..."}
 ```
 
 Send the same `cutoff`, `remaining` as the `count` and `next_cursor` as the
-`cursor` for the next, until `next_cursor` is `null`. A batch is 100 records,
+`cursor` for the next, until `next_cursor` is `null`. The `fingerprint` is
+for the first alone: the cursor carries the next one, and what is sent with
+it is not read. A batch is 100 records,
 and more when the last of them takes its details with it. `feature_off` is
 how many this batch passed over; a batch can remove none and still have a
 next. Records deleted after the cut-off stay, and so does what is left when
-the caller stops.
+the caller stops. The last answer can have `next_cursor` `null` and
+`remaining` above 0: a record with a detail that is in use, or was deleted
+after the cut-off, was counted and stays.
 
-Before a batch removes anything it counts again. Where the first finds any
-other number than `count`, or a later one more than `count`, it answers `409
-recycle_bin.changed` and removes nothing: ask the member again. Records
-restored while it runs only leave fewer. A cut-off ahead of the server's
-clock answers the same, and a cursor that is not one `400
-validation.failed`. A batch whose answer was lost can be sent again: the
-first is then refused as changed unless it had removed nothing, and a later
-one takes what follows its cursor.
+Before a batch removes anything it counts again. Where it does not find
+exactly the records the question counted, or the last batch left, it answers
+`409 recycle_bin.changed` and removes nothing: ask the member again. That is
+so after any change among them, a restore included, even when the number is
+the same. A cut-off ahead of the server's clock answers the same. A first
+batch without a `fingerprint`, a cursor that is not one and a cut-off before
+1970 answer `400 validation.failed`. A batch whose answer was lost can be sent
+again: it is refused as changed unless it had removed nothing.

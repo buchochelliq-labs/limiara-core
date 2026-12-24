@@ -531,3 +531,85 @@ async fn forget(server: &ObjectService, device: &ObjectService) {
         0
     );
 }
+
+/// Restores still waiting on the device when the server deletes the records
+/// for good (ADR 0056 §5): the member is told of each once, and what came
+/// back with its master is part of that one, whichever leaves first.
+pub async fn overtaken_restores(store: Arc<dyn ObjectStore>) {
+    use super::bin_removal::{add, delete, jobs, undelete, visit, CREW, JOB, VISIT};
+    let member = Uuid::now_v7();
+    let server = service(
+        &store,
+        caller(Uuid::now_v7(), member, &ADMIN_PERMISSIONS, &[]),
+    );
+    let device = service(
+        &store,
+        caller(Uuid::now_v7(), member, &[], &[Uuid::now_v7()]),
+    )
+    .with_replica()
+    .with_client_ids();
+    jobs(&server).await;
+    device
+        .apply_remote_definitions(&described(&server).await)
+        .await
+        .expect("definitions");
+    let take = |object: &'static str, record: &Record| {
+        let (device, record) = (device.clone(), remote(record));
+        async move {
+            let head = log_head(&device).await;
+            device
+                .apply_remote(object, &record, Some(head))
+                .await
+                .expect("pulled");
+        }
+    };
+    let north = add(&server, CREW, json!({"name": "North"})).await;
+    take(CREW, &north).await;
+    let mut told = 0;
+    // The job with its visits in both orders, then one visit by itself.
+    for round in 0..3 {
+        let job = add(&server, JOB, json!({"name": "Roof"})).await;
+        take(JOB, &job).await;
+        let mut visits = Vec::new();
+        for name in ["One", "Two", "Three"] {
+            let visit = visit(&server, name, &job, &north).await;
+            take(VISIT, &visit).await;
+            visits.push(visit.public_id);
+        }
+        let (object, id, leaving) = if round < 2 {
+            (JOB, &job.public_id, &visits[..])
+        } else {
+            (VISIT, &visits[0], &visits[..1])
+        };
+        // Deleted here and sent, then restored here without a signal.
+        delete(&device, object, id).await;
+        delete(&server, object, id).await;
+        for (object, id) in leaving
+            .iter()
+            .map(|id| (VISIT, id))
+            .chain((round < 2).then_some((JOB, &job.public_id)))
+        {
+            let deleted = server.get_record(object, id, true).await.expect("deleted");
+            take(object, &deleted).await;
+        }
+        undelete(&device, object, id).await;
+        for id in leaving {
+            let back = device.get_record(VISIT, id, false).await;
+            back.expect("live here");
+        }
+        let mut calls = vec![(VISIT, leaving.to_vec())];
+        if round < 2 {
+            calls.push((JOB, vec![job.public_id.clone()]));
+        }
+        if round == 1 {
+            calls.reverse();
+        }
+        for (object, ids) in calls {
+            let gone = device.forget_remote(object, &ids).await.expect("forget");
+            assert_eq!(gone, ids.len());
+        }
+        told += 1;
+        let notices = device.local_draft_notices().await.expect("notices");
+        assert_eq!(notices.unrestored, told, "round {round}");
+    }
+}

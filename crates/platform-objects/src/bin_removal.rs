@@ -8,7 +8,7 @@
 //!
 //! **Only what was shown.** A record goes at the version the member saw and
 //! with no more linked records than they were told of; the bin is emptied up
-//! to the moment the question was asked, of no more records than it said.
+//! to the moment the question was asked, of the very records it counted.
 //! Everything else stays, and the answer says so.
 //!
 //! What goes, and how, is the purge's ([`crate::recycle_bin`]): this module
@@ -16,6 +16,7 @@
 
 use crate::recycle_bin::{ClaimedRecords, Removal, Taken, PURGE_BATCH};
 use crate::service::{MutationContext, ObjectService};
+use crate::store::BinEntry;
 use crate::{
     ObjectDefinition, ObjectError, ObjectTx, PurgeRun, Record, RECORDS_MODIFY_ALL_PERMISSION,
 };
@@ -24,6 +25,7 @@ use base64::Engine;
 use chrono::{DateTime, SubsecRound, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
@@ -115,11 +117,15 @@ pub struct BinDeleted {
 }
 
 /// What the question before emptying the bin says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BinContents {
     /// Records deleted from this moment on stay.
     pub cutoff: DateTime<Utc>,
     pub counts: BinCounts,
+    /// Stands for the records counted as going, each at its version. It is
+    /// a digest that includes their internal ids, which hold random bits and
+    /// which no answer lists, so it tells nobody more than the counts do.
+    pub fingerprint: String,
 }
 
 /// The records in the bin before a moment.
@@ -143,7 +149,10 @@ pub struct BinBatch {
     /// How many records the member was told go, or after the first batch how
     /// many the last one said remain.
     pub count: i64,
-    /// Where the last batch stopped; `None` for the first.
+    /// As the question gave it, for the first batch, which is refused
+    /// without it. A later one goes by its cursor alone.
+    pub fingerprint: Option<String>,
+    /// Where the last batch stopped, and what it left; `None` for the first.
     pub cursor: Option<String>,
 }
 
@@ -159,28 +168,58 @@ pub struct BinEmptied {
     pub next_cursor: Option<String>,
 }
 
-/// The place in the bin of the last record a batch looked at.
+/// The place in the bin of the last record a batch looked at, and the
+/// fingerprint of the records it left to go.
 #[derive(Serialize, Deserialize)]
 struct Token {
     t: DateTime<Utc>,
     i: Uuid,
+    f: String,
 }
 
 type Position = (DateTime<Utc>, Uuid);
 
-fn cursor((t, i): Position) -> String {
-    URL_SAFE_NO_PAD.encode(serde_json::to_vec(&Token { t, i }).unwrap_or_default())
+fn cursor((t, i): Position, f: String) -> String {
+    URL_SAFE_NO_PAD.encode(serde_json::to_vec(&Token { t, i, f }).unwrap_or_default())
 }
 
-fn parse_cursor(text: &str) -> Result<Position, ObjectError> {
+/// Reads a cursor for a batch before `cutoff`. Every record it can name was
+/// deleted before that, and none before 1970.
+fn parse_cursor(text: &str, cutoff: DateTime<Utc>) -> Result<(Position, String), ObjectError> {
     URL_SAFE_NO_PAD
         .decode(text)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Token>(&bytes).ok())
-        .map(|token| (token.t, token.i))
+        .filter(|token| (DateTime::UNIX_EPOCH..cutoff).contains(&token.t))
+        .map(|token| ((token.t, token.i), token.f))
         .ok_or_else(|| {
             ObjectError::invalid("cursor", "records.cursor_invalid", "ask to empty it again")
         })
+}
+
+/// The records emptying removes, each with the version it was counted at.
+type Counted = BTreeMap<Uuid, i64>;
+
+fn going(contents: &[BinEntry]) -> Counted {
+    contents
+        .iter()
+        .filter(|entry| !entry.kept)
+        .map(|entry| (entry.id, entry.version))
+        .collect()
+}
+
+/// Stands for exactly these records at these versions, deleted before
+/// `cutoff` in this workspace.
+fn fingerprint(tenant: Uuid, cutoff: DateTime<Utc>, counted: &Counted) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"recycle-bin-going-v1");
+    hasher.update(tenant.as_bytes());
+    hasher.update(cutoff.timestamp_micros().to_be_bytes());
+    for (id, version) in counted {
+        hasher.update(id.as_bytes());
+        hasher.update(version.to_be_bytes());
+    }
+    URL_SAFE_NO_PAD.encode(hasher.finalize())
 }
 
 fn invalid(detail: &str) -> ObjectError {
@@ -224,6 +263,8 @@ struct Earlier {
     /// Records that lost a link to one of those: the version each was at,
     /// and the one the engine left it at.
     edited: BTreeMap<(Uuid, i64), i64>,
+    /// Public ids of the records the answer says stay.
+    stayed: BTreeSet<String>,
 }
 
 impl Earlier {
@@ -320,6 +361,14 @@ impl ObjectService {
         for tie in tx.bin_details(&ids).await? {
             details.entry(tie.master).or_default().insert(tie.detail);
         }
+        // One that would stay does not go with its master either.
+        let mut staying: BTreeSet<Uuid> = BTreeSet::new();
+        for (choice, found) in records.iter().zip(&found) {
+            if found.is_err() {
+                let record = tx.record_by_public_id(&choice.public_id).await?;
+                staying.extend(record.map(|record| record.id));
+            }
+        }
         let mut linked: BTreeSet<Uuid> = BTreeSet::new();
         let records = found
             .into_iter()
@@ -329,6 +378,9 @@ impl ObjectService {
                     return Err(BinStays::FeatureOff);
                 }
                 let own = details.get(&id);
+                if own.is_some_and(|own| !own.is_disjoint(&staying)) {
+                    return Err(BinStays::LinkedChanged);
+                }
                 linked.extend(own.into_iter().flatten());
                 Ok(own.map_or(0, |own| own.len() as i64))
             })
@@ -353,12 +405,19 @@ impl ObjectService {
         if records.iter().any(|deletion| deletion.linked < 0) {
             return Err(invalid("give the linked records the question counted"));
         }
+        let chosen: BTreeMap<&str, &BinChoice> = records
+            .iter()
+            .map(|deletion| (deletion.record.public_id.as_str(), &deletion.record))
+            .collect();
         let mut earlier = Earlier::default();
         let mut done = BinDeleted::default();
         for deletion in records {
             let mut attempt = 1;
             let result = loop {
-                match self.delete_one(deletion, &context, &mut earlier).await {
+                match self
+                    .delete_one(deletion, &chosen, &context, &mut earlier)
+                    .await
+                {
                     Err(error) if attempt < ATTEMPTS && gave_way(&error) => attempt += 1,
                     result => break result,
                 }
@@ -370,7 +429,10 @@ impl ObjectService {
                     done.records
                         .push(Ok(i64::try_from(went.saturating_sub(1)).unwrap_or(i64::MAX)));
                 }
-                Ok(Err(stays)) => done.records.push(Err(stays)),
+                Ok(Err(stays)) => {
+                    earlier.stayed.insert(deletion.record.public_id.clone());
+                    done.records.push(Err(stays));
+                }
                 // What went before has gone, and the answer must say so. The
                 // rest is not tried against a store that is failing.
                 Err(error) if done.deleted > 0 => {
@@ -390,6 +452,7 @@ impl ObjectService {
     async fn delete_one(
         &self,
         deletion: &BinDeletion,
+        chosen: &BTreeMap<&str, &BinChoice>,
         context: &MutationContext,
         earlier: &mut Earlier,
     ) -> Result<Result<u64, BinStays>, ObjectError> {
@@ -428,6 +491,20 @@ impl ObjectService {
         if *barred || i64::try_from(linked).map_or(true, |linked| linked > deletion.linked) {
             return Ok(Err(BinStays::LinkedChanged));
         }
+        // A detail chosen as well goes as the member saw it, or not at all:
+        // the answer has said that it stays, or is about to.
+        for detail in records.iter().skip(1) {
+            let Some(choice) = chosen.get(detail.public_id.as_str()) else {
+                continue;
+            };
+            if earlier.stayed.contains(&detail.public_id)
+                || Self::find_in_bin(tx.as_mut(), choice, earlier)
+                    .await?
+                    .is_err()
+            {
+                return Ok(Err(BinStays::LinkedChanged));
+            }
+        }
         let gone: Vec<String> = records
             .iter()
             .map(|record| record.public_id.clone())
@@ -452,26 +529,68 @@ impl ObjectService {
         self.deletes_for_good()?;
         let cutoff = self.stamp_time().trunc_subsecs(6);
         let mut tx = self.begin_read().await?;
-        let counts = tx.bin_counts(cutoff).await?;
-        Ok(BinContents { cutoff, counts })
+        let contents = tx.bin_contents(cutoff).await?;
+        let mut counts = BinCounts::default();
+        for entry in &contents {
+            if entry.kept {
+                counts.staying += 1;
+                continue;
+            }
+            counts.going += 1;
+            if !entry.active {
+                counts.unrestorable += 1;
+            } else if entry.linked {
+                counts.linked += 1;
+            }
+        }
+        Ok(BinContents {
+            cutoff,
+            counts,
+            fingerprint: fingerprint(self.caller().tenant_id(), cutoff, &going(&contents)),
+        })
     }
 
     /// Removes the next batch, in one transaction: about [`PURGE_BATCH`]
     /// records, more when the last of them has many details. Refused with
-    /// [`BIN_CHANGED`], and nothing removed, when the bin does not hold what
-    /// the member was told: any other number of records at first, and more
-    /// than were left after that, since a restore meanwhile only leaves
-    /// fewer to remove.
+    /// [`BIN_CHANGED`], and nothing removed, when the bin does not hold
+    /// exactly what the member was told of: the records the question counted
+    /// at first, and those the last batch left after that.
     pub async fn empty_bin(
         &self,
         batch: &BinBatch,
         context: MutationContext,
     ) -> Result<BinEmptied, ObjectError> {
         self.deletes_for_good()?;
-        let after = batch.cursor.as_deref().map(parse_cursor).transpose()?;
+        let cutoff = batch.cutoff.trunc_subsecs(6);
+        // Nothing was deleted before 1970, and not every store can compare
+        // with a moment long before it.
+        if cutoff < DateTime::UNIX_EPOCH {
+            return Err(ObjectError::invalid(
+                "cutoff",
+                "recycle_bin.cutoff_invalid",
+                "send the one that came with the question",
+            ));
+        }
+        let (after, expected) = match (&batch.cursor, &batch.fingerprint) {
+            (Some(cursor), _) => {
+                let (after, expected) = parse_cursor(cursor, cutoff)?;
+                (Some(after), expected)
+            }
+            (None, Some(fingerprint)) => (None, fingerprint.clone()),
+            (None, None) => {
+                return Err(ObjectError::invalid(
+                    "fingerprint",
+                    "recycle_bin.fingerprint_required",
+                    "send the one that came with the question",
+                ));
+            }
+        };
         let mut attempt = 1;
         loop {
-            match self.empty_batch(batch, after, &context).await {
+            let done = self
+                .empty_batch(cutoff, batch.count, &expected, after, &context)
+                .await;
+            match done {
                 Err(error) if attempt < ATTEMPTS && gave_way(&error) => attempt += 1,
                 result => return result,
             }
@@ -480,11 +599,13 @@ impl ObjectService {
 
     async fn empty_batch(
         &self,
-        batch: &BinBatch,
+        cutoff: DateTime<Utc>,
+        count: i64,
+        expected: &str,
         mut after: Option<Position>,
         context: &MutationContext,
     ) -> Result<BinEmptied, ObjectError> {
-        let cutoff = batch.cutoff.trunc_subsecs(6);
+        let tenant = self.caller().tenant_id();
         if cutoff > self.stamp_time() {
             return Err(ObjectError::Conflict(BIN_CHANGED));
         }
@@ -492,8 +613,10 @@ impl ObjectService {
         self.prepare_purge(&mut run).await?;
         let mut held = run.into_held();
         let mut tx = self.begin().await?;
-        let before = tx.bin_counts(cutoff).await?.going;
-        if before > batch.count || (after.is_none() && before != batch.count) {
+        let mut counted = going(&tx.bin_contents(cutoff).await?);
+        if i64::try_from(counted.len()).ok() != Some(count)
+            || fingerprint(tenant, cutoff, &counted) != expected
+        {
             return Err(ObjectError::Conflict(BIN_CHANGED));
         }
         let mut done = BinEmptied::default();
@@ -546,20 +669,39 @@ impl ObjectService {
                 break;
             }
         }
+        // Something came to the bin since it was counted, as the detail of a
+        // record that was.
+        for record in claimed.records() {
+            if counted.remove(&record.id) != Some(record.version) {
+                return Err(ObjectError::Conflict(BIN_CHANGED));
+            }
+        }
         if !claimed.is_empty() {
             let removal = self.removal(context, json!({"emptied": true, "deleted_before": cutoff}));
-            done.deleted = self
+            let removed = self
                 .remove_claimed(tx.as_mut(), &mut claimed, *context, removal)
-                .await?
-                .records;
+                .await?;
+            done.deleted = removed.records;
+            for (id, before, after) in removed.edited {
+                if let Some(version) = counted.get_mut(&id).filter(|version| **version == before) {
+                    *version = after;
+                }
+            }
         }
-        done.remaining = tx.bin_counts(cutoff).await?.going;
-        // Something came to be there while this ran, and may have gone.
-        if i64::try_from(done.deleted).map_or(true, |deleted| deleted + done.remaining > before) {
+        // The next batch goes by what is left, which may be less than was
+        // counted, after a restore, and nothing else.
+        let left = going(&tx.bin_contents(cutoff).await?);
+        if left
+            .iter()
+            .any(|(id, version)| counted.get(id) != Some(version))
+        {
             return Err(ObjectError::Conflict(BIN_CHANGED));
         }
         tx.commit().await?;
-        done.next_cursor = after.filter(|_| more).map(cursor);
+        done.remaining = i64::try_from(left.len()).unwrap_or(i64::MAX);
+        done.next_cursor = after
+            .filter(|_| more)
+            .map(|position| cursor(position, fingerprint(tenant, cutoff, &left)));
         Ok(done)
     }
 }

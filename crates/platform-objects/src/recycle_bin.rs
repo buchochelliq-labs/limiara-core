@@ -620,7 +620,8 @@ impl ObjectService {
             let Some(owner) = object_of(tx, &mut claimed.objects, record.object_id).await? else {
                 continue;
             };
-            if record.values.contains_key(&link.field) {
+            // Pointed elsewhere since it was read, the link is another one.
+            if record.values.get(&link.field).and_then(Value::as_str) == Some(&link.target) {
                 let (id, before) = (record.id, record.version);
                 let after = self
                     .write_reference(tx, &owner, record, &link.field, None, system)
@@ -717,6 +718,8 @@ pub(crate) struct Removed {
 struct Link {
     record: Uuid,
     field: String,
+    /// The public id of the one that is going.
+    target: String,
 }
 
 /// A record claimed with the details that go with it, none added yet.
@@ -748,6 +751,10 @@ impl ClaimedRecords {
 
     pub fn len(&self) -> usize {
         self.records.len()
+    }
+
+    pub fn records(&self) -> impl Iterator<Item = &Record> {
+        self.records.values()
     }
 
     pub fn add(&mut self, taken: Taken) {
@@ -800,6 +807,7 @@ impl ClaimedRecords {
                     taken.links.push(Link {
                         record: child.id,
                         field: field.api_name.clone(),
+                        target: record.public_id.clone(),
                     });
                 } else if let Some(deleted_at) = child.deleted_at {
                     taken.barred |= barred_from.is_some_and(|from| deleted_at >= from);
