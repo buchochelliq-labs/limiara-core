@@ -260,7 +260,7 @@ impl BigWorkspace {
                 // One in fifty by the member who sees few.
                 let by = match from.deleted_at {
                     None => format!("NULL{uuid}"),
-                    Some(_) if self.next % 50 == 0 => format!("'{}'{uuid}", self.few),
+                    Some(_) if self.next.is_multiple_of(50) => format!("'{}'{uuid}", self.few),
                     Some(_) => format!("'{}'{uuid}", self.other),
                 };
                 let went = match with.get((start * 500 + at) % with.len().max(1)) {
