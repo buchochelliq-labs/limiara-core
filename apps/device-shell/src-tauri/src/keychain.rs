@@ -89,6 +89,52 @@ impl Keychain {
     }
 }
 
+/// Runs `work` where it may block.
+#[cfg(not(any(target_os = "android", target_os = "linux")))]
+async fn off_runtime<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Runs `work` where it may block, in turn, on the one thread that talks to
+/// the kernel's keyring. A session keyring belongs to a thread: where the
+/// process was started without one, each thread is given its own, with its
+/// own copies, and one thread goes on finding a secret that another has
+/// replaced or destroyed.
+#[cfg(target_os = "linux")]
+async fn off_runtime<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    use std::sync::{mpsc, OnceLock};
+    type Work = Box<dyn FnOnce() + Send>;
+    static KEYRING: OnceLock<Option<mpsc::Sender<Work>>> = OnceLock::new();
+
+    let unavailable = || "the keyring's thread is not running".to_owned();
+    let thread = KEYRING.get_or_init(|| {
+        let (sender, waiting) = mpsc::channel::<Work>();
+        std::thread::Builder::new()
+            .name("keyring".into())
+            .spawn(move || {
+                // The first entry is what gives the thread its session
+                // keyring, and looks in another itself: it holds nothing.
+                drop(keyring::Entry::new(SERVICE, "first"));
+                waiting.into_iter().for_each(|work| work());
+            })
+            .ok()
+            .map(|_| sender)
+    });
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    thread
+        .as_ref()
+        .ok_or_else(unavailable)?
+        .send(Box::new(move || drop(answer.send(work()))))
+        .map_err(|_| unavailable())?;
+    answered.await.map_err(|_| unavailable())
+}
+
 #[cfg(not(target_os = "android"))]
 impl Keychain {
     /// Runs a keychain call off the async runtime: the platform APIs block.
@@ -98,11 +144,8 @@ impl Keychain {
         work: impl FnOnce(keyring::Entry) -> keyring::Result<T> + Send + 'static,
     ) -> Result<Option<T>, String> {
         let service = self.service.clone();
-        let outcome = tokio::task::spawn_blocking(move || {
-            keyring::Entry::new(&service, &user).and_then(work)
-        })
-        .await
-        .map_err(|error| error.to_string())?;
+        let outcome =
+            off_runtime(move || keyring::Entry::new(&service, &user).and_then(work)).await?;
         match outcome {
             Ok(value) => Ok(Some(value)),
             Err(keyring::Error::NoEntry) => Ok(None),

@@ -70,3 +70,28 @@ async fn a_workspace_key_is_created_once_and_destroyed() {
     assert_ne!(fresh.as_bytes(), first.as_bytes());
     keychain.destroy(workspace).await.expect("cleanup");
 }
+
+/// Calls run at the same time, so they would spread over many threads: each
+/// must find what was written last, and nothing once it is destroyed.
+#[tokio::test]
+async fn calls_at_the_same_time_agree_on_a_key() {
+    let keychain = keychain();
+    let workspace = Uuid::now_v7();
+    let mut before = None;
+    for round in 0..20 {
+        let first = keychain.key(workspace).await.expect("key");
+        let calls: Vec<_> = (0..16)
+            .map(|_| {
+                let keychain = keychain.clone();
+                tokio::spawn(async move { keychain.key(workspace).await })
+            })
+            .collect();
+        for call in calls {
+            let found = call.await.expect("joined").expect("key");
+            assert_eq!(found.as_bytes(), first.as_bytes(), "round {round}");
+        }
+        assert_ne!(before, Some(*first.as_bytes()), "round {round}");
+        before = Some(*first.as_bytes());
+        keychain.destroy(workspace).await.expect("destroy");
+    }
+}
