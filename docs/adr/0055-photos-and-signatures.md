@@ -89,9 +89,16 @@ named by its random id:
   the database. The shell checks today that a new file in the parent
   directory takes it; it must make the same check inside each
   `<workspace id>.files/` before the first image goes there.
-- **Behind the same gate as the database.** File work takes the gate
-  shared; a wipe and the closing of files on a lock take it alone, so
-  neither can cross a file being written or read.
+- **A gate of their own,** which does not exist yet: today a wipe and the
+  closing of files on a lock take only the mutex over the open databases.
+  Each workspace gets a read-write lock for its files:
+  - Sealing and saving one image, reading one, or erasing one takes it
+    shared, once. A wipe and the closing on a lock take it alone.
+  - The order is always the open workspace (`local_open`), then this gate,
+    then the databases' mutex.
+  - It is never held while a file is copied to or from a folder, a sheet is
+    open or the camera is showing, since the phone's lock would wait. A
+    copy the lock or a wipe cuts short fails and is tried again.
 - **In iOS's own device backup**, as the database is. Leaving the images
   out would bring a workspace back without its photos.
 
@@ -138,19 +145,28 @@ change, not with a form's Save. A record that does not exist yet offers
    member is told why. **If the phone locked, or storage failed, between 1
    and 2,** the save answers `storage.workspace_locked` or an error: the
    image, its key and its file are kept, and the save is tried again after
-   the unlock. It may be the only copy.
+   the unlock. It may be the only copy. An error can also come after the
+   save was made, so the retry looks for the file's id first: if it has a
+   row, the save is answered as done and adds nothing.
 
 Adding a photo appends to the list as it is in that transaction, so two
 quick photos never conflict.
 
 **Orphans.** A crash between 1 and 2 leaves a file with no row, which
-nothing can open, since its key was never stored. The sweep, at each
-opening and once a day, deletes files with no row, except those being
-written now or waiting to be saved again, and rows whose record is gone.
-One process owns the directory, so it cannot race another. At launch, a
-`.files` directory whose workspace is not in the device's list and has no
-database is deleted, as a cut-short wipe leaves one; if the list cannot be
-read, nothing is.
+nothing can open, since its key was never stored. The sweep runs at each
+opening and once a day, in this order, so that a photo saved meanwhile is
+never taken for an orphan:
+
+1. it lists the files in the directory;
+2. it notes the ids being written or waiting to be saved again (an id is
+   noted there before its file exists, and leaves only after the commit);
+3. it reads the rows, and deletes the listed files that are in neither. A
+   row counts only while it **holds a key**.
+
+A keyed row whose record is gone is erased as in §5. One process owns the
+directory. At launch, a `.files` directory whose workspace is not in the
+device's list and has no database is deleted, as a cut-short wipe leaves
+one; if the list cannot be read, nothing is.
 
 ### 5. Removing
 
@@ -160,13 +176,17 @@ read, nothing is.
 | The record is deleted | Kept while it is in the recycle bin; undeleting brings them back |
 | The record is purged | Erased in the same transaction as its history |
 | The field or its object is deleted | Kept 15 days, then erased |
-| A plugin is turned off | Kept, as its records are |
+| A plugin is turned off | Kept, as its records are, removed ones too, until it is on again |
 | A record or field leaves a synced phone | Erased from the phone, once uploaded (§11) |
 | Wipe, sign-out, workspace deleted | The directory is deleted and the workspace's key destroyed |
 
-- **Erasing** deletes the key in a transaction, then the file. A crash in
-  between leaves a file the sweep deletes. A row without its key stays
-  only until the backup folder no longer needs the name (§9).
+- **Erasing** removes the key in a transaction, then deletes the file. A
+  crash in between leaves a file the sweep deletes.
+- **A row without its key stays** as a marker, also when its record is
+  purged, until its copy is gone from the backup folder (§9). A workspace
+  that never made a backup keeps no markers.
+- **The date below can make the 15 days longer,** and "Removed photos"
+  shows the day that results.
 - **Put back and Delete now** are under "Removed photos", below the photos,
   shown only while there are some, each with the day it goes. Putting one
   back counts towards the field's limit. Delete now asks first.
@@ -185,22 +205,36 @@ already says "Deleted records are permanently removed after 15 days", but
 on a phone that has not been true, and the question asked before a delete
 gives no number of days. So nothing goes at the update:
 
-- **The purge starts 15 days after the first opening with this version.**
-  Until then it removes nothing, so a record deleted months ago gets 15
-  more days.
-- **The member is told once,** if any bin holds something: "Deleted records
-  are now removed after 15 days. 12 in your recycle bins will be removed
-  from 8 January. Restore any you want to keep." It names each object with
-  a link to its bin, and stays until dismissed.
-- **A restored backup starts the 15 days again,** with the same notice. The
-  restore clears the start date in the transaction that finishes the
-  restored file, before the workspace is first opened.
-- **The clock is not trusted blindly,** because a purge cannot be undone.
-  The workspace keeps the latest time it has seen. When the clock reads
-  earlier than that, or more than 7 days later, nothing is purged for 3
-  days and the time seen is set to the clock's. A clock set wrong and then
-  corrected within those days therefore removes nothing. One left wrong
-  for longer still can. The same holds for removed files.
+- **One date decides.** The workspace keeps the day before which nothing is
+  purged, neither records nor removed files. While there is none, nothing
+  is purged at all.
+- **It is set when the member has been told,** not when the workspace
+  opens, since the app can open one with no one looking. Once, if any bin
+  holds something, the page says: "Deleted records are now removed after a
+  time. 12 in your recycle bins will be removed from 15 January. Restore
+  any you want to keep." It names each object with a link to its bin and
+  stays until dismissed. The page reports that it was shown, in front, and
+  that sets the date. With empty bins, the first time the page is in front
+  sets it.
+- **It is always 22 days ahead:** the 15 days and 7 more, the largest jump
+  of the clock that goes unnoticed.
+- **A jump of the clock sets it again,** 22 days from the clock's new time.
+  A jump is a clock earlier than the latest time the workspace has seen,
+  or more than 7 days later. That time is checked at each opening, each
+  hour while open, before a purge, and in the transaction of each delete
+  and removal, since a delete takes its time from the clock. So a record
+  deleted while the clock was behind is not purged when it is corrected. Two
+  limits are accepted: a phone opened less than once a week may keep
+  deleted records for as long as that goes on, and a clock moved ahead by
+  less than 7 days can shorten the 15 days by as much.
+- **A restored backup has no date** and tells the member again. The storage
+  layer empties a list of tables as it finishes a restored file, as it
+  empties one in copies today, before the workspace is first opened.
+- **A plugin that is turned off** hides its objects and their bins. Today
+  the engine's purge would take their records all the same. It must pass
+  over them, over a master whose details they are, and over removed files
+  in fields the plugin adds elsewhere; the notice must not count them. Turning the plugin on clears the date, so the member is
+  told, with bins they can open, before any time starts.
 - **The delete question says it too:** "It moves to the recycle bin, where
   it can be restored for 15 days."
 
@@ -386,13 +420,23 @@ disagree with it. The folder's provider sees sizes and counts, as today.
   has moved off the phone (iCloud's `.<name>.icloud`) counts as present,
   with its size unknown. "Check this backup" reads every file and its
   seal; it may download from the provider.
-- **Deleting from the folder.** Backups get a sequence number, kept in the
-  workspace and written in the manifest and the file's name; keeping five
-  goes by it too, not by time. Erasing a file notes the last number used.
-  Its sealed copy goes only when every backup of the set in the folder has
-  a higher one, **those made by hand included**: they carry the same set
-  id and are never rotated, so one keeps its photos until the member
-  deletes it. If the folder cannot be listed, nothing is deleted.
+- **A sequence number, not a time.** Each backup gets the next number, one
+  above the highest of the folder's and the workspace's own. It is saved in
+  the workspace **before** the database copy is made, and written in the
+  manifest and the file's name. The folder is listed without holding the
+  workspace; if it does not answer, the workspace's own number serves.
+  Keeping five goes by it too.
+- **Deleting from the folder.** Erasing a file notes the last number given
+  out. Its sealed copy goes only when every backup of the set in the folder
+  has a higher one, **those made by hand included**: they carry the same
+  set id and are never rotated, so one keeps its photos until the member
+  deletes it.
+  - The number is read from the name, so a backup the provider has moved
+    off the phone still has one: the listing already turns its placeholder
+    into the plain name. It is never opened or downloaded for this.
+  - Backups named as before slice 4 hold no photos and do not count.
+  - If the folder cannot be listed, or a backup's name cannot be read
+    because it was renamed, nothing is deleted.
 - **A restored workspace starts a new set.** Today it continues the old
   one, so two phones can share it, and one could delete a photo the
   other's backups need.
@@ -476,11 +520,21 @@ Each merges by itself.
 1. **The file port and storage.** Sealed files, `record_files`, the
    sweep, wipe, and the recycle bin's purge on the phone with its notice
    (§5). No field can use the port.
-   *Tests:* sealing, and a file swapped for another; a crash at each step
-   of §4 and §5; a wipe and a lock during a write and a read; directories
-   left at launch, with the list readable and not; protection inside
-   `.files/` (simulator: set; iPhone: enforced); the purge's first 15 days,
-   after a restore, and with the clock ahead, behind and corrected.
+   *Tests:*
+   - sealing, and a file swapped for another; a crash at each step of §4
+     and §5; protection inside `.files/` (simulator: set; iPhone:
+     enforced);
+   - a wipe and a lock during a write and a read; a lock that does not wait
+     for a folder copy;
+   - the sweep with a photo saved between each of its steps, and with a
+     file whose row has lost its key; a retry after a commit that
+     succeeded; markers kept when the record is purged; directories left at
+     launch, with the list readable and not;
+   - the purge: no date until the notice is shown, a launch in the
+     background included; a delete with the clock 30 days behind, then
+     corrected; the date set while the clock is behind, by 5 and by 30
+     days; the clock ahead and left so; the date gone after a restore; a
+     plugin off, then on.
 2. **The two field types.** Values, saves, history, access and the routes,
    on SQLite, with the PostgreSQL types refused. No released app can
    create such a field: the Object Manager does not list the types, and
@@ -501,7 +555,9 @@ Each merges by itself.
    *Tests,* on a folder in memory: the records written when every photo
    copy fails; copying that goes on with nothing changed and after a
    restart; a lock half way; a placeholder; a backup by hand keeping an
-   erased photo's file; order with the clock turned back; a new recovery
+   erased photo's file; an evicted backup, and a renamed one; order with
+   the clock turned back; a photo erased before, during and after the
+   database copy; numbers when the folder is ahead or does not answer; a new recovery
    key; a restore cut short and resumed; missing and damaged files; the
    old set offered only when all is restored and copied.
 5. **Turned on, with Field Service.** The types are allowed, and Visit
