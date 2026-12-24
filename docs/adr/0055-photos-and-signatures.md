@@ -595,10 +595,13 @@ it left open:
   nobody new gets a database or a file. A save or a read that already has
   its connection or its file may finish, for 2 seconds in all, however many
   gates and connections are held; the lock then goes on. A save that needed
-  the database later is kept and tried again.
+  the database later is kept and tried again. A database left open past
+  that, behind another's opening or wipe, closes as soon as that ends unless
+  the device unlocked first.
 - **A lock and an unlock take effect in the order they were asked for.** An
   unlock during a lock waits for it to end.
-- **A wipe waits up to 10 seconds in all,** then goes on, since it must
+- **A wipe waits up to 10 seconds in all,** for files, connections and other
+  workspaces being opened or wiped, then goes on, since it must
   happen. A straggler then has no key or no database, and what it leaves is
   swept, or deleted at the next launch.
 - **Closing files takes the gates too,** not only a lock and a wipe, with
@@ -615,7 +618,8 @@ it left open:
   permission, a missing record, a unique value another record holds, or a
   record or its master in the recycle bin. Any other answer keeps it, codes
   added later too, since it may be the only copy: a version conflict, a
-  time-out or an expired lease can pass when the save is tried again.
+  time-out or an expired lease can pass when the save is tried again. A save
+  tried again after a final refusal gets that refusal again.
 - **A save given up half way keeps the image,** its key and its place in the
   sweep's notes, with whoever asked for it.
 - **Links are never followed.** A link in the place of the directory or of

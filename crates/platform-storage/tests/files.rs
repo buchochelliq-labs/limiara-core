@@ -664,3 +664,174 @@ async fn a_folder_made_again_is_protected_again() {
     device.keep().await;
     assert_eq!(protection.asked.load(Ordering::SeqCst), 2);
 }
+
+/// Another process writing to a workspace's database, so opening it waits
+/// for as long as this is held, up to SQLite's five seconds.
+struct Busy(sqlx::SqliteConnection);
+
+impl Busy {
+    async fn on(databases: &SqliteTenantDatabases, workspace: Uuid) -> Self {
+        use sqlx::{ConnectOptions as _, Executor as _};
+        let mut other = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(databases.path_for(workspace))
+            .connect()
+            .await
+            .expect("connection");
+        other.execute("BEGIN IMMEDIATE").await.expect("busy");
+        Self(other)
+    }
+
+    /// Lets the opening go on: to succeed, or to fail on a changed step.
+    async fn end(mut self, opens: bool) {
+        use sqlx::{Connection as _, Executor as _};
+        if !opens {
+            self.0
+                .execute("UPDATE migration_ledger SET checksum = 'other'")
+                .await
+                .expect("changed");
+        }
+        self.0.execute("COMMIT").await.expect("done");
+        self.0.close().await.expect("closed");
+    }
+}
+
+/// A workspace whose opening waits, and that opening.
+async fn slow_opening(
+    device: &Device,
+) -> (
+    Uuid,
+    Busy,
+    tokio::task::JoinHandle<Result<(), SqliteStoreError>>,
+) {
+    let workspace = Uuid::now_v7();
+    // Made by others, so these databases have yet to open it.
+    let others = SqliteTenantDatabases::new(device.directory.path(), &[]);
+    others.create(workspace).await.expect("workspace");
+    others.close_all().await;
+    let busy = Busy::on(&device.databases, workspace).await;
+    let databases = device.databases.clone();
+    let opening = tokio::spawn(async move { databases.pool(workspace).await.map(|_| ()) });
+    tokio::time::sleep(SOON).await;
+    assert!(!opening.is_finished(), "the opening did not wait");
+    (workspace, busy, opening)
+}
+
+async fn closes(pool: &sqlx::SqlitePool) -> bool {
+    let started = Instant::now();
+    while !(pool.is_closed() && pool.size() == 0) {
+        if started.elapsed() > LONG {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    true
+}
+
+/// A lock that ran out of time behind whoever holds the open databases
+/// still closes them, however that one ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lock_that_ran_out_of_time_still_closes_every_database() {
+    for ends in ["opens", "fails", "given up", "a wipe"] {
+        let device = Device::with_waits(SOON * 2, LONG).await;
+        let open = device.databases.pool(device.workspace).await.expect("open");
+        let mut busy = None;
+        let holder = if ends == "a wipe" {
+            // It waits two seconds for this connection.
+            let other = Uuid::now_v7();
+            let pool = device.databases.create(other).await.expect("other");
+            let held = pool.acquire().await.expect("held");
+            let databases = device.databases.clone();
+            let wipe = tokio::spawn(async move { databases.wipe(other).await });
+            tokio::time::sleep(SOON).await;
+            assert!(!wipe.is_finished(), "the wipe did not wait");
+            drop(pool);
+            tokio::spawn(async move {
+                let wiped = wipe.await.expect("wipe");
+                drop(held);
+                wiped
+            })
+        } else {
+            let (_, other, opening) = slow_opening(&device).await;
+            busy = Some(other);
+            opening
+        };
+        let started = Instant::now();
+        device.databases.suspend().await;
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(1), "{ends}: {took:?}");
+
+        if ends == "given up" {
+            holder.abort();
+        }
+        if let Some(busy) = busy {
+            busy.end(ends != "fails").await;
+        }
+        let ended = holder.await;
+        match ends {
+            "opens" => assert!(
+                matches!(ended, Ok(Err(SqliteStoreError::Suspended))),
+                "{ended:?}"
+            ),
+            "fails" => assert!(
+                matches!(ended, Ok(Err(SqliteStoreError::MigrationDrift { .. }))),
+                "{ended:?}"
+            ),
+            "given up" => assert!(ended.is_err_and(|error| error.is_cancelled())),
+            _ => ended.expect("task").expect("wipe"),
+        }
+        assert!(closes(&open).await, "{ends}: open while locked");
+        device.databases.resume().await;
+        let again = device.databases.pool(device.workspace).await;
+        again.expect("opens after the unlock");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unlock_keeps_open_what_a_late_lock_had_yet_to_close() {
+    let device = Device::with_waits(SOON, LONG).await;
+    let open = device.databases.pool(device.workspace).await.expect("open");
+    let (_, busy, opening) = slow_opening(&device).await;
+    device.databases.suspend().await;
+    device.databases.resume().await;
+    busy.end(true).await;
+    opening.await.expect("task").expect("opened");
+    tokio::time::sleep(SOON).await;
+    assert!(!open.is_closed(), "closed after the unlock");
+}
+
+/// The wait for the open databases counts towards the limit, of a wipe and
+/// of a close.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wipe_and_a_close_end_in_time_while_a_database_is_being_opened() {
+    let device = Device::with_waits(SOON, SOON * 4).await;
+    device.keep().await;
+    let open = device.databases.pool(device.workspace).await.expect("open");
+    let (opened, busy, opening) = slow_opening(&device).await;
+    let started = Instant::now();
+    device.databases.close_all().await;
+    for workspace in [device.workspace, opened] {
+        device.databases.wipe(workspace).await.expect("wipe");
+        assert!(!device.databases.path_for(workspace).exists());
+    }
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    assert!(!device.folder().exists());
+
+    // Whoever asks after the wipe never gets a deleted database, neither
+    // the one that was open nor the one whose opening ends now.
+    let databases = device.databases.clone();
+    let after = tokio::spawn(async move {
+        let mut pools = Vec::new();
+        for workspace in [device.workspace, opened] {
+            pools.push(databases.pool(workspace).await.expect("a new one"));
+            assert!(databases.path_for(workspace).exists());
+        }
+        pools
+    });
+    tokio::time::sleep(SOON).await;
+    busy.end(true).await;
+    opening.await.expect("task").expect("opened");
+    let after = after.await.expect("task");
+    assert!(open.is_closed());
+    assert!(after.iter().all(|pool| !pool.is_closed()));
+}

@@ -22,6 +22,7 @@ use sqlx::{ConnectOptions, Sqlite, Transaction};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -132,17 +133,20 @@ pub enum SqliteStoreError {
     FilesNotCopied,
 }
 
+/// The databases that are open.
+type Pools = HashMap<Uuid, SqlitePool>;
+
 /// Opens and migrates one database file per workspace, on first use.
 pub struct SqliteTenantDatabases {
     directory: PathBuf,
     migrations: Vec<TenantMigration>,
-    pools: Mutex<HashMap<Uuid, SqlitePool>>,
+    pools: Arc<Mutex<Pools>>,
     keys: Option<Arc<dyn DatabaseKeys>>,
     /// Whether [`SqliteTenantDatabases::pool`] makes a missing file.
     create_missing: bool,
-    /// Set by [`SqliteTenantDatabases::suspend`]; read and written only
-    /// while holding `pools`.
-    suspended: std::sync::atomic::AtomicBool,
+    /// Set by [`SqliteTenantDatabases::suspend`] without waiting for
+    /// `pools`, so whoever holds them checks it again before handing one out.
+    suspended: Arc<AtomicBool>,
     /// Tables emptied in every copy [`export_copy`](Self::export_copy)
     /// makes ([`SqliteTenantDatabases::clearing_in_copies`]).
     cleared_in_copies: &'static [&'static str],
@@ -183,10 +187,10 @@ impl SqliteTenantDatabases {
             wiping_wait: WIPE_WAIT,
             directory,
             migrations: all,
-            pools: Mutex::new(HashMap::new()),
+            pools: Arc::default(),
             keys: None,
             create_missing: true,
-            suspended: std::sync::atomic::AtomicBool::new(false),
+            suspended: Arc::default(),
             cleared_in_copies: &[],
         }
     }
@@ -214,8 +218,9 @@ impl SqliteTenantDatabases {
 
     /// How long [`suspend`](Self::suspend) and
     /// [`close_all`](Self::close_all), and a [`wipe`](Self::wipe), take at
-    /// most for those still using a workspace. For tests: the limits a
-    /// device needs are the defaults.
+    /// most for those still using a workspace. For tests only, and so not in
+    /// the documentation: the limits a device needs are the defaults.
+    #[doc(hidden)]
     pub fn waiting_at_most(mut self, closing: Duration, wiping: Duration) -> Self {
         self.closing_wait = closing;
         self.wiping_wait = wiping;
@@ -255,6 +260,11 @@ impl SqliteTenantDatabases {
     /// Connections are closed first; one a caller still holds is waited
     /// for only briefly, so a caller must not hold a connection or a
     /// transaction across a wipe.
+    ///
+    /// Every wait shares one limit, and past it the wipe goes on: also when
+    /// another workspace is still being opened or wiped, and the open
+    /// databases cannot be had. This one's is then deleted while open, and
+    /// closed before anyone who asks later gets a database.
     pub async fn wipe(&self, tenant_id: Uuid) -> Result<(), SqliteStoreError> {
         // Whoever is saving, reading or erasing a file finishes first, and
         // nobody else starts until the folder is gone.
@@ -262,11 +272,28 @@ impl SqliteTenantDatabases {
         let _alone = self.files.alone(tenant_id, gates).await;
         // Held until the key is gone, so no request reopens the file with
         // the old key while the wipe runs.
-        let mut pools = self.pools.lock().await;
-        if let Some(pool) = pools.remove(&tenant_id) {
-            let end = end.min(tokio::time::Instant::now() + CLOSE_WAIT);
-            close_fully(&pool, end).await;
-        }
+        let mut turn = Box::pin(self.pools.clone().lock_owned());
+        let pools = tokio::time::timeout_at(end, &mut turn).await.ok();
+        let Some(mut pools) = pools else {
+            tracing::warn!("a workspace is wiped while another is being opened or wiped");
+            let wiped = self.delete(tenant_id).await;
+            // Only closed, not deleted again: a restore may have put a new
+            // file there. The turn is kept, so whoever asks from now on
+            // comes after it.
+            tokio::spawn(async move {
+                close_one(&mut *turn.await, tenant_id, after(CLOSE_WAIT)).await;
+            });
+            return wiped;
+        };
+        close_one(&mut pools, tenant_id, end.min(after(CLOSE_WAIT))).await;
+        let wiped = self.delete(tenant_id).await;
+        drop(pools);
+        wiped
+    }
+
+    /// Deletes a workspace's file, its logs and its folder of sealed files,
+    /// and destroys its key.
+    async fn delete(&self, tenant_id: Uuid) -> Result<(), SqliteStoreError> {
         let path = self.path_for(tenant_id);
         // Every file is tried, and the key destroyed, even when a delete
         // fails: whatever is left of the file is unreadable without it.
@@ -295,7 +322,6 @@ impl SqliteTenantDatabases {
         if let Some(error) = failed {
             return Err(error.into());
         }
-        drop(pools);
         Ok(())
     }
 
@@ -309,7 +335,10 @@ impl SqliteTenantDatabases {
     pub async fn close_all(&self) {
         let (gates, end) = deadlines(self.closing_wait);
         let _alone = self.files.all_alone(gates).await;
-        close_each(&mut *self.pools.lock().await, end).await;
+        match tokio::time::timeout_at(end, self.pools.lock()).await {
+            Ok(mut pools) => close_each(&mut pools, end).await,
+            Err(_) => tracing::warn!("databases are left open while one is being opened"),
+        }
     }
 
     /// Closes every file, as [`close_all`](Self::close_all) does, and
@@ -321,29 +350,40 @@ impl SqliteTenantDatabases {
     /// From the start nobody new gets a database or a sealed file. What is
     /// under way with a connection or a file it already has may finish, for
     /// as long as the one limit lasts: the device does not wait longer
-    /// before it makes the files unreadable.
+    /// before it makes the files unreadable. Past the limit, a database left
+    /// open behind another's opening or wipe is closed as soon as that ends,
+    /// unless [`resume`](Self::resume) came first.
     pub async fn suspend(&self) {
         let _order = self.locking.lock().await;
-        self.suspended
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.suspended.store(true, Ordering::SeqCst);
         self.files.suspend();
-        let end = tokio::time::Instant::now() + self.closing_wait;
-        // Together, since nobody inside a gate can open a database any more.
-        tokio::join!(self.files.all_alone(end), async {
-            // Not had in time only while a file is being opened, which then
-            // closes itself ([`open`](Self::open)).
-            if let Ok(mut pools) = tokio::time::timeout_at(end, self.pools.lock()).await {
-                close_each(&mut pools, end).await;
+        let end = after(self.closing_wait);
+        // Its own task, which outlasts the limit: whoever opens or wipes a
+        // workspace holds the pools meanwhile, and may end in any way.
+        let (pools, suspended) = (self.pools.clone(), self.suspended.clone());
+        let wait = self.closing_wait;
+        let closing = tokio::spawn(async move {
+            let mut pools = pools.lock().await;
+            // The device may have unlocked by now.
+            if suspended.load(Ordering::SeqCst) {
+                close_each(&mut pools, after(wait)).await;
             }
         });
+        // Together, since nobody inside a gate can open a database any more.
+        let (_, closed) = tokio::join!(
+            self.files.all_alone(end),
+            tokio::time::timeout_at(end, closing)
+        );
+        if closed.is_err() {
+            tracing::warn!("the device locks while a database is still in use");
+        }
     }
 
     /// Opens files again on the next request, once the device unlocks. A
     /// [`suspend`](Self::suspend) under way ends first.
     pub async fn resume(&self) {
         let _order = self.locking.lock().await;
-        self.suspended
-            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.suspended.store(false, Ordering::SeqCst);
         self.files.resume();
     }
 
@@ -597,7 +637,7 @@ impl SqliteTenantDatabases {
     }
 
     async fn open(&self, tenant_id: Uuid, create: bool) -> Result<SqlitePool, SqliteStoreError> {
-        let suspended = || self.suspended.load(std::sync::atomic::Ordering::SeqCst);
+        let suspended = || self.suspended.load(Ordering::SeqCst);
         // Before waiting: a lock holds the pools while it closes them.
         if suspended() {
             return Err(SqliteStoreError::Suspended);
@@ -655,7 +695,7 @@ impl SqliteTenantDatabases {
                 .execute(&pool)
                 .await
             {
-                close_fully(&pool, tokio::time::Instant::now() + CLOSE_WAIT).await;
+                close_fully(&pool, after(CLOSE_WAIT)).await;
                 return match error {
                     sqlx::Error::Database(_) => Err(SqliteStoreError::Key),
                     other => Err(other.into()),
@@ -664,10 +704,9 @@ impl SqliteTenantDatabases {
         }
         self.migrate(&pool).await?;
         pools.insert(tenant_id, pool.clone());
-        // The device locked meanwhile, and may not have waited for this.
+        // The device locked meanwhile. The lock closes this one too, once it
+        // has the pools ([`suspend`](Self::suspend)).
         if suspended() {
-            drop(pool);
-            close_each(&mut pools, tokio::time::Instant::now() + CLOSE_WAIT).await;
             return Err(SqliteStoreError::Suspended);
         }
         Ok(pool)
@@ -743,6 +782,10 @@ const WIPE_WAIT: Duration = Duration::from_secs(10);
 fn deadlines(wait: Duration) -> (tokio::time::Instant, tokio::time::Instant) {
     let start = tokio::time::Instant::now();
     (start + wait - CLOSE_WAIT.min(wait / 2), start + wait)
+}
+
+fn after(wait: Duration) -> tokio::time::Instant {
+    tokio::time::Instant::now() + wait
 }
 
 /// Each connection's page cache, in KiB. SQLite's default is 2 MiB; on an
@@ -1077,9 +1120,15 @@ async fn close_fully(pool: &SqlitePool, deadline: tokio::time::Instant) {
     }
 }
 
+async fn close_one(pools: &mut Pools, tenant_id: Uuid, deadline: tokio::time::Instant) {
+    if let Some(pool) = pools.remove(&tenant_id) {
+        close_fully(&pool, deadline).await;
+    }
+}
+
 /// Closes every pool at once, so one held for long takes no time from the
 /// others.
-async fn close_each(pools: &mut HashMap<Uuid, SqlitePool>, deadline: tokio::time::Instant) {
+async fn close_each(pools: &mut Pools, deadline: tokio::time::Instant) {
     let mut closing = tokio::task::JoinSet::new();
     for (_, pool) in pools.drain() {
         closing.spawn(async move { close_fully(&pool, deadline).await });

@@ -95,13 +95,20 @@ enum Stage {
     },
     /// Sealed and safe on disk.
     Sealed,
-    /// Refused for good, and deleted.
-    Refused,
+    /// Refused for good, and deleted. Another try gets the same answer.
+    Refused(ObjectError),
 }
 
 impl PendingFile {
     pub fn id(&self) -> Uuid {
         self.file.id
+    }
+
+    fn refusal(&self) -> Option<ObjectError> {
+        match &self.stage {
+            Stage::Refused(error) => refusal(error),
+            Stage::Unsealed { .. } | Stage::Sealed => None,
+        }
     }
 }
 
@@ -220,6 +227,10 @@ impl RecordFiles {
         attach: &mut dyn AttachFile,
     ) -> Result<RecordFile, Unsaved> {
         let kept = |error: RecordFileError| Unsaved::Kept(error);
+        // Never a row for a file that is gone.
+        if let Some(again) = pending.refusal() {
+            return Err(Unsaved::Refused(again));
+        }
         // Once for the whole save, and before the database (ADR 0055 §3).
         let entered = self
             .files
@@ -231,15 +242,21 @@ impl RecordFiles {
             .map_err(|error| kept(error.into()))?;
         match self.save_row(&pending.file, attach).await {
             Ok(file) => Ok(file),
-            // Refused before anything was committed.
-            Err((error, false)) if is_refusal(&error) => {
-                pending.stage = Stage::Refused;
+            Err((error, committing)) => {
+                // Final only before anything was committed.
+                let refused = match committing {
+                    true => None,
+                    false => refusal(&error),
+                };
+                let Some(refused) = refused else {
+                    return Err(kept(error.into()));
+                };
+                pending.stage = Stage::Refused(refused);
                 if let Err(error) = entered.remove(pending.file.id).await {
                     tracing::warn!(code = error.code(), "a refused file is left for the sweep");
                 }
                 Err(Unsaved::Refused(error))
             }
-            Err((error, _)) => Err(kept(error.into())),
         }
     }
 
@@ -252,8 +269,8 @@ impl RecordFiles {
         let (original, preview) = match &pending.stage {
             Stage::Unsealed { original, preview } => (original, preview),
             Stage::Sealed => return Ok(()),
-            // Never a row for a file that is gone.
-            Stage::Refused => return Err(FileError::Missing),
+            // Answered before anything is written.
+            Stage::Refused(_) => return Err(FileError::Missing),
         };
         let id = pending.file.id;
         // What an earlier try left, if it ended half way.
@@ -395,17 +412,23 @@ const FINAL_CONFLICTS: [&str; 3] = [
     "records.master_deleted",
 ];
 
-/// Whether a save was refused for good, rather than failed. Only what is
-/// known to be final is: the file may be the only copy, so a code not listed
-/// keeps it. Nor is a version conflict, which can pass on another try.
-fn is_refusal(error: &ObjectError) -> bool {
+/// The refusal, to give again on another try, if a save was refused for good
+/// rather than failed. Only what is known to be final is: the file may be the
+/// only copy, so a code not listed keeps it. Nor is a version conflict, which
+/// can pass on another try.
+fn refusal(error: &ObjectError) -> Option<ObjectError> {
     match error {
-        ObjectError::NotFound
-        | ObjectError::PermissionDenied
-        | ObjectError::Validation(_)
-        | ObjectError::Refused(..) => true,
-        ObjectError::Conflict(code) => FINAL_CONFLICTS.contains(code),
-        ObjectError::VersionConflict | ObjectError::Database(_) | ObjectError::Invariant => false,
+        ObjectError::NotFound => Some(ObjectError::NotFound),
+        ObjectError::PermissionDenied => Some(ObjectError::PermissionDenied),
+        ObjectError::Validation(issues) => Some(ObjectError::Validation(issues.clone())),
+        ObjectError::Refused(code, issues) => Some(ObjectError::Refused(code, issues.clone())),
+        ObjectError::Conflict(code) if FINAL_CONFLICTS.contains(code) => {
+            Some(ObjectError::Conflict(code))
+        }
+        ObjectError::Conflict(_)
+        | ObjectError::VersionConflict
+        | ObjectError::Database(_)
+        | ObjectError::Invariant => None,
     }
 }
 
@@ -642,8 +665,18 @@ mod tests {
             let mut pending = device.prepare();
             let refused = device.files.save(&mut pending, &mut attach).await;
             assert!(matches!(refused, Err(Unsaved::Refused(_))), "{refused:?}");
-            // Nor does another try add a row for the file that is gone.
-            kept(device.files.save(&mut pending, &mut attach).await);
+            // Another try gets the same answer, locked or not, and adds no
+            // row for the file that is gone.
+            let first = format!("{refused:?}");
+            device.databases.suspend().await;
+            let locked = device.files.save(&mut pending, &mut attach).await;
+            device.databases.resume().await;
+            let again = device.files.save(&mut pending, &mut attach).await;
+            assert_eq!(
+                [locked, again].map(|again| format!("{again:?}")),
+                [&*first, &*first]
+            );
+            assert_eq!(attach.times, 1);
             assert!(device.on_disk().is_empty());
             assert_eq!(device.rows().await, 0);
         }
