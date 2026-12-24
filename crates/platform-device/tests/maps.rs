@@ -1133,7 +1133,7 @@ async fn a_page_with_no_map_drawn_still_hears_what_changes() {
     works.store(true, Ordering::SeqCst);
     maps.ask();
     let back = said(&maps, empty.map, failed.change, None).await;
-    assert_eq!(back.placed, [replica.visit.clone()]);
+    assert_eq!(back.placed, std::slice::from_ref(&replica.visit));
     assert!(back.read > failed.read);
     // Another fails, and then the lease runs out: the page is told.
     works.store(false, Ordering::SeqCst);
@@ -1211,7 +1211,7 @@ async fn an_answer_speaks_only_of_the_records_it_read() {
     maps.drained().await;
     files.close_all().await;
     let meanwhile = meanwhile.expect("open").expect("told");
-    assert_eq!(meanwhile.placed, [replica.visit.clone()]);
+    assert_eq!(meanwhile.placed, std::slice::from_ref(&replica.visit));
     assert!(meanwhile.unplaced.is_empty());
     assert_eq!(old, Some(Some(1)));
     assert_eq!(settled.expect("shown").unplaced, ["vis_new".to_owned()]);
