@@ -82,7 +82,8 @@ describe('the notice that recycle bins are emptied (ADR 0055 §5)', () => {
     expect(text).toContain('12 records in your recycle bins will be removed from January 15.');
     expect(text).toContain('Restore any you want to keep.');
     expect(container.querySelector('[role="status"]')).not.toBeNull();
-    expect(link('Boats')?.textContent).toBe('Boats (9)');
+    // One element holds the name and the count: apart in a flex box they lose the space between them.
+    expect([...(link('Boats')?.childNodes ?? [])].map(node => node.textContent)).toEqual(['Boats (9)']);
     expect(link('Boats')?.getAttribute('href')).toBe('/o/custom%3Aboat?view=recycle-bin');
     expect(removal.told).not.toHaveBeenCalled();
     await pass(2_000);
