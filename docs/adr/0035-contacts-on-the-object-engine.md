@@ -80,7 +80,7 @@ Delivered:
   version, history, change and `record-updated` event, without validation
   rules or automations, and counts restored and skipped links on the
   undelete response. The clear itself is unchanged (the accepted change).
-  See [Recycle bin](../api/objects.md#recycle-bin).
+  See [Recycle bin](../api/recycle-bin.md#recycle-bin).
 - G17, names composed from fields (2026-11-21). An object may declare
   `name_from`: two or three of its own text fields and a separator, set by
   administrators on workspace objects (`PATCH /objects/...`) and declared by
