@@ -1,0 +1,84 @@
+import {useEffect, useId, useLayoutEffect, useRef, type ReactNode} from 'react';
+import {Button} from '../components/ui';
+import {useT} from '../i18n';
+
+/** How long taps count for nothing after the question appears: the second of two may be on its way. */
+export const SETTLE_MS = 600;
+
+/** The history entry of a question that has just gone, to be taken back unless it comes again at once. */
+let leaving: number | undefined;
+
+/**
+ * Asks before something that cannot be undone: a sheet from the bottom of a
+ * phone, a dialog elsewhere. Cancel has the focus, and so have Escape, Back
+ * and a tap beside it the meaning of Cancel. The focus then returns to
+ * `opener`. A native modal dialog, so the page behind it cannot be reached.
+ */
+export function Question({title, confirm, opener, onConfirm, onCancel, children}: {
+  title: ReactNode;
+  /** The act and how much of it. */
+  confirm: string;
+  opener: Element | null;
+  onConfirm: () => void;
+  onCancel: () => void;
+  children: ReactNode;
+}) {
+  const t = useT();
+  const titleId = useId();
+  const bodyId = useId();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const answers = useRef<HTMLDivElement>(null);
+  const since = useRef(0);
+  const answered = useRef(false);
+  const no = useRef(onCancel);
+  useEffect(() => { no.current = onCancel; });
+  const answer = (say: () => void) => { if (answered.current) return; answered.current = true; say(); };
+  const settled = () => performance.now() - since.current >= SETTLE_MS;
+
+  // Closed before React takes it out of the page: only then does the browser free the rest of the page.
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    if (element && !element.open) element.showModal();
+    answered.current = false;
+    since.current = performance.now();
+    answers.current?.querySelector<HTMLElement>('button:last-child')?.focus();
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = overflow;
+      element?.close();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
+  }, [opener]);
+
+  // An entry of its own at the same address, so that Back takes away the question and not the page.
+  useEffect(() => {
+    if (leaving === undefined) window.history.pushState({question: true}, '');
+    window.clearTimeout(leaving);
+    leaving = undefined;
+    const back = () => answer(() => no.current());
+    window.addEventListener('popstate', back);
+    return () => {
+      window.removeEventListener('popstate', back);
+      leaving = window.setTimeout(() => {
+        leaving = undefined;
+        if ((window.history.state as {question?: unknown} | null)?.question === true) window.history.back();
+      });
+    };
+  }, []);
+
+  return <dialog ref={dialog} role="alertdialog" className="ui-question" aria-labelledby={titleId} aria-describedby={bodyId}
+    onCancel={event => { event.preventDefault(); answer(onCancel); }} onClose={() => { if (!dialog.current?.open) answer(onCancel); }}
+    // Nor does such a tap take the focus from Cancel.
+    onMouseDown={event => { if (!settled()) event.preventDefault(); }}
+    onClick={event => { if (event.target === event.currentTarget && settled()) answer(onCancel); }}>
+    <div className="ui-question__panel">
+      <h2 id={titleId}>{title}</h2>
+      <div id={bodyId} className="ui-question__body">{children}</div>
+      <div ref={answers} className="ui-question__answers">
+        <Button type="button" variant="danger" onClick={() => { if (settled()) answer(onConfirm); }}>{confirm}</Button>
+        <Button type="button" variant="secondary" onClick={() => { if (settled()) answer(onCancel); }}>{t('common.cancel')}</Button>
+      </div>
+    </div>
+  </dialog>;
+}

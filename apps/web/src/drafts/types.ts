@@ -146,11 +146,13 @@ export type PutResult = {ok: true; meta: DraftMeta} | {ok: false; reason: DraftR
  * the member's unsent changes that went with a field that left the device
  * (`changes`, ADR 0036 §5.5): a count only, shown as one sentence; and
  * records whose unsent changes were handed back because the member may no
- * longer change those fields (`returned`, ADR 0024 §3).
+ * longer change those fields (`returned`, ADR 0024 §3); and records the
+ * member restored here that left the device before the restore was sent
+ * (`unrestored`, ADR 0056 §5).
  */
-export type DraftNotices = {expired: number; dropped: number; kept?: number; changes?: number; returned?: number};
+export type DraftNotices = {expired: number; dropped: number; kept?: number; changes?: number; returned?: number; unrestored?: number};
 
-export type NoticeKind = 'expired' | 'dropped' | 'kept' | 'changes' | 'returned';
+export type NoticeKind = 'expired' | 'dropped' | 'kept' | 'changes' | 'returned' | 'unrestored';
 
 /**
  * The one interface the shell writes drafts through (ADR 0036 §3). A store

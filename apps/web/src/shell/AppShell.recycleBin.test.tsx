@@ -50,6 +50,22 @@ describe('the recycle bin in the shell (ADR 0056)', () => {
     expect(text()).not.toContain('are not listed here');
   });
 
+  it('offers to delete for good and to empty only to those who may modify every record, and never on a synced phone', async () => {
+    const offered = async (mode: string | undefined, permissions: string[]) => {
+      await show({...inMode(mode), permissions}, client([row('1', 'x')]));
+      const empty = button('Empty bin') !== undefined;
+      await press('Select');
+      const remove = button('Delete for good') !== undefined;
+      act(() => root.unmount());
+      root = createRoot(container);
+      return [empty, remove];
+    };
+    expect(await offered(undefined, ['records.modify_all'])).toEqual([true, true]);
+    expect(await offered('local', ['records.modify_all'])).toEqual([true, true]);
+    expect(await offered('replica', ['records.modify_all'])).toEqual([false, false]);
+    expect(await offered(undefined, ['records.view_all'])).toEqual([false, false]);
+  });
+
   it('names the features whose deleted records are on their own pages', async () => {
     await show(inMode(undefined, [things, {id: 'contacts', label: 'People', route: '/contacts', icon: 'people', order: 2}]), client([]));
     expect(text()).toContain('Deleted records of People are not listed here');

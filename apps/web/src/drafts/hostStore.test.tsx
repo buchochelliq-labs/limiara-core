@@ -27,7 +27,7 @@ type Row = {id: string; key: string; kind: string; object: string; changed_at: n
  * acknowledged with POST, and `refuseDelete` answers deletes as a locked
  * lease does.
  */
-function fakeBridge(rows: Row[] = [], notices: {expired: number; kept: number; dropped?: number; returned?: number} = {expired: 0, kept: 0}, options: {refuseDelete?: boolean} = {}) {
+function fakeBridge(rows: Row[] = [], notices: {expired: number; kept: number; dropped?: number; returned?: number; unrestored?: number} = {expired: 0, kept: 0}, options: {refuseDelete?: boolean} = {}) {
   const calls: string[] = [];
   const answer = (status: number, body?: unknown) => new Response(body === undefined ? null : JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
   const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
@@ -41,7 +41,8 @@ function fakeBridge(rows: Row[] = [], notices: {expired: number; kept: number; d
     if (rest === '/sweep') return answer(200, {expired: 0});
     if (rest === '/notices' && method === 'GET') return answer(200, {dropped: 0, ...notices});
     if (rest === '/notices') {
-      const seen = JSON.parse(String(init?.body)) as {expired?: number; kept?: number; dropped?: number; returned?: number};
+      const seen = JSON.parse(String(init?.body)) as {expired?: number; kept?: number; dropped?: number; returned?: number; unrestored?: number};
+      if (notices.unrestored !== undefined) notices.unrestored = Math.max(0, notices.unrestored - (seen.unrestored ?? 0));
       if (notices.returned !== undefined) notices.returned = Math.max(0, notices.returned - (seen.returned ?? 0));
       notices.expired = Math.max(0, notices.expired - (seen.expired ?? 0));
       notices.kept = Math.max(0, notices.kept - (seen.kept ?? 0));
@@ -164,9 +165,9 @@ describe('the device draft store', () => {
   it('acknowledges only the counts it was asked for, after reading them', async () => {
     const bridge = fakeBridge([], {expired: 2, kept: 1});
     const store = new HostDraftStore(workspace, member, {expiryDays: 7}, 'tab-a', bridge.fetcher);
-    expect(await store.takeNotices(['expired', 'dropped'])).toEqual({expired: 2, dropped: 0, kept: 0, changes: 0, returned: 0});
+    expect(await store.takeNotices(['expired', 'dropped'])).toEqual({expired: 2, dropped: 0, kept: 0, changes: 0, returned: 0, unrestored: 0});
     expect(bridge.notices).toEqual({expired: 0, kept: 1});
-    expect(await store.takeNotices()).toEqual({expired: 0, dropped: 0, kept: 1, changes: 0, returned: 0});
+    expect(await store.takeNotices()).toEqual({expired: 0, dropped: 0, kept: 1, changes: 0, returned: 0, unrestored: 0});
     expect(bridge.notices).toEqual({expired: 0, kept: 0});
   });
 
@@ -175,25 +176,25 @@ describe('the device draft store', () => {
     const store = new HostDraftStore(workspace, member, {expiryDays: 7}, 'tab-a', bridge.fetcher);
     await store.list();
     // A form's prompt shows it, and leaves the kept count for the Drafts page.
-    expect(await store.takeNotices(['expired', 'dropped', 'changes'])).toEqual({expired: 0, dropped: 1, kept: 0, changes: 3, returned: 0});
+    expect(await store.takeNotices(['expired', 'dropped', 'changes'])).toEqual({expired: 0, dropped: 1, kept: 0, changes: 3, returned: 0, unrestored: 0});
     expect(bridge.notices).toEqual({expired: 0, kept: 1, dropped: 0});
     // Shown once.
-    expect(await store.takeNotices()).toEqual({expired: 0, dropped: 0, kept: 1, changes: 0, returned: 0});
+    expect(await store.takeNotices()).toEqual({expired: 0, dropped: 0, kept: 1, changes: 0, returned: 0, unrestored: 0});
   });
 
   it('leaves the device’s count for the next reader when it was not asked for', async () => {
     const bridge = fakeBridge([], {expired: 1, kept: 0, dropped: 2});
     const store = new HostDraftStore(workspace, member, {expiryDays: 7}, 'tab-a', bridge.fetcher);
-    expect(await store.takeNotices(['expired'])).toEqual({expired: 1, dropped: 0, kept: 0, changes: 0, returned: 0});
+    expect(await store.takeNotices(['expired'])).toEqual({expired: 1, dropped: 0, kept: 0, changes: 0, returned: 0, unrestored: 0});
     expect(bridge.notices).toEqual({expired: 0, kept: 0, dropped: 2});
   });
 
   it('reads the count of records whose changes were handed back, and leaves it when a form asks for the others', async () => {
     const bridge = fakeBridge([], {expired: 1, kept: 0, returned: 2});
     const store = new HostDraftStore(workspace, member, {expiryDays: 7}, 'tab-a', bridge.fetcher);
-    expect(await store.takeNotices(['expired', 'dropped', 'changes'])).toEqual({expired: 1, dropped: 0, kept: 0, changes: 0, returned: 0});
+    expect(await store.takeNotices(['expired', 'dropped', 'changes'])).toEqual({expired: 1, dropped: 0, kept: 0, changes: 0, returned: 0, unrestored: 0});
     expect(bridge.notices).toEqual({expired: 0, kept: 0, returned: 2});
-    expect(await store.takeNotices()).toEqual({expired: 0, dropped: 0, kept: 0, changes: 0, returned: 2});
+    expect(await store.takeNotices()).toEqual({expired: 0, dropped: 0, kept: 0, changes: 0, returned: 2, unrestored: 0});
     expect(bridge.notices).toEqual({expired: 0, kept: 0, returned: 0});
     // Shown once.
     expect((await store.takeNotices()).returned).toBe(0);
@@ -300,6 +301,18 @@ describe('the Drafts page on a device', () => {
     await act(async () => { confirm?.click(); });
     await until(() => bridge.rows.length === 0);
     await until(() => !text().includes('Gate code'));
+  });
+
+  it('tells once of records restored here that did not come back, on the Drafts page only', async () => {
+    const bridge = fakeBridge([], {expired: 0, kept: 0, unrestored: 2});
+    const store = new HostDraftStore(workspace, member, {expiryDays: 7}, 'tab-a', bridge.fetcher);
+    // A form's prompt leaves the count for the page.
+    expect((await store.takeNotices(['expired', 'dropped', 'changes'])).unrestored).toBe(0);
+    expect(bridge.notices.unrestored).toBe(2);
+    const runtime: DraftRuntime = {status: 'ready', store, contribution, member, workspace};
+    await act(async () => root.render(<DraftsContext.Provider value={runtime}><DraftsPage client={createFixtureObjectsClient()} onNavigate={vi.fn()} /></DraftsContext.Provider>));
+    await until(() => text().includes('2 records you restored on this device did not come back: they were deleted for good, or you can no longer see them.'));
+    expect(bridge.notices.unrestored).toBe(0);
   });
 
   it('shows a change that was handed back, with the way to its record, and tells the member once', async () => {

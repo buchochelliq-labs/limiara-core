@@ -6,6 +6,7 @@ import {formatLocale} from '../i18n/format';
 
 import {addressText} from './address';
 import {binPageFromApi, binParams, binTypesFromApi, type BinPage, type BinQuery, type BinRow, type BinType} from './bin';
+import {binBatchFromApi, binDeletionFromApi, binPreviewFromApi, binToEmptyFromApi, type BinBatch, type BinChoice, type BinDeletion, type BinFate, type BinPreview, type BinToEmpty} from './binRemoval';
 import type {CompositeCreate} from './guided';
 
 export type FieldType =
@@ -589,6 +590,14 @@ export type ObjectsClient = {
   listBin(query: BinQuery, signal?: AbortSignal): Promise<BinPage>;
   /** The objects with such a record. */
   binTypes(signal?: AbortSignal): Promise<BinType[]>;
+  /** What deleting records of the bin for good would take (ADR 0056 §5), at most 100; nothing is deleted. */
+  previewBinDeletion(records: readonly BinChoice[], signal?: AbortSignal): Promise<BinPreview>;
+  /** Deletes records of the bin for good, at most 100, each with the linked ones the member was told of. */
+  deleteFromBin(records: readonly (BinChoice & {linked: number})[]): Promise<BinDeletion>;
+  /** What emptying the bin would take. */
+  binToEmpty(signal?: AbortSignal): Promise<BinToEmpty>;
+  /** Empties the next batch of the bin; `count` is what the member was asked about, then what the last batch left. */
+  emptyBin(batch: {cutoff: string; count: number; cursor?: string}): Promise<BinBatch>;
   /** Archives a record (ADR 0035 G1); an edit, so it needs edit access. */
   archiveRecord(apiName: string, id: string, version: number): Promise<ObjectRecord>;
   /** Brings an archived record back to default lists. */
@@ -913,6 +922,18 @@ export function createObjectsApiClient(workspaceId: string, fetcher: typeof fetc
     async binTypes(signal) {
       return binTypesFromApi(await request<unknown>(`${workspaceBase}/recycle-bin/types`, {signal}));
     },
+    async previewBinDeletion(records, signal) {
+      return binPreviewFromApi(await request<unknown>(`${workspaceBase}/recycle-bin/delete/preview`, {method: 'POST', json: {records}, signal}), records);
+    },
+    async deleteFromBin(records) {
+      return binDeletionFromApi(await request<unknown>(`${workspaceBase}/recycle-bin/delete`, {method: 'POST', json: {records}}), records);
+    },
+    async binToEmpty(signal) {
+      return binToEmptyFromApi(await request<unknown>(`${workspaceBase}/recycle-bin/empty`, {signal}));
+    },
+    async emptyBin(batch) {
+      return binBatchFromApi(await request<unknown>(`${workspaceBase}/recycle-bin/empty`, {method: 'POST', json: batch}));
+    },
     async archiveRecord(apiName, id, version) {
       return recordFromApi(await request<ApiRecord>(`${object(apiName)}/records/${encodeURIComponent(id)}/archive?expected_version=${version}`, {method: 'POST'}));
     },
@@ -1145,6 +1166,11 @@ export function createFixtureObjectsClient(options: {timelines?: Record<string, 
     if (!object) throw new ObjectsApiError('missing');
     return object;
   };
+  const binFate = ({object, id, version}: BinChoice): BinFate => {
+    const found = (records[object] ?? []).find(item => item.id === id);
+    const code = !found ? 'resource.unavailable' : !found.isDeleted ? 'recycle_bin.restored' : found.version !== version ? 'records.version_conflict' : null;
+    return code === null ? {id, linked: 0, code} : {id, linked: 0, code};
+  };
   const record = (apiName: string, id: string) => {
     const found = (records[apiName] ?? []).find(item => item.id === id);
     if (!found) throw new ObjectsApiError('missing');
@@ -1269,6 +1295,25 @@ export function createFixtureObjectsClient(options: {timelines?: Record<string, 
     },
     async binTypes() {
       return objects.filter(object => (records[object.apiName] ?? []).some(item => item.isDeleted)).map(({apiName, label, pluralLabel}) => ({object: apiName, label, pluralLabel}));
+    },
+    async previewBinDeletion(chosen) {
+      return {fates: chosen.map(binFate), linked: 0};
+    },
+    async deleteFromBin(chosen) {
+      const fates = chosen.map(item => {
+        const fate = binFate(item);
+        if (fate.code === null) records[item.object] = (records[item.object] ?? []).filter(found => found.id !== item.id);
+        return fate;
+      });
+      return {fates, deleted: fates.filter(fate => fate.code === null).length};
+    },
+    async binToEmpty() {
+      return {cutoff: new Date().toISOString(), count: Object.values(records).flat().filter(item => item.isDeleted).length, linked: 0, unrestorable: 0, staying: 0};
+    },
+    async emptyBin({count}) {
+      if (count !== Object.values(records).flat().filter(item => item.isDeleted).length) throw new ObjectsApiError('conflict', 'recycle_bin.changed');
+      for (const name of Object.keys(records)) records[name] = (records[name] ?? []).filter(item => !item.isDeleted);
+      return {deleted: count, featureOff: 0, remaining: 0, nextCursor: null};
     },
     async archiveRecord(apiName, id, version) {
       const found = record(apiName, id);

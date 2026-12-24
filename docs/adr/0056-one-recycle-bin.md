@@ -366,9 +366,9 @@ the letter:
 - **People and Organisations not yet moved to the engine** are named on the
   page, with where to restore them (§9).
 
-### Slice 3: its engine and routes
+### Slice 3: deleting for good and emptying
 
-The page's controls follow.
+The engine and its routes:
 
 - **A question of its own.** §5 has the page say how many linked records go,
   "every detail the purge would take", while a row's `linked` counts fewer:
@@ -405,3 +405,44 @@ The page's controls follow.
   thumbnails after it. A lock, a close or deleting the workspace cuts a batch
   on a phone short, which undoes it (ADR 0055 §5). A file that a live record
   stopped holding is not in the bin, and waits for its own 15 days.
+
+The page:
+
+- **Hidden, not disabled.** Only members with `records.modify_all` see "Delete
+  for good", beside Restore while they select, and "Empty bin". A synced phone
+  shows neither, as its server decides; a workspace kept only on a phone shows
+  both. These members can also select a record that cannot be restored;
+  Restore leaves it out of its own count.
+- **The question counts everything that goes,** the linked records included,
+  in its heading and on its button: "Delete 6 for good", where §5 has "Delete
+  for good". When a linked record belongs to two of those chosen, or was
+  chosen itself, the numbers beside the names would not add up, so one
+  number for all of them is given instead. Records that cannot go are counted
+  in the question, and get their reasons on the page.
+- **More than 100 are counted in several requests,** which cannot tell that they
+  count the same linked record twice. The question then says "up to".
+- **Backups are mentioned on condition:** "If there is a backup from before, it
+  still holds them." The page cannot tell on every host whether there is one.
+- **Cancel, Escape, Back and a tap beside the question mean no.** It has a place
+  of its own in the browser's history, so that Back leaves the page where it
+  is. For the first 0.6 seconds taps count for nothing: the second of a
+  double tap must not answer what the first one asked.
+- **Asked again, never repeated by itself.** When more would go with a record
+  than was shown, or the bin changed before it was emptied, the page asks once
+  more with the new number. A member who was on another page meanwhile is told,
+  and not asked.
+- **One run at a time,** restores included, with §4's rules for other pages,
+  switching workspace and signing out. Stop is offered when there is more than
+  one request to send, since one that was sent cannot be taken back. A
+  request may take two minutes, as a hundred records each go with their own.
+- **An answer that never came ends the run.** The page then asks the question
+  again without showing it, which deletes nothing, and says what is no longer
+  in the bin and "most likely deleted". An emptying is not resumed by itself.
+- **"Empty bin" is not offered while a search or a filter is on,** as §5 says, nor
+  while the list is empty. What is left then can only be records the list
+  does not show, which go after their 15 days.
+- **After emptying it says what stayed and why,** from a new count: records tied
+  to a feature that is off, and those deleted since the question or linked to
+  one that was.
+- **The count of restores a phone could not make** is on the Drafts page, with
+  what else did not reach the server.

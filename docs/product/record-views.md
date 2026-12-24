@@ -32,6 +32,19 @@ restored stays selected, with the reason. A restore of several goes on while
 the member opens other pages, until they switch workspace or sign out. On a phone the page works from the
 device's own copy, offline too.
 
+Members who may modify every record (`records.modify_all`) can also remove
+records before their day, except on a synced phone:
+
+- **Delete for good**, while selecting, first says what would go: up to five
+  names, the number of records in all, and those linked to them.
+- **Empty bin** is for the whole bin, whatever the page shows, and is not offered
+  while a search or filter is on. It says how many records would go, how many
+  of those the list does not show, and what stays.
+
+Neither can be undone, so Cancel has the focus. If something changed since the
+question, the page asks again with the new number. Both show how far they are,
+go on while the member opens other pages, and then say what stayed and why.
+
 ## Rows and swipe actions on a phone
 
 On a phone (48rem wide or less) the Table view lists records as rows: the
