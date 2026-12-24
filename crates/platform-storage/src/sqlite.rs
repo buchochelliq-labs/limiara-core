@@ -508,22 +508,25 @@ impl SqliteTenantDatabases {
             Finish::AddManifest {
                 manifest,
                 cleared: self.cleared_in_copies,
+                file_keys: self.file_keys,
             },
         )
         .await;
         copied.await;
-        // Asked after the copy, so a file saved while it was made counts.
-        let result = match (result, self.file_keys) {
-            (Ok(()), Some(table)) => {
-                holds_files(&mut connection, table)
+        // The copy holds no file's key ([`copy_into`]). One saved since it
+        // was read is not in it, and restoring it would be sound. It is
+        // refused all the same: until a backup carries files, none is
+        // reported as made of a workspace that has one by then.
+        let result =
+            match (result, self.file_keys) {
+                (Ok(()), Some(table)) => holds_files(&mut connection, "main", table)
                     .await
                     .and_then(|holds| match holds {
                         true => Err(SqliteStoreError::FilesNotCopied),
                         false => Ok(()),
-                    })
-            }
-            (result, _) => result,
-        };
+                    }),
+                (result, _) => result,
+            };
         drop(connection);
         let result = result.and_then(|()| {
             sync_file(&partial)?;
@@ -871,6 +874,8 @@ enum Finish<'a> {
     AddManifest {
         manifest: &'a str,
         cleared: &'a [&'a str],
+        /// The table that keeps files' keys: a copy with any is refused.
+        file_keys: Option<&'a str>,
     },
     /// A restored workspace: the copy's manifest is not part of it, and
     /// `cleared` tables are emptied.
@@ -938,7 +943,19 @@ async fn copy_into(
             .execute(&mut *tx)
             .await?;
         match finish {
-            Finish::AddManifest { manifest, cleared } => {
+            Finish::AddManifest {
+                manifest,
+                cleared,
+                file_keys,
+            } => {
+                // Asked of the copy itself, so the answer is about what was
+                // exported, whatever is erased from the workspace meanwhile.
+                // Refused here, the keys are never committed to it.
+                if let Some(table) = file_keys {
+                    if holds_files(&mut tx, name, table).await? {
+                        return Err(SqliteStoreError::FilesNotCopied);
+                    }
+                }
                 if !cleared.is_empty() {
                     // Deleted content is overwritten, so the copy keeps no
                     // trace of the rows. The bundled SQLCipher already
@@ -990,16 +1007,17 @@ async fn copy_into(
     Ok(())
 }
 
-/// Whether any row of `table`, already checked, holds a file's key. A file
-/// without the table holds none.
+/// Whether any row of `table`, already checked, in the database `name` holds
+/// a file's key. A database without the table holds none.
 #[cfg(feature = "encryption")]
 async fn holds_files(
     connection: &mut sqlx::SqliteConnection,
+    name: &str,
     table: &str,
 ) -> Result<bool, SqliteStoreError> {
-    let present: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = ?1)",
-    )
+    let present: bool = sqlx::query_scalar(&format!(
+        "SELECT EXISTS (SELECT 1 FROM {name}.sqlite_master WHERE type = 'table' AND name = ?1)"
+    ))
     .bind(table)
     .fetch_one(&mut *connection)
     .await?;
@@ -1007,7 +1025,7 @@ async fn holds_files(
         return Ok(false);
     }
     Ok(sqlx::query_scalar(&format!(
-        "SELECT EXISTS (SELECT 1 FROM main.{table} WHERE sealing_key IS NOT NULL)"
+        "SELECT EXISTS (SELECT 1 FROM {name}.{table} WHERE sealing_key IS NOT NULL)"
     ))
     .fetch_one(&mut *connection)
     .await?)
@@ -1278,9 +1296,13 @@ mod tests {
         sql: "CREATE TABLE p_widgets (tenant_id TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (tenant_id, id));",
     };
 
+    /// Copies a workspace while `meanwhile` runs, just after the copy read
+    /// it, and answers what came of it and the names left where it went.
     #[cfg(feature = "encryption")]
-    #[tokio::test]
-    async fn a_file_saved_while_a_copy_is_made_refuses_the_copy() {
+    async fn copied_while(
+        before: &str,
+        meanwhile: &str,
+    ) -> (Result<(), SqliteStoreError>, Vec<String>) {
         const FILES: TenantMigration = TenantMigration {
             owner: "test.files",
             id: "0001_files",
@@ -1292,21 +1314,59 @@ mod tests {
             .with_file_keys_in("held_files");
         let tenant = Uuid::now_v7();
         let pool = databases.create(tenant).await.expect("workspace");
-        let path = directory.path().join("copy");
+        sqlx::query(before).execute(&pool).await.expect("before");
+        let copies = directory.path().join("copies");
+        std::fs::create_dir(&copies).expect("copies");
         let key = DatabaseKey::generate();
-        let save = async {
-            sqlx::query("INSERT INTO held_files (tenant_id, sealing_key) VALUES (?1, x'07')")
-                .bind(tenant.to_string())
-                .execute(&pool)
-                .await
-                .expect("saved");
+        let change = async {
+            sqlx::query(meanwhile).execute(&pool).await.expect("change");
         };
         let copied = databases
-            .export_copy_and(tenant, &path, &key, "{}", save)
+            .export_copy_and(tenant, &copies.join("copy"), &key, "{}", change)
             .await;
-        assert!(matches!(copied, Err(SqliteStoreError::FilesNotCopied)));
-        assert!(!path.exists());
         databases.close_all().await;
+        let left = std::fs::read_dir(&copies)
+            .expect("copies")
+            .map(|entry| {
+                let name = entry.expect("entry").file_name();
+                name.into_string().expect("name")
+            })
+            .collect();
+        (copied, left)
+    }
+
+    #[cfg(feature = "encryption")]
+    const SAVE: &str = "INSERT INTO held_files (tenant_id, sealing_key) VALUES ('t', x'07')";
+
+    #[cfg(feature = "encryption")]
+    #[tokio::test]
+    async fn a_file_saved_while_a_copy_is_made_refuses_the_copy() {
+        let (copied, left) = copied_while("SELECT 1", SAVE).await;
+        assert!(matches!(copied, Err(SqliteStoreError::FilesNotCopied)));
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// The copy still has the file's key and its record, and the file itself
+    /// is gone: restored, it would hold a file nobody can read.
+    #[cfg(feature = "encryption")]
+    #[tokio::test]
+    async fn a_file_erased_while_a_copy_is_made_refuses_the_copy() {
+        for erase in [
+            "UPDATE held_files SET sealing_key = NULL",
+            "DELETE FROM held_files",
+        ] {
+            let (copied, left) = copied_while(SAVE, erase).await;
+            assert!(
+                matches!(copied, Err(SqliteStoreError::FilesNotCopied)),
+                "{copied:?}"
+            );
+            assert!(left.is_empty(), "{left:?}");
+        }
+        // One erased before is no part of the copy.
+        let marker = "INSERT INTO held_files (tenant_id) VALUES ('t')";
+        let (copied, left) = copied_while(marker, "SELECT 1").await;
+        copied.expect("copied");
+        assert_eq!(left, ["copy"]);
     }
 
     /// A read goes on beside a write, sees none of it, and holds up none.
