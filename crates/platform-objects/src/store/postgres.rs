@@ -3892,9 +3892,21 @@ impl ObjectTx for PostgresObjectTx {
         before: DateTime<Utc>,
         limit: u32,
     ) -> Result<Vec<Uuid>, ObjectError> {
+        // Passes over what a turned-off plugin hides (ADR 0055 §5): records
+        // of an object out of service, and masters with such details, as
+        // `platform_due_recycle_bin_purges` does (migration 0081).
         Ok(sqlx::query_scalar(
-            "SELECT id FROM records WHERE tenant_id = $1 AND deleted_at IS NOT NULL \
-             AND deleted_at < $2 ORDER BY deleted_at, id LIMIT $3",
+            "SELECT r.id FROM records r WHERE r.tenant_id = $1 AND r.deleted_at IS NOT NULL \
+             AND r.deleted_at < $2 \
+             AND NOT EXISTS (SELECT 1 FROM object_definitions o \
+               WHERE o.tenant_id = r.tenant_id AND o.id = r.object_id AND o.suspended) \
+             AND NOT EXISTS (SELECT 1 FROM record_references l \
+               JOIN field_definitions f ON f.tenant_id = l.tenant_id AND f.id = l.field_id \
+                 AND f.field_type = 'master_detail' \
+               JOIN object_definitions o ON o.tenant_id = f.tenant_id AND o.id = f.object_id \
+                 AND o.suspended \
+               WHERE l.tenant_id = r.tenant_id AND l.target_id = r.id) \
+             ORDER BY r.deleted_at, r.id LIMIT $3",
         )
         .bind(self.tenant_id)
         .bind(before)
@@ -3986,6 +3998,22 @@ impl ObjectTx for PostgresObjectTx {
                 .fetch_optional(&mut *self.tx)
                 .await?;
         Ok(count.unwrap_or(0))
+    }
+
+    // A server's workspaces are purged by the worker, with no removal date.
+    async fn removal_state(&mut self) -> Result<Option<crate::RemovalState>, ObjectError> {
+        Ok(None)
+    }
+
+    async fn put_removal_state(&mut self, _: &crate::RemovalState) -> Result<(), ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn removal_bins(
+        &mut self,
+        _: Option<DateTime<Utc>>,
+    ) -> Result<Vec<crate::RemovalBin>, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
     }
 
     async fn put_cleared_lookup(

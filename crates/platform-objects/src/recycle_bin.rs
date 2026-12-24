@@ -23,6 +23,15 @@
 //! history entry and change-log entry; details of a purged master are
 //! purged with it, since they could never be restored.
 //!
+//! **A plugin that is turned off** hides its objects and their recycle bins,
+//! so the purge passes over their records, and over a master whose details
+//! they are, until the plugin is on again. The rule is the store's
+//! ([`ObjectTx::purge_candidates`]), so it holds on a server and on a phone.
+//!
+//! **A workspace kept only on a device** has no worker: the app purges it
+//! through [`ObjectService::purge_own_batch`], under the removal date
+//! ([`crate::removal_date`]).
+//!
 //! **Restoring cleared lookups (G3).** Deleting a record clears the lookups
 //! that point to it, as before; each cleared value is now kept with the
 //! referencing record's version. Undeleting the record puts each value back
@@ -391,6 +400,23 @@ impl ObjectService {
         batch: u32,
     ) -> Result<(u64, bool), ObjectError> {
         let mut tx = self.begin().await?;
+        let done = self
+            .purge_batch_in(tx.as_mut(), cutoff, run, batch, Utc::now())
+            .await?;
+        tx.commit().await?;
+        Ok(done)
+    }
+
+    /// [`purge_batch`](Self::purge_batch) inside a caller's transaction,
+    /// which commits it.
+    pub(crate) async fn purge_batch_in(
+        &self,
+        tx: &mut dyn ObjectTx,
+        cutoff: DateTime<Utc>,
+        run: Uuid,
+        batch: u32,
+        purged_at: DateTime<Utc>,
+    ) -> Result<(u64, bool), ObjectError> {
         let candidates = tx.purge_candidates(cutoff, PURGE_BATCH).await?;
         let more = candidates.len() >= PURGE_BATCH as usize;
         let context = MutationContext {
@@ -421,8 +447,7 @@ impl ObjectService {
                 let Some(child) = tx.record_by_id(referencing_id).await? else {
                     continue;
                 };
-                let Some(owner) = object_of(tx.as_mut(), &mut objects, child.object_id).await?
-                else {
+                let Some(owner) = object_of(tx, &mut objects, child.object_id).await? else {
                     continue;
                 };
                 let Some(field) = owner.fields.iter().find(|field| field.id == field_id) else {
@@ -438,7 +463,7 @@ impl ObjectService {
                 }
                 let api_name = field.api_name.clone();
                 if child.values.contains_key(&api_name) {
-                    self.write_reference(tx.as_mut(), &owner, child, &api_name, None, context)
+                    self.write_reference(tx, &owner, child, &api_name, None, context)
                         .await?;
                     cleared += 1;
                 }
@@ -446,7 +471,6 @@ impl ObjectService {
             going.push(record);
         }
         if going.is_empty() {
-            tx.commit().await?;
             return Ok((0, more));
         }
         let ids: Vec<Uuid> = going.iter().map(|record| record.id).collect();
@@ -454,10 +478,9 @@ impl ObjectService {
         if purged != ids.len() as u64 {
             return Err(ObjectError::Invariant);
         }
-        let purged_at = Utc::now();
         let mut by_object: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for record in &going {
-            let api_name = match object_of(tx.as_mut(), &mut objects, record.object_id).await? {
+            let api_name = match object_of(tx, &mut objects, record.object_id).await? {
                 Some(object) => object.api_name,
                 None => match tx.object_by_id(record.object_id).await? {
                     Some(object) => object.api_name,
@@ -506,7 +529,6 @@ impl ObjectService {
         audit.occurred_at = purged_at;
         tx.append_audit(&audit).await?;
         tx.note_purge().await?;
-        tx.commit().await?;
         Ok((purged, more))
     }
 }

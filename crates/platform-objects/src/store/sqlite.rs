@@ -1591,6 +1591,24 @@ CREATE INDEX quick_actions_target_idx ON quick_actions (tenant_id, target_object
 /// them ([`SqliteTenantDatabases::clearing_in_copies`]).
 pub const COPY_CLEARED_TABLES: &[&str] = &["replica_drafts", "replica_draft_notices"];
 
+/// Tables a restored backup starts without ([`SqliteTenantDatabases::clearing_in_restored`]):
+/// the removal date belongs to the member who was told on the device the
+/// backup was made on, so a restored workspace tells them again before
+/// anything is removed (ADR 0055 §5).
+pub const RESTORE_CLEARED_TABLES: &[&str] = &["recycle_bin_removal"];
+
+/// The condition on a record aliased `r` that keeps the purge off what a
+/// turned-off plugin hides (ADR 0055 §5): its object is in service, and so
+/// is every object with details of it. A master is never a detail itself.
+const IN_SERVICE: &str = "NOT EXISTS (SELECT 1 FROM object_definitions o \
+     WHERE o.tenant_id = r.tenant_id AND o.id = r.object_id AND o.suspended) \
+   AND NOT EXISTS (SELECT 1 FROM record_references l \
+     JOIN field_definitions f ON f.tenant_id = l.tenant_id AND f.id = l.field_id \
+       AND f.field_type = 'master_detail' \
+     JOIN object_definitions o ON o.tenant_id = f.tenant_id AND o.id = f.object_id \
+       AND o.suspended \
+     WHERE l.tenant_id = r.tenant_id AND l.target_id = r.id)";
+
 #[derive(Clone)]
 pub struct SqliteObjectStore {
     databases: Arc<SqliteTenantDatabases>,
@@ -5767,10 +5785,10 @@ impl ObjectTx for SqliteObjectTx {
         before: DateTime<Utc>,
         limit: u32,
     ) -> Result<Vec<Uuid>, ObjectError> {
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM records WHERE tenant_id = ?1 AND deleted_at IS NOT NULL \
-             AND deleted_at < ?2 ORDER BY deleted_at, id LIMIT ?3",
-        )
+        let ids: Vec<String> = sqlx::query_scalar(&format!(
+            "SELECT r.id FROM records r WHERE r.tenant_id = ?1 AND r.deleted_at IS NOT NULL \
+                 AND r.deleted_at < ?2 AND {IN_SERVICE} ORDER BY r.deleted_at, r.id LIMIT ?3"
+        ))
         .bind(&self.tenant)
         .bind(timestamp(before))
         .bind(i64::from(limit))
@@ -5888,6 +5906,67 @@ impl ObjectTx for SqliteObjectTx {
                 .fetch_optional(&mut *self.tx)
                 .await?;
         Ok(count.unwrap_or(0))
+    }
+
+    async fn removal_state(&mut self) -> Result<Option<crate::RemovalState>, ObjectError> {
+        let row = sqlx::query(
+            "SELECT seen_at, removes_from, notice_open FROM recycle_bin_removal \
+             WHERE tenant_id = ?1",
+        )
+        .bind(&self.tenant)
+        .fetch_optional(&mut *self.tx)
+        .await?;
+        row.map(|row| {
+            Ok(crate::RemovalState {
+                seen_at: time(&row, "seen_at")?,
+                removes_from: optional_time(&row, "removes_from")?,
+                notice_open: flag(&row, "notice_open")?,
+            })
+        })
+        .transpose()
+    }
+
+    async fn put_removal_state(&mut self, state: &crate::RemovalState) -> Result<(), ObjectError> {
+        sqlx::query(
+            "INSERT INTO recycle_bin_removal (tenant_id, seen_at, removes_from, notice_open) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT (tenant_id) DO UPDATE SET seen_at = excluded.seen_at, \
+               removes_from = excluded.removes_from, notice_open = excluded.notice_open",
+        )
+        .bind(&self.tenant)
+        .bind(timestamp(state.seen_at))
+        .bind(state.removes_from.map(timestamp))
+        .bind(i64::from(state.notice_open))
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn removal_bins(
+        &mut self,
+        before: Option<DateTime<Utc>>,
+    ) -> Result<Vec<crate::RemovalBin>, ObjectError> {
+        let rows = sqlx::query(&format!(
+            "SELECT b.api_name, b.plural_label, count(*) AS records \
+             FROM records r JOIN object_definitions b \
+               ON b.tenant_id = r.tenant_id AND b.id = r.object_id AND b.status = 'active' \
+             WHERE r.tenant_id = ?1 AND r.deleted_at IS NOT NULL \
+               AND (?2 IS NULL OR r.deleted_at < ?2) AND {IN_SERVICE} \
+             GROUP BY b.id, b.api_name, b.plural_label ORDER BY b.plural_label, b.api_name"
+        ))
+        .bind(&self.tenant)
+        .bind(before.map(timestamp))
+        .fetch_all(&mut *self.tx)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(crate::RemovalBin {
+                    object: row.try_get("api_name")?,
+                    plural_label: row.try_get("plural_label")?,
+                    records: row.try_get("records")?,
+                })
+            })
+            .collect()
     }
 
     async fn put_cleared_lookup(

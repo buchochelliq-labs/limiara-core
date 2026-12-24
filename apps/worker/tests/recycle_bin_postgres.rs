@@ -147,3 +147,43 @@ async fn the_worker_purges_due_recycle_bins_in_every_workspace() {
         assert_eq!(audited, 1);
     }
 }
+
+/// A workspace whose bin holds only what a turned-off plugin hides is not
+/// found, so it does not take the place of one with records to purge (ADR
+/// 0055 §5); found again once the plugin is on.
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn discovery_passes_over_what_a_turned_off_plugin_hides() {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let worker = pool("PLATFORM_TEST_WORKER_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let (tenant, note) = workspace(&app, &migrator, "Purge, plugin off").await;
+    let later = chrono::Utc::now() + chrono::TimeDelta::days(1);
+    let due = || async {
+        platform_db::due_recycle_bin_purges(&worker, later, 500)
+            .await
+            .expect("discovery")
+            .contains(&tenant)
+    };
+    assert!(due().await);
+    // The object as a plugin's, turned off.
+    for (sql, found) in [
+        (
+            "UPDATE object_definitions SET origin = 'plugin', owner_plugin = 'example.notes', \
+             api_name = 'example.notes:note', key_prefix = 'nte', suspended = true \
+             WHERE tenant_id = $1",
+            false,
+        ),
+        (
+            "UPDATE object_definitions SET suspended = false WHERE tenant_id = $1",
+            true,
+        ),
+    ] {
+        sqlx::query(sql)
+            .bind(tenant)
+            .execute(&migrator)
+            .await
+            .expect("plugin state");
+        assert_eq!(due().await, found, "{}", note.public_id);
+    }
+}

@@ -772,3 +772,84 @@ async fn cascaded_links(admin: &ObjectService) {
         None
     );
 }
+
+/// What a turned-off plugin hides stays (ADR 0055 §5): its own records, and
+/// a master whose details they are, on a server as on a phone. Once it is on
+/// again they go as any other.
+pub async fn turned_off_plugins(store: Arc<dyn ObjectStore>, tenant: Uuid) {
+    const PLUGIN: &str = "example.tracker";
+    const TICKET: &str = "example.tracker:ticket";
+    let admin = service(
+        &store,
+        caller(tenant, Uuid::now_v7(), &ADMIN_PERMISSIONS, &[]),
+    );
+    let installer = service(
+        &store,
+        ObjectCaller::plugin_installer(tenant, Uuid::now_v7(), PLUGIN),
+    );
+    installer
+        .install_plugin_objects(&super::plugin_objects::fixture(), context())
+        .await
+        .expect("install");
+    installer
+        .resume_plugin_objects(PLUGIN, context())
+        .await
+        .expect("on");
+    admin
+        .create_object(object("project", "Project"), context())
+        .await
+        .expect("project");
+    let mut master = field("project", FieldType::MasterDetail);
+    master.reference_object = Some("custom:project".into());
+    admin
+        .create_field(TICKET, master, context())
+        .await
+        .expect("master-detail");
+    let mut deleted = Vec::new();
+    for name in ["With a ticket", "Without"] {
+        let project = admin
+            .create_record("custom:project", &body(json!({"name": name})), context())
+            .await
+            .expect("project record");
+        if name == "With a ticket" {
+            let ticket = admin
+                .create_record(
+                    TICKET,
+                    &body(json!({"name": "Slates", "custom:project": project.public_id})),
+                    context(),
+                )
+                .await
+                .expect("ticket record");
+            deleted.push((TICKET, ticket.public_id));
+        }
+        admin
+            .delete_record(
+                "custom:project",
+                &project.public_id,
+                project.version,
+                context(),
+            )
+            .await
+            .expect("delete");
+        deleted.push(("custom:project", project.public_id));
+    }
+    installer
+        .suspend_plugin_objects(PLUGIN, context())
+        .await
+        .expect("off");
+    let pass = purge(&store, tenant, 16).await;
+    assert_eq!(pass.purged, 1, "only the project without a ticket");
+    assert!(pass.complete, "{pass:?}");
+    installer
+        .resume_plugin_objects(PLUGIN, context())
+        .await
+        .expect("on");
+    for (object, id) in &deleted[..2] {
+        assert!(
+            admin.get_record(object, id, true).await.is_ok(),
+            "{object} is still in the bin"
+        );
+    }
+    let pass = purge(&store, tenant, 16).await;
+    assert_eq!(pass.purged, 2, "the ticket and its project");
+}

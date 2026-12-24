@@ -759,7 +759,9 @@ pub trait ObjectTx: Send {
     async fn mark_formulas_indexed(&mut self, object_id: Uuid) -> Result<(), ObjectError>;
 
     /// Ids of records in the recycle bin since before `before`, oldest
-    /// deletion first (ADR 0035 G2).
+    /// deletion first (ADR 0035 G2). Records of an object out of service,
+    /// as while its plugin is turned off, are left out, and so are masters
+    /// with such records among their details (ADR 0055 §5).
     async fn purge_candidates(
         &mut self,
         before: chrono::DateTime<chrono::Utc>,
@@ -792,6 +794,18 @@ pub trait ObjectTx: Send {
     async fn note_purge(&mut self) -> Result<i64, ObjectError>;
     /// How many purge passes removed records; 0 before any did.
     async fn purge_count(&mut self) -> Result<i64, ObjectError>;
+    /// What a workspace kept only on a device keeps about its removal date
+    /// (ADR 0055 §5); `None` before it is first looked at, and always on a
+    /// server, which keeps none.
+    async fn removal_state(&mut self) -> Result<Option<crate::RemovalState>, ObjectError>;
+    async fn put_removal_state(&mut self, state: &crate::RemovalState) -> Result<(), ObjectError>;
+    /// The recycle bins of objects in service that hold records the purge
+    /// would remove, with how many, by label; with `before`, only records
+    /// deleted before that moment.
+    async fn removal_bins(
+        &mut self,
+        before: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<Vec<crate::RemovalBin>, ObjectError>;
     /// Remembers a lookup value that deleting a record cleared (ADR 0035
     /// G3), replacing what was kept for the same record, referencing record
     /// and field.

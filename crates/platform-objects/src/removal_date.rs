@@ -1,0 +1,265 @@
+//! When a workspace kept only on a device starts removing what is in its
+//! recycle bins for good (ADR 0055 §5).
+//!
+//! A server's workspaces are purged by its worker ([`crate::recycle_bin`]).
+//! A workspace that lives on one device has no worker, and for a long time
+//! nothing left its bins, so nothing may go before the member has been
+//! told. One date per workspace decides:
+//!
+//! - **While there is no date, nothing is purged.** It is set only when the
+//!   page reports that it showed the member the notice, naming every bin
+//!   that holds something, or was in front with nothing to name
+//!   ([`ObjectService::removal_told`]).
+//! - **It is [`REMOVAL_NOTICE`] ahead,** the 15 days of the bin and 7 more:
+//!   the largest jump of the clock that goes unnoticed ([`CLOCK_JUMP`]).
+//! - **A jump of the clock sets it again** from the clock's new time. The
+//!   latest time the workspace has seen is kept beside it and compared when
+//!   the app opens the workspace, each hour while it is open, before each
+//!   purge transaction and in the transaction of each delete, since a
+//!   delete takes its time from the clock.
+//! - **Turning a plugin on clears it:** its bins open again, and the member
+//!   has not been told about them.
+//! - **A restored backup has none:** the storage layer empties the table
+//!   ([`crate::store::sqlite::RESTORE_CLEARED_TABLES`]).
+//!
+//! Only an engine made with [`ObjectService::with_own_recycle_bin`] keeps
+//! the date and purges by it. A server's engine and a synced replica's
+//! never do: the server purges, and the replica learns of it.
+
+use crate::recycle_bin::RECYCLE_BIN_RETENTION;
+use crate::service::ObjectService;
+use crate::{ObjectError, ObjectTx};
+use chrono::{DateTime, SubsecRound, TimeDelta, Utc};
+use serde::Serialize;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// How far ahead the date is set: the bin's 15 days and [`CLOCK_JUMP`].
+pub const REMOVAL_NOTICE: TimeDelta = TimeDelta::days(22);
+/// The clock moved on by more than this since the workspace last looked is
+/// taken as a jump, and so is any move back.
+pub const CLOCK_JUMP: TimeDelta = TimeDelta::days(7);
+
+/// The device's wall clock, which its owner can set.
+pub trait WallClock: Send + Sync {
+    fn now(&self) -> DateTime<Utc>;
+}
+
+/// The system's clock.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemWallClock;
+
+impl WallClock for SystemWallClock {
+    fn now(&self) -> DateTime<Utc> {
+        Utc::now()
+    }
+}
+
+/// What the workspace keeps about the date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemovalState {
+    /// The latest time the workspace has seen on the device's clock.
+    pub seen_at: DateTime<Utc>,
+    /// Nothing is purged before it, and nothing at all while there is none.
+    pub removes_from: Option<DateTime<Utc>>,
+    /// The notice was shown and not dismissed yet.
+    pub notice_open: bool,
+}
+
+impl RemovalState {
+    /// The state once the clock has been read as `now`.
+    fn seen(kept: Option<Self>, now: DateTime<Utc>) -> Self {
+        let now = now.trunc_subsecs(6);
+        let Some(kept) = kept else {
+            return Self {
+                seen_at: now,
+                removes_from: None,
+                notice_open: false,
+            };
+        };
+        let jumped = now < kept.seen_at || now - kept.seen_at > CLOCK_JUMP;
+        Self {
+            seen_at: now,
+            removes_from: match kept.removes_from {
+                Some(_) if jumped => Some(now + REMOVAL_NOTICE),
+                kept => kept,
+            },
+            notice_open: kept.notice_open,
+        }
+    }
+}
+
+/// One recycle bin that holds records the purge will remove.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RemovalBin {
+    /// The object's API name.
+    pub object: String,
+    pub plural_label: String,
+    pub records: i64,
+}
+
+/// What the page needs to tell the member.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RemovalStatus {
+    /// Whether the date is set. While it is not, nothing is removed.
+    pub set: bool,
+    /// The date, or what it would be if it were set now.
+    pub removes_from: DateTime<Utc>,
+    /// Whether to show the notice.
+    pub notice: bool,
+    /// The bins the notice names: those holding records that go once the
+    /// date comes.
+    pub bins: Vec<RemovalBin>,
+}
+
+/// What one purge transaction did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnPurge {
+    /// There is no date, or it has not come: nothing was looked for.
+    Held,
+    Ran {
+        purged: u64,
+        /// Whether more may be due.
+        more: bool,
+    },
+}
+
+impl ObjectService {
+    /// The engine of a workspace kept only on this device, which purges its
+    /// own recycle bins under the removal date and reads `clock` for it and
+    /// for the times it stamps on records. Never set on a server's engine,
+    /// and without effect on a replica's.
+    pub fn with_own_recycle_bin(mut self, clock: Arc<dyn WallClock>) -> Self {
+        self.own_bin = Some(clock);
+        self
+    }
+
+    fn own_bin(&self) -> Option<&Arc<dyn WallClock>> {
+        self.own_bin.as_ref().filter(|_| !self.is_replica())
+    }
+
+    /// The time a change is stamped with.
+    pub(crate) fn stamp_time(&self) -> DateTime<Utc> {
+        self.own_bin().map_or_else(Utc::now, |clock| clock.now())
+    }
+
+    /// Compares `at`, a time just read from the clock, with the latest the
+    /// workspace has seen, and keeps it.
+    pub(crate) async fn note_removal_clock(
+        &self,
+        tx: &mut dyn ObjectTx,
+        at: DateTime<Utc>,
+    ) -> Result<Option<RemovalState>, ObjectError> {
+        if self.own_bin().is_none() {
+            return Ok(None);
+        }
+        let state = RemovalState::seen(tx.removal_state().await?, at);
+        tx.put_removal_state(&state).await?;
+        Ok(Some(state))
+    }
+
+    /// Reads the clock and the date in `tx`, which holds the file's write
+    /// lock, so no other transaction can have seen a later time.
+    async fn read_removal(
+        &self,
+        tx: &mut dyn ObjectTx,
+    ) -> Result<(RemovalState, DateTime<Utc>), ObjectError> {
+        let Some(now) = self.own_bin().map(|clock| clock.now().trunc_subsecs(6)) else {
+            return Err(ObjectError::PermissionDenied);
+        };
+        let state = self
+            .note_removal_clock(tx, now)
+            .await?
+            .ok_or(ObjectError::Invariant)?;
+        Ok((state, now))
+    }
+
+    async fn removal_status_in(
+        tx: &mut dyn ObjectTx,
+        state: RemovalState,
+        now: DateTime<Utc>,
+    ) -> Result<RemovalStatus, ObjectError> {
+        // Once the date is set, only what will have been 15 days in the bin
+        // by then goes on it.
+        let before = state.removes_from.map(|date| date - RECYCLE_BIN_RETENTION);
+        let bins = tx.removal_bins(before).await?;
+        Ok(RemovalStatus {
+            set: state.removes_from.is_some(),
+            removes_from: state.removes_from.unwrap_or(now + REMOVAL_NOTICE),
+            notice: !bins.is_empty() && (state.removes_from.is_none() || state.notice_open),
+            bins,
+        })
+    }
+
+    /// The removal date, and what the notice says about it.
+    pub async fn removal_status(&self) -> Result<RemovalStatus, ObjectError> {
+        let mut tx = self.begin().await?;
+        let (state, now) = self.read_removal(tx.as_mut()).await?;
+        let status = Self::removal_status_in(tx.as_mut(), state, now).await?;
+        tx.commit().await?;
+        Ok(status)
+    }
+
+    /// The page showed the member, in front, a notice naming `bins` (object
+    /// API names), or was in front with none to name. Without a date, that
+    /// sets it, unless a bin holding something was not named: the answer
+    /// then names it, for the page to show. `dismissed` when the member
+    /// closed the notice.
+    pub async fn removal_told(
+        &self,
+        bins: &[String],
+        dismissed: bool,
+    ) -> Result<RemovalStatus, ObjectError> {
+        let mut tx = self.begin().await?;
+        let (mut state, now) = self.read_removal(tx.as_mut()).await?;
+        if state.removes_from.is_none() {
+            let holding = tx.removal_bins(None).await?;
+            if holding.iter().all(|bin| bins.contains(&bin.object)) {
+                state.removes_from = Some(now + REMOVAL_NOTICE);
+                state.notice_open = !holding.is_empty();
+            }
+        }
+        if dismissed && state.removes_from.is_some() {
+            state.notice_open = false;
+        }
+        tx.put_removal_state(&state).await?;
+        let status = Self::removal_status_in(tx.as_mut(), state, now).await?;
+        tx.commit().await?;
+        Ok(status)
+    }
+
+    /// One purge transaction in a workspace kept only on this device. The
+    /// clock and the date are read in the same transaction, before anything
+    /// is looked for; a failure to read them purges nothing. Refused for
+    /// any other workspace, whose server purges it.
+    pub async fn purge_own_batch(&self, run: Uuid, batch: u32) -> Result<OwnPurge, ObjectError> {
+        let mut tx = self.begin().await?;
+        let (state, now) = self.read_removal(tx.as_mut()).await?;
+        let done = if state.removes_from.is_some_and(|date| now >= date) {
+            let cutoff = now - RECYCLE_BIN_RETENTION;
+            let (purged, more) = self
+                .purge_batch_in(tx.as_mut(), cutoff, run, batch, now)
+                .await?;
+            OwnPurge::Ran { purged, more }
+        } else {
+            OwnPurge::Held
+        };
+        // The time seen is kept whether or not anything was purged.
+        tx.commit().await?;
+        Ok(done)
+    }
+}
+
+/// Forgets the date, because bins the member was not told about opened. A
+/// workspace that never kept one is left alone.
+pub(crate) async fn clear_removal_date(tx: &mut dyn ObjectTx) -> Result<(), ObjectError> {
+    if let Some(state) = tx.removal_state().await? {
+        tx.put_removal_state(&RemovalState {
+            removes_from: None,
+            notice_open: false,
+            ..state
+        })
+        .await?;
+    }
+    Ok(())
+}
