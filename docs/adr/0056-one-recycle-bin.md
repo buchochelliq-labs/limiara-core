@@ -6,7 +6,8 @@ Proposed (2026-12-24). Nothing here is built.
 
 Asked for by the product owner: a generic recycle bin like Salesforce's, "across the
 entire workspace". Builds on ADR 0014 §5, 0025 §4, 0035 (G2, G3) and 0055 §5, whose
-removal date for phone-only workspaces merges first.
+removal date for phone-only workspaces, with the purge passing over features turned
+off, merges before slice 1. The photos of ADR 0055 need not.
 
 ## Context
 
@@ -21,7 +22,14 @@ What the code does today, checked on 2026-12-24:
   rule changes. History has the name only where the object tracks history.
 - **A detail is hidden once its master is deleted.** `rights_on` gives no right on it,
   while the object's bin still lists it to those who can see the master, with a
-  Restore that fails with `records.master_deleted`.
+  Restore that answers `NotFound`. Only members who may change every record get
+  `records.master_deleted`.
+- **Restoring in the wrong order loses links.** Delete Y, which clears X's link to it,
+  then X. Restoring Y first skips the link, since X is still in the bin, and forgets
+  it.
+- **A restore queued on a synced phone can vanish.** After a purge a sync asks for the
+  revocation set before it pushes, and `forget_remote` keeps the member's field edits
+  only. This fault exists today.
 - Both stores already index a workspace's deleted records by deletion time.
 
 ### What Salesforce does
@@ -66,8 +74,9 @@ Salesforce's two bins become one.
   until. No other field is read, so no protected field can show. A name is already
   readable by all who can read the record.
 - **Nothing hints at hidden records.** The page gives no total and no "others hidden".
-  The type filter names only types with a row the member can see, and "3 linked
-  records" counts only those they can read.
+  The type filter names only types with a row the member can see, and a row's "3
+  linked records" counts only those they can read. Ids that are unknown, unreadable,
+  of another type or of another workspace all answer the same `not_found`.
 
 The per-object bins become this page with the type chosen:
 `/recycle-bin?type={object}`. The old address leads there. The list route's
@@ -85,7 +94,8 @@ declares anything.
 | `GET .../recycle-bin/types` | The types with a row the member can see |
 | `POST .../recycle-bin/restore` | One outcome for each of up to 100 records |
 | `POST .../recycle-bin/delete` | The same, deleting for good |
-| `POST .../recycle-bin/empty` | One batch, and whether more remains |
+| `GET .../recycle-bin/empty` | The cut-off and the count for the question |
+| `POST .../recycle-bin/empty` | One batch, and where the next starts |
 
 `GET .../recycle-bin` and `/told` stay as ADR 0055's date and notice.
 
@@ -97,57 +107,77 @@ never takes a place in the tab bar by itself.
 ### 3. Listing across objects
 
 One statement reads the bin, not one for each object, with the sharing rules in it
-(all rows, by owner and share, or through the master), so pages are full and no row is
-dropped afterwards.
+(all rows, by owner and share, or through the master), so no row is dropped
+afterwards.
 
+- **The work follows what the member can see,** never the size of the bin: rows are
+  found from their owner, shares and masters, through a partial index on the bin by
+  owner, for the list, the name search and the types. A search reads at most 5,000
+  visible rows a request, then answers what it found and a cursor, and the page
+  carries on. A cursor never holds a hidden row's place.
 - **Sorts:** deleted last first (the default), next to be removed, and name, each with
   a keyset cursor ending in the record's id. **Search** finds text in the name, as an
   object's list does.
 - **New in both stores:** a `deleted_by` column, set by a delete and its cascade and
-  cleared by a restore, filled from history where it can be; otherwise the row leaves
-  the name out. Partial indexes on the bin by name and by deleter. Query-plan tests
-  hold both stores to them.
+  cleared by a restore. Existing rows are filled only from the entry of their latest
+  deletion, in history or else in the audit log; without one the row leaves the name
+  out. Partial indexes on the bin by name and by deleter. Query-plan tests hold both
+  stores to them.
 - **The wire** carries `deleted_by` to synced phones; an older server sends none.
 
 ### 4. Linked records and restoring
 
-- **Deleted with its master:** no row of its own. The master's row says "and 3 linked
-  records", and restoring it brings them back, as ADR 0025 does. A record waiting for
-  another deleted master stays, as today. Only master-detail cascades: Field Service
-  refuses to delete a job that has visits, so those are rows of their own.
+- **Deleted with its master:** no row of its own while the record in `deleted_with` is
+  itself in the bin. Once that record is back, a detail left behind has a row. This
+  matters when the detail's feature was off as its master was restored:
+  `restore_details` passes over it and leaves `deleted_with` set, so without this rule
+  it would be purged unseen. The master's row says "and 3 linked records", and
+  restoring it brings them back, as ADR 0025 does. A record waiting for another
+  deleted master stays, as today. Only master-detail cascades: Field Service refuses
+  to delete a job that has visits, so those are rows of their own.
 - **A detail deleted by itself, whose master was deleted later,** has a row saying
-  "Belongs to Boiler cover, also deleted", with "Restore both". If the member may not
-  restore or read that master, the row says only that something it belongs to is
-  deleted, with no name and no button.
-- **Restoring several** runs masters first, each record in its own transaction, so one
-  failure stops nothing else. The page then says "4 restored, 1 could not be", and
-  keeps each failure selected with its reason: a unique value now taken, changed
-  since, no longer allowed. Each restore otherwise behaves as an undelete does today.
+  "Belongs to Boiler cover, also deleted", with "Restore both". The master is named
+  only if the member may read both it and the master-detail field, which can have a
+  `read_permission`. Otherwise, or if they may not restore it, the row says only that
+  something it belongs to is deleted, with no name and no button.
+- **Restoring several** runs the latest deleted first, and a record's own master
+  always before it, so links come back (see Context). The page sends larger selections
+  in that order too. Each record has its own transaction, so one failure stops nothing
+  else. The page then says "4 restored, 1 could not be", and keeps each failure
+  selected with its reason: a unique value now taken, changed since, no longer
+  allowed. It also says how many links were not put back. Each restore otherwise
+  behaves as an undelete does today.
 
 ### 5. Deleting for good, and emptying
 
 - **Who:** members with `records.modify_all`, as in Salesforce. For others the bin is
   a safety net that they cannot cut. On a phone-only workspace its one member holds
   it.
-- **It asks first,** naming up to five records and how many linked ones go, and says
-  it cannot be undone. The button says "Delete for good"; Cancel has the focus. If
-  backups exist, it says they still hold the records.
+- **It asks first,** naming up to five records, and says how many linked ones go:
+  every detail the purge would take, junction records and those deleted separately
+  included. It says it cannot be undone. The button says "Delete for good"; Cancel has
+  the focus. If backups exist, it says they still hold the records.
 - **What goes** is what the purge removes: the record, its details, index and search
   terms, shares, history, change log and kept links, and its photos and signatures as
-  ADR 0055 §5 erases them. The purge's own code does it, given the chosen records and
-  versions, so one restored meanwhile is left alone.
+  ADR 0055 §5 erases them. The purge's own code does it. `purge_batch` has no version
+  check and names no actor today; slice 3 adds both, so a record restored meanwhile is
+  left alone.
 - **What stays:** audit entries and events. A new audit entry,
-  `records.recycle_bin.deleted_for_good`, names the member and the records, and
-  `record-purged` events follow as for a purge.
-- **Empty bin** takes everything in the bin when the question was asked; what is
-  deleted later stays. The question gives the count, which hides nothing from someone
-  who sees every record. Records of deleted objects, which cannot be restored, go too,
-  on a line of their own. The page asks for batch after batch of 100 and shows
-  progress. If it is closed the rest stays, and Empty carries on another time. It is
-  not offered while a filter is on; select all shown instead.
+  `records.recycle_bin.deleted_for_good`, holds the member's and the records' ids, not
+  names, and `record-purged` events follow as for a purge.
+- **Empty bin** first asks the server for a cut-off and a count, which hides nothing
+  from someone who sees every record. The count is made again before anything is
+  deleted; if it differs, the page asks again. What is deleted after the cut-off
+  stays. Records of deleted objects, which cannot be restored, go too, on a line of
+  their own. The page asks for batch after batch of 100 and shows progress. Each batch
+  starts after the last record looked at, so a hundred that must stay (§7) do not stop
+  it. If it is closed the rest stays, and Empty carries on another time. It is not
+  offered while a filter is on; select all shown instead.
 - **Synced phones** drop the records at their next sync, through the revocation set,
-  as after a purge. A restore still queued on one is refused and shown among its
-  conflicts.
+  as after a purge. A restore still queued on one is noted before the record is
+  forgotten, and the member is told that a restore could not be done. The notice names
+  no record, since the phone cannot tell a purge from access taken away. This also
+  mends today's fault.
 - **Backups are not rewritten.** Restoring an older one brings the records back, until
   that backup is rotated out.
 
@@ -162,8 +192,8 @@ page once, instead of to each bin, still naming each type and its count.
 
 Records of a turned-off feature are not listed and are not purged, and Empty leaves
 them. They come back to the bin with the feature. A listed record tied to such records
-can be restored, but not deleted for good: the page says to turn the feature on first.
-It shows no removal day.
+can be restored, but not deleted for good: members with `records.modify_all` are told
+to turn the feature on first. It shows no removal day, and only they see why.
 
 ### 8. States and access
 
@@ -199,15 +229,21 @@ Each is mergeable alone, on PostgreSQL and SQLite.
 1. **The engine's list.** `deleted_by`, indexes, the bin's read rule, the list and
    types routes. *Tests:* the store conformance suite on both stores for each sharing
    rule, hidden records and counts, details of deleted masters, cursors with equal
-   times, and a feature turned off; query plans; the wire with an older server.
+   times, a master field the member may not read, a detail left behind by a feature
+   turned off and on, and the same `not_found` for all four kinds of id; `deleted_by`
+   filled after a delete, restore and delete; query plans, with a member who sees few
+   rows of a large bin; the wire with an older server.
 2. **The page.** List, search, filter, sort, restore one or many, the menu entry, the
-   notice's link, and the per-object bins leading here. *Tests:* masters first,
+   notice's link, and the per-object bins leading here. *Tests:* the X and Y of
+   Context sent in either order, masters before details, skipped links reported,
    partial failures, a version changed meanwhile; every state of §8, focus and
    announcements, in both languages at 390 points.
 3. **Delete for good and Empty.** *Tests:* refused without the permission; a restore
-   racing it; the cut-off; audit and events; a synced phone dropping the records; a
-   tied record refused. Photos join with whichever of this and ADR 0055 slice 1 lands
-   second.
+   racing it, and one restored and deleted again; the cut-off, a changed count and a
+   first batch full of records that stay; the count against what went; audit and
+   events; a synced phone dropping the records and telling of its queued restore; a
+   tied record refused. If ADR 0055's photos are in by then, this slice erases them;
+   if not, their slice does.
 
 ## Alternatives considered
 
@@ -223,3 +259,13 @@ Each is mergeable alone, on PostgreSQL and SQLite.
 - Each object's bin loses its extra columns; the name must be enough.
 - An administrator can remove records sooner than 15 days; the audit entry is then the
   trace.
+
+## Questions for the product owner
+
+Open. The text above follows the recommendation, yes to each.
+
+1. May members see what colleagues deleted, if they could already read it?
+2. Do only administrators delete for good and empty the bin?
+3. Do deleted reports come later, not in the first version?
+4. Do synced phones only restore at first, with no deleting for good?
+5. Does the page sit beside Settings, and never become a tab by itself?
