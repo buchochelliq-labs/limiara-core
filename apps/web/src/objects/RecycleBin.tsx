@@ -306,8 +306,9 @@ export function RecycleBinPage({client, memberId, type, onDevice = false, device
     return (load.status === 'ready' ? load.value.rows : []).map((row): BinRow => ({...row, name: seen(row.name), belongsTo: row.belongsTo === null || row.belongsTo === 'unnamed' ? row.belongsTo : {...row.belongsTo, name: seen(row.belongsTo.name)}}));
   }, [load, untitled]);
   /** The page as last drawn, for work that began earlier. */
-  const latest = useRef({client, query, load, t});
-  useEffect(() => { latest.current = {client, query, load, t}; });
+  const searchWaits = typed.trim() !== filters.search;
+  const latest = useRef({client, query, load, t, searchWaits});
+  useEffect(() => { latest.current = {client, query, load, t, searchWaits}; });
   const chosen = useMemo(() => rows.filter(row => selected.has(row.id)), [rows, selected]);
   const steps = useMemo(() => restoreSteps(chosen, rows), [chosen, rows]);
 
@@ -442,8 +443,11 @@ export function RecycleBinPage({client, memberId, type, onDevice = false, device
     const here = new Set((left?.rows ?? []).map(row => row.id));
     const waiting = new Set(outcome.left.flatMap(step => step.rows));
     const still = same || !own ? picked.filter(row => (why.has(row.id) || waiting.has(row.id)) && here.has(row.id)) : [];
-    setSelected(new Set(several ? still.map(row => row.id) : []));
-    setSelecting(several && still.length > 0);
+    // Selecting takes the filters away, so not from a member who is using them.
+    const filtersInUse = latest.current.searchWaits || Boolean(document.activeElement?.closest('.bin-filters'));
+    const select = several && still.length > 0 && !filtersInUse;
+    setSelected(new Set(select ? still.map(row => row.id) : []));
+    setSelecting(select);
     if (!own) return;
     const order = own.rows.map(row => row.id);
     // The next row that is still there, else the last one before; the heading when none is left.

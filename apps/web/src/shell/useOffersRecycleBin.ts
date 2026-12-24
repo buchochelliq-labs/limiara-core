@@ -25,7 +25,7 @@ export function useOffersRecycleBin(model: Pick<ShellViewModel, 'navigation' | '
       client.listObjects(controller.signal).then(
         ({objects}) => { if (!controller.signal.aborted) setReads({client, any: objects.some(object => object.access.read)}); },
         reason => {
-          const refused = reason instanceof ObjectsApiError && (reason.reason !== 'unavailable' || reason.code !== '');
+          const refused = reason instanceof ObjectsApiError && (reason.reason !== 'unavailable' || reason.code === 'auth.unauthenticated');
           if (!controller.signal.aborted && !refused) waiting = window.setTimeout(ask, REREAD_EVERY_MS);
         });
     };

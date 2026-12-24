@@ -1053,6 +1053,35 @@ describe('coming back to a restore', () => {
     expect(words()).not.toContain('could not be restored');
   });
 
+  it('does not take the search from a member who is using it when the restore ends', async () => {
+    narrow = false;
+    for (const doing of ['typing', 'in a filter']) {
+      const client = workspace(all, {b1: new ObjectsApiError('denied')});
+      const stay = createStay();
+      const door = held(client);
+      await show(client, {stay});
+      await press('Select');
+      await press('Select all shown');
+      await press('Restore 3');
+      await back(client, stay);
+      const control = field(doing === 'typing' ? 'Search by name' : 'Sort')!;
+      if (doing === 'typing') await typeInto('Search by name', 'boiler');
+      else control.focus();
+      await door.open();
+      const told = () => {
+        expect(notice()).toBe('2 restored, 1 could not be.');
+        expect(words()).toContain('You do not have permission to restore Boiler cover.');
+        expect(box('Boiler cover')).toBeNull();
+        expect(field('Search by name')?.closest('form')?.hidden).toBe(false);
+      };
+      told();
+      if (doing === 'typing') await rest(350);
+      else expect(document.activeElement).toBe(control);
+      told();
+      again();
+    }
+  });
+
   it('tells what came of several, and keeps what is left selected', async () => {
     const client = workspace(all, {b1: new ObjectsApiError('denied')});
     const stay = createStay();

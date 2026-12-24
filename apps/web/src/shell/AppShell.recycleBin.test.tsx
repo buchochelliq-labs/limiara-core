@@ -148,9 +148,12 @@ describe('the recycle bin in the shell (ADR 0056)', () => {
 
   it('asks again by itself after a while, unless it was refused', async () => {
     const none: ShellViewModel = {...inMode(undefined, []), status: 'empty', apps: [], message: 'no-features'};
-    for (const [reason, times] of [['unavailable', 2], ['denied', 1]] as const) {
+    for (const [reason, times] of [
+      [new ObjectsApiError('unavailable'), 2], [new ObjectsApiError('unavailable', 'platform.unavailable'), 2],
+      [new ObjectsApiError('unavailable', 'auth.unauthenticated'), 1], [new ObjectsApiError('denied'), 1],
+    ] as const) {
       vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
-      const listObjects = vi.fn(async () => { throw new ObjectsApiError(reason); });
+      const listObjects = vi.fn(async () => { throw reason; });
       await act(async () => { root.render(<AppShell model={none} route="/settings" onNavigate={() => undefined} onWorkspaceChange={() => undefined} onRetry={() => undefined} objectsClient={{...client([]), listObjects}} />); });
       await act(async () => { await vi.advanceTimersByTimeAsync(16_000); });
       expect(listObjects).toHaveBeenCalledTimes(times);
