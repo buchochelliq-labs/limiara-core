@@ -723,7 +723,7 @@ async fn ui(
     // A workspace on the engine opens People and Organisations on the
     // generic pages unless its customisations need Contacts' (ADR 0035 §3).
     let engine_pages = principal.activation.is_active("platform.contacts")
-        && contacts_pages::engine_pages(&state, principal.workspace.tenant_id).await;
+        && contacts_pages::engine_pages(&state, principal.workspace.tenant_id).await?;
     if engine_pages {
         contacts_pages::route_to_engine(&mut navigation);
     }
