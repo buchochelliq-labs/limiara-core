@@ -1,19 +1,11 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {loadWorkspaceNavigation, WorkspaceRequestSequence} from './data';
+import {loadWorkspaceNavigation} from './data';
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
 describe('workspace activation navigation', () => {
-  it('rejects a stale workspace response after a newer request begins', () => {
-    const requests = new WorkspaceRequestSequence();
-    const previousWorkspace = requests.begin();
-    const activeWorkspace = requests.begin();
-    expect(requests.isCurrent(previousWorkspace)).toBe(false);
-    expect(requests.isCurrent(activeWorkspace)).toBe(true);
-  });
-
   it('returns the opaque activation revision and server-filtered order', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
       ok: true,

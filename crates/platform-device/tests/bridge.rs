@@ -885,6 +885,13 @@ async fn the_members_appearance_reaches_the_device_and_goes_back() {
     let (status, locked) = world.call("GET", &path, None).await;
     assert_eq!(status, 409, "{locked}");
     assert_eq!(locked["code"], "sync.lease_expired");
+    let (status, features) = world
+        .call("GET", &world.path("/ui/contributions"), None)
+        .await;
+    assert_eq!(
+        (status, &features["code"]),
+        (409, &json!("sync.lease_expired"))
+    );
     world.finish().await;
 }
 

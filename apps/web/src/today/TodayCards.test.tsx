@@ -9,6 +9,8 @@ import {DashboardCardsError, WorkspaceCardError, type CardBody, type DashboardCa
 import {countTrend, formatCardValue, orderCards} from './format';
 import {cardLayoutKey, readCardLayout, type CardLayout, type CardLayoutScope} from './layout';
 import {DashboardLayoutError, type DashboardLayoutClient} from './layoutStore';
+import {arrivalStartedEvent} from '../device/arrival';
+import {createDeviceSessionClient} from '../device/session';
 import {messageHost} from '../objects/messageLink';
 import {LONG_PRESS_MS, TodayCards, type WorkspaceCardsManagement} from './TodayCards';
 
@@ -102,6 +104,52 @@ describe('the hero’s ornament (ADR 0047 §4)', () => {
     expect(next?.classList.contains('today-card--ornament')).toBe(true);
     expect(next?.querySelector('svg.hero-ornament--elephant')).not.toBeNull();
     expect(section('done_today')?.querySelector('svg.hero-ornament')).toBeNull();
+  });
+});
+
+describe('a card on screen that cannot be read again', () => {
+  const count = section.bind(null, 'done_today');
+  const value = () => count()?.querySelector('.today-count__value')?.textContent;
+  async function shown() {
+    const refusal: {now: DashboardCardsError | null} = {now: null};
+    const cards = {card: vi.fn(async (): Promise<CardBody> => { if (refusal.now) throw refusal.now; return {presentation: 'count', count: 2}; })};
+    await mount([card('done_today', 'count')], cards);
+    expect(value()).toBe('2');
+    vi.useFakeTimers();
+    return {refusal, cards};
+  }
+  afterEach(() => { vi.useRealTimers(); });
+  const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const again = async () => { await act(async () => { window.dispatchEvent(new Event(arrivalStartedEvent)); }); await pass(1); };
+  const returns = async () => { await act(async () => { document.dispatchEvent(new Event('visibilitychange')); }); await pass(1); };
+
+  it('is given up at one deadline, however often something asks for it', async () => {
+    const {refusal} = await shown();
+    refusal.now = new DashboardCardsError('unavailable');
+    for (let index = 0; index < 3; index += 1) { await again(); await pass(4_000); }
+    expect(value()).toBe('2');
+    for (let index = 0; index < 3; index += 1) { await again(); await pass(4_000); }
+    expect(value()).toBeUndefined();
+  });
+
+  it('is read again when the app comes back after a lock that outlasted its tries', async () => {
+    const {refusal, cards} = await shown();
+    refusal.now = new DashboardCardsError('locked');
+    await again();
+    await pass(60_000);
+    expect(value()).toBeUndefined();
+    const calls = cards.card.mock.calls.length;
+    await pass(60_000);
+    expect(cards.card.mock.calls.length).toBe(calls);
+    // Still locked: it tries again for as long as before.
+    await returns();
+    refusal.now = null;
+    await pass(1_100);
+    expect(value()).toBe('2');
+    // One that shows its content is not read again for that.
+    const settled = cards.card.mock.calls.length;
+    await returns();
+    expect(cards.card.mock.calls.length).toBe(settled);
   });
 });
 
@@ -1175,6 +1223,273 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
     expect(alert?.querySelector('p')?.textContent).toBe('Não foi guardado:');
     expect(alert?.querySelector('li')?.textContent).toBe('Tick every required checklist item before marking the visit done.');
     expect(done()?.getAttribute('aria-describedby')).toBe(alert?.id);
+  });
+
+  it('keeps what was typed for the same record while the phone was locked for a moment, out of sight', async () => {
+    const answers: {now: CardBody | DashboardCardsError} = {now: started()};
+    const client = {...host([started()]), card: vi.fn(async () => { if (answers.now instanceof Error) throw answers.now; return answers.now; })};
+    await mount([card('next_visit', 'next')], client);
+    const done = () => next()?.querySelector<HTMLButtonElement>('.today-next__quick button');
+    const notes = () => next()?.querySelector<HTMLTextAreaElement>('textarea');
+    await act(async () => { done()?.click(); });
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(notes(), 'Replaced the trap');
+      notes()?.dispatchEvent(new Event('input', {bubbles: true}));
+    });
+    const again = async (answer: CardBody | DashboardCardsError) => {
+      answers.now = answer;
+      await act(async () => { window.dispatchEvent(new Event(arrivalStartedEvent)); });
+      await settle();
+    };
+    await again(new DashboardCardsError('locked'));
+    expect(notes()).toBeNull();
+    expect(container?.innerHTML).not.toContain('Replaced the trap');
+    await again(started());
+    expect(notes()?.value).toBe('Replaced the trap');
+    // Another record starts with nothing.
+    await again(new DashboardCardsError('locked'));
+    const other = started();
+    if (other.presentation === 'next' && other.record) other.record = {...other.record, id: 'vis9'};
+    await again(other);
+    expect(notes()).toBeNull();
+    // Nor does what was sent come back.
+    await act(async () => { done()?.click(); });
+    await act(async () => { done()?.click(); });
+    await settle();
+    await again(new DashboardCardsError('locked'));
+    await again(other);
+    expect(notes()).toBeNull();
+  });
+
+  describe('while the card changes under what the member does', () => {
+    const answered = (id: string, name = 'Boiler service'): CardBody => {
+      const body = started();
+      if (body.presentation === 'next' && body.record) body.record = {...body.record, id, name};
+      return body;
+    };
+    const locked = new DashboardCardsError('locked');
+    const button = () => next()?.querySelector<HTMLButtonElement>('.today-next__quick button');
+    const notes = () => next()?.querySelector<HTMLTextAreaElement>('textarea');
+    const press = async () => { await act(async () => { button()?.click(); }); await settle(); };
+    const type = (text: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(notes(), text);
+      notes()?.dispatchEvent(new Event('input', {bubbles: true}));
+    });
+    async function opened(runAction = vi.fn(async (..._given: unknown[]) => undefined), scope?: CardLayoutScope) {
+      const answers: {now: CardBody | DashboardCardsError} = {now: answered('vis1')};
+      const client = {...host([started()]), runAction, card: vi.fn(async () => { if (answers.now instanceof Error) throw answers.now; return answers.now; })};
+      await mount([card('next_visit', 'next')], client, vi.fn(), scope);
+      const again = async (answer: CardBody | DashboardCardsError) => {
+        answers.now = answer;
+        await act(async () => { window.dispatchEvent(new Event(arrivalStartedEvent)); });
+        await settle();
+      };
+      return {client, answers, again};
+    }
+
+    it.each([['on screen', false], ['through a lock', true]])('never confirms on one record what was typed for another, %s', async (_name, lock) => {
+      const {client, again} = await opened();
+      await press();
+      await type('Replaced the trap');
+      if (lock) await again(locked);
+      await again(answered('vis9', 'Radiator check'));
+      expect(next()?.textContent).toContain('Radiator check');
+      expect(notes()).toBeNull();
+      // The first press opens its own empty form; it confirms nothing.
+      await press();
+      expect(client.runAction).not.toHaveBeenCalled();
+      expect(notes()?.value).toBe('');
+      await press();
+      expect(client.runAction.mock.calls).toEqual([[visit, 'vis9', 'done', 4, {}]]);
+      // What was typed for the first is gone, also when it comes back.
+      if (lock) await again(locked);
+      await again(answered('vis1'));
+      expect(notes()).toBeNull();
+    });
+
+    it('forgets what was typed once the card has no record', async () => {
+      const {again} = await opened();
+      await press();
+      await type('Replaced the trap');
+      await again({presentation: 'next', record: null, actions: []} as unknown as CardBody);
+      await again(answered('vis1'));
+      expect(notes()).toBeNull();
+    });
+
+    it('keeps the member\'s place when the next record takes the card', async () => {
+      const {again} = await opened();
+      button()?.focus();
+      await again(answered('vis9', 'Radiator check'));
+      expect(document.activeElement?.textContent).toBe('Radiator check');
+    });
+
+    it('does not send again an action that was still out when the phone was locked', async () => {
+      let finish: () => void = () => undefined;
+      const {client, answers, again} = await opened(vi.fn(() => new Promise<undefined>(resolve => { finish = () => resolve(undefined); })));
+      await press();
+      await type('Replaced the trap');
+      await press();
+      await again(locked);
+      await again(answered('vis1'));
+      expect(button()?.getAttribute('aria-busy')).toBe('true');
+      await press();
+      expect(client.runAction).toHaveBeenCalledTimes(1);
+      // Nor after another record was shown in between.
+      await again(answered('vis9'));
+      await again(answered('vis1'));
+      await press();
+      await press();
+      expect(client.runAction).toHaveBeenCalledTimes(1);
+      await again(locked);
+      answers.now = answered('vis1');
+      await act(async () => { finish(); });
+      await settle();
+      // It went through: the card is free again, with nothing left to confirm.
+      expect(button()?.getAttribute('aria-busy')).toBeNull();
+      expect(plain(button()?.textContent)).toBe('Done');
+      expect(notes()).toBeNull();
+      expect(client.runAction).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends an action pressed twice at once a single time', async () => {
+      const {client} = await opened();
+      await press();
+      await act(async () => { button()?.click(); button()?.click(); });
+      await settle();
+      expect(client.runAction).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends an action without an answer again at the version it was first sent at, so that it cannot land twice', async () => {
+      // A host that saved the first one, whose answer never came.
+      let version = 4;
+      const landed: number[] = [];
+      let answers = false;
+      const {client, again} = await opened(vi.fn(async (...given: unknown[]) => {
+        if (given[3] !== version) throw new ObjectsApiError('conflict', 'records.version_conflict');
+        landed.push(version);
+        version += 1;
+        if (!answers) throw new ObjectsApiError('unavailable');
+        return undefined;
+      }));
+      const now = () => {
+        const body = answered('vis1');
+        if (body.presentation === 'next' && body.record) body.record = {...body.record, version};
+        return body;
+      };
+      await press();
+      await type('Replaced the trap');
+      await press();
+      expect(button()?.getAttribute('aria-busy')).toBeNull();
+      // The card has read the record again before the member tries again.
+      await again(locked);
+      await again(now());
+      await press();
+      expect(client.runAction.mock.calls.map(call => call[3])).toEqual([4, 4]);
+      expect(landed).toEqual([4]);
+      expect(plain(next()?.querySelector('[role="alert"]')?.textContent)).toBe('This may already be saved: the record changed since you pressed. The card now shows it as it is.');
+      // Told so, the member may still do it, on the record as it is now.
+      answers = true;
+      await press();
+      expect(landed).toEqual([4, 5]);
+    });
+
+    /** A host that saves at the current version and whose first answer is lost, then refuses as `refusals` say. */
+    function lossy(refusals: ObjectsApiError[]) {
+      const now = {version: 4, landed: 0};
+      const run = vi.fn(async (...given: unknown[]) => {
+        const refused = now.landed > 0 ? refusals.shift() : undefined;
+        if (refused) throw refused;
+        if (given[3] !== now.version) throw new ObjectsApiError('conflict', 'records.version_conflict');
+        now.version += 1;
+        now.landed += 1;
+        throw new ObjectsApiError('unavailable');
+      });
+      const body = () => {
+        const next = answered('vis1');
+        if (next.presentation === 'next' && next.record) next.record = {...next.record, version: now.version};
+        return next;
+      };
+      return {now, run, body};
+    }
+
+    it('still does not land twice when other refusals come between', async () => {
+      const between = [
+        new ObjectsApiError('conflict', 'storage.workspace_locked'), new ObjectsApiError('conflict', 'storage.key_unavailable'),
+        new ObjectsApiError('conflict', 'sync.lease_expired'), new ObjectsApiError('unavailable', 'auth.required'),
+        new ObjectsApiError('denied'), new ObjectsApiError('missing'), new ObjectsApiError('unavailable'),
+      ];
+      const count = between.length;
+      const {now, run, body} = lossy(between);
+      const {again} = await opened(run);
+      await press();
+      await press();
+      await again(body());
+      for (let index = 0; index <= count; index += 1) { await press(); await again(body()); }
+      expect(run.mock.calls.map(call => call[3])).toEqual(Array.from({length: count + 2}, () => 4));
+      expect(now.landed).toBe(1);
+    });
+
+    it.each([['invalid', 'validation.failed'], ['denied', 'permission.denied']] as const)('sends at the version on screen after a first refusal that shows nothing was saved, %s', async (reason, code) => {
+      const {client, again} = await opened(vi.fn(async (..._given: unknown[]) => { throw new ObjectsApiError(reason, code, []); }));
+      await press();
+      await press();
+      const later = answered('vis1');
+      if (later.presentation === 'next' && later.record) later.record = {...later.record, version: 5};
+      await again(later);
+      await press();
+      expect(client.runAction.mock.calls.map(call => call[3])).toEqual([4, 5]);
+    });
+
+    it('remembers an action without an answer when the card is built again, for that member and workspace only', async () => {
+      const scope = {workspaceId: 'ws-lost', memberId: 'ada', appId: 'app'};
+      const {now, run, body} = lossy([]);
+      await opened(run, scope);
+      await press();
+      await press();
+      const rebuilt = async (scopeNow: CardLayoutScope) => {
+        act(() => root?.unmount());
+        container?.remove();
+        await mount([card('next_visit', 'next')], {...host([body()]), runAction: run}, vi.fn(), scopeNow);
+        await press();
+        await press();
+      };
+      await rebuilt(scope);
+      expect(run.mock.calls.map(call => call[3])).toEqual([4, 4]);
+      expect(now.landed).toBe(1);
+      await rebuilt({...scope, memberId: 'eva'});
+      expect(run.mock.calls.at(-1)?.[3]).toBe(5);
+      // Signing out, or a switch of workspace, forgets it (this one was sent at 5, and the record is at 6 now).
+      await createDeviceSessionClient(async () => new Response('{}', {status: 500})).signOut().catch(() => undefined);
+      await rebuilt({...scope, memberId: 'eva'});
+      expect(run.mock.calls.at(-1)?.[3]).toBe(6);
+    });
+
+    it('names the record whose action failed after another took the card', async () => {
+      let refuse: () => void = () => undefined;
+      const {again} = await opened(vi.fn(() => new Promise<undefined>((_resolve, reject) => { refuse = () => reject(new ObjectsApiError('unavailable')); })));
+      await press();
+      await press();
+      await again(answered('vis9', 'Radiator check'));
+      await act(async () => { refuse(); });
+      await settle();
+      expect(plain(next()?.querySelector('p[aria-live="polite"]')?.textContent)).toBe('Boiler service: That could not be saved. Try again in a moment.');
+      expect(next()?.querySelector('[role="alert"]')).toBeNull();
+    });
+
+    it('says that an action failed when its answer comes after a lock', async () => {
+      let refuse: () => void = () => undefined;
+      const {again} = await opened(vi.fn(() => new Promise<undefined>((_resolve, reject) => { refuse = () => reject(new ObjectsApiError('unavailable')); })));
+      await press();
+      await type('Replaced the trap');
+      await press();
+      await again(locked);
+      await again(answered('vis1'));
+      await act(async () => { refuse(); });
+      await settle();
+      expect(next()?.querySelector('[role="alert"]')).not.toBeNull();
+      expect(button()?.getAttribute('aria-busy')).toBeNull();
+      expect(notes()?.value).toBe('Replaced the trap');
+    });
   });
 
   it('asks for a second press on an action that confirms, even with nothing to ask', async () => {

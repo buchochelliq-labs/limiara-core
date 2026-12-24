@@ -818,10 +818,11 @@ async fn workspaces(State(host): State<DeviceHost>) -> Json<Value> {
 
 /// Navigation and permissions from the engine, as the server's
 /// contribution endpoint gives them; plugin pages are server-delivered and
-/// absent offline.
-async fn ui(State(host): State<DeviceHost>) -> Json<Value> {
+/// absent offline. A workspace that cannot be read now, as while the phone
+/// is locked, is refused with the engine's own code, never shown as empty.
+async fn ui(State(host): State<DeviceHost>) -> Result<Json<Value>, Response> {
     let (mut navigation, mut permissions) =
-        platform_objects_http::ui_contributions(&host, host.caller()).await;
+        platform_objects_http::ui_contributions(&host, host.caller()).await?;
     match host.0.mode {
         Mode::Replica => {
             permissions.retain(|permission| !SERVER_ONLY_PERMISSIONS.contains(&permission.as_str()))
@@ -832,7 +833,7 @@ async fn ui(State(host): State<DeviceHost>) -> Json<Value> {
             permissions
                 .retain(|permission| permission != platform_objects::REPORTS_MANAGE_PERMISSION);
             navigation.retain(|entry| entry["id"] != "reports");
-            navigation.extend(device_navigation(&host, &navigation).await);
+            navigation.extend(device_navigation(&host, &navigation).await?);
         }
     }
     permissions.sort();
@@ -848,11 +849,12 @@ async fn ui(State(host): State<DeviceHost>) -> Json<Value> {
         &manifests,
         host.0.mode == Mode::Replica,
     )
-    .await;
+    .await?;
     // Their guided creates (ADR 0046 §8), resolved for the member as on the
     // server.
     let guided_creates =
-        platform_objects_http::guided_create_contributions(&host, host.caller(), &manifests).await;
+        platform_objects_http::guided_create_contributions(&host, host.caller(), &manifests)
+            .await?;
     // The themes it offers (ADR 0047 §8): the default and those of the
     // carried plugins without objects the workspace enabled. A replica's
     // plugins are the server's, which it does not tell the device yet.
@@ -867,10 +869,11 @@ async fn ui(State(host): State<DeviceHost>) -> Json<Value> {
     };
     let themed: Vec<&plugin_contract::Manifest> = enabled.iter().collect();
     // The owner of a local workspace chooses its default (§8).
-    let default_theme = platform_objects_http::workspace_default_theme(&host, host.caller()).await;
+    let default_theme =
+        platform_objects_http::workspace_default_theme(&host, host.caller()).await?;
     let themes = platform_objects_http::theme_contributions(&themed, default_theme.as_deref());
     // Record drafts are kept in this host (ADR 0036 §10).
-    let drafts = drafts::contribution(&host).await;
+    let drafts = drafts::contribution(&host).await?;
     let revision = format!(
         "device.{:016x}",
         stable_hash(
@@ -900,16 +903,14 @@ async fn ui(State(host): State<DeviceHost>) -> Json<Value> {
     if host.0.routes.is_some() {
         contributions["route_context"] = Value::Bool(true);
     }
-    if let Some(drafts) = drafts {
-        contributions["drafts"] = drafts;
-    }
+    contributions["drafts"] = drafts;
     // A replica holds the member's sync conflicts for review (ADR 0036
     // slice 2); the server's contributions never say so, and a local
     // workspace has no server to conflict with.
     if host.0.mode == Mode::Replica {
         contributions["sync_conflicts"] = Value::Bool(true);
     }
-    Json(contributions)
+    Ok(Json(contributions))
 }
 
 /// `GET .../dashboard-cards/{card_id}`: one card of the carried plugins
@@ -1084,11 +1085,13 @@ async fn delete_personal_widget(
 /// every request as for any other object.
 const DEVICE_NAVIGATION: [&str; 2] = ["platform.contacts:person", "platform.contacts:organisation"];
 
-async fn device_navigation(host: &DeviceHost, listed: &[Value]) -> Vec<Value> {
-    let Ok(objects) = host.engine().list_objects().await else {
-        return Vec::new();
-    };
-    DEVICE_NAVIGATION
+async fn device_navigation(host: &DeviceHost, listed: &[Value]) -> Result<Vec<Value>, Response> {
+    let objects = host
+        .engine()
+        .list_objects()
+        .await
+        .map_err(platform_objects_http::error_response)?;
+    Ok(DEVICE_NAVIGATION
         .iter()
         .enumerate()
         .filter_map(|(position, api_name)| {
@@ -1107,7 +1110,7 @@ async fn device_navigation(host: &DeviceHost, listed: &[Value]) -> Vec<Value> {
                 "order": DEVICE_NAVIGATION_ORDER + i32::try_from(position).unwrap_or(0),
             }))
         })
-        .collect()
+        .collect())
 }
 
 /// After the objects the engine lists (from 1000) and before reports (5000).

@@ -2,21 +2,23 @@ import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {UiShowcase} from './showcase/UiShowcase';
 import {AppShell} from './shell/AppShell';
-import {fixtureUser, loadShellContext, loadWorkspaceNavigation, shellFixture, WorkspaceRequestSequence} from './shell/data';
+import {fixtureUser, loadShellContext, loadWorkspaceNavigation, shellFixture, type WorkspaceActivation} from './shell/data';
 import type {ShellStatus, ShellViewModel} from './shell/types';
 import {ExternalHostApp, ExternalUnavailableApp, isExternalRoutePath, parseExternalRoute} from './external-host/ExternalHostApp';
 import {DeviceGate, FEATURES_CHANGED_EVENT} from './device/DeviceGate';
 import {inDeviceShell} from './device/session';
 import {prepareBrowserDrafts, signOut} from './drafts/runtime';
 import {RouteReporter} from './shell/route-context';
-import {revalidated} from './shell/revalidation';
+import {FilesLocked} from './shell/FilesLocked';
+import {FeatureReads, REREAD_EVERY_MS} from './shell/featureReads';
+import {refusalOf, revalidated} from './shell/revalidation';
+import {forgetUnanswered} from './today/unanswered';
 import {LanguageProvider, prepareLanguage, useT} from './i18n';
 // Original's type (ADR 0047 §3), bundled and served from the app's own origin.
 import '@fontsource-variable/plus-jakarta-sans/wght.css';
 import './styles/global.css';
 
 const debugStatus = import.meta.env.DEV ? new URLSearchParams(window.location.search).get('shell-state') as ShellStatus | null : null;
-export const activationRevalidationIntervalMs = 15_000;
 
 function LimiaraApp() {
   const [route, setRoute] = useState(window.location.pathname || '/');
@@ -25,8 +27,7 @@ function LimiaraApp() {
   const modelRef = useRef(model);
   const [announcement, setAnnouncement] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
-  const requestSequence = useRef(new WorkspaceRequestSequence());
-  const revalidationInFlight = useRef(false);
+  const [filesLocked, setFilesLocked] = useState(false);
   const t = useT();
   const tRef = useRef(t);
   tRef.current = t;
@@ -36,91 +37,89 @@ function LimiaraApp() {
     setModel(next);
   }, []);
 
-  const loadNavigation = useCallback(async (workspaceId: string, baseModel: Pick<ShellViewModel, 'workspaces' | 'user'>, announce = false) => {
-    const sequence = requestSequence.current.begin();
-    commitModel({status: 'loading', workspaces: baseModel.workspaces, activeWorkspaceId: workspaceId, navigation: [], permissions: [], activationRevision: '', user: baseModel.user});
-    try {
-      const {navigation, permissions, revision, routeContext, syncConflicts, drafts, apps, guidedCreates, themes} = await loadWorkspaceNavigation(workspaceId);
-      if (!requestSequence.current.isCurrent(sequence)) return;
-      const workspace = baseModel.workspaces.find(item => item.id === workspaceId);
-      commitModel({status: navigation.length ? 'ready' : 'empty', workspaces: baseModel.workspaces, activeWorkspaceId: workspaceId, navigation, permissions, activationRevision: revision, user: baseModel.user, message: navigation.length ? undefined : 'no-features', routeContext, syncConflicts, drafts, apps, guidedCreates, themes});
-      if (announce) setAnnouncement(tRef.current('shell.announce.workspace_loaded', {workspace: workspace?.name ?? tRef.current('shell.breadcrumb.workspace'), count: navigation.length}));
-    } catch (reason) {
-      if (!requestSequence.current.isCurrent(sequence)) return;
-      const status = (reason as {status?: number}).status === 403 ? 'denied' : 'error';
-      commitModel({status, workspaces: baseModel.workspaces, activeWorkspaceId: workspaceId, navigation: [], permissions: [], activationRevision: '', user: baseModel.user, message: status === 'denied' ? 'denied' : 'load-failed'});
-    }
-  }, [commitModel]);
-
-  const revalidateActivation = useCallback(async () => {
-    const current = modelRef.current;
-    if (!current.activeWorkspaceId || current.status === 'loading' || revalidationInFlight.current) return;
-    const workspaceId = current.activeWorkspaceId;
-    const sequence = requestSequence.current.begin();
-    revalidationInFlight.current = true;
-    try {
-      const {navigation, permissions, revision, routeContext, syncConflicts, drafts, apps, guidedCreates, themes} = await loadWorkspaceNavigation(workspaceId);
-      if (!requestSequence.current.isCurrent(sequence)) return;
+  /** What to say once the workspace that is opening has loaded; only for a switch the member made. */
+  const announceLoaded = useRef(false);
+  const [reads] = useState(() => new FeatureReads<WorkspaceActivation>({
+    read: loadWorkspaceNavigation,
+    inFront: () => document.visibilityState === 'visible',
+    answered: ({navigation, permissions, revision, routeContext, syncConflicts, drafts, apps, guidedCreates, themes}, first) => {
       const latest = modelRef.current;
-      if (latest.activeWorkspaceId !== workspaceId) return;
-      const change = revalidated(latest, {revision, themes});
+      const change = first ? 'revision' : revalidated(latest, {revision, themes});
       if (change === 'same') return;
       // Only the default theme: the page stays, and so does what is in it.
       if (change === 'themes') { commitModel({...latest, themes}); return; }
-      const workspace = latest.workspaces.find(item => item.id === workspaceId);
-      commitModel({status: navigation.length ? 'ready' : 'empty', workspaces: latest.workspaces, activeWorkspaceId: workspaceId, navigation, permissions, activationRevision: revision, user: latest.user, message: navigation.length ? undefined : 'no-features', routeContext, syncConflicts, drafts, apps, guidedCreates, themes});
-      setAnnouncement(tRef.current('shell.announce.workspace_refreshed', {workspace: workspace?.name ?? tRef.current('shell.breadcrumb.workspace')}));
-    } catch (reason) {
-      if (!requestSequence.current.isCurrent(sequence)) return;
-      const latest = modelRef.current;
-      if (latest.activeWorkspaceId !== workspaceId) return;
-      const status = (reason as {status?: number}).status === 403 ? 'denied' : 'error';
-      commitModel({status, workspaces: latest.workspaces, activeWorkspaceId: workspaceId, navigation: [], permissions: [], activationRevision: '', user: latest.user, message: status === 'denied' ? 'denied' : 'revalidate-failed'});
-    } finally {
-      revalidationInFlight.current = false;
-    }
-  }, [commitModel]);
+      commitModel({status: navigation.length ? 'ready' : 'empty', workspaces: latest.workspaces, activeWorkspaceId: latest.activeWorkspaceId, navigation, permissions, activationRevision: revision, user: latest.user, message: navigation.length ? undefined : 'no-features', routeContext, syncConflicts, drafts, apps, guidedCreates, themes});
+      const workspace = latest.workspaces.find(item => item.id === latest.activeWorkspaceId)?.name ?? tRef.current('shell.breadcrumb.workspace');
+      if (!first) setAnnouncement(tRef.current('shell.announce.workspace_refreshed', {workspace}));
+      else if (announceLoaded.current) setAnnouncement(tRef.current('shell.announce.workspace_loaded', {workspace, count: navigation.length}));
+    },
+    gone: (reason, first) => {
+      const {workspaces, activeWorkspaceId, user} = modelRef.current;
+      const status = (reason as {status?: number} | undefined)?.status === 403 ? 'denied' : 'error';
+      commitModel({status, workspaces, activeWorkspaceId, navigation: [], permissions: [], activationRevision: '', user, message: status === 'denied' ? 'denied' : first ? 'load-failed' : 'revalidate-failed'});
+    },
+    locked: setFilesLocked,
+  }));
+
+  const loadNavigation = useCallback((workspaceId: string, baseModel: Pick<ShellViewModel, 'workspaces' | 'user'>, announce = false) => {
+    announceLoaded.current = announce;
+    commitModel({status: 'loading', workspaces: baseModel.workspaces, activeWorkspaceId: workspaceId, navigation: [], permissions: [], activationRevision: '', user: baseModel.user});
+    reads.open(workspaceId);
+  }, [commitModel, reads]);
 
   useEffect(() => {
     if (debugStatus) return;
     const controller = new AbortController();
+    /** Set after a failure that may pass, until the member and their workspaces are asked for again. */
+    let waiting: number | undefined;
     commitModel(shellFixture('loading'));
-    loadShellContext(controller.signal).then(async context => {
-      if (controller.signal.aborted) return;
-      // Another member's drafts, and drafts of workspaces this member left, go before anything renders (ADR 0036 §11).
-      // The device app keeps drafts in its replica, never in the web view's storage.
-      if (!inDeviceShell()) await prepareBrowserDrafts(context.user.id, context.workspaces.map(workspace => workspace.id));
-      if (controller.signal.aborted) return;
-      const activeWorkspaceId = context.workspaces[0]?.id ?? '';
-      if (!activeWorkspaceId) {
-        commitModel({status: 'empty', workspaces: [], activeWorkspaceId: '', navigation: [], permissions: [], activationRevision: '', user: context.user, message: 'no-workspaces'});
-        return;
-      }
-      void loadNavigation(activeWorkspaceId, context);
-    }).catch(reason => {
-      if (controller.signal.aborted) return;
-      commitModel({...shellFixture((reason as {status?: number}).status === 403 ? 'denied' : 'error'), workspaces: [], activeWorkspaceId: '', user: fixtureUser});
-    });
-    return () => controller.abort();
-  }, [commitModel, loadNavigation, reloadKey]);
+    const load = () => {
+      window.clearTimeout(waiting);
+      waiting = undefined;
+      loadShellContext(controller.signal).then(async context => {
+        if (controller.signal.aborted) return;
+        // Another member's drafts, and drafts of workspaces this member left, go before anything renders (ADR 0036 §11).
+        // The device app keeps drafts in its replica, never in the web view's storage.
+        if (!inDeviceShell()) await prepareBrowserDrafts(context.user.id, context.workspaces.map(workspace => workspace.id));
+        if (controller.signal.aborted) return;
+        const activeWorkspaceId = context.workspaces[0]?.id ?? '';
+        if (!activeWorkspaceId) {
+          commitModel({status: 'empty', workspaces: [], activeWorkspaceId: '', navigation: [], permissions: [], activationRevision: '', user: context.user, message: 'no-workspaces'});
+          return;
+        }
+        loadNavigation(activeWorkspaceId, context);
+      }).catch(reason => {
+        if (controller.signal.aborted) return;
+        commitModel({...shellFixture((reason as {status?: number}).status === 403 ? 'denied' : 'error'), workspaces: [], activeWorkspaceId: '', user: fixtureUser});
+        if (refusalOf(reason) !== 'final') waiting = window.setTimeout(load, REREAD_EVERY_MS);
+      });
+    };
+    const back = () => { if (waiting !== undefined && document.visibilityState === 'visible') load(); };
+    load();
+    window.addEventListener('focus', back);
+    document.addEventListener('visibilitychange', back);
+    return () => {
+      controller.abort();
+      window.clearTimeout(waiting);
+      window.removeEventListener('focus', back);
+      document.removeEventListener('visibilitychange', back);
+      reads.stop();
+    };
+  }, [commitModel, loadNavigation, reads, reloadKey]);
 
   useEffect(() => {
     if (debugStatus) return;
-    const refresh = () => { void revalidateActivation(); };
-    const refreshWhenVisible = () => {
-      if (document.visibilityState === 'visible') refresh();
-    };
-    window.addEventListener('focus', refresh);
-    window.addEventListener(FEATURES_CHANGED_EVENT, refresh);
-    document.addEventListener('visibilitychange', refreshWhenVisible);
-    const interval = window.setInterval(refresh, activationRevalidationIntervalMs);
+    const again = () => reads.again();
+    const moved = () => reads.moved();
+    window.addEventListener('focus', again);
+    window.addEventListener(FEATURES_CHANGED_EVENT, again);
+    document.addEventListener('visibilitychange', moved);
     return () => {
-      window.removeEventListener('focus', refresh);
-      window.removeEventListener(FEATURES_CHANGED_EVENT, refresh);
-      document.removeEventListener('visibilitychange', refreshWhenVisible);
-      window.clearInterval(interval);
+      window.removeEventListener('focus', again);
+      window.removeEventListener(FEATURES_CHANGED_EVENT, again);
+      document.removeEventListener('visibilitychange', moved);
     };
-  }, [revalidateActivation]);
+  }, [reads]);
 
   // Only a host whose contributions ask for route messages gets them
   // (ADR 0034 §9): the pattern's name and ids, never the address. When the
@@ -157,13 +156,15 @@ function LimiaraApp() {
   const changeWorkspace = (workspaceId: string) => {
     if (debugStatus || workspaceId === model.activeWorkspaceId) return;
     setAnnouncement(t('shell.announce.switching_workspace'));
-    void loadNavigation(workspaceId, model, true);
+    // What was sent without an answer is remembered for the open workspace only.
+    forgetUnanswered();
+    loadNavigation(workspaceId, model, true);
   };
 
   // Sign-out clears this member's drafts, then revokes the session and the browser's draft key (ADR 0036 §11).
   // The device app signs out through its own gate.
-  const onSignOut = inDeviceShell() || debugStatus ? undefined : () => { void signOut(model.user.id); };
-  return <AppShell model={model} route={route} search={search} announcement={announcement} onNavigate={navigate} onWorkspaceChange={changeWorkspace} onRetry={() => setReloadKey(value => value + 1)} onSignOut={onSignOut} />;
+  const onSignOut = inDeviceShell() || debugStatus ? undefined : () => { forgetUnanswered(); void signOut(model.user.id); };
+  return <><FilesLocked locked={filesLocked} /><AppShell model={model} route={route} search={search} announcement={announcement} onNavigate={navigate} onWorkspaceChange={changeWorkspace} onRetry={() => setReloadKey(value => value + 1)} onSignOut={onSignOut} /></>;
 }
 
 const showDevelopmentShowcase = import.meta.env.DEV && window.location.pathname === '/__ui';

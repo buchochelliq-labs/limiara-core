@@ -231,14 +231,17 @@ fn refusals(result: Result<Record, ObjectError>) -> Vec<&'static str> {
     result.err().map(|error| codes(&error)).unwrap_or_default()
 }
 
+/// Runs an action, and once it landed sends it again as a client does that
+/// never heard so: every action refuses that as a conflict and changes
+/// nothing (ADR 0041 §8).
 async fn run_action(
     member: &ObjectService,
     visit: &Record,
     action: &str,
     values: Value,
 ) -> Result<Record, ObjectError> {
-    member
-        .run_quick_action(
+    let send = || {
+        member.run_quick_action(
             VISIT,
             &visit.public_id,
             action,
@@ -248,7 +251,18 @@ async fn run_action(
             },
             context(),
         )
+    };
+    let landed = send().await?;
+    assert!(
+        matches!(send().await, Err(ObjectError::VersionConflict)),
+        "{action} sent again"
+    );
+    let now = member
+        .get_record(VISIT, &visit.public_id, false)
         .await
+        .expect("visit");
+    assert_eq!(now.version, landed.version, "{action} landed once");
+    Ok(landed)
 }
 
 /// My day (ADR 0041 §8, slice 7): a visit's quick actions, offered from

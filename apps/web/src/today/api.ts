@@ -5,6 +5,7 @@
 // from a plugin's declaration and the member's records: it is checked here
 // and rendered as text, never as markup.
 
+import {within} from '../shell/within';
 import {isLocalRoute} from '../shell/data';
 import type {AppCardPresentation} from '../shell/types';
 import {ObjectsApiError, preparedMessageFromApi, problemError, reportCharts, type PreparedMessage, type QueryColumn, type ReportChart} from '../objects/api';
@@ -254,34 +255,36 @@ export function cardBodyFromApi(body: unknown, presentation: AppCardPresentation
   }
 }
 
+/** How long a write, or a message being prepared, may go without an answer before the card stops waiting. */
+export const WRITE_MS = 30_000;
+
 /** The card endpoint over HTTP: the server's, or the device bridge's, which answers the same paths. */
 export function createDashboardCardsApiClient(workspaceId: string, fetcher: typeof fetch = (...args) => fetch(...args)): DashboardCardsClient {
   const base = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/dashboard-cards`;
   const records = (object: string) => `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/objects/${encodeURIComponent(object)}/records`;
   /** A record write; refusals are the objects API's errors, with their codes and issues. */
   async function write(url: string, method: 'POST' | 'PATCH', json: Record<string, unknown>): Promise<void> {
-    let response: Response;
+    // Without an answer it may still have been saved: sent again at the same version, it is then a conflict.
+    const {response, body} = await answered(url, {method, headers: {accept: 'application/json', 'content-type': 'application/json'}, body: JSON.stringify(json)});
+    if (!response.ok) throw problemError(response.status, body);
+    // A success that is not the record is no answer of the engine's: a network's own page, say.
+    if (!isRecord(body) || typeof body.id !== 'string') throw new ObjectsApiError('unavailable');
+  }
+  /** A request's whole answer, or `unavailable` when there is none in time; a body that is not JSON reads as empty. */
+  async function answered(url: string, init: RequestInit): Promise<{response: Response; body: unknown}> {
     try {
-      response = await fetcher(url, {method, headers: {accept: 'application/json', 'content-type': 'application/json'}, credentials: 'same-origin', cache: 'no-store', body: JSON.stringify(json)});
+      return await within(WRITE_MS, undefined, async signal => {
+        const response = await fetcher(url, {...init, credentials: 'same-origin', cache: 'no-store', signal});
+        return {response, body: await response.json().catch(() => ({})) as unknown};
+      });
     } catch {
       throw new ObjectsApiError('unavailable');
     }
-    if (response.ok) return;
-    let body: unknown = {};
-    try { body = await response.json(); } catch { /* no problem body */ }
-    throw problemError(response.status, body);
   }
   return {
     runAction: (object, record, action, version, values) => write(`${records(object)}/${encodeURIComponent(record)}/quick-actions/${encodeURIComponent(action)}`, 'POST', {expected_version: version, values}),
     async prepareMessage(object, record, action, locale) {
-      let response: Response;
-      try {
-        response = await fetcher(`${records(object)}/${encodeURIComponent(record)}/quick-actions/${encodeURIComponent(action)}/message?locale=${encodeURIComponent(locale)}`, {headers: {accept: 'application/json'}, credentials: 'same-origin', cache: 'no-store'});
-      } catch {
-        throw new ObjectsApiError('unavailable');
-      }
-      let body: unknown = {};
-      try { body = await response.json(); } catch { /* no body */ }
+      const {response, body} = await answered(`${records(object)}/${encodeURIComponent(record)}/quick-actions/${encodeURIComponent(action)}/message?locale=${encodeURIComponent(locale)}`, {headers: {accept: 'application/json'}});
       if (!response.ok) throw problemError(response.status, body);
       return preparedMessageFromApi(body);
     },

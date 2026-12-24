@@ -2373,7 +2373,11 @@ workspace's UI contributions (`GET /ui/contributions`) as
 `objects.{api_name}` entries routed to `/o/{api_name}`, after feature
 navigation. The contribution `revision` changes when object navigation or
 the caller's engine permissions change, so the shell refreshes without a
-reload. The engine permissions the caller holds (`objects.manage`,
+reload. When the engine cannot be read, or on the server which pages People
+and Organisations open, the whole answer is that refusal, as
+on the routes below: `503`, or on a device `409 storage.workspace_locked`
+and `409 sync.lease_expired`; never an empty list, which would read as
+access taken away. The engine permissions the caller holds (`objects.manage`,
 `records.view_all`, `records.modify_all`, `reports.manage`) are listed with
 the feature permissions. A `reports` entry routed to `/reports`
 follows the objects.

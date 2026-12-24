@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
-fn unavailable() -> Response {
+pub(crate) fn unavailable() -> Response {
     crate::problem(
         StatusCode::SERVICE_UNAVAILABLE,
         "platform.unavailable",
