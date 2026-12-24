@@ -1,5 +1,5 @@
 import {Phone} from '@phosphor-icons/react';
-import React, {Fragment, useEffect, useMemo, useRef, useState, type RefObject} from 'react';
+import React, {useEffect, useMemo, useRef, useState, type RefObject} from 'react';
 import {Alert, Badge, Button, EmptyState, Modal, Select, Skeleton, TagInput, TextField} from '../components/ui';
 import {formatRecordTimestamp} from '../plugin-ui/standard-fields/model';
 import {engineNamed, formatValue, holdsReference, isReference, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient, optionOutcome, type PicklistOption, type QuickAction, type RecordLink, type RecordListStatus, type RecordPage, type RelatedList, type ValidationIssue, type LookupRestore, RECYCLE_BIN_RETENTION_DAYS, canCompleteAction, offeredOn, runsAsAction, canEditField, canReadField, canSetField, isShown, readableFields} from './api';
@@ -28,7 +28,8 @@ import {useGuidedCreate} from './guidedContext';
 import {issueMessage} from './issues';
 import {PhoneInput} from './PhoneInput';
 import {RecordNotes} from './RecordNotes';
-import {DeletedRows, RecordRows, RestoreButton} from './RecordRows';
+import {RecordRows} from './RecordRows';
+import {recycleBinRoute} from './binRoute';
 import {quote, useT} from '../i18n';
 import {telHref, useCallTarget} from './callTarget';
 import {AddToContactsButton} from './contactExport';
@@ -51,8 +52,6 @@ export function failed(error: unknown): Load<never> {
 }
 
 export const objectRoute = (apiName: string) => `/o/${encodeURIComponent(apiName)}`;
-/** An object's recycle bin. */
-export const recycleBinRoute = (apiName: string) => `${objectRoute(apiName)}?view=recycle-bin`;
 export const recordRoute = (apiName: string, id: string) => `${objectRoute(apiName)}/${encodeURIComponent(id)}`;
 
 /** Describes an object once per page; every engine page starts here. */
@@ -92,12 +91,6 @@ export function LocalUnavailable() {
   return <Alert variant="info" title="Not available in a local workspace">A local workspace keeps objects, records, history and search on this device. This needs a workspace on a server.</Alert>;
 }
 
-/** The recycle bin's retention, stated where its records are listed (ADR 0035 G2). */
-export function RecycleBinNotice() {
-  const t = useT();
-  return <p className="object-page__hint">{t('recycle_bin.retention', {days: RECYCLE_BIN_RETENTION_DAYS})}</p>;
-}
-
 /** Tells the member what an undelete did with the links its deletion cleared on other records (ADR 0035 G3). */
 export function describeLookupRestore(t: ReturnType<typeof useT>, lookups: LookupRestore | null): string {
   if (!lookups) return '';
@@ -106,30 +99,15 @@ export function describeLookupRestore(t: ReturnType<typeof useT>, lookups: Looku
   return `${restored}${skipped}`;
 }
 
-/** Why a record could not be restored, and what to do. */
-function restoreProblem(t: ReturnType<typeof useT>, reason: unknown, record: string): React.ReactNode {
-  const name = quote(record);
-  if (reason instanceof ObjectsApiError) {
-    if (reason.code === 'records.duplicate_value') return t.rich('recycle_bin.restore_duplicate', {name});
-    if (reason.code === 'records.master_deleted') return t.rich('recycle_bin.restore_master', {name});
-    if (reason.reason === 'conflict' || reason.reason === 'missing') return t.rich('objects.rows.conflict', {name});
-    if (reason.reason === 'denied') return t.rich('objects.rows.denied', {name});
-  }
-  return t.rich('recycle_bin.restore_failed', {name});
-}
-
 /** Object home: the record list for one engine object. */
-export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceScope, requestedView, requestedBin = false}: {client: ObjectsClient; apiName: string; onNavigate: Navigate; headingRef?: RefObject<HTMLHeadingElement | null>; preferenceScope?: PreferenceScope; requestedView?: ObjectView; requestedBin?: boolean}) {
+export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceScope, requestedView}: {client: ObjectsClient; apiName: string; onNavigate: Navigate; headingRef?: RefObject<HTMLHeadingElement | null>; preferenceScope?: PreferenceScope; requestedView?: ObjectView}) {
   const [objectLoad, retryObject] = useObject(client, apiName);
   // New opens the object's guided create when the member is served one (ADR 0046 §1).
   const guided = useGuidedCreate(apiName);
   const [guiding, setGuiding] = useState(false);
   const [search, setSearch] = useState('');
   const [submitted, setSubmitted] = useState('');
-  // An address may ask for the recycle bin (ADR 0055 §5).
-  const [bin, setBin] = useState(requestedBin);
-  useEffect(() => { setCursor(undefined); setBin(requestedBin); }, [requestedBin]);
-  // Which live records the list shows; the recycle bin is its own view.
+  // Which live records the list shows; deleted ones are in the workspace's recycle bin.
   const [shown, setShown] = useState<Exclude<RecordListStatus, 'deleted'>>('active');
   const [cursor, setCursor] = useState<string | undefined>();
   const [page, setPage] = useState<Load<RecordPage>>({status: 'loading'});
@@ -148,8 +126,8 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
   // An app item may ask for a view (ADR 0041 §6); it is shown without changing the remembered choice.
   const [view, setView] = useState<ObjectView>(() => requestedView ?? storedView(viewKey));
   useEffect(() => setView(requestedView ?? storedView(viewKey)), [viewKey, requestedView]);
-  const showBoard = view === 'board' && boardField !== undefined && !bin;
-  const showCalendar = view === 'calendar' && calendarFields.length > 0 && !bin;
+  const showBoard = view === 'board' && boardField !== undefined;
+  const showCalendar = view === 'calendar' && calendarFields.length > 0;
   const showTable = !showBoard && !showCalendar;
   const chooseView = (next: ObjectView) => {
     setView(next);
@@ -161,56 +139,37 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
   // On a phone, search and filters fold into one row with the view switch, so records start near the top;
   // the folded row says when a search or filter is in use.
   const compact = useResponsiveFormFactor() === 'compact';
-  const [filtersOpen, setFiltersOpen] = useState(requestedBin);
-  const filtering = submitted !== '' || shown !== 'active' || bin;
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const filtering = submitted !== '' || shown !== 'active';
   const showFilters = !compact || filtersOpen;
 
   useEffect(() => {
     if (!object || !showTable) return;
     const controller = new AbortController();
     setPage({status: 'loading'});
-    client.listRecords(object.apiName, {search: submitted || undefined, status: bin ? 'deleted' : shown === 'active' ? undefined : shown, sort: 'name', direction: 'asc', cursor, limit: 50}, controller.signal)
+    client.listRecords(object.apiName, {search: submitted || undefined, status: shown === 'active' ? undefined : shown, sort: 'name', direction: 'asc', cursor, limit: 50}, controller.signal)
       .then(value => { if (!controller.signal.aborted) setPage({status: 'ready', value}); })
       .catch(error => { if (!controller.signal.aborted) setPage(failed(error)); });
     return () => controller.abort();
-  }, [client, object, submitted, bin, shown, cursor, attempt, showTable]);
+  }, [client, object, submitted, shown, cursor, attempt, showTable]);
 
   useEffect(() => { if (object) document.title = `${object.pluralLabel} - Limiara`; }, [object]);
 
   // Fields the member cannot read are never listed (G5).
   const columns = useMemo(() => object ? readableFields(object.fields).slice(0, 4) : [], [object]);
-  const [restoring, setRestoring] = useState<string | null>(null);
-  /** Why a record was not restored, said at its row: the top of the page may be out of sight. */
-  const [restoreFailure, setRestoreFailure] = useState<{id: string; text: React.ReactNode} | null>(null);
-  const deletedOn = (record: ObjectRecord) => t.intl.formatDate(new Date(record.deletedAt ?? record.updatedAt), {dateStyle: 'medium'});
-  const restore = async (record: ObjectRecord) => {
-    if (!object) return;
-    setRestoring(record.id);
-    setRestoreFailure(null);
-    setNotice('');
-    try {
-      const restored = await client.undeleteRecord(object.apiName, record.id, record.version);
-      setNotice(<>{t.rich('recycle_bin.restored', {name: quote(record.name)})}{describeLookupRestore(t, restored.lookupsRestored)}</>);
-      setAttempt(value => value + 1);
-    } catch (error) {
-      setRestoreFailure({id: record.id, text: restoreProblem(t, error, record.name)});
-    } finally {
-      setRestoring(null);
-    }
-  };
 
   if (!object) return <div className="content-canvas object-page"><PageHeader breadcrumb="Objects" title="Records" headingRef={headingRef} /><LoadState load={objectLoad} what="object" onRetry={retryObject} /></div>;
 
   const searchLabel = t('objects.list.search_label', {objects: object.pluralLabel.toLowerCase()});
-  const viewSwitch = (boardField || calendarFields.length > 0) && !bin && <div className="object-view-switch" role="group" aria-label="View">
+  const viewSwitch = (boardField || calendarFields.length > 0) && <div className="object-view-switch" role="group" aria-label="View">
         <Button type="button" size="small" variant={showTable ? 'secondary' : 'quiet'} aria-pressed={showTable} onClick={() => chooseView('table')}>Table</Button>
         {boardField && <Button type="button" size="small" variant={showBoard ? 'secondary' : 'quiet'} aria-pressed={showBoard} onClick={() => chooseView('board')}>Board</Button>}
         {calendarFields.length > 0 && <Button type="button" size="small" variant={showCalendar ? 'secondary' : 'quiet'} aria-pressed={showCalendar} onClick={() => chooseView('calendar')}>Calendar</Button>}
       </div>;
 
   return <div className="content-canvas object-page">
-    <PageHeader breadcrumb={t.rich('objects.breadcrumb', {object: quote(object.label)})} title={bin ? t.rich('recycle_bin.title', {objects: quote(object.pluralLabel)}) : object.pluralLabel} headingRef={headingRef}>
-      {object.access.create && !bin && <Button aria-haspopup="dialog" onClick={() => guided ? setGuiding(true) : setCreating({})}>{guided ? guided.label : `New ${object.label.toLowerCase()}`}</Button>}
+    <PageHeader breadcrumb={t.rich('objects.breadcrumb', {object: quote(object.label)})} title={object.pluralLabel} headingRef={headingRef}>
+      {object.access.create && <Button aria-haspopup="dialog" onClick={() => guided ? setGuiding(true) : setCreating({})}>{guided ? guided.label : `New ${object.label.toLowerCase()}`}</Button>}
     </PageHeader>
     {guiding && guided && <GuidedCreateModal client={client} guided={guided} onNavigate={onNavigate} onClose={() => setGuiding(false)} onFullForm={() => { setGuiding(false); setCreating({}); }} />}
     {creating && <RecordModal client={client} object={object} presets={creating.presets} onNavigate={onNavigate} onClose={() => setCreating(false)} onSaved={(saved, next) => {
@@ -226,12 +185,12 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
     <form id={`object-filters-${object.keyPrefix}`} hidden={!showFilters} className="object-toolbar" role="search" onSubmit={event => { event.preventDefault(); setCursor(undefined); setSubmitted(search.trim()); }}>
       <TextField label={t.accessibleName('objects.list.search_label', {objects: object.pluralLabel.toLowerCase()})} hideLabel placeholder={searchLabel} value={search} maxLength={100} onChange={event => setSearch(event.target.value)} />
       <Button type="submit" variant="secondary">{t('objects.list.search')}</Button>
-      {!bin && <Select label="Show" value={shown} onChange={event => { setCursor(undefined); setShown(event.target.value as typeof shown); }}>
+      <Select label="Show" value={shown} onChange={event => { setCursor(undefined); setShown(event.target.value as typeof shown); }}>
         <option value="active">Active records</option>
         <option value="archived">Archived records</option>
         <option value="all">All records</option>
-      </Select>}
-      {object.access.delete && <Button type="button" variant="quiet" aria-pressed={bin} onClick={() => { setCursor(undefined); setBin(value => !value); if (bin && requestedBin) onNavigate(objectRoute(apiName)); }}>{t(bin ? 'recycle_bin.back' : 'recycle_bin.open')}</Button>}
+      </Select>
+      {object.access.delete && <Button type="button" variant="quiet" onClick={() => onNavigate(recycleBinRoute(object.apiName))}>{t('recycle_bin.open')}</Button>}
       {!compact && viewSwitch}
     </form>
     {showBoard && boardField && <RecordBoard key={`${submitted}|${shown}|${attempt}`} client={client} object={object} field={boardField} search={submitted} status={shown} onOpen={record => onNavigate(recordRoute(object.apiName, record.id))}
@@ -239,25 +198,20 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
     {showCalendar && <RecordCalendar key={`${submitted}|${shown}|${attempt}`} client={client} object={object} fields={calendarFields} search={submitted} status={shown} onOpen={id => onNavigate(recordRoute(object.apiName, id))} onNew={presets => setCreating({presets})} preferenceScope={preferenceScope} />}
     {showTable && <>
     {page.status !== 'ready' && <LoadState load={page} what="list" onRetry={() => setAttempt(value => value + 1)} />}
-    {bin && <RecycleBinNotice />}
-    {page.status === 'ready' && page.value.records.length === 0 && <EmptyState title={bin ? t('recycle_bin.empty_title') : submitted ? 'No matching records' : shown === 'archived' ? `No archived ${object.pluralLabel.toLowerCase()}` : `No ${object.pluralLabel.toLowerCase()} yet`} description={bin ? t('recycle_bin.empty') : submitted ? 'Try a different search.' : shown === 'archived' ? 'Archived records appear here. They stay readable but leave lists and search.' : object.access.create ? `Create the first ${object.label.toLowerCase()} to get started.` : 'Records you can see will appear here.'} />}
+    {page.status === 'ready' && page.value.records.length === 0 && <EmptyState title={submitted ? 'No matching records' : shown === 'archived' ? `No archived ${object.pluralLabel.toLowerCase()}` : `No ${object.pluralLabel.toLowerCase()} yet`} description={submitted ? 'Try a different search.' : shown === 'archived' ? 'Archived records appear here. They stay readable but leave lists and search.' : object.access.create ? `Create the first ${object.label.toLowerCase()} to get started.` : 'Records you can see will appear here.'} />}
     {/* On a phone, rows that swipe to their actions (and offer them in a ••• menu) stand in for the table. */}
-    {page.status === 'ready' && page.value.records.length > 0 && compact && !bin && <RecordRows client={client} object={object} records={page.value.records} routeOf={record => recordRoute(object.apiName, record.id)} onNavigate={onNavigate}
+    {page.status === 'ready' && page.value.records.length > 0 && compact && <RecordRows client={client} object={object} records={page.value.records} routeOf={record => recordRoute(object.apiName, record.id)} onNavigate={onNavigate}
       onChanged={saved => { setNotice(saved); setAttempt(value => value + 1); }} onCloseWithForm={(record, field, value) => setClosingRow({record, field, value})} />}
-    {page.status === 'ready' && page.value.records.length > 0 && compact && bin && <DeletedRows object={object} records={page.value.records} deletedOn={deletedOn} failure={restoreFailure} busy={restoring !== null} onRestore={record => void restore(record)} />}
     {closingRow && <RecordModal client={client} object={object} record={closingRow.record} title={t('objects.rows.close_as', {value: closingRow.field.options.find(option => option.value === closingRow.value)?.label ?? closingRow.value})} changes={{[closingRow.field.apiName]: closingRow.value}} offerNew={false} onNavigate={onNavigate} onClose={() => setClosingRow(null)} onSaved={saved => { setClosingRow(null); setNotice(t('objects.rows.saved', {name: saved.name})); setAttempt(value => value + 1); }} />}
     {page.status === 'ready' && page.value.records.length > 0 && !compact && <div className="object-table-wrap">
       <table className="object-table">
         <caption className="sr-only">{object.pluralLabel}</caption>
-        <thead><tr><th scope="col">{object.nameLabel}</th>{columns.map(field => <th scope="col" key={field.apiName}>{field.label}</th>)}<th scope="col">{bin ? t('recycle_bin.deleted') : 'Last modified'}</th>{bin && <th scope="col"><span className="sr-only">{t('common.actions')}</span></th>}</tr></thead>
-        <tbody>{page.value.records.map(record => <Fragment key={record.id}><tr>
-          <th scope="row">{bin ? record.name : <a href={recordRoute(object.apiName, record.id)} onClick={event => { event.preventDefault(); onNavigate(recordRoute(object.apiName, record.id)); }}>{record.name}</a>}{record.archivedAt && <> <Badge variant="warning">{t('objects.archived')}</Badge></>}</th>
+        <thead><tr><th scope="col">{object.nameLabel}</th>{columns.map(field => <th scope="col" key={field.apiName}>{field.label}</th>)}<th scope="col">Last modified</th></tr></thead>
+        <tbody>{page.value.records.map(record => <tr key={record.id}>
+          <th scope="row"><a href={recordRoute(object.apiName, record.id)} onClick={event => { event.preventDefault(); onNavigate(recordRoute(object.apiName, record.id)); }}>{record.name}</a>{record.archivedAt && <> <Badge variant="warning">{t('objects.archived')}</Badge></>}</th>
           {columns.map(field => <td key={field.apiName}>{formatValue(field, record.values[field.apiName], record.related)}</td>)}
-          <td>{bin ? deletedOn(record) : formatRecordTimestamp(record.updatedAt)}</td>
-          {bin && <td><RestoreButton record={record} busy={restoring !== null} onRestore={record => void restore(record)} /></td>}
-        </tr>
-        {bin && restoreFailure?.id === record.id && <tr><td colSpan={columns.length + 3}><Alert variant="danger" title={restoreFailure.text} /></td></tr>}
-        </Fragment>)}</tbody>
+          <td>{formatRecordTimestamp(record.updatedAt)}</td>
+        </tr>)}</tbody>
       </table>
     </div>}
     {page.status === 'ready' && (cursor || page.value.nextCursor) && <div className="object-pager">

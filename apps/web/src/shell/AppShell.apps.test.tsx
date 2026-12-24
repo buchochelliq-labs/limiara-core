@@ -80,7 +80,7 @@ describe('apps in the shell (ADR 0041 §6)', () => {
     await mount(model([sales, service]));
     expect(switcher()?.textContent).toContain('Sales');
     expect(switcher()?.getAttribute('aria-haspopup')).toBe('menu');
-    expect(rail()).toEqual(['Home', 'Leads', 'Opportunities board', 'Reports', 'Settings']);
+    expect(rail()).toEqual(['Home', 'Leads', 'Opportunities board', 'Reports', 'Recycle bin', 'Settings']);
     expect(container?.querySelector('.page-header__breadcrumb')?.textContent).toBe('Sales');
     expect(container?.querySelector('#home-apps-heading')?.textContent).toContain('Sales');
     // Nothing from an app the member was not given.

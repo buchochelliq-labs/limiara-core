@@ -47,7 +47,7 @@
 .removal-notice .ui-alert__body { display: grid; gap: var(--space-3); justify-items: start; }
 .removal-notice p { margin: 0; }
 .removal-notice__bins { display: flex; flex-wrap: wrap; gap: 0 var(--space-4); margin: 0; padding: 0; list-style: none; }
-.removal-notice__bins > li > * { display: inline-flex; align-items: center; min-height: 2.75rem; }
+.removal-notice__bins > li > *, .removal-notice__open { display: inline-flex; align-items: center; min-height: 2.75rem; }
 
 @media (max-width: 40rem) {
   .object-section { padding: var(--space-4); }
@@ -333,9 +333,6 @@ button.record-path__step:focus-visible { outline: 2px solid var(--focus-ring, va
 .record-row__text { display: grid; gap: 2px; min-width: 0; flex: 1; }
 .record-row__name { font-weight: 650; color: var(--text-primary); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; -webkit-touch-callout: none; }
 .record-row__name::after { content: ""; position: absolute; inset: 0; }
-/* A deleted record opens nothing: its name covers no row, and is shown whole, as no page shows it. */
-.record-row__name--plain { white-space: normal; overflow-wrap: anywhere; }
-.record-row__name--plain::after { content: none; }
 .record-row__name:focus-visible { outline: none; }
 .record-row__name:focus-visible::after { box-shadow: inset var(--focus-shadow); border-radius: var(--radius-sm); }
 .record-row__summary { color: var(--text-muted); font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -414,3 +411,45 @@ textarea.ui-field__control.action-message__text { height: auto; min-height: 8rem
 .action-message-notice p { margin: 0; }
 .action-message__preview-text, .action-message__read { margin: 0; padding: var(--space-3); border: var(--border-width, 1px) solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-subtle); white-space: pre-wrap; overflow-wrap: anywhere; }
 .action-message__stale { margin: 0; padding: var(--space-3); border-inline-start: 4px solid var(--border-warning); background: var(--surface-subtle); overflow-wrap: anywhere; }
+
+/* The workspace's one recycle bin (ADR 0056). */
+.bin-page > .object-page__hint { font-size: var(--text-sm); }
+.bin-page__notice:empty { display: none; }
+/* The page header's own line is just above. */
+.bin-page .ui-empty-state { border-top: 0; }
+.bin-toolbar { gap: var(--space-2); align-items: center; }
+.bin-toolbar .ui-button { min-height: var(--target-min); }
+.bin-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.bin-filters[hidden] { display: none; }
+.bin-filters > :first-child, .bin-filters > :last-child { grid-column: 1 / -1; }
+.bin-rows { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-raised); }
+/* A row's message keeps its space inside the row's tint. */
+.bin-row { display: flow-root; }
+.bin-row + .bin-row { border-top: 1px solid var(--border-subtle); }
+.bin-row:first-child { border-start-start-radius: inherit; border-start-end-radius: inherit; }
+.bin-row:last-child { border-end-start-radius: inherit; border-end-end-radius: inherit; }
+.bin-row[data-selected], .bin-table tr[data-selected] { background: var(--surface-selected); }
+.bin-row:focus-visible, .bin-table tr:focus-visible { outline: 2px solid var(--border-selected); outline-offset: -2px; }
+.bin-row__content { display: flex; align-items: center; gap: var(--space-3); min-height: var(--target-min); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4); }
+label.bin-row__content { cursor: pointer; }
+.bin-row__text { display: grid; flex: 1; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.bin-row__name { color: var(--text-primary); font-weight: 650; }
+.bin-row__line { color: var(--text-muted); font-size: var(--text-sm); font-weight: 400; }
+.bin-row__button { flex: none; min-height: var(--target-min); }
+.bin-row__check { flex: none; inline-size: 1.625rem; block-size: 1.625rem; margin: 0; accent-color: var(--action-primary); }
+.bin-row__problem { margin: 0 var(--space-3) var(--space-3); }
+.bin-row__why { display: block; }
+.bin-table__name { display: flex; align-items: center; gap: var(--space-3); }
+.bin-table .bin-row__problem { margin: var(--space-2) 0 0; font-weight: 400; }
+.bin-page .ui-button[aria-disabled="true"] { cursor: progress; opacity: .6; }
+.bin-actions { position: sticky; z-index: 30; bottom: var(--shell-bottom-inset, 0px); display: flex; gap: var(--space-3); padding: var(--space-3) 0; border-top: 1px solid var(--border-subtle); background: var(--surface-raised); }
+@media (max-width: 48rem) {
+  /* Edge to edge above the tab bar; the page leaves it room. */
+  .bin-actions { position: fixed; inset-inline: 0; padding: var(--space-3) var(--space-4); }
+  .bin-actions .ui-button { flex: 1; }
+  .bin-page[data-selecting] { padding-bottom: calc(var(--control-height-md) + 2 * var(--space-3) + var(--space-6)); }
+}
+@media (min-width: 48.0625rem) {
+  .bin-filters { grid-template-columns: 2fr repeat(3, 1fr); }
+  .bin-filters > :first-child, .bin-filters > :last-child { grid-column: auto; }
+}

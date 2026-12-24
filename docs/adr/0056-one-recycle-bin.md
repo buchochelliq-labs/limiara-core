@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-12-24). Slice 1 is built, with the points under
+Accepted (2026-12-24). Slices 1 and 2 are built, with the points under
 [As built](#as-built). The product owner approved the screens and the
 points under [As decided](#as-decided).
 
@@ -270,7 +270,9 @@ By the product owner, 2026-12-24, with the screens:
 
 ## As built
 
-Slice 1, where the text above left a choice open or could not be followed to
+### Slice 1: the list
+
+Where the text above left a choice open or could not be followed to
 the letter:
 
 - **Two deleted masters.** A detail with two masters in the bin names neither
@@ -291,3 +293,32 @@ the letter:
 - **Records in the bin before the upgrade** name their deleter on the server,
   not on synced phones until the record next changes: the upgrade writes no
   change for them.
+
+### Slice 2: the page
+
+- **The menu entry is the shell's own.** Slice 1 left it out of the
+  contribution endpoint, so the shell draws it, in the places §2 names, for a
+  member whose navigation or apps show an engine object. A member who can read
+  only objects that neither shows has no entry, and reaches the page from an
+  object's list.
+- **Restoring several sends one undelete for each record,** in the order of §4,
+  instead of one `POST .../recycle-bin/restore`, which is not built. The
+  outcomes are the same: each record already had its own transaction.
+- **A master that is not on the page yet is restored first.** Its deletion time
+  is not in the answer, so it cannot take its exact place among the others.
+- **A record nobody chose is counted.** Selecting a detail also restores its
+  master, so the page says "1 selected, and 1 it needs", and the button counts
+  both.
+- **The unnamed reason is wider than "deleted".** The answer is the same when
+  what a record belongs to is hidden by a feature turned off, so the row says
+  "Cannot be restored now: something it belongs to is deleted or unavailable",
+  and a refused restore says the same. Members told `feature_off` for the row
+  also read that turning the feature on may help.
+- **The list is read again after each restore,** as far as it was shown, since
+  a restore can free other records and a refusal can mean that one changed.
+  The next try then has the record as it is now.
+- **A search that finds little stops** after about 20 requests, says that there
+  is more to look through, and offers to keep looking.
+- **The removal notice** counts each type and has one link, to the page.
+- **People and Organisations not yet moved to the engine** are named on the
+  page, with where to restore them (§9).

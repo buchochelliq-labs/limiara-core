@@ -2,7 +2,7 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 import {Alert, Button} from '../components/ui';
 import {FEATURES_CHANGED_EVENT} from '../device/DeviceGate';
 import {quote, useT} from '../i18n';
-import {recycleBinRoute} from './ObjectPages';
+import {recycleBinRoute} from './binRoute';
 import type {RemovalClient, RemovalStatus} from './removal';
 
 /** How often the page asks again while it is open. */
@@ -113,13 +113,14 @@ export function RecycleBinRemovalNotice({client, onNavigate, onDismissed}: {clie
   return <div className="removal-notice" ref={noticeRef}>
     <Alert variant="warning" title={t('recycle_bin.removal.title')}>
       <p data-removal-part>{t('recycle_bin.removal.body', {count, date})}{status.bins.some(bin => bin.restorable) && ` ${t('recycle_bin.removal.restore')}`}</p>
-      {/* The links are flex boxes: the inner span keeps the space between a bin's name and its count. */}
+      {/* The parts are flex boxes: the inner span keeps the space between a bin's name and its count. */}
       <ul className="removal-notice__bins" aria-label={t('recycle_bin.removal.bins')}>
         {status.bins.map(bin => <li key={bin.object}>
-          {bin.restorable ? <a data-removal-part href={recycleBinRoute(bin.object)} onClick={event => { event.preventDefault(); onNavigate(recycleBinRoute(bin.object)); }}><span>{t.rich('recycle_bin.removal.bin', {object: quote(bin.pluralLabel), count: bin.records})}</span></a>
-            : <span data-removal-part><span>{t.rich('recycle_bin.removal.bin_gone', {object: quote(bin.pluralLabel), count: bin.records})}</span></span>}
+          <span data-removal-part><span>{t.rich(bin.restorable ? 'recycle_bin.removal.bin' : 'recycle_bin.removal.bin_gone', {object: quote(bin.pluralLabel), count: bin.records})}</span></span>
         </li>)}
       </ul>
+      {/* The workspace's one recycle bin (ADR 0056); a deleted object's records are not in it. */}
+      {status.bins.some(bin => bin.restorable) && <a className="removal-notice__open" href={recycleBinRoute()} onClick={event => { event.preventDefault(); onNavigate(recycleBinRoute()); }}>{t('recycle_bin.removal.open')}</a>}
       {failed && <p role="alert">{t('recycle_bin.removal.dismiss_failed')}</p>}
       <Button variant="secondary" size="small" disabled={busy} aria-busy={busy || undefined} onClick={() => void dismiss()}>{t('recycle_bin.removal.dismiss')}</Button>
     </Alert>
