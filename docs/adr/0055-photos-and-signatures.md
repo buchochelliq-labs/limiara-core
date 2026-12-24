@@ -2,8 +2,11 @@
 
 ## Status
 
-Accepted (2026-12-24), not built. Issues #198, #331, #37. The product owner
+Accepted (2026-12-24). Issues #198, #331, #37. The product owner
 approved the screens and the points under [As decided](#as-decided).
+Of slice 1, the file port and storage are built, with the changes under
+[As built](#as-built-slice-1); no field or route uses them yet. The recycle
+bin's purge on the phone and its notice are the rest of that slice.
 
 Chosen by the product owner: photos and a customer's signature on a visit,
 on the iPhone first, for one person offline with no server, and behaving
@@ -582,6 +585,37 @@ does not know the migration.
 
 **Only on an iPhone:** the camera, a lock while it is open, memory with
 48-megapixel photos, a large backup to iCloud Drive.
+
+## As built, slice 1
+
+Where the file port and storage differ from the text above, or settle what
+it left open:
+
+- **Waiting has a limit.** A wipe and the closing on a lock wait up to 10
+  seconds for whoever is inside a workspace's gate, then go on: a wipe must
+  happen. A straggler then has no key or no database, and what it leaves is
+  swept, or deleted at the next launch.
+- **Closing files takes the gates too,** not only a lock and a wipe.
+- **A marker forgets the content's hash** with the key, since the hash
+  could show which picture it was. The row keeps its ids, sizes and dates.
+- **Markers are forgotten by the sweep,** and only when the workspace
+  certainly has no backup key. A key that cannot be read keeps them.
+- **A version conflict keeps the image,** as a failure does: the same save
+  can pass when it is tried again. Only a rule, a permission or a missing
+  record deletes it.
+- **Links are never followed.** A link in the place of the directory or of
+  a file is refused, and deleting one leaves what it points to.
+- **On iOS, no protection means no file.** If the shell gave no way to
+  protect the directory, or its check fails, nothing is written there.
+- **A backup of a workspace that holds files is refused** until slice 4
+  carries them, so that no backup silently lacks them.
+- **PostgreSQL has no `record_files` table.** A server has no file store
+  before §11, and where a server keeps files' keys needs its own decision.
+  Its store refuses a file with `files.unavailable`, and erases none.
+- **The purge erases a record's files itself,** in its own transaction.
+  Removed files and those of deleted fields and objects have a step of
+  their own, which nothing calls until the purge on the phone does, under
+  the same date.
 
 ## Alternatives considered
 
