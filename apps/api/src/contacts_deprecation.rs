@@ -18,7 +18,7 @@ use axum::{
 };
 use chrono::{DateTime, Months, Utc};
 use contacts_plugin::store::{Actor, ContactsStore, PostgresContactsStore};
-use contacts_plugin::EngineMigrationPhase;
+use contacts_plugin::{ContactsError, EngineMigrationPhase};
 use uuid::Uuid;
 
 /// How long after its cutover a workspace's v1 API may be removed, at the
@@ -61,15 +61,20 @@ pub(crate) fn headers(cutover: DateTime<Utc>) -> Option<[(HeaderName, HeaderValu
 
 /// When the workspace's people and organisations moved to the engine, if
 /// they have.
-pub(crate) async fn cutover(state: &AppState, tenant_id: Uuid) -> Option<DateTime<Utc>> {
-    let pool = state.pool.as_ref()?;
+pub(crate) async fn cutover(
+    state: &AppState,
+    tenant_id: Uuid,
+) -> Result<Option<DateTime<Utc>>, ContactsError> {
+    let Some(pool) = state.pool.as_ref() else {
+        return Ok(None);
+    };
     let store = PostgresContactsStore::new(pool.clone());
-    let mut tx = store.begin(tenant_id, Actor::System).await.ok()?;
-    let migration = tx.engine_migration(tenant_id).await.ok()?;
-    tx.commit().await.ok()?;
-    migration
+    let mut tx = store.begin(tenant_id, Actor::System).await?;
+    let migration = tx.engine_migration(tenant_id).await?;
+    tx.commit().await?;
+    Ok(migration
         .filter(|state| state.phase == EngineMigrationPhase::Engine)
-        .and_then(|state| state.cutover_at)
+        .and_then(|state| state.cutover_at))
 }
 
 /// Adds the headers to successful v1 Contacts responses of a workspace on
@@ -91,6 +96,8 @@ pub(crate) async fn deprecation(
     };
     if let Some(found) = cutover(&state, principal.workspace.tenant_id)
         .await
+        .ok()
+        .flatten()
         .and_then(headers)
     {
         response.headers_mut().extend(found);

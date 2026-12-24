@@ -13,8 +13,10 @@
 //! Only the navigation entries change. The Contacts routes keep working
 //! for links saved earlier, through the compatibility API.
 
-use crate::AppState;
+use crate::{objects::unavailable, AppState};
+use axum::response::Response;
 use serde_json::Value;
+use sqlx::PgPool;
 use uuid::Uuid;
 
 /// The page ids Contacts contributes, all under this prefix.
@@ -65,38 +67,58 @@ pub(crate) fn route_to_engine(navigation: &mut [Value]) {
 }
 
 /// Whether `tenant_id`'s People and Organisations open the engine pages. A
-/// failed lookup keeps the Contacts pages, which work on either store.
-pub(crate) async fn engine_pages(state: &AppState, tenant_id: Uuid) -> bool {
+/// failed lookup is refused as unavailable: any answer would be a guess, and
+/// one that differs from the last rebuilds the page the member is on.
+pub(crate) async fn engine_pages(state: &AppState, tenant_id: Uuid) -> Result<bool, Response> {
     let Some(pool) = state.pool.as_ref() else {
-        return false;
+        return Ok(false);
     };
-    if crate::contacts_deprecation::cutover(state, tenant_id)
+    let cutover = crate::contacts_deprecation::cutover(state, tenant_id)
         .await
-        .is_none()
-    {
-        return false;
-    }
-    let Ok(pages) = platform_db::list_ui_metadata_page_states(pool, tenant_id).await else {
-        tracing::warn!("Contacts page customisations unavailable");
-        return false;
-    };
-    let mut layouts = Vec::with_capacity(CONTACTS_RESOURCES.len());
-    for resource in CONTACTS_RESOURCES {
-        match platform_db::get_field_layout(pool, tenant_id, resource).await {
-            Ok(layout) => layouts.push(layout.is_some()),
-            Err(_) => {
-                tracing::warn!("Contacts field layouts unavailable");
-                return false;
-            }
-        }
+        .map_err(|_| {
+            tracing::warn!("Contacts engine migration unavailable");
+            unavailable()
+        })?;
+    if cutover.is_none() {
+        return Ok(false);
     }
     let customised = customised(
-        pages
+        published_pages(pool, tenant_id)
+            .await?
             .iter()
-            .map(|page| (page.page_id.as_str(), page.published_patches().len())),
-        layouts,
+            .map(|(page, patches)| (page.as_str(), *patches)),
+        saved_layouts(pool, tenant_id).await?,
     );
-    opens_engine_pages(true, customised)
+    Ok(opens_engine_pages(true, customised))
+}
+
+/// Each page's id with its count of published patches.
+async fn published_pages(pool: &PgPool, tenant_id: Uuid) -> Result<Vec<(String, usize)>, Response> {
+    let pages = platform_db::list_ui_metadata_page_states(pool, tenant_id)
+        .await
+        .map_err(|_| {
+            tracing::warn!("Contacts page customisations unavailable");
+            unavailable()
+        })?;
+    Ok(pages
+        .iter()
+        .map(|page| (page.page_id.clone(), page.published_patches().len()))
+        .collect())
+}
+
+/// Whether each Contacts resource has a saved field layout.
+async fn saved_layouts(pool: &PgPool, tenant_id: Uuid) -> Result<Vec<bool>, Response> {
+    let mut layouts = Vec::with_capacity(CONTACTS_RESOURCES.len());
+    for resource in CONTACTS_RESOURCES {
+        let layout = platform_db::get_field_layout(pool, tenant_id, resource)
+            .await
+            .map_err(|_| {
+                tracing::warn!("Contacts field layouts unavailable");
+                unavailable()
+            })?;
+        layouts.push(layout.is_some());
+    }
+    Ok(layouts)
 }
 
 #[cfg(test)]
@@ -151,5 +173,39 @@ mod tests {
         assert_eq!(navigation[2]["route"], "/o/custom:project");
         assert_eq!(navigation[3]["route"], "/reports");
         assert_eq!(navigation[4], json!({"id": "broken"}));
+    }
+
+    #[tokio::test]
+    async fn a_failed_lookup_is_refused_and_never_moves_the_pages() {
+        // Nothing listens there, so every lookup fails.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(200))
+            .connect_lazy("postgres://nobody@127.0.0.1:1/none")
+            .expect("a lazy pool");
+        let state = AppState {
+            pool: Some(pool),
+            ..AppState::default()
+        };
+        let refused = engine_pages(&state, Uuid::now_v7())
+            .await
+            .expect_err("refused");
+        assert_eq!(
+            refused.status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+        let pool = state.pool.as_ref().expect("pool");
+        for refused in [
+            published_pages(pool, Uuid::now_v7()).await.map(|_| ()),
+            saved_layouts(pool, Uuid::now_v7()).await.map(|_| ()),
+        ] {
+            assert_eq!(
+                refused.expect_err("refused").status(),
+                axum::http::StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
+        // Without a database there is nothing to look up.
+        assert!(!engine_pages(&AppState::default(), Uuid::now_v7())
+            .await
+            .expect("no lookup"));
     }
 }

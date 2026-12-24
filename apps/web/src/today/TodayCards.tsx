@@ -1,5 +1,5 @@
 import {arrivalStartedEvent} from '../device/arrival';
-import React, {useCallback, useContext, useEffect, useId, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {ArrowDown, ArrowsOutCardinal, ArrowUp, CaretDown, CaretUp, ChatText, CheckCircle, Circle, Equals, LockSimple, MapPin, MapTrifold, Minus, NavigationArrow, PencilSimple, Plus, PushPin, SpinnerGap, SquaresFour, Trash, UsersThree} from '@phosphor-icons/react';
 import {Button, Modal, Select, Skeleton} from '../components/ui';
 import {quote, useLanguage, useT, type MessageId} from '../i18n';
@@ -7,7 +7,7 @@ import {addressLines, mapsDirectionsUrl, mapsWebUrl, readAddress} from '../objec
 import {DeviceMapContext} from '../device/mapContext';
 import {ObjectsApiError, type ObjectDescription, type ObjectSummary, type Report, type ValidationIssue} from '../objects/api';
 import {issueMessage} from '../objects/issues';
-import {PreparedMessageNotice, usePreparedMessage} from '../objects/PreparedMessage';
+import {PreparedMessageNotice, usePreparedMessage, type PreparedMessages, type PrepareMessage} from '../objects/PreparedMessage';
 import {routeObject} from '../shell/apps';
 import {formatCell} from '../objects/QueryConsole';
 import {ReportChartView} from '../objects/Reports';
@@ -22,6 +22,7 @@ import {HeroOrnament} from '../themes/ornaments';
 import {TodayMap} from './TodayMap';
 import {WidgetBuilder} from './WidgetBuilder';
 import {MAX_PERSONAL_WIDGETS, WidgetError, type PersonalWidget, type PersonalWidgetInput, type PersonalWidgetsClient, type WidgetFailure} from './widgets';
+import {unansweredOf, type Unanswered} from './unanswered';
 import './today.css';
 
 type Navigate = (route: string) => void;
@@ -172,6 +173,7 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
   const editing = draft !== null;
   // The scope is compared by value: a new object for the same scope changes nothing.
   const persistence = useMemo(() => (layoutScope ? createLayoutPersistence(layoutScope, layouts ?? createDashboardLayoutClient(layoutScope.workspaceId)) : undefined), [scopeKey, layouts]);
+  const unanswered = useMemo<Unanswered>(() => (layoutScope ? unansweredOf(layoutScope.workspaceId, layoutScope.memberId) : new Map()), [scopeKey]);
   const editingRef = useRef(editing);
   editingRef.current = editing;
   useEffect(() => {
@@ -477,7 +479,7 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
             <div className="today-widget__card" inert={editing}>
               {item.card.available === false
                 ? <UnavailableWidget card={item.card} widgets={widgets} onAnnounce={setAnnouncement} />
-                : <TodayCard card={item.card} client={client} lookups={lookups} onNavigate={onNavigate} onMissing={onMissing} revision={item.card.personal ? personalRevision : 0} />}
+                : <TodayCard card={item.card} client={client} lookups={lookups} unanswered={unanswered} onNavigate={onNavigate} onMissing={onMissing} revision={item.card.personal ? personalRevision : 0} />}
             </div>
             {editing && <>
               <button type="button" className="today-widget__select" aria-pressed={selected === id} aria-label={t.accessibleName('today.edit.select', {card: label})}
@@ -779,8 +781,85 @@ type CardState = {status: 'loading'} | {status: 'missing'} | {status: 'error'} |
 
 /** How long a card on screen waits before each new try after a failure that may pass. */
 const REREAD_MS = [1_000, 2_000, 4_000, 8_000];
+/** How long it is tried again from the first failure on, whatever else asks for it meanwhile. */
+const REREAD_FOR_MS = 15_000;
 
-function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}: {card: AppCardContribution; client: DashboardCardsClient; lookups: CardLookups; onNavigate: Navigate; onMissing: (id: string) => void; revision?: number}) {
+/** What the member does with one record on the `next` card. */
+type Work = {
+  record: string;
+  /** The action whose fields, or confirmation, are open, and what was typed in them. */
+  open: string | null;
+  values: Record<string, string>;
+  /** The action or `item:` tick saved now, until the card's new answer is in. */
+  busy: string | null;
+  failed: Refusal | null;
+};
+
+/**
+ * That work, held by the card and not by what it shows, so that it outlives
+ * a lock that takes the content off the screen. It belongs to one record:
+ * nothing typed, pressed or refused for one ever reaches another.
+ */
+type NextWork = {
+  of(record: string): Work;
+  /** Changes the work on `record`; does nothing once the card shows another, or none. */
+  update(record: string, change: Partial<Work> | ((work: Work) => Partial<Work>)): void;
+  /** The card shows this record now, or none. */
+  showing(record: string | undefined): void;
+  /** Runs `send` unless a request for `record` is still out, whatever the card showed since. */
+  sending(record: string, name: string, send: () => Promise<void>): Promise<void>;
+  isOut(record: string): boolean;
+  /** Whether the card shows this record, or showed it last before a lock. */
+  isShowing(record: string): boolean;
+  /** What was sent without an answer, also by a card that was here before. */
+  unanswered: Unanswered;
+  /** What the last request came to, for a live region. */
+  said: string;
+  say(text: string): void;
+  /** What became of the message the last action prepared (ADR 0041 §9). */
+  messages: PreparedMessages;
+  /** Whether focus was in the content that just left the card. */
+  hadFocus: {current: boolean};
+};
+
+function useNextWork(prepare: PrepareMessage | undefined, unanswered: Unanswered): NextWork {
+  const [work, setWork] = useState<Work | null>(null);
+  const [said, say] = useState('');
+  const messages = usePreparedMessage(prepare);
+  /** The requests that are out, by record. */
+  const out = useRef(new Map<string, string>());
+  const hadFocus = useRef(false);
+  const shown = useRef<string | undefined>(undefined);
+  const [fixed] = useState(() => {
+    const fresh = (record: string): Work => ({record, open: null, values: {}, busy: out.current.get(record) ?? null, failed: null});
+    return {
+      fresh,
+      update: (record: string, change: Partial<Work> | ((work: Work) => Partial<Work>)) => setWork(current => {
+        if (current?.record !== record) return current;
+        return {...current, ...(typeof change === 'function' ? change(current) : change)};
+      }),
+      showing: (record: string | undefined) => {
+        shown.current = record;
+        setWork(current => record === undefined ? null : current?.record === record ? current : fresh(record));
+      },
+      isShowing: (record: string) => shown.current === record,
+      sending: async (record: string, name: string, send: () => Promise<void>) => {
+        if (out.current.has(record)) return;
+        out.current.set(record, name);
+        try {
+          await send();
+        } finally {
+          out.current.delete(record);
+        }
+      },
+      isOut: (record: string) => out.current.has(record),
+    };
+  });
+  const {fresh, ...rest} = fixed;
+  return {...rest, of: record => work?.record === record ? work : fresh(record), unanswered, said, say, messages, hadFocus};
+}
+
+function TodayCard({card, client, lookups, unanswered, onNavigate, onMissing, revision = 0}: {card: AppCardContribution; client: DashboardCardsClient; lookups: CardLookups; unanswered: Unanswered; onNavigate: Navigate; onMissing: (id: string) => void; revision?: number}) {
   const t = useT();
   const {active} = useAppearance();
   const headingId = useId();
@@ -793,6 +872,10 @@ function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}:
   const [refresh, setRefresh] = useState(0);
   const onScreen = useRef(false);
   onScreen.current = state.status === 'ready';
+  /** When the reads since the last good one began to fail. */
+  const failingSince = useRef<number | undefined>(undefined);
+  const work = useNextWork(client.prepareMessage, unanswered);
+  const {showing} = work;
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -800,11 +883,18 @@ function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}:
     const read = (tried: number) => {
       client.card(card.id, card.presentation, controller.signal)
         .then(body => prepareCard(body, lookups))
-        .then(shown => { if (!controller.signal.aborted) setState({status: 'ready', shown, locked: false}); })
+        .then(shown => {
+          if (controller.signal.aborted) return;
+          failingSince.current = undefined;
+          if (shown.presentation === 'next') showing(shown.record?.id);
+          setState({status: 'ready', shown, locked: false});
+        })
         .catch(failure => {
           if (controller.signal.aborted) return;
           const reason = failure instanceof DashboardCardsError ? failure.reason : 'invalid';
-          const wait = onScreen.current && (reason === 'unavailable' || reason === 'locked') ? REREAD_MS[tried] : undefined;
+          failingSince.current ??= Date.now();
+          const inTime = Date.now() - failingSince.current < REREAD_FOR_MS;
+          const wait = onScreen.current && inTime && (reason === 'unavailable' || reason === 'locked') ? REREAD_MS[tried] : undefined;
           if (wait !== undefined) timer = setTimeout(() => read(tried + 1), wait);
           // A card on screen stays through a failure that may pass, for as
           // long as it is tried again; on a locked phone it stays without
@@ -816,9 +906,20 @@ function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}:
     };
     read(0);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [client, card.id, card.presentation, lookups, attempt, revision, refresh]);
-  const retry = useCallback(() => setAttempt(value => value + 1), []);
+  }, [client, card.id, card.presentation, lookups, attempt, revision, refresh, showing]);
+  const retry = useCallback(() => { failingSince.current = undefined; setAttempt(value => value + 1); }, []);
   const changed = useCallback(() => setRefresh(value => value + 1), []);
+  const locked = state.status === 'ready' && state.locked;
+  // Back in front, perhaps unlocked: a locked card is read again, with its whole time.
+  useEffect(() => {
+    const onShown = () => {
+      if (document.visibilityState !== 'visible') return;
+      failingSince.current = undefined;
+      if (locked) changed();
+    };
+    document.addEventListener('visibilitychange', onShown);
+    return () => document.removeEventListener('visibilitychange', onShown);
+  }, [locked, changed]);
   // A yes to the arrival prompt changed a record from outside the card.
   useEffect(() => {
     window.addEventListener(arrivalStartedEvent, changed);
@@ -832,7 +933,6 @@ function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}:
   const ornament = card.presentation === 'next' ? active.theme.ornament : 'none';
   // Its record's period sits on the label's row; with actions to take, the
   // card's description gives way to them (ADR 0041 §8).
-  const locked = state.status === 'ready' && state.locked;
   const next = state.status === 'ready' && !locked && state.shown.presentation === 'next' ? state.shown : undefined;
   const period = next?.record?.period;
   // The same records on the phone's map (ADR 0041 §10), where it has one.
@@ -867,12 +967,12 @@ function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}:
       <p id={errorId} role="status">{t('today.card.failed')}</p>
       <Button size="small" variant="secondary" aria-describedby={errorId} onClick={retry}>{t('common.try_again')}</Button>
     </div>}
-    {state.status === 'ready' && !locked && <CardBodyView card={card} shown={state.shown} client={client} onNavigate={onNavigate} onChanged={changed} />}
+    {state.status === 'ready' && !locked && <CardBodyView card={card} shown={state.shown} client={client} work={work} onNavigate={onNavigate} onChanged={changed} />}
     {mapOpen && deviceMap && listed?.map && <TodayMap client={deviceMap} map={listed.map} records={listed.records} locked={locked} describe={lookups.describe} onNavigate={onNavigate} onChanged={changed} onClose={() => setMapOpen(false)} />}
   </section>;
 }
 
-function CardBodyView({card, shown, client, onNavigate, onChanged}: {card: AppCardContribution; shown: ShownCard; client: DashboardCardsClient; onNavigate: Navigate; onChanged: () => void}) {
+function CardBodyView({card, shown, client, work, onNavigate, onChanged}: {card: AppCardContribution; shown: ShownCard; client: DashboardCardsClient; work: NextWork; onNavigate: Navigate; onChanged: () => void}) {
   const t = useT();
   switch (shown.presentation) {
     case 'count':
@@ -881,7 +981,10 @@ function CardBodyView({card, shown, client, onNavigate, onChanged}: {card: AppCa
         {shown.compare && <CountCompare count={shown.count} compare={shown.compare} />}
       </div>;
     case 'next':
-      return shown.record ? <NextRecord record={shown.record} actions={shown.actions} checklist={shown.checklist} client={client} onNavigate={onNavigate} onChanged={onChanged} /> : <p className="today-card__empty">{t('today.card.empty_next')}</p>;
+      return <>
+        {shown.record ? <NextRecord key={shown.record.id} record={shown.record} actions={shown.actions} checklist={shown.checklist} client={client} work={work} onNavigate={onNavigate} onChanged={onChanged} /> : <p className="today-card__empty">{t('today.card.empty_next')}</p>}
+        <p className="sr-only" aria-live="polite">{work.said}</p>
+      </>;
     case 'list':
       return shown.records.length === 0
         ? <p className="today-card__empty">{t('today.card.empty_list')}</p>
@@ -938,6 +1041,19 @@ function refusal(error: unknown, t: ReturnType<typeof useT>): Refusal {
   }
 }
 
+const isVersionConflict = (error: unknown) => error instanceof ObjectsApiError && error.code === 'records.version_conflict';
+
+/**
+ * Whether a refusal says what became of an action. A version conflict does:
+ * the record is no longer the one it was sent for. For one sent the `first`
+ * time so do the refusals the engine gives before it saves anything. Any
+ * other may come after it was saved: the engine reads the record again for
+ * its answer, and the phone may lock in between.
+ */
+function settles(error: unknown, first: boolean): boolean {
+  return isVersionConflict(error) || (first && error instanceof ObjectsApiError && (error.reason === 'invalid' || error.reason === 'denied' || error.code === 'quick_actions.not_offered'));
+}
+
 /** A start and end in the member's locale: the times alone when both fall today. */
 function periodText(period: {start: string; end: string}, t: ReturnType<typeof useT>): string {
   const start = new Date(period.start);
@@ -961,19 +1077,23 @@ function periodText(period: {start: string; end: string}, t: ReturnType<typeof u
  * ticks run as the member through the engine, which refuses what they may
  * not do; the card then reads its record again.
  */
-function NextRecord({record, actions, checklist, client, onNavigate, onChanged}: {record: ShownRecord; actions: CardAction[]; checklist?: CardChecklist; client: DashboardCardsClient; onNavigate: Navigate; onChanged: () => void}) {
+function NextRecord({record, actions, checklist, client, work, onNavigate, onChanged}: {record: ShownRecord; actions: CardAction[]; checklist?: CardChecklist; client: DashboardCardsClient; work: NextWork; onNavigate: Navigate; onChanged: () => void}) {
   const t = useT();
   const newTabId = useId();
   const formId = useId();
   const failureId = useId();
   const checklistId = useId();
-  const [busy, setBusy] = useState<string | null>(null);
-  const [open, setOpen] = useState<string | null>(null);
-  const [values, setValues] = useState<Record<string, string>>({});
-  const [failed, setFailed] = useState<Refusal | null>(null);
-  const [said, setSaid] = useState('');
-  // What became of the message the last action prepared (ADR 0041 §9).
-  const messages = usePreparedMessage(client.prepareMessage);
+  const {open, values, busy, failed} = work.of(record.id);
+  const {update, isOut, hadFocus, messages} = work;
+  const change = (next: Partial<Work>) => update(record.id, next);
+  const here = useRef<HTMLDivElement>(null);
+  // The next record takes the card while focus is in this one: focus goes to its name, not to the top of the page.
+  useLayoutEffect(() => {
+    const element = here.current;
+    if (hadFocus.current && document.activeElement === document.body) element?.querySelector<HTMLElement>('.today-next__name a')?.focus({preventScroll: true});
+    hadFocus.current = false;
+    return () => { hadFocus.current = element?.contains(document.activeElement) ?? false; };
+  }, [hadFocus]);
   const address = readAddress(record.address);
   const maps = address ? mapsWebUrl(address) : null;
   const directions = address ? mapsDirectionsUrl(address) : null;
@@ -986,10 +1106,12 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
   // A press stays busy until the card's new answer is in: the button keeps
   // focus (aria-disabled, not disabled) and cannot be pressed twice. An
   // answer read while the request is still out does not end it.
-  const inFlight = useRef(false);
-  useEffect(() => { if (!inFlight.current) setBusy(null); }, [record, checklist]);
-  const fail = (error: unknown) => {
-    setFailed(refusal(error, t));
+  useEffect(() => { if (!isOut(record.id)) update(record.id, {busy: null}); }, [record, checklist, update, isOut]);
+  const fail = (error: unknown, again = false) => {
+    const failure = again && isVersionConflict(error) ? {message: t('today.next.maybe_saved'), issues: []} : refusal(error, t);
+    change({busy: null, failed: failure});
+    // Another record has the card now: say whose it was.
+    if (!work.isShowing(record.id)) work.say(t('today.next.failed_for', {record: record.name || t('today.card.unnamed'), reason: failure.message}));
     // A record that changed, or an action no longer offered: show it as it is now.
     if (error instanceof ObjectsApiError && (error.reason === 'conflict' || error.reason === 'missing')) onChanged();
   };
@@ -997,58 +1119,62 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
     if (!client.runAction || !object || version === undefined) return;
     // One that asks for fields, or confirms, takes a second press.
     if ((action.fields.length > 0 || action.confirm === true) && open !== action.name) {
-      setOpen(action.name);
-      setFailed(null);
+      change({open: action.name, failed: null});
       return;
     }
-    setBusy(action.name);
-    setFailed(null);
-    setSaid('');
+    change({busy: action.name, failed: null});
+    work.say('');
     messages.clear();
     const given = Object.fromEntries(action.fields.flatMap(field => {
       const value = (values[field.key] ?? '').trim();
       return value ? [[field.key, value]] : [];
     }));
-    inFlight.current = true;
+    const {runAction} = client;
+    const key = JSON.stringify([object, record.id, action.name]);
+    const again = work.unanswered.has(key);
     try {
-      await client.runAction(object, record.id, action.name, version, given);
-      setOpen(null);
-      setValues({});
-      setSaid(t('today.next.ran', {action: action.label}));
-      // The action is saved. One that prepares a message then has it
-      // written and opened, in the iPhone app only.
-      if (action.message) {
-        const told = await messages.run(object, record.id, action.name);
-        if (told) setSaid(told);
-      }
-      inFlight.current = false;
+      await work.sending(record.id, action.name, async () => {
+        const sent = work.unanswered.get(key);
+        work.unanswered.set(key, sent ?? version);
+        try {
+          await runAction(object, record.id, action.name, sent ?? version, given);
+          work.unanswered.delete(key);
+        } catch (error) {
+          if (settles(error, sent === undefined)) work.unanswered.delete(key);
+          throw error;
+        }
+        change({open: null, values: {}});
+        work.say(t('today.next.ran', {action: action.label}));
+        // The action is saved. One that prepares a message then has it
+        // written and opened, in the iPhone app only.
+        if (action.message) {
+          const told = await messages.run(object, record.id, action.name);
+          if (told) work.say(told);
+        }
+      });
       onChanged();
     } catch (error) {
-      inFlight.current = false;
-      setBusy(null);
-      fail(error);
+      fail(error, again);
     }
   };
   const tick = async (item: CardChecklist['items'][number], done: boolean) => {
     if (!client.tick || !tickable) return;
-    setBusy(`item:${item.id}`);
-    setFailed(null);
-    setSaid('');
-    inFlight.current = true;
+    const {tick: send} = client;
+    change({busy: `item:${item.id}`, failed: null});
+    work.say('');
     try {
-      await client.tick(tickable.object, item.id, tickable.done, done, item.version);
-      inFlight.current = false;
-      setSaid(t(done ? 'today.next.ticked' : 'today.next.unticked', {item: item.name || t('today.card.unnamed')}));
+      await work.sending(record.id, `item:${item.id}`, async () => {
+        await send(tickable.object, item.id, tickable.done, done, item.version);
+        work.say(t(done ? 'today.next.ticked' : 'today.next.unticked', {item: item.name || t('today.card.unnamed')}));
+      });
       onChanged();
     } catch (error) {
-      inFlight.current = false;
-      setBusy(null);
       fail(error);
     }
   };
-  const setValue = (key: string, value: string) => setValues(current => ({...current, [key]: value}));
+  const setValue = (key: string, value: string) => update(record.id, current => ({values: {...current.values, [key]: value}}));
   const ticked = tickable?.items.filter(item => item.done).length ?? 0;
-  return <div className="today-next">
+  return <div className="today-next" ref={here}>
     <p className="today-next__name"><RecordName record={record} onNavigate={onNavigate} /></p>
     {record.through?.filter(field => !field.long).map(field => <p key={field.key} className="today-next__through" aria-label={`${field.label}: ${field.text}`}>{field.text}</p>)}
     {record.fields.length > 0 && <Fields record={record} />}
@@ -1092,7 +1218,7 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
       {(directions || maps) && <span id={newTabId} hidden>{t('today.card.new_tab')}</span>}
       {offered.length > 0 && <div className="today-next__quick">
         {offered.map(action => <Button key={action.name} variant="secondary" size="medium" className="today-action" aria-busy={busy === action.name || undefined} aria-disabled={busy !== null || undefined} aria-describedby={failed ? failureId : undefined} aria-controls={action.fields.length > 0 && open === action.name ? formId : undefined} aria-expanded={action.fields.length > 0 ? open === action.name : undefined} aria-label={open === action.name ? t('today.next.confirm_action', {action: action.label}) : undefined} onClick={() => { if (busy === null) void run(action); }}>{busy === action.name && <SpinnerGap aria-hidden="true" className="ui-spin" weight="bold" />}{open === action.name ? t('today.next.confirm') : action.label}</Button>)}
-        {opened && <Button variant="quiet" size="medium" className="today-action today-action--cancel" aria-disabled={busy !== null || undefined} onClick={() => { if (busy === null) { setOpen(null); setFailed(null); } }}>{t('common.cancel')}</Button>}
+        {opened && <Button variant="quiet" size="medium" className="today-action today-action--cancel" aria-disabled={busy !== null || undefined} onClick={() => { if (busy === null) change({open: null, failed: null}); }}>{t('common.cancel')}</Button>}
       </div>}
     </div>}
     {failed && <div className="today-next__failure" id={failureId} role="alert">
@@ -1100,7 +1226,6 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
       {failed.issues.length > 0 && <ul>{failed.issues.map(issue => <li key={`${issue.field}-${issue.code}`}>{issueMessage(issue, t)}</li>)}</ul>}
     </div>}
     <PreparedMessageNotice messages={messages} record={record.id} className="today-next__message" />
-    <p className="sr-only" aria-live="polite">{said}</p>
   </div>;
 }
 

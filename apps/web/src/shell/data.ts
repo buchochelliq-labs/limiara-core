@@ -1,6 +1,7 @@
 import {draftsContributionFromApi, type DraftsContribution} from '../drafts/types';
 import {guidedCreatesFromApi, type GuidedCreate} from '../objects/guided';
 import {themesFromApi, type ThemesContribution} from '../themes/contributions';
+import {within} from './within';
 import type {AppCardContribution, AppCardPresentation, AppContribution, AppItemContribution, AppItemKind, AppItemView, NavigationContribution, SessionUser, ShellViewModel, Workspace} from './types';
 
 type ApiProblem = {detail?: string; status?: number};
@@ -17,33 +18,30 @@ export const fixtureNavigation: NavigationContribution[] = [
   {id: 'contacts-organisations', label: 'Organisations', route: '/contacts/organisations', icon: 'organisations', order: 110},
 ];
 
-export class WorkspaceRequestSequence {
-  private latest = 0;
-
-  begin() {
-    this.latest += 1;
-    return this.latest;
-  }
-
-  isCurrent(sequence: number) {
-    return sequence === this.latest;
-  }
-}
-
 async function api<T>(path: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api/v1${path}`, {headers: {'content-type': 'application/json'}, signal});
   if (!response.ok) {
     const problem = await response.json().catch(() => ({})) as ApiProblem;
     throw {...problem, status: response.status};
   }
-  return response.json() as Promise<T>;
+  try {
+    return await response.json() as T;
+  } catch (reason) {
+    // It answered, but not with this API's answer: a network's sign-in page, say.
+    // A connection that broke off part of the way is another kind of error.
+    if (reason instanceof SyntaxError) throw {code: 'response.invalid', status: response.status};
+    throw reason;
+  }
 }
+
+/** How long the workspace's features may take to arrive, before their read is ended. */
+export const FEATURES_READ_MS = 30_000;
 
 export async function loadShellContext(signal?: AbortSignal): Promise<{workspaces: Workspace[]; user: SessionUser}> {
   try {
     const [workspaceResult, userResult] = await Promise.all([
-      api<{data: Workspace[]}>('/workspaces', signal),
-      api<{user: {id: string; display_name: string}}>('/me', signal),
+      within(FEATURES_READ_MS, signal, ending => api<{data: Workspace[]}>('/workspaces', ending)),
+      within(FEATURES_READ_MS, signal, ending => api<{user: {id: string; display_name: string}}>('/me', ending)),
     ]);
     return {
       workspaces: workspaceResult.data,
@@ -169,7 +167,9 @@ export function appsFromApi(value: unknown): AppContribution[] {
 }
 
 export async function loadWorkspaceNavigation(workspaceId: string, signal?: AbortSignal): Promise<WorkspaceActivation> {
-  const result = await api<ContributionResponse>(`/workspaces/${workspaceId}/ui/contributions`, signal);
+  const result = await within(FEATURES_READ_MS, signal, ending => api<ContributionResponse>(`/workspaces/${workspaceId}/ui/contributions`, ending));
+  // JSON, but not this API's: a network's own answer, say.
+  if (!Array.isArray(result?.navigation) || !Array.isArray(result.permissions) || typeof result.revision !== 'string') throw {code: 'response.invalid', status: 200};
   return {
     navigation: result.navigation.slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
     permissions: [...result.permissions].sort(),

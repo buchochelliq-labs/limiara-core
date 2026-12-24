@@ -2,6 +2,8 @@
 // `/api/device/session` rather than by the server. The browser never
 // reaches it: the web signs in with its own session.
 
+import {forgetUnanswered} from '../today/unanswered';
+
 export type DevicePhase = 'signed_out' | 'browser' | 'syncing' | 'ready' | 'demo' | 'local' | 'signing_out';
 
 export type DeviceStatus = {
@@ -281,7 +283,7 @@ export function createDeviceSessionClient(fetcher: typeof fetch = fetch): Device
     status: signal => send({}, signal),
     signIn: address => send({method: 'POST', body: JSON.stringify({address})}),
     openDemo: () => send({method: 'POST', body: JSON.stringify({demo: true})}),
-    signOut: () => send({method: 'DELETE'}),
+    signOut: () => { forgetUnanswered(); return send({method: 'DELETE'}); },
     localWorkspaces: async signal => localListFromApi(await call(localPath, {}, signal)),
     createLocal: async (name, ownerName, plugins) => statusFromApi(await call(localPath, {method: 'POST', body: JSON.stringify({name, owner_name: ownerName, ...(plugins ? {plugins} : {})})}) as ApiStatus),
     localPlugins: async signal => localPluginsFromApi(await call(localPluginsPath, {}, signal)),
