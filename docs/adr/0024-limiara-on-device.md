@@ -809,9 +809,9 @@ empty:
 - automations and quick actions;
 - sharing, object permissions, members and roles (there is one member);
 - reports and dashboards, bulk jobs and imports, archiving;
-- the recycle bin's purge and the bin's page: a deleted record can still
-  be undeleted from its own page, and stays in the bin until the worker
-  slice below runs the purge;
+- the worker's recycle-bin purge: the app empties the bins itself, once
+  the member was told and the date has come (ADR 0055; see
+  [Emptying the recycle bins](../api/device.md#emptying-the-recycle-bins));
 - plugins, the change stream, the audit log page and the assistant
   bridge;
 - backup, sync and publish.
@@ -834,7 +834,7 @@ using both side by side is a later slice.
    does today, and ADR 0040's capability grants kept in the workspace's
    file.
 2. A worker on the device while the app runs: after-save automations,
-   background and scheduled jobs, the recycle-bin purge and the outbox.
+   background and scheduled jobs, and the outbox.
    Then automations and quick actions are served.
 3. Local and synced workspaces side by side, with switching.
 4. Backup to the member's own cloud ("Backup to the member's own cloud"

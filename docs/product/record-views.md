@@ -36,7 +36,7 @@ never from the object's name:
 | Navigate | The record has an address in a field the member can read | Opens directions to it in Maps, from wherever the member is. Only opening the link sends the address. |
 | Done | The object's path field has exactly one active positive closing value, the record is not closed, and the member may change the field | Saves that value as an ordinary record update. When a rule needs more values to close, the record form opens with the value set, as the path's closing values do. |
 | Reschedule | The object declares a schedule field (`calendar_start`, [ADR 0041 §4](../adr/0041-field-service.md)) the member may change, and its end field (`calendar_end`) too when it declares one | Opens a date (and time) dialog and saves it as an ordinary record update; a declared end moves by as much as the start, in the same save, so the record keeps its length. |
-| Delete | The member may delete the object's records | Asks first, then moves the record to the recycle bin. |
+| Delete | The member may delete the object's records | Asks first, saying it can be restored for 15 days, then moves the record to the recycle bin. |
 
 Every write goes through the objects API as the member, with the record's
 version: permissions, sharing, field-level security, validation, history

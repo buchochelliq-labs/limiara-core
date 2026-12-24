@@ -30,7 +30,8 @@ request answers `403 local.unavailable`:
   related lists, timeline, history and activity;
 - composite requests, which create, change and delete several records all
   or none, as the guided create wizard does (ADR 0046);
-- `search` and `query`.
+- `search` and `query`;
+- when its [recycle bins](#emptying-the-recycle-bins) start being emptied.
 
 Quick actions, automations, object and field permissions, sharing, owner
 changes, archiving, reports, bulk jobs, draft settings, the assistant policy
@@ -93,6 +94,39 @@ it to its own web view only, under `/api/device/local`:
   `local.storage_unavailable`. A request that reaches a workspace whose
   file is gone answers `409 storage.workspace_missing`, and one that
   arrives while the phone is locked answers `409 storage.workspace_locked`.
+
+## Emptying the recycle bins
+
+A server's worker purges [recycle bins](objects.md#recycle-bin) 15 days after
+a record is deleted. In a local workspace the app does, under one stored
+date (ADR 0055): while there is none, nothing is purged.
+
+- `GET .../recycle-bin` answers `{"set", "removes_from", "notice", "bins":
+  [{"object", "plural_label", "records"}]}`. `set` says whether the date is
+  set, and `removes_from` is the date, or what it would be if it were set
+  now. `bins` names the recycle bins holding records that go once it comes;
+  those of a turned-off plugin, and masters with such details, are left out.
+  `notice` asks the page to show the member the notice.
+- `POST .../recycle-bin/told` with `{"bins": [...], "dismissed": false}`
+  reports that the page showed that notice in front, naming those objects,
+  or was in front with none to name. Without a date it sets one, 22 days
+  ahead: the 15 days and 7 more. If a bin holding something was not named,
+  no date is set, and the answer names it. The notice stays until a report
+  says `dismissed`. Any other body answers `400 recycle_bin.told_invalid`.
+
+The date is set again, 22 days from the clock's new time, when the device's
+clock is earlier than the latest time the workspace has seen or more than 7
+days later. The app compares them when the workspace opens, every hour while
+it is open, before each purge transaction and in the transaction of each
+delete. A phone opened less than once a week therefore keeps deleted records
+for longer, and may keep them without limit; a move forward of 7 days or
+less shortens the 15 days by as much.
+
+Turning a plugin on clears the date, and so does restoring a backup: the
+member is told again before anything goes. The purge runs when the workspace
+opens, when the app comes back to the front and hourly, never while the
+phone is locked. On a synced device neither route is served: the `GET`
+answers `404 resource.unavailable` and the `POST` `403 sync.server_only`.
 
 ## Address lookup on a device
 

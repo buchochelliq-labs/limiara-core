@@ -967,6 +967,16 @@ passes; a pass with nothing due changes nothing. A record undeleted before
 the purge reaches it is never purged: each record is claimed with a write
 that checks it is still in the bin.
 
+A plugin that is turned off hides its objects with their recycle bins, so
+the purge passes over their records, and over a master with such records
+among its details, however long they have been deleted. Once the plugin is on
+again they are purged as any other: after 15 days in the bin, counted from
+the deletion.
+
+A workspace kept only on a device has no worker. The app purges it by the
+same rules once its [removal date](device.md#emptying-the-recycle-bins)
+has come. A synced device purges nothing itself.
+
 What the purge leaves and adds:
 
 - Audit entries and published events of the record's life stay, as all
