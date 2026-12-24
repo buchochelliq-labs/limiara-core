@@ -2,16 +2,17 @@
 
 ## Status
 
-Proposed (2026-12-24). A design; nothing is built. Issues #198, #331, #37.
+Accepted (2026-12-24), not built. Issues #198, #331, #37. The product owner
+approved the screens and the points under [As decided](#as-decided).
 
 Chosen by the product owner: photos and a customer's signature on a visit,
 on the iPhone first, for one person offline with no server, and behaving
 the same once there is a server.
 
-If accepted, it amends ADR 0024 ("Standalone workspaces", "Export to Files
+It amends ADR 0024 ("Standalone workspaces", "Export to Files
 and backup to a folder", "Backup to the member's own cloud", "Tiered
 storage") and ADR 0041 (§7), and gives the file port of ADR 0013 its first
-adapter. Builds on ADR 0015, ADR 0017, ADR 0035 (field permissions) and
+adapter; each slice updates the text it changes. Builds on ADR 0015, ADR 0017, ADR 0035 (field permissions) and
 ADR 0036.
 
 ## Context
@@ -47,8 +48,7 @@ What the code does today, checked on 2026-12-24:
 
 Neither can be unique, indexed, searchable, given a default, filtered or
 sorted by, imported, or set by an automation. Formulas and validation rules
-may only ask `ISBLANK` and `ISCHANGED`, so a workspace can write "Done
-needs a signature". The assistant bridge does not offer them.
+may only ask `ISBLANK` and `ISCHANGED`. The assistant bridge does not offer them.
 
 The kernel, the shell and the native code name no business object. Field
 Service declares the two fields on Visit and nothing else.
@@ -143,7 +143,7 @@ directory, so it cannot race another.
 
 | What happens | The files |
 | --- | --- |
-| A photo is removed, or a signature replaced or cleared | Kept 15 days, then erased (open question 3) |
+| A photo is removed, or a signature replaced or cleared | Kept 15 days, then erased. A photo has "Put back" and "Delete now" meanwhile |
 | The record is deleted | Kept while it is in the recycle bin; undeleting brings them back |
 | The record is purged | Erased in the same transaction as its history |
 | The field or its object is deleted | Kept 15 days, then erased |
@@ -154,11 +154,30 @@ directory, so it cannot race another.
 - **Erasing** deletes the key in a transaction, then the file. A crash in
   between leaves a file the sweep deletes. A row without its key stays
   only until the backup folder no longer needs the name (§9).
-- **The purge must run on the phone.** Slice 1 runs the engine's existing
-  purge when a local workspace opens. Otherwise deleted photos would fill
-  the phone for good. Deleted records then leave after 15 days, as on a
-  server.
+- **Put back and Delete now** are under "Removed photos", below the photos,
+  shown only while there are some, each with the day it goes. Putting one
+  back counts towards the field's limit. Delete now asks first.
 - **Wipe** deletes three files by name today; it gains the directory.
+
+**The recycle bin on the phone.** Slice 1 also runs the engine's purge in
+local workspaces, for every record and not only those with photos;
+otherwise deleted photos would fill the phone for good. The bin's list
+already says "Deleted records are permanently removed after 15 days", but
+on a phone that has not been true, and the question asked before a delete
+gives no number of days. So nothing goes at the update:
+
+- **The purge starts 15 days after the first opening with this version.**
+  Until then it removes nothing, so a record deleted months ago gets 15
+  more days.
+- **The member is told once,** if any bin holds something: "Deleted records
+  are now removed after 15 days. 12 in your recycle bins will be removed
+  from 8 January. Restore any you want to keep." It names each object with
+  a link to its bin, and stays until dismissed.
+- **A restored backup starts the 15 days again,** with the same notice.
+- **The delete question says it too:** "It moves to the recycle bin, where
+  it can be restored for 15 days."
+
+A synced phone runs no purge: its server does.
 
 ### 6. Making an image safe
 
@@ -209,6 +228,32 @@ original, nor for SVG, HTML, PDF or video.
   offers the library. Android, the desktop and iPad show photos already
   there and do not offer the camera or the library for now.
 
+**The screens,** as approved:
+
+1. *On the visit:* Photos with their number and previews, "Take photo" and
+   "Choose photos"; Customer's signature, "Not signed yet" and "Get
+   signature"; the completion notes.
+2. *One photo:* "1 of 3" above it, a swipe to the next, its Caption,
+   Remove and Done. The caption is saved on Done and on leaving.
+3. *The customer signs:* the visit's title, the date and the completion
+   notes, then the space to sign, "Name of the person signing" filled in
+   with the client's name to check or change, Clear and "Save signature".
+   Save waits for a mark and a name.
+4. *Tapping Done:* what the visit has and lacks (§8).
+5. *Afterwards:* the photos, and the signature with the signer's name and
+   "Signed 24 December 2026, 11:42" under it. The photo buttons stay after
+   Done, which the mock-up does not show.
+
+The shell draws these from the field types and the plugin's declarations;
+"visit" and "customer" are the plugin's words.
+
+**VoiceOver.** Each control is read by its visible words, with what it acts
+on: "Photo 1 of 3, Before: leaking elbow joint", "Remove photo 1 of 3",
+"Add photos", "Customer's signature, missing", "Signature of João Ferreira,
+signed 24 December 2026, 11:42". Previous and Next actions stand in for the
+swipe, and the space to sign is one element, "Signature area, empty" or
+"signed", that takes touches directly.
+
 **Showing.** `GET .../records/{record}/files/{field}/{file}`, with
 `?size=preview`, on the app's own origin, as an ordinary image address:
 
@@ -244,20 +289,33 @@ original, nor for SVG, HTML, PDF or video.
   and the phone's time, set by the engine and not by the page. Its hash
   goes into history. A signature field always records history while its
   object does.
-- It cannot be edited. Replacing or clearing it is its own act, asks
-  first, and stays in history with who and when.
+- It cannot be edited. Until the visit is Done it can be replaced or
+  removed; each is its own act, asks first, and stays in history with who
+  and when. From Done on it is fixed: a Field Service rule refuses any
+  change to it, adding one to a visit finished without included.
 - **Later edits show.** The page under the signature lists the tracked
   fields that changed after the time signed: "Changed after signing:
   Completion notes". Completion notes does not track history today, so
   Field Service turns that on.
-- The signing screen shows the visit's title and completion notes above
-  the line, so the customer sees what they sign.
+- The signing screen shows the title, the date and the completion notes
+  above the line, so the customer sees what they sign. Notes just typed in
+  the Done sheet are saved before that screen opens, so it shows what the
+  record says.
 
 **What it is not.** It is a picture of a mark, with a name and a time that
 the phone gives. It does not prove who signed, and the app makes no legal
 claim. Strokes, pressure, speed and timing are not sent by the page or
 kept: no biometric data. Someone holding the unlocked phone can change its
 clock.
+
+**Done asks, and does not insist.** The Done action lists the checklist
+("4 of 4"), the photos ("3", with Add) and the signature (with "Get
+signature"), ticked or not, above the completion notes, then "Not yet" and
+"Done". Missing photos or a missing signature never stop Done. The existing
+rule that required checklist items must be ticked still does. Which fields
+the sheet lists is a new part of a quick action's declaration, so the shell
+knows none of them. After Add or "Get signature" the member is back at the
+sheet.
 
 ### 9. Backup, restore and export
 
@@ -283,7 +341,7 @@ disagree with it. The folder's provider sees sizes and counts, as today.
   first backup of the new one is complete.
 
 **A backup made by hand** goes to a folder the member picks, in the same
-layout, once the workspace holds a file (open question 5). Without files
+layout, once the workspace holds a file (As decided, 7). Without files
 it stays one file through the export sheet.
 
 **Restore** picks the folder and lists its backups, newest first. The
@@ -346,7 +404,8 @@ upgrade that brings one. A signed-in phone therefore does not show them.
 Each merges by itself.
 
 1. **The file port and storage.** Sealed files, `record_files`, the
-   sweep, the purge on a local workspace, wipe. No field can use it.
+   sweep, wipe, and the recycle bin's purge on the phone with its notice
+   (§5). No field can use the port.
 2. **The two field types.** Values, saves, history, access and the routes,
    on SQLite, with the PostgreSQL types refused. No released app can
    create such a field: the Object Manager does not list the types, and
@@ -357,7 +416,7 @@ Each merges by itself.
 4. **Backup, restore and export** (§9).
 5. **Turned on, with Field Service.** The types are allowed, and Visit
    gains `photos` and `customer_signature`, both personal data with
-   history on; the Next visit card offers both. The installer learns to leave
+   history on, the rule of §8 and the Done sheet. The installer learns to leave
    out fields a workspace has no file store for (§11).
 6. **Tidying up.** Limits, notices, Diagnostics, "Check this backup".
 7. **With a server** (§11), in slices of its own.
@@ -378,6 +437,8 @@ gone. Only on an iPhone: the camera, a lock while it is open, memory with
 ## Alternatives considered
 
 - **Bytes in the database, a second database, plain files:** §3.
+- **Also saving photos to the phone's library.** It puts pictures of
+  customers' homes in the member's own cloud, and needs a permission.
 - **Saving photos with the form.** It needs a staging area, drafts that
   hold files and more ways to leave orphans, and can lose a signature.
 - **Naming files by content hash,** as ADR 0013 and ADR 0024's backup
@@ -400,22 +461,23 @@ gone. Only on an iPhone: the camera, a lock while it is open, memory with
   until that backup is rotated out, by whoever holds the recovery key.
 - Fine detail beyond 2048 pixels is lost for good.
 
-## Open questions for the owner
+## As decided
 
-1. **Must a visit have a signature to be Done?** Recommended: no.
-   Customers are often away. A workspace can add the rule itself.
-2. **May a signature change after Done?** Recommended: no, a Field Service
-   rule refuses it, as Done is final. Photos may still be added.
-3. **How long is a removed photo kept?** Recommended: 15 days, like a
-   deleted record, with "Put back" and "Delete now".
-4. **Is 2048 pixels enough?** Recommended: yes. It suits a room, a leak or
-   a meter; for a small serial plate the member moves closer. Going to
-   3072 roughly doubles the storage.
-5. **May a backup by hand become a folder?** Recommended: yes. One file
-   would need as much free space again as all the photos.
-6. **Also save photos to the phone's library?** Recommended: no. It puts
-   pictures of customers' homes in the member's own cloud, and needs a
-   permission.
+By the product owner, 2026-12-24, with the screens of §7:
+
+1. **Done never requires photos or a signature.** The Done sheet shows what
+   is missing, with Add and "Get signature". Required checklist items still
+   block Done.
+2. **A signature can be replaced or removed until Done,** recorded in
+   history, and is fixed after it. Photos may still be added after Done.
+3. **A reduced copy only,** 2048 pixels on the long edge, never the
+   original.
+4. **Never written to the phone's photo library.**
+5. **Visits first.** Other objects later, through the same field types.
+6. **A removed photo is kept 15 days,** with "Put back" and "Delete now".
+7. **A backup made by hand becomes a folder.**
+8. **Workspaces on the phone only come first.** Workspaces on a server get
+   the fields with the server slices.
 
 ## Checked and assumed
 
