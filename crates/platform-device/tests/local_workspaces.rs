@@ -3891,7 +3891,13 @@ async fn emptying_the_bin_gives_way_to_a_lock_a_close_and_a_wipe() {
             .await
             .expect("created");
         let record = define_and_save(&controller, local.id).await;
+        // Closed meanwhile: its sweep does not know of a file being saved
+        // through another opening of the storage.
+        controller.close_local().await;
         let file = add_sealed(&phone, &clock, local.id, &record, false).await;
+        controller.open_local(local.id).await.expect("open again");
+        // A close also waits for what the opening reads, which is let finish.
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         delete_note(&controller, local.id, &record).await;
         clock.pass(1);
         let empty = format!("/api/v1/workspaces/{}/recycle-bin/empty", local.id);
