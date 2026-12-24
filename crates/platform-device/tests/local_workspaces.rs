@@ -826,23 +826,24 @@ async fn a_suspended_workspace_closes_its_file_and_reopens_once_the_phone_unlock
     };
     assert!(wal(&phone), "an open file keeps its write-ahead log");
     // Whether this process holds the workspace's files open, on Linux and
-    // Apple systems alike: `/dev/fd` lists its open files, compared by file
-    // number. A remaining write-ahead log would not tell: a connection
+    // Apple systems alike: `/dev/fd` lists its open files, compared by device
+    // and file number. A remaining write-ahead log would not tell: a connection
     // closed in the middle of a query can leave one that nothing holds open.
     // Every connection holds the workspace's own file, which stays on disk.
     let open = |phone: &Phone| {
         use std::os::unix::fs::MetadataExt as _;
-        let files: Vec<u64> = phone
+        let files: Vec<(u64, u64)> = phone
             .local_files(local.id)
             .iter()
             .filter_map(|path| std::fs::metadata(path).ok())
-            .map(|file| file.ino())
+            .map(|file| (file.dev(), file.ino()))
             .collect();
+        assert!(!files.is_empty(), "the workspace's file is on disk");
         std::fs::read_dir("/dev/fd")
             .expect("the open files")
             .flatten()
             .filter_map(|entry| std::fs::metadata(entry.path()).ok())
-            .any(|file| files.contains(&file.ino()))
+            .any(|file| files.contains(&(file.dev(), file.ino())))
     };
     assert!(open(&phone), "an open workspace holds its file");
 
