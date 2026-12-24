@@ -842,7 +842,8 @@ async fn a_suspended_workspace_closes_its_file_and_reopens_once_the_phone_unlock
         std::fs::read_dir("/dev/fd")
             .expect("the open files")
             .flatten()
-            .filter_map(|entry| std::fs::metadata(entry.path()).ok())
+            .filter(|entry| std::fs::metadata(entry.path()).is_ok_and(|file| file.is_file()))
+            .filter_map(|entry| std::fs::File::open(entry.path()).ok()?.metadata().ok())
             .any(|file| files.contains(&(file.dev(), file.ino())))
     };
     assert!(open(&phone), "an open workspace holds its file");
