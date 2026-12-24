@@ -1,0 +1,19 @@
+name: fd-probe
+on:
+  push:
+    branches: [claude/scratch-fd-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustc --edition 2021 probe.rs -o probe && ./probe
+      - run: |
+          rustup target add aarch64-apple-ios-sim
+          rustc --edition 2021 --target aarch64-apple-ios-sim probe.rs -o probe-sim
+          id=$(xcrun simctl list devices available --json | jq -r '[.devices | to_entries[] | select(.key | test("iOS")) | .value[]] | last | .udid')
+          xcrun simctl boot "$id" && xcrun simctl bootstatus "$id" -b >/dev/null
+          xcrun simctl spawn "$id" "$PWD/probe-sim"
