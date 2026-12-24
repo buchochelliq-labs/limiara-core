@@ -411,16 +411,16 @@ async fn a_clear_the_phone_refused_is_handed_again() {
 }
 
 /// The phone's question waits on screen while the member turns the
-/// reminder off, or opens another workspace: their late yes turns nothing
-/// on.
+/// reminder off, opens another workspace, or closes this one and opens it
+/// again: their late yes turns nothing on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_late_answer_undoes_no_turn_off_and_reaches_no_other_workspace() {
-    for elsewhere in [false, true] {
+async fn a_late_answer_undoes_no_turn_off_and_reaches_no_other_session() {
+    for meanwhile in ["turned off", "another workspace", "opened again"] {
         let directory = tempfile::tempdir().expect("dir");
         let phone = Phone::new(Allowed::NotAsked, Allowed::Ready);
         let shell = Arc::new(shell(directory.path(), Some(phone.clone())));
         shell.controller().resume().await;
-        open(&shell, "First").await;
+        let first = open(&shell, "First").await;
         phone.hold_question(true);
         let asking = tokio::spawn({
             let shell = shell.clone();
@@ -434,27 +434,40 @@ async fn a_late_answer_undoes_no_turn_off_and_reaches_no_other_workspace() {
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        let meanwhile = if elsewhere {
-            shell.controller().close_local().await;
-            open(&shell, "Second").await;
-            200
-        } else {
-            put(&shell, json!({"reminder": REMINDER, "enabled": false}))
-                .await
-                .0
+        let ran = match meanwhile {
+            "another workspace" => {
+                shell.controller().close_local().await;
+                open(&shell, "Second").await;
+                true
+            }
+            // The same workspace and member, but not the same session.
+            "opened again" => {
+                shell.controller().close_local().await;
+                shell.controller().open_local(first).await.is_ok()
+            }
+            _ => {
+                put(&shell, json!({"reminder": REMINDER, "enabled": false}))
+                    .await
+                    .0
+                    == 200
+            }
         };
         // Released before anything is asserted: a failed test must not
         // leave a thread waiting.
         phone.hold_question(false);
         let (status, refused) = asking.await.expect("ran");
         assert!(on_screen, "the phone asked");
-        assert_eq!(meanwhile, 200);
-        let code = if elsewhere {
-            "reminders.no_workspace"
-        } else {
+        assert!(ran, "{meanwhile}");
+        let code = if meanwhile == "turned off" {
             "reminders.changed"
+        } else {
+            "reminders.no_workspace"
         };
-        assert_eq!((status, &refused["code"]), (409, &json!(code)));
+        assert_eq!(
+            (status, &refused["code"]),
+            (409, &json!(code)),
+            "{meanwhile}"
+        );
         assert!(shell.controller().reminder_settings().on.is_empty());
         shell.controller().close_local().await;
         shell.controller().shut_down().await;

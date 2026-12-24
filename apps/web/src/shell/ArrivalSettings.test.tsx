@@ -86,6 +86,24 @@ describe('Settings → Ask when I arrive (ADR 0041 §13)', () => {
     expect(container.querySelector('[role="alert"], .ui-alert')?.textContent).toContain('Allow Location for it');
   });
 
+  it('moves focus to the explanation, and back to the switch when it closes', async () => {
+    const client = phone(off);
+    await open(client);
+    const heading = () => container.querySelector('.arrival-settings__explain h2');
+    await press('Turn on');
+    expect(heading()?.getAttribute('tabindex')).toBe('-1');
+    expect(document.activeElement).toBe(heading());
+    await press('Cancel');
+    expect(document.activeElement).toBe(button('Turn on'));
+    vi.mocked(client.change).mockRejectedValueOnce(new ArrivalError('denied'));
+    await press('Turn on');
+    await press('Continue');
+    expect(document.activeElement).toBe(button('Turn on'));
+    await press('Turn on');
+    await press('Continue');
+    expect(document.activeElement).toBe(button('Turn off'));
+  });
+
   it('shows the distance, what the phone allows, and turns off', async () => {
     const client = phone({...on, location: 'when_in_use', notifications: false});
     await open(client);

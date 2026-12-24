@@ -359,7 +359,9 @@ answers a record.
   what the phone shows.
 - `GET /api/device/activity/opened` waits up to 25 seconds for the member
   to tap the activity: `200` with `object`, the API name of the object
-  whose list the page opens, or `204`. It never names a record.
+  whose list the page opens, or `204`. It never names a record. One
+  request waits at a time: a newer one makes an older one answer `204` at
+  once.
 
 The setting is the member's, for the open workspace on this device: it is
 kept with the session or with the local workspace's entry, and starts off
@@ -388,7 +390,8 @@ record.
   refusal, then or earlier, answers `403 reminders.off_in_system` and
   leaves it off. An answer that comes after the member turned a reminder
   off again answers `409 reminders.changed`, and one that comes once
-  another workspace is open `409 reminders.no_workspace`; neither turns
+  another workspace is open, or the member signed out and in again, `409
+  reminders.no_workspace`; neither turns
   anything on. A declaration the workspace does not have for the member
   answers `404 reminders.not_offered`, anything else unexpected `400
   reminders.invalid`, no open workspace `409 reminders.no_workspace`,
@@ -397,7 +400,8 @@ record.
   one off always clears its notices.
 - `GET /api/device/reminders/opened` waits up to 25 seconds for the member
   to tap a notice: `200` with `object`, the API name of the object whose
-  list the page opens, or `204`. It never names a record.
+  list the page opens, or `204`. It never names a record. One request
+  waits at a time: a newer one makes an older one answer `204` at once.
 
 The setting is kept as the activity's is, and starts off for whoever
 signs in next.

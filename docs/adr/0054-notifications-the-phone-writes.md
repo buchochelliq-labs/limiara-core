@@ -345,7 +345,8 @@ The build PRs give the steps and update `docs/operations/testflight.md`.
 ### The reminder, 2026-12-23
 
 - **What iOS is handed** for each notice is the text, the time and an
-  identifier: a fixed prefix, a random token and the time again. The
+  identifier: a fixed prefix, a random token, a digest of which
+  declaration the text is of (keyed by the token) and the time again. The
   token is one for the workspace on this device, not one for each notice
   (§3): 16 random bytes made when the member turns the first reminder on,
   kept with the setting and dropped with the last. It is kept because a
@@ -369,25 +370,37 @@ The build PRs give the steps and update `docs/operations/testflight.md`.
   for every declaration (§7), on this device (an open question below).
   Turning off, and a change of lead time or language, count at once from
   what was last read. An answer to iOS's question that comes after the
-  member turned a reminder off, or in another workspace, turns nothing
-  on.
+  member turned a reminder off, in another workspace, or after they
+  signed out and in again, turns nothing on.
 - **The explanation** comes before iOS's question only while iOS has
-  never asked; the page always says what the notice says.
+  never asked; the page always says what the notice says. A reminder that
+  is on while iOS has not asked says that nothing is shown yet, with an
+  action that explains and then asks.
 - **The page's words** differ from §8's drafts: the page is called
   "Reminders", its lead times read "30 minutes" under "How long before",
   and no text names the app.
 - **After a silent push** the app waits up to two seconds, once it has
   synced, for iOS to hold the renewed notices before it says it is done.
   A clear iOS refuses is tried again every ten seconds while the app
-  runs.
+  runs. The native half reads its notices again after clearing them; if
+  iOS lags behind its own removal, that reads as a refusal and is tried
+  again too, which only an iPhone can show.
 - **A tap** gives the shell the identifier only. The page opens the home
   of the app that lists the object, as for the activity; a notice of
-  another workspace opens nothing.
+  another workspace, or of a reminder since turned off, opens nothing.
+  While the records cannot be read, as just after a cold start, the tap is
+  kept and read again for up to a minute, for the activity too.
+  One page at a time waits for taps: a newer request takes over from one a
+  reload left behind, for the activity too. A tap in the moment between
+  the reload and the new request can still be lost; the app opens all the
+  same, at the page it was on.
 - **The arrival prompt** gains from the same entitlement: its question is
   time-sensitive too, as it already asked to be.
 - **Residuals.** A phone that was switched off at the time may show the
   notice late, when its minutes are no longer true. Two declarations at
-  one time share one notice, with the words of the first by id. A phone
+  one time share one notice, with the words of the first by id; once its
+  record goes, a notice still to come is written anew with the other's
+  words, and one already shown is cleared. A phone
   not opened, and with no push, keeps what it last had (§3).
 - **Not built:** the simulator test of §10 (a notice pending, then gone
   after a clear), and the OS background refresh of §5, which the app does

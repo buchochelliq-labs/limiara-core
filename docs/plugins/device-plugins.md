@@ -141,8 +141,9 @@ notifications:
 - **Not yet run.** CI compiles the Swift. Everything else needs an
   iPhone: a notice shown with the app closed, force-quit and in a Focus;
   the tap, from a cold launch too; a clear after a sign-out, a wipe in the
-  background, and a turn-off; and both plugins' notifications side by
-  side.
+  background, and a turn-off; how soon iOS says a removed notice is gone
+  (until it does, the clear counts as refused and is tried again after ten
+  seconds); and both plugins' notifications side by side.
 
 ## Arrival circles
 

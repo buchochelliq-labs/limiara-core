@@ -600,6 +600,10 @@ impl ArrivalSettingsError {
 struct State {
     /// The open workspace's engine, acting as its member.
     engine: Option<ObjectService>,
+    /// Counts the sessions closed: signing in again as the same member is
+    /// another session, and a new engine for the member who stays signed in
+    /// is not.
+    session: u64,
     settings: ArrivalSettings,
     places: Vec<Place>,
     /// Whether the open workspace has a prompt for this member.
@@ -690,12 +694,13 @@ impl ArrivalService {
         }
     }
 
-    /// Whose workspace is open, by workspace and member: `None` while none
-    /// is.
-    pub fn whose(&self) -> Option<(uuid::Uuid, uuid::Uuid)> {
+    /// Whose workspace is open, by workspace, member and session: `None`
+    /// while none is. Something asked in one session never counts in the
+    /// next, even of the same member.
+    pub fn whose(&self) -> Option<(uuid::Uuid, uuid::Uuid, u64)> {
         let state = locked(&self.0.state);
         let caller = state.engine.as_ref()?.caller();
-        Some((caller.tenant_id(), caller.user_id()))
+        Some((caller.tenant_id(), caller.user_id(), state.session))
     }
 
     pub fn settings(&self) -> ArrivalSettings {
@@ -715,7 +720,10 @@ impl ArrivalService {
     /// yet answered are dropped.
     pub fn closed(&self) {
         let mut state = locked(&self.0.state);
-        *state = State::default();
+        *state = State {
+            session: state.session + 1,
+            ..State::default()
+        };
         self.publish(Watch::default());
     }
 

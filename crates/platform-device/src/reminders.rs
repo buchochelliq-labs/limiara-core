@@ -14,8 +14,8 @@
 //!   server can set it.
 //! - **What is handed over** ([`Notice`]): the declaring plugin's fixed
 //!   text in the member's language, the time it is shown, and an id made
-//!   of a random token and that same time. No record id, no name, no
-//!   address and no status.
+//!   of a random token, a digest of which text it is and that same time.
+//!   No record id, no name, no address and no status.
 //! - **Which** ([`schedule`]): for the member's own records in the next seven
 //!   days, the lead time before each; never one whose time to be shown has
 //!   passed, since its text would be false; one for records that share a
@@ -45,7 +45,7 @@ use platform_objects::{ObjectError, ObjectService};
 use plugin_contract::reminders::LEAD_MINUTES;
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -60,6 +60,9 @@ pub const LEAD_DEFAULT: u16 = 30;
 pub const TAP_WAIT: Duration = Duration::from_secs(60);
 /// How long a burst of changes waits before one refresh answers it.
 const SETTLE: Duration = Duration::from_millis(300);
+/// How long a page waits to read again what a tap was for, when it could
+/// not be read.
+const TAP_RETRY: Duration = Duration::from_millis(300);
 /// Declarations a member may have on: far more than plugins declare.
 const MAX_ON: usize = 16;
 
@@ -174,7 +177,9 @@ fn new_token() -> Option<String> {
 /// A notice the OS is asked to show, and all it is handed of it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Notice {
-    /// `<token>.<at>`: it says nothing the notice does not.
+    /// `<token>.<words>.<at>`, where `<words>` is a digest of the
+    /// declaration the text is of ([`words_mark`]): it says nothing the
+    /// notice does not.
     pub id: String,
     /// The declaring plugin's text, in the member's language.
     pub text: String,
@@ -216,7 +221,10 @@ pub struct Planned {
 /// ever does.
 ///
 /// A record's time counts to the minute, as every page shows it, so two
-/// records shown at the same time of day share one notice.
+/// records shown at the same time of day share one notice: with the words
+/// of the first declaration by id. Of those already shown, every
+/// declaration with a record still ahead is listed, since the OS may show
+/// the words of any of them.
 pub fn schedule(
     candidates: &[ReminderCandidate],
     settings: &ReminderSettings,
@@ -234,13 +242,26 @@ pub fn schedule(
         })
         .collect();
     all.sort_by(|a, b| (a.at, &a.reminder).cmp(&(b.at, &b.reminder)));
-    all.dedup_by_key(|planned| planned.at);
+    all.dedup();
     let (shown, mut pending): (Vec<_>, Vec<_>) = all
         .into_iter()
         .partition(|planned| planned.at <= now.timestamp());
+    pending.dedup_by_key(|planned| planned.at);
     pending.retain(|planned| lease_expires.is_none_or(|lease| planned.at < lease.timestamp()));
     pending.truncate(MAX_NOTICES);
     (pending, shown)
+}
+
+/// What a notice's id says of its words: a digest of the declaration they
+/// are of, under the workspace's token. When the record a shared notice was
+/// written for goes and another stays, the id differs, so a notice whose
+/// words are no longer true is cleared or written anew.
+fn words_mark(token: &str, reminder: &str) -> String {
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, token.as_bytes());
+    ring::hmac::sign(&key, reminder.as_bytes()).as_ref()[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// A declaration, as the settings screen needs it.
@@ -310,9 +331,39 @@ struct State {
     /// its member's access and of the setting. A read begun before one
     /// publishes nothing; the refresh that follows each answers.
     round: u64,
+    /// Counts the sessions closed or replaced by another member's: signing
+    /// in again as the same member is another session, and a new engine for
+    /// the member who stays signed in is not.
+    session: u64,
     /// When a notice was last tapped, and its id, until the web shell is
     /// told.
     tapped: Option<(DateTime<Utc>, String)>,
+}
+
+impl State {
+    /// Whether the notice `id` was made under the settings open now: one of
+    /// another workspace, member or time they were on is not.
+    fn holds(&self, id: &str) -> bool {
+        let token = id.split_once('.').map(|(token, _)| token);
+        token.is_some() && self.settings.reminds() == token
+    }
+
+    /// The object the notice `id` was for: that of the declaration its
+    /// words are of, while the member has it on. `None` for any other
+    /// notice, and for one that is not this workspace's.
+    fn object_of(&self, id: &str) -> Option<String> {
+        if !self.holds(id) {
+            return None;
+        }
+        let mut parts = id.splitn(3, '.');
+        let (token, words, _at) = (parts.next()?, parts.next()?, parts.next()?);
+        self.offers
+            .iter()
+            .find(|offer| {
+                self.settings.is_on(&offer.reminder) && words_mark(token, &offer.reminder) == words
+            })
+            .map(|offer| offer.object.clone())
+    }
 }
 
 /// The clock the service reads, so tests can set the time.
@@ -340,6 +391,9 @@ struct Inner {
     order: tokio::sync::Mutex<()>,
     asked: AtomicBool,
     taps: tokio::sync::Notify,
+    /// The page that asked last for the next tap: an earlier one's request,
+    /// left behind by a reload, gives way to it.
+    page: AtomicU64,
     clock: ReminderClock,
     /// The carried plugins' manifests, which declare the reminders and are
     /// the only source of their words.
@@ -384,6 +438,7 @@ impl ReminderService {
             order: tokio::sync::Mutex::new(()),
             asked: AtomicBool::new(false),
             taps: tokio::sync::Notify::new(),
+            page: AtomicU64::new(0),
             clock,
             plugins,
         }))
@@ -417,10 +472,13 @@ impl ReminderService {
         locked(&self.0.state).settings.clone()
     }
 
-    /// Whose workspace is open, by workspace and member: `None` while none
-    /// is.
-    pub fn whose(&self) -> Option<(uuid::Uuid, uuid::Uuid)> {
-        locked(&self.0.state).engine.as_ref().map(whose)
+    /// Whose workspace is open, by workspace, member and session: `None`
+    /// while none is. Something asked in one session never counts in the
+    /// next, even of the same member.
+    pub fn whose(&self) -> Option<(uuid::Uuid, uuid::Uuid, u64)> {
+        let state = locked(&self.0.state);
+        let (workspace, member) = whose(state.engine.as_ref()?);
+        Some((workspace, member, state.session))
     }
 
     /// A workspace opened: `engine` reads it as its member. The open
@@ -433,6 +491,7 @@ impl ReminderService {
             let mut state = locked(&self.0.state);
             let before = state.holder.replace(whose(&engine));
             if before != state.holder {
+                state.session += 1;
                 state.read = None;
                 if before.is_some() {
                     self.publish(Notices::default());
@@ -453,6 +512,7 @@ impl ReminderService {
         let mut state = locked(&self.0.state);
         *state = State {
             round: state.round + 1,
+            session: state.session + 1,
             ..State::default()
         };
         self.publish(Notices::default());
@@ -512,7 +572,10 @@ impl ReminderService {
         };
         let plugins = self.manifests();
         let (pending, shown) = schedule(&read.candidates, &state.settings, now, read.lease_expires);
-        let id = |planned: &Planned| format!("{token}.{}", planned.at);
+        let id = |planned: &Planned| {
+            let words = words_mark(token, &planned.reminder);
+            format!("{token}.{words}.{}", planned.at)
+        };
         self.publish(Notices {
             pending: pending
                 .iter()
@@ -570,15 +633,16 @@ impl ReminderService {
     /// workspace open the answer is left as it is: [`Self::closed`] and
     /// [`Self::settle`] make it "nothing". A locked lease makes it
     /// nothing; any other failure (the phone locked the workspace's file)
-    /// leaves it.
-    pub async fn refresh(&self) {
+    /// leaves it. Answers whether what was read counted: `false` when it
+    /// failed, or was overtaken by a change.
+    pub async fn refresh(&self) -> bool {
         let _reading = self.0.gate.read().await;
         // Held until this refresh has published: see `Inner::order`.
         let _ordered = self.0.order.lock().await;
         let (engine, round) = {
             let state = locked(&self.0.state);
             let Some(engine) = state.engine.clone() else {
-                return;
+                return false;
             };
             // Off: nothing is held, whatever can or cannot be read. The
             // read below then only says what there is to turn on.
@@ -593,7 +657,7 @@ impl ReminderService {
         // The workspace, its member's access or the setting changed while
         // this read: the refresh after that change answers.
         if state.round != round {
-            return;
+            return false;
         }
         match read {
             Ok((answer, lease_expires)) => {
@@ -603,13 +667,16 @@ impl ReminderService {
                     lease_expires,
                 });
                 self.publish_plan(&state, now);
+                true
             }
             Err(ObjectError::Conflict(LEASE_EXPIRED)) => {
                 state.read = None;
                 self.publish(Notices::default());
+                true
             }
             Err(error) => {
                 tracing::debug!(%error, "the reminders were not refreshed");
+                false
             }
         }
     }
@@ -689,67 +756,69 @@ impl ReminderService {
         self.0.taps.notify_waiters();
     }
 
-    /// The object the notice `id` was for: that of the declaration it was
-    /// written under while its record is still ahead, and otherwise that
-    /// of the first the member has on. `None` for a notice that is not
-    /// this workspace's.
-    fn object_of(&self, id: &str) -> Option<String> {
-        let now = self.now();
-        let state = locked(&self.0.state);
-        let (token, at) = id.rsplit_once('.')?;
-        let at: i64 = at.parse().ok()?;
-        if state.settings.reminds() != Some(token) {
-            return None;
-        }
-        let planned = state.read.as_ref().and_then(|read| {
-            let (pending, shown) = schedule(&read.candidates, &state.settings, now, None);
-            shown
-                .into_iter()
-                .chain(pending)
-                .find(|planned| planned.at == at)
-        });
-        planned.map(|planned| planned.object).or_else(|| {
-            state
-                .offers
-                .iter()
-                .find(|offer| state.settings.is_on(&offer.reminder))
-                .map(|offer| offer.object.clone())
-        })
-    }
-
     /// The object whose list the web shell opens after a tap, waiting up
     /// to `wait` for one, by API name. A tap with no workspace open waits
-    /// for one; a tap older than [`TAP_WAIT`] opens nothing.
+    /// for one; a tap older than [`TAP_WAIT`] opens nothing. When what it
+    /// was for cannot be read yet, it is read again until `wait` is over,
+    /// and the tap is kept for the next request.
+    ///
+    /// One page asks at a time. A reload leaves the page's request waiting
+    /// with nobody to hear its answer, so the newest request is the one
+    /// answered: an older one answers `None` at once and leaves the tap.
     pub async fn next_open(&self, wait: Duration) -> Option<String> {
         let deadline = tokio::time::Instant::now() + wait;
+        let page = self.0.page.fetch_add(1, Ordering::SeqCst) + 1;
+        let replaced = || self.0.page.load(Ordering::SeqCst) != page;
+        self.0.taps.notify_waiters();
         loop {
             let notified = self.0.taps.notified();
             tokio::pin!(notified);
             // Listening before looking: a tap between the two is heard.
             notified.as_mut().enable();
-            let taken = {
-                let mut state = locked(&self.0.state);
-                match state.engine {
-                    Some(_) => state.tapped.take(),
-                    None => None,
+            let (tapped, round) = {
+                let state = locked(&self.0.state);
+                if replaced() {
+                    return None;
                 }
+                let tapped = state.engine.as_ref().and(state.tapped.clone());
+                (tapped, state.round)
             };
-            match taken {
-                Some((at, id)) => {
-                    let waited = (self.now() - at).to_std().unwrap_or_default();
-                    if waited <= TAP_WAIT {
-                        self.refresh().await;
-                        let object = self.object_of(&id);
-                        if object.is_some() {
-                            return object;
-                        }
-                    }
+            let Some(tap) = tapped else {
+                if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                    return None;
                 }
-                None => {
-                    if tokio::time::timeout_at(deadline, notified).await.is_err() {
-                        return None;
-                    }
+                continue;
+            };
+            let waited = (self.now() - tap.0).to_std().unwrap_or_default();
+            let fresh = waited <= TAP_WAIT;
+            let read = fresh && self.refresh().await;
+            // Taken only now: a page that replaced this one meanwhile
+            // finds the tap still there.
+            {
+                let mut state = locked(&self.0.state);
+                if replaced() {
+                    return None;
                 }
+                if state.tapped.as_ref() != Some(&tap) {
+                    continue;
+                }
+                let object = fresh.then(|| state.object_of(&tap.1)).flatten();
+                // Not found among what was read since the last change: it
+                // is nobody's. Otherwise that is not yet known.
+                let known = !fresh || !state.holds(&tap.1) || (read && state.round == round);
+                if object.is_some() || known {
+                    state.tapped = None;
+                    if object.is_some() {
+                        return object;
+                    }
+                    continue;
+                }
+            }
+            let again = deadline.min(tokio::time::Instant::now() + TAP_RETRY);
+            if tokio::time::timeout_at(again, notified).await.is_err()
+                && tokio::time::Instant::now() >= deadline
+            {
+                return None;
             }
         }
     }
@@ -906,6 +975,10 @@ mod tests {
         let (pending, _) = schedule(&shared, &settings, now, None);
         assert_eq!(times(&pending), [at(8, 30, 0)]);
         assert_eq!(pending[0].reminder, CALL, "the same one every time");
+        // Once shown, the phone may show either's words: each is listed once.
+        let (_, shown) = schedule(&shared, &settings, at(8, 40, 0), None);
+        let words: Vec<_> = shown.iter().map(|one| one.reminder.as_str()).collect();
+        assert_eq!(words, [CALL, TASK]);
         // Two for each of twelve hours, given in any order: the cap counts
         // notices, not records, across the declarations.
         let mut many: Vec<_> = (8..20)
@@ -940,10 +1013,11 @@ mod tests {
 
     /// Clocks go back an hour in Lisbon at 01:00 UTC on 25 October 2026,
     /// and forward at 01:00 UTC on 29 March. A record a quarter of an hour
-    /// after either is still reminded of thirty real minutes before,
-    /// whatever the clock on the wall reads.
+    /// after either is given a notice thirty real minutes before, whatever
+    /// the clock on the wall reads. This is the moment handed over; that
+    /// iOS shows the notice at it is checked on an iPhone.
     #[test]
-    fn a_change_of_the_clocks_moves_no_notice() {
+    fn the_lead_is_counted_in_real_minutes_across_a_change_of_the_clocks() {
         for (record, notice) in [
             ("2026-10-25T01:15:00+00:00", "2026-10-25T01:45:00+01:00"),
             ("2026-03-29T02:15:00+01:00", "2026-03-29T00:45:00+00:00"),

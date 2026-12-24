@@ -1527,3 +1527,25 @@ async fn a_change_that_could_not_be_saved_leaves_the_setting_as_it_was() {
     assert!(controller.arrival_settings() == stored.arrival);
     controller.shut_down().await;
 }
+
+/// Signing in again is another session, even as the same member in the same
+/// workspace; a new engine for the member who stays signed in is not.
+#[tokio::test]
+async fn the_same_member_signed_in_again_is_another_session() {
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (engine, files) = replica.engine(&phone, replica.member());
+    let service = ArrivalService::new(Arc::new(chrono::Utc::now));
+    service.opened(engine.clone());
+    let first = service.whose();
+    assert!(first.is_some());
+    service.opened(engine.clone());
+    assert_eq!(service.whose(), first, "a profile read again");
+    service.closed();
+    assert_eq!(service.whose(), None);
+    service.opened(engine);
+    assert_ne!(service.whose(), first);
+    service.closed();
+    service.drained().await;
+    files.close_all().await;
+}

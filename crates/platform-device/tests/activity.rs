@@ -413,6 +413,20 @@ async fn a_workspace_on_the_phone_only_shows_the_visit_in_progress_from_start_to
     );
     assert_eq!(activity.next_open(Duration::from_millis(300)).await, None);
 
+    // A page that was reloaded leaves its request behind: the next page's
+    // takes over, and the tap is told to that page only.
+    let ask = || {
+        let activity = activity.clone();
+        tokio::spawn(async move { activity.next_open(Duration::from_secs(20)).await })
+    };
+    let abandoned = ask();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let current = ask();
+    let replaced = tokio::time::timeout(Duration::from_secs(5), abandoned).await;
+    assert!(matches!(replaced, Ok(Ok(None))), "{replaced:?}");
+    handle.tapped();
+    assert_eq!(current.await.expect("ran").as_deref(), Some(VISIT));
+
     // Turned off: nothing is shown.
     turn(&controller, false).await;
     nothing(&mut handle).await;
@@ -1393,4 +1407,41 @@ async fn turning_it_off_during_a_slow_read_ends_the_activity_at_once() {
     );
     service.closed();
     files.close_all().await;
+}
+
+/// A read that fails right after a cold open is tried again, and the tap is
+/// still there for the page's next request. A tap with everything off opens
+/// nothing, now or later.
+#[tokio::test]
+async fn a_tap_outlives_a_read_that_failed() {
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (engine, files) = replica.engine(&phone, replica.member());
+    let service = ActivityService::with_plugins(Arc::new(chrono::Utc::now), vec![field_service()]);
+    service.set_settings(replica.session.activity.clone());
+    files.suspend().await;
+    service.opened(engine);
+    service.tapped();
+    // Nothing can be read for the whole of the first request.
+    assert_eq!(service.next_open(Duration::from_millis(700)).await, None);
+    let page = tokio::spawn({
+        let service = service.clone();
+        async move { service.next_open(Duration::from_secs(5)).await }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    files.resume().await;
+    let answer = page.await.expect("ran");
+
+    files.suspend().await;
+    service.set_settings(ActivitySettings::default());
+    service.tapped();
+    let off = service.next_open(Duration::from_millis(300)).await;
+    files.resume().await;
+    service.set_settings(replica.session.activity.clone());
+    let afterwards = service.next_open(Duration::from_millis(300)).await;
+    service.closed();
+    service.drained().await;
+    files.close_all().await;
+    assert_eq!(answer.as_deref(), Some(VISIT));
+    assert_eq!((off, afterwards), (None, None));
 }

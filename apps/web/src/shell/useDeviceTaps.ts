@@ -9,6 +9,11 @@ type ShownClient<State extends Shown> = {
   nextOpened(signal?: AbortSignal): Promise<string | null>;
 };
 
+/** The shell holds a request for the next tap some 25 seconds: an empty answer sooner than this came at once. */
+const atOnceMs = 1000;
+/** The pause before asking again after one, short enough that a tap still opens its list soon. */
+const pauseMs = 300;
+
 function wait(milliseconds: number, signal: AbortSignal): Promise<void> {
   return new Promise(resolve => {
     if (signal.aborted) { resolve(); return; }
@@ -59,8 +64,10 @@ export function useDeviceTaps<State extends Shown>(client: ShownClient<State> | 
         if (state.language !== language) await client.change({language}).catch(() => undefined);
         while (!signal.aborted && !changed) {
           try {
+            const asked = performance.now();
             const object = await client.nextOpened(signal);
             if (object && !signal.aborted) latest.current.onOpen(object);
+            else if (performance.now() - asked < atOnceMs) await wait(pauseMs, signal);
           } catch {
             await wait(retryAfterMs, signal);
             break;
