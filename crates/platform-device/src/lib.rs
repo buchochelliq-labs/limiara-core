@@ -53,6 +53,7 @@ mod conflicts;
 mod drafts;
 pub mod energy_share;
 pub mod feed;
+mod file_sweep;
 pub mod maps;
 pub mod marks;
 pub mod plugins;
@@ -94,7 +95,8 @@ pub fn device_databases(
             platform_objects::store::sqlite::SQLITE_MIGRATIONS,
         )
         .with_keys(keys)
-        .clearing_in_copies(platform_objects::store::sqlite::COPY_CLEARED_TABLES),
+        .clearing_in_copies(platform_objects::store::sqlite::COPY_CLEARED_TABLES)
+        .with_file_keys_in(platform_objects::store::sqlite::FILE_KEYS_TABLE),
     )
 }
 

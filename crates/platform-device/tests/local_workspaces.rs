@@ -153,11 +153,15 @@ impl BackupKeyStore for FlakyBackupKeys {
 struct FlakyList {
     inner: MemoryLocalWorkspaces,
     refuse_saves: std::sync::atomic::AtomicBool,
+    refuse_loads: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait]
 impl LocalWorkspaces for FlakyList {
     async fn load(&self) -> Result<Vec<LocalWorkspace>, VaultError> {
+        if self.refuse_loads.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(VaultError("the keychain refused".into()));
+        }
         self.inner.load().await
     }
 
@@ -3068,5 +3072,220 @@ async fn on_my_way_prepares_a_message_in_a_standalone_workspace() {
         again["body"],
         "Hi Maria, this is Ada from Tuga. I am on my way."
     );
+    phone.shut_down().await;
+}
+
+/// The phone's keys, for a test that reads a workspace's file itself.
+struct PhoneKeys(Arc<MemoryLocalKeys>);
+
+#[async_trait]
+impl DatabaseKeys for PhoneKeys {
+    async fn key(&self, workspace: Uuid) -> Result<DatabaseKey, KeyError> {
+        use platform_device::app::LocalKeyStore;
+        self.0
+            .existing(workspace)
+            .await?
+            .ok_or(KeyError::Unavailable)
+    }
+
+    async fn destroy(&self, _: Uuid) -> Result<(), KeyError> {
+        Err(KeyError::Unavailable)
+    }
+}
+
+/// Where the phone keeps a local workspace's sealed files.
+fn sealed_folder(phone: &Phone, workspace: Uuid) -> PathBuf {
+    let database = phone
+        .local_files(workspace)
+        .into_iter()
+        .find(|path| path.extension().is_some_and(|kind| kind == "sqlite"))
+        .expect("the workspace's file");
+    database.with_file_name(format!("{workspace}.files"))
+}
+
+/// Waits for what a task of the controller's does.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("{what} did not happen");
+}
+
+/// Adds an erased file's marker to a closed workspace.
+async fn add_marker(phone: &Phone, workspace: Uuid) {
+    let directory = sealed_folder(phone, workspace);
+    let databases = platform_device::device_databases(
+        directory.parent().expect("a directory"),
+        Arc::new(PhoneKeys(phone.local_keys.clone())),
+    );
+    let pool = databases.pool(workspace).await.expect("pool");
+    sqlx::query(
+        "INSERT INTO record_files (tenant_id, id, record_id, field_id, bytes, added_at) \
+         VALUES (?1, 'erased', 'gone', 'field', 1, '')",
+    )
+    .bind(workspace.to_string())
+    .execute(&pool)
+    .await
+    .expect("marker");
+    databases.close_all().await;
+}
+
+async fn markers(phone: &Phone, workspace: Uuid) -> i64 {
+    let directory = sealed_folder(phone, workspace);
+    let databases = platform_device::device_databases(
+        directory.parent().expect("a directory"),
+        Arc::new(PhoneKeys(phone.local_keys.clone())),
+    );
+    let pool = databases.pool(workspace).await.expect("pool");
+    let count = sqlx::query_scalar("SELECT count(*) FROM record_files")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    databases.close_all().await;
+    count
+}
+
+/// ADR 0055 §4: a file no row holds is deleted as the workspace opens, and
+/// the markers of erased files go only if no backup was ever made.
+#[tokio::test]
+async fn opening_sweeps_files_and_keeps_markers_only_for_backups() {
+    for backed_up in [false, true] {
+        let phone = Phone::new();
+        let controller = phone.launch().await;
+        let created = controller
+            .create_local("Notebook", "Ada")
+            .await
+            .expect("created");
+        if backed_up {
+            controller.new_recovery_key().await.expect("key");
+        }
+        controller.close_local().await;
+        add_marker(&phone, created.id).await;
+        let folder = sealed_folder(&phone, created.id);
+        std::fs::create_dir(&folder).expect("folder");
+        let left = folder.join(Uuid::now_v7().to_string());
+        std::fs::write(&left, "sealed").expect("left behind");
+        let other = folder.join("notes.txt");
+        std::fs::write(&other, "not a sealed file").expect("other");
+
+        controller.open_local(created.id).await.expect("open");
+        until("the sweep", || !left.exists()).await;
+        assert!(other.exists());
+        // Forgetting markers is the sweep's last step.
+        if !backed_up {
+            for _ in 0..500 {
+                if markers(&phone, created.id).await == 0 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        } else {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        }
+        controller.close_local().await;
+        assert_eq!(markers(&phone, created.id).await, i64::from(backed_up));
+        phone.shut_down().await;
+    }
+}
+
+/// ADR 0055 §5: deleting a workspace takes its files with it.
+#[tokio::test]
+async fn deleting_a_local_workspace_deletes_its_sealed_files() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("created");
+    let folder = sealed_folder(&phone, created.id);
+    std::fs::create_dir(&folder).expect("folder");
+    std::fs::write(folder.join(Uuid::now_v7().to_string()), "sealed").expect("file");
+    controller.delete_local(created.id).await.expect("deleted");
+    assert!(!folder.exists());
+    phone.shut_down().await;
+}
+
+/// ADR 0055 §4: a wipe cut short leaves a folder without a workspace. The
+/// next launch deletes it, but only knowing which workspaces there are.
+#[tokio::test]
+async fn a_launch_deletes_folders_left_without_a_workspace_only_with_the_list() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("created");
+    controller.close_local().await;
+    let held = sealed_folder(&phone, created.id);
+    let left = held.with_file_name(format!("{}.files", Uuid::now_v7()));
+    for folder in [&held, &left] {
+        std::fs::create_dir(folder).expect("folder");
+        std::fs::write(folder.join(Uuid::now_v7().to_string()), "sealed").expect("file");
+    }
+    // The list names a workspace whose database is gone too.
+    let database = held.with_file_name(format!("{}.sqlite", created.id));
+    let aside = database.with_extension("aside");
+    phone.shut_down().await;
+    std::fs::rename(&database, &aside).expect("aside");
+
+    let refuse = &phone.local_workspaces.refuse_loads;
+    refuse.store(true, std::sync::atomic::Ordering::SeqCst);
+    phone.launch().await;
+    assert!(held.exists() && left.exists(), "nothing goes without it");
+
+    phone.shut_down().await;
+    refuse.store(false, std::sync::atomic::Ordering::SeqCst);
+    phone.launch().await;
+    assert!(held.exists(), "a listed workspace keeps its files");
+    assert!(!left.exists(), "the folder left behind goes");
+    phone.shut_down().await;
+}
+
+/// ADR 0055 §3: the phone locks while a backup is on its way to a slow
+/// folder. The lock closes the files without waiting for the provider.
+#[tokio::test]
+async fn a_lock_does_not_wait_for_a_backup_on_its_way_to_a_folder() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("created");
+    define_and_save(&controller, created.id).await;
+    controller.new_recovery_key().await.expect("key");
+    let folder = tempfile::tempdir().expect("folder");
+    controller
+        .choose_backup_folder(folder_of(folder.path()))
+        .await
+        .expect("chosen");
+    let before = backups_in(folder.path()).len();
+    change(&controller, created.id).await;
+    let held = &phone.folders.held;
+    held.store(true, std::sync::atomic::Ordering::SeqCst);
+    let copying = {
+        let controller = controller.clone();
+        tokio::spawn(async move {
+            controller
+                .auto_backup(platform_device::auto_backup::BackupTrigger::Background)
+                .await
+        })
+    };
+    // The copy is made and waits for the provider.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!copying.is_finished(), "the folder is not holding it");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        controller.suspend_local(),
+    )
+    .await
+    .expect("the lock waited for the folder");
+    held.store(false, std::sync::atomic::Ordering::SeqCst);
+    phone.folders.release.notify_waiters();
+    let _ = copying.await.expect("copying");
+    controller.resume_local().await;
+    assert_eq!(backups_in(folder.path()).len(), before + 1);
     phone.shut_down().await;
 }

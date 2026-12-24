@@ -794,6 +794,8 @@ pub struct Controller {
     /// so a wipe also closes what a request still in flight reopened. It
     /// opens only files that exist, and never makes a key.
     local_files: Arc<SqliteTenantDatabases>,
+    /// Deletes the files the open local workspace no longer holds.
+    file_sweep: crate::file_sweep::FileSweep,
     /// Counts sign-in attempts, so a finished or cancelled one cannot
     /// reset what came after it.
     sign_in_attempt: AtomicU64,
@@ -991,7 +993,8 @@ impl Controller {
             )
             .with_keys(Arc::new(ExistingKeys(services.local_keys.clone())))
             .existing_only()
-            .clearing_in_copies(platform_objects::store::sqlite::COPY_CLEARED_TABLES),
+            .clearing_in_copies(platform_objects::store::sqlite::COPY_CLEARED_TABLES)
+            .with_file_keys_in(platform_objects::store::sqlite::FILE_KEYS_TABLE),
         );
         Arc::new(Self {
             directory,
@@ -1007,6 +1010,7 @@ impl Controller {
             local_ids: Mutex::new(Vec::new()),
             local_open: tokio::sync::Mutex::new(None),
             local_files,
+            file_sweep: Default::default(),
             sign_in_attempt: AtomicU64::new(0),
             marks: std::sync::OnceLock::new(),
             changed_since_backup: std::sync::atomic::AtomicBool::new(false),
@@ -1047,6 +1051,16 @@ impl Controller {
     /// a workspace already syncing keeps its client unmarked.
     pub fn set_marks(&self, marks: Arc<dyn crate::marks::ActionMarks>) {
         let _ = self.marks.set(marks);
+    }
+
+    /// How the platform protects the local workspaces' files while the
+    /// device is locked. Set once, before [`Controller::resume`]: without
+    /// it an iPhone keeps no files.
+    pub fn set_file_protection(
+        &self,
+        protection: Arc<dyn platform_storage::files::FileProtection>,
+    ) {
+        self.local_files.files().set_protection(protection);
     }
 
     /// The marks, if the app set them.
@@ -1611,8 +1625,16 @@ impl Controller {
         // Held throughout, so a local workspace cannot open while the
         // synced one is being reopened.
         let local = self.local_open.lock().await;
-        if let Err(error) = self.read_local_list().await {
-            tracing::warn!(%error, "the list of local workspaces could not be read");
+        match self.read_local_list().await {
+            Ok(workspaces) => {
+                // What a wipe that was cut short left. Never without the
+                // list: a workspace it could not name would lose its files.
+                let known: Vec<Uuid> = workspaces.iter().map(|local| local.id).collect();
+                self.local_files.files().remove_abandoned(&known).await;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the list of local workspaces could not be read");
+            }
         }
         if local.is_some() || self.phase() != Phase::SignedOut {
             return;
@@ -3178,6 +3200,15 @@ impl Controller {
         {
             tracing::warn!(error = %error, "carried plugins not upgraded");
         }
+        self.file_sweep.start(
+            workspace.id,
+            platform_objects::record_files::RecordFiles::new(
+                store.clone(),
+                Arc::new(files.files().clone()),
+                workspace.id,
+            ),
+            self.services.backup_keys.clone(),
+        );
         let host = DeviceHost::standalone(
             store,
             workspace.id,
@@ -3357,6 +3388,7 @@ impl Controller {
         self.local.activity().drained().await;
         self.local.reminders().drained().await;
         self.local.maps().drained().await;
+        self.file_sweep.stop().await;
         files.close_all().await;
         self.signed_out(None);
     }
