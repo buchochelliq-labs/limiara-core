@@ -412,37 +412,42 @@ position.
 
 - `GET /api/device/map` answers `available`: this device draws maps and a
   workspace is open.
-- `POST /api/device/map` takes `page` (a word the page makes up for this
-  showing of a map), `object`, `address` (the address field) and
-  `pins`, 1 to 50 of `{"record", "look", "detail"}` in the order they are
-  numbered: `look` is `next`, `finished`, `stopped` or `other`, and `detail`
-  up to 120 characters VoiceOver says after the record's name. With the
-  `page` of the map still shown, the pins take the place of that map's. It
-  answers `map` (its number), `change` (which counts its changes), `read`
-  (which counts the times the records may have changed: with a higher one
-  the page reads its own list again), `placed` (the ids that have a pin) and
-  `picture_missing`; and, while it is not known which have one, `unread`:
-  `loading`, `locked`, `not_available` or `failed`.
+- `POST /api/device/map` takes `page` (a word the page makes up for its
+  session), `object`, `address` (the address field) and `pins`, up to 50 of
+  `{"record", "look", "detail"}` in the order they are numbered: `look` is
+  `next`, `finished`, `stopped` or `other`, and `detail` up to 120
+  characters VoiceOver says after the record's name. The first request opens
+  the session, which stays open with no pins and whatever a read answers;
+  with the same `page`, the pins take the place of those before. It answers:
+  - `map`, the session's number, and `change`, which counts its changes;
+  - `read`, which counts the times the records may have changed: with a
+    higher one the page reads its own list again;
+  - `placed`, the ids that have a pin, and `unplaced`, those read and found
+    without a position; one in neither is still being read;
+  - while neither is known, `unread`: `loading`, `locked` (until the device
+    syncs), `not_available` (the member cannot read the object or the field)
+    or `failed` (it is tried again);
+  - `picture_missing`; and, once each, `tapped`, the id of a record whose pin
+    was tapped, and `position`, `off` or `denied`, when the phone stopped
+    showing the member without being asked to.
 - `PUT /api/device/map/view` takes `map`, `turn` (a number that grows with
-  each view: a lower one that arrives late changes nothing), `frame` (`x`, `y`, `width` and
-  `height` in the page's points), `covered` and `selected` (a pin's number,
-  or null).
+  each view: a lower one that arrives late changes nothing), `frame` (`x`,
+  `y`, `width` and `height` in the page's points), `covered` and `selected`
+  (the id of the record whose pin is drawn larger, or null).
 - `GET /api/device/map/next?map=&after=` waits up to 25 seconds for a
   change after the change `after`: `200` with the same answer as the
-  `POST`, and `tapped`, the id of a record whose pin was tapped; or `204`.
+  `POST`, or `204`.
 - `POST /api/device/map/position` with `{"map", "shown"}` shows the member
   where they are, or hides it. The first time, the phone asks them. It
   answers `position`: `shown`, `off` or `denied`.
-- `DELETE /api/device/map?page=` ends the map shown with that word. It
-  waits for no read, voids a `POST` with the word that is still being
-  answered, and that word draws nothing again.
+- `DELETE /api/device/map?page=` ends the session with that word. It waits
+  for no read, and the word opens nothing again.
 
-The map ends by itself when the workspace closes, when the page is loaded
-again and when no `next` has waited for 15 seconds; a call that names a map that ended answers `410
-device.map_gone`. The other refusals are `400 device.map_invalid`, `404
-device.map_not_available` (the member cannot read the object or the
-field), `409 device.map_no_workspace`, `409 device.map_locked` (until the
-device syncs) and `503 device.map_unread`.
+The session ends by itself when the workspace closes, when the page is
+loaded again and when, with the app in front, no `next` has waited for 15
+seconds. A call that names one that ended answers `410 device.map_gone`. The
+other refusals are `400 device.map_invalid` and `409
+device.map_no_workspace`.
 
 ## Speech on a device
 

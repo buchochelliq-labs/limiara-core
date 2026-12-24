@@ -34,7 +34,7 @@
 	     member taps "Show where I am": iOS draws the position itself, and
 	     the app never reads it. -->
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Limiara shows where you are on the map when you ask it to, and asks you a question you turned on when you reach an address on today's schedule. Limiara never receives your position from the map, compares it with those addresses only on this iPhone, and never stores or sends it.</string>
+	<string>Limiara shows you on the map when you ask it to, and asks a question you turned on when you reach an address on today's schedule. Your position is used only on this iPhone, and is never stored or sent.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>Allow "Always" so Limiara can ask the question you turned on when you reach an address on today's schedule, even with the app closed. Your position stays on this iPhone: it is never stored or sent anywhere.</string>
 	<!-- The activity in progress on the lock screen and in the Dynamic

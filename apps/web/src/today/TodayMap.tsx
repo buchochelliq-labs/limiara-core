@@ -2,7 +2,7 @@ import React, {useEffect, useId, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {CaretLeft, Check, MapTrifold, Minus, NavigationArrow} from '@phosphor-icons/react';
 import {Button} from '../components/ui';
-import {MAX_PIN_DETAIL, type DeviceMapClient, type MapFailure, type MapPin, type PinLook} from '../device/map';
+import {MAX_PIN_DETAIL, type DeviceMapClient, type MapPin, type MapUnread, type PinLook} from '../device/map';
 import {useT, type MessageId} from '../i18n';
 import {addressLines, isMaskedValue, mapsDirectionsUrl, readAddress} from '../objects/address';
 import {optionOutcome, type ObjectDescription} from '../objects/api';
@@ -54,9 +54,8 @@ const clip = (text: string, most: number) => [...text].slice(0, most).join('');
 const failures = {
   locked: 'today.map.locked',
   not_available: 'today.map.unavailable',
-  gone: 'today.map.failed',
   failed: 'today.map.failed',
-} as const satisfies Record<MapFailure, MessageId>;
+} as const satisfies Record<Exclude<MapUnread, 'loading'>, MessageId>;
 
 const focusable = 'a[href], button:not([disabled])';
 
@@ -120,7 +119,7 @@ export function TodayMap({client, map, records, describe, onNavigate, onChanged,
   const stop = stops.find(candidate => candidate.record.id === chosen);
   const choose = (record: string) => { setChosen(record); setReturnTo(record); };
   const {state, position, showPosition, retry} = useDeviceMap(client, {
-    object: map.object, address: map.address, pins, selected: stop?.number ?? null, slot: slotRef, onTapped: choose, onChanged,
+    object: map.object, address: map.address, pins, selected: stop?.record.id ?? null, slot: slotRef, onTapped: choose, onChanged,
   });
 
   // The details take focus when a record is chosen, and its row gets it back.
@@ -169,6 +168,10 @@ export function TodayMap({client, map, records, describe, onNavigate, onChanged,
 
   const ready = state.status === 'ready' ? state : undefined;
   const placed = ready ? stops.filter(({record}) => ready.placed.has(record.id)).length : 0;
+  /** Not every record listed is one the phone has read: the count waits. */
+  const counted = ready && stops.every(({record}) => ready.placed.has(record.id) || ready.unplaced.has(record.id));
+  /** Locked, the names go with the pins. */
+  const hidden = state.status === 'error' && state.reason === 'locked';
   const count = {on: t.intl.formatNumber(placed), total: t.intl.formatNumber(stops.length)};
   const plural = description?.pluralLabel;
   /** What is said where the address goes: a record that has no pin says why. */
@@ -176,7 +179,7 @@ export function TodayMap({client, map, records, describe, onNavigate, onChanged,
     if (isMaskedValue(record.address)) return {text: t('today.map.hidden_address'), missing: true};
     const address = readAddress(record.address);
     if (!address) return {text: t('today.map.no_address'), missing: true};
-    if (ready && !ready.placed.has(record.id)) return {text: t('today.map.no_position'), missing: true};
+    if (ready?.unplaced.has(record.id)) return {text: t('today.map.no_position'), missing: true};
     return {text: addressLines(address)[0] ?? '', missing: false};
   };
   const badge = (stop: Stop, missing: boolean) => <span className={`today-map__badge today-map__badge--${missing ? 'missing' : stop.look}`} aria-hidden="true">
@@ -207,14 +210,14 @@ export function TodayMap({client, map, records, describe, onNavigate, onChanged,
         <p role="alert">{t(failures[state.reason])}</p>
         <Button size="small" variant="secondary" onClick={retry}>{t('common.try_again')}</Button>
       </div>}
-      {ready && placed === 0 && stops.length > 0 && <div className="today-map__message"><MapTrifold aria-hidden="true" /><p>{t('today.map.none_placed')}</p></div>}
+      {counted && placed === 0 && stops.length > 0 && <div className="today-map__message"><MapTrifold aria-hidden="true" /><p>{t('today.map.none_placed')}</p></div>}
     </div>
     <div className="today-map__sheet">
-      {stop ? <StopDetails stop={stop} heading={detailRef} line={[t.intl.formatNumber(stop.number), period(stop), said(stop)].filter(Boolean).join(' \u00b7 ')}
+      {hidden ? null : stop ? <StopDetails stop={stop} heading={detailRef} line={[t.intl.formatNumber(stop.number), period(stop), said(stop)].filter(Boolean).join(' \u00b7 ')}
         note={place(stop)} object={description?.label} onBack={() => setChosen(null)} onNavigate={onNavigate} />
         : stops.length === 0 ? <p className="today-map__empty">{t('today.card.empty_list')}</p>
           : <>
-            {ready && <p className="today-map__count">{plural ? t('today.map.count', {...count, objects: insideSentence(plural)}) : t('today.map.count_plain', count)}</p>}
+            {ready && <p className="today-map__count">{!counted ? t('today.map.loading') : plural ? t('today.map.count', {...count, objects: insideSentence(plural)}) : t('today.map.count_plain', count)}</p>}
             <ol className="today-map__list" aria-label={t('today.map.list')}>
               {stops.map(item => {
                 const where = place(item);

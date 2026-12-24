@@ -21,7 +21,7 @@ export type PinLook = 'next' | 'finished' | 'stopped' | 'other';
 export type MapPin = {record: string; look: PinLook; detail: string};
 
 export type MapFrame = {x: number; y: number; width: number; height: number};
-export type MapView = {frame: MapFrame; covered: boolean; selected: number | null};
+export type MapView = {frame: MapFrame; covered: boolean; /** The record whose pin is drawn larger. */ selected: string | null};
 
 /** Why the shell does not know which records have a pin. */
 export type MapUnread = 'loading' | 'locked' | 'not_available' | 'failed';
@@ -37,17 +37,21 @@ export type MapAnswer = {
   unread: MapUnread | null;
   /** The records with a pin, by id; none while that is not known. */
   placed: string[];
+  /** The records read and found without a position. One in neither is not read yet. */
+  unplaced: string[];
   /** The phone could not load the picture under the pins. */
   pictureMissing: boolean;
   /** The record whose pin the member tapped. */
   tapped: string | null;
+  /** Said once when the phone stopped showing the member without being asked to, and why. */
+  position: Exclude<MapPosition, 'shown'> | null;
 };
 
 /** Whether the phone shows the member where they are. Where that is, is never said. */
 export type MapPosition = 'shown' | 'off' | 'denied';
 
-/** Why a request came to nothing: each has its own message. */
-export type MapFailure = 'locked' | 'gone' | 'not_available' | 'failed';
+/** Why a request came to nothing: the phone ended the map, or did not do as asked. */
+export type MapFailure = 'gone' | 'failed';
 
 export class DeviceMapError extends Error {
   constructor(readonly reason: MapFailure) {
@@ -59,8 +63,9 @@ export type DeviceMapClient = {
   /** Whether this device draws maps; `false` whenever it does not say so. */
   available(signal?: AbortSignal): Promise<boolean>;
   /**
-   * Draws `pins` in their order. `page` is a word the page makes up for one
-   * showing of a map: with it again, they take the place of that map's.
+   * Draws `pins`, or none, in their order. `page` is a word the page makes up
+   * for its session with the phone's map: with it again, they take the place
+   * of those before.
    */
   show(page: string, object: string, address: string, pins: readonly MapPin[]): Promise<MapAnswer>;
   /** Of two that cross on the way, the one with the higher `turn` stays. */
@@ -76,6 +81,8 @@ export type DeviceMapClient = {
 const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
+const ids = (value: unknown): string[] => Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
+
 const unreads: readonly MapUnread[] = ['loading', 'locked', 'not_available', 'failed'];
 
 function answerFrom(value: unknown): MapAnswer {
@@ -86,17 +93,13 @@ function answerFrom(value: unknown): MapAnswer {
     change: body.change,
     read: count(body.read) ? body.read : 0,
     unread: body.unread === undefined || body.unread === null ? null : unreads.find(reason => reason === body.unread) ?? 'failed',
-    placed: Array.isArray(body.placed) ? body.placed.filter((id): id is string => typeof id === 'string') : [],
+    placed: ids(body.placed),
+    unplaced: ids(body.unplaced),
     pictureMissing: body.picture_missing === true,
     tapped: typeof body.tapped === 'string' ? body.tapped : null,
+    position: body.position === 'off' || body.position === 'denied' ? body.position : null,
   };
 }
-
-const failures: Record<string, MapFailure> = {
-  'device.map_locked': 'locked',
-  'device.map_gone': 'gone',
-  'device.map_not_available': 'not_available',
-};
 
 export function createDeviceMapClient(fetcher: typeof fetch = (...args) => fetch(...args)): DeviceMapClient {
   async function send(path: string, init: RequestInit = {}, json?: unknown): Promise<Response> {
@@ -112,7 +115,7 @@ export function createDeviceMapClient(fetcher: typeof fetch = (...args) => fetch
     }
     if (response.ok) return response;
     const code = record(await response.json().catch(() => ({}))).code;
-    throw new DeviceMapError((typeof code === 'string' ? failures[code] : undefined) ?? 'failed');
+    throw new DeviceMapError(code === 'device.map_gone' ? 'gone' : 'failed');
   }
   const read = (response: Response): Promise<unknown> => response.json().catch(() => { throw new DeviceMapError('failed'); });
   return {

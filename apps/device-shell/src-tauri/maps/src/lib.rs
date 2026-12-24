@@ -56,10 +56,20 @@ impl std::error::Error for MapsError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event {
-    /// The member tapped the pin `number` of the map `map`.
-    Tapped { map: u64, number: u32 },
+    /// The member tapped the pin `number` of the map `map`, as drawn in
+    /// `revision`.
+    Tapped {
+        map: u64,
+        revision: u64,
+        number: u32,
+    },
     /// The picture under the pins could not be loaded, or now was.
     Picture { map: u64, missing: bool },
+    /// The member is no longer shown on the map `map`, without the app
+    /// asking for it: the permission was taken away or ran out.
+    Position { map: u64, position: Shown },
+    /// The app came to the front, or left it.
+    Active { active: bool },
 }
 
 /// How a pin looks.
@@ -111,6 +121,8 @@ pub struct Frame {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Drawing {
     pub map: u64,
+    /// Changes with the pins: a tap says which it was on.
+    pub revision: u64,
     pub pins: Vec<Pin>,
     pub frame: Frame,
     /// Something of the page is over the rectangle: the map is hidden.
@@ -255,6 +267,7 @@ mod tests {
         let draw = Draw {
             drawing: Some(Drawing {
                 map: 7,
+                revision: 3,
                 pins: vec![Pin {
                     number: 2,
                     label: "2, Repair, 10:30".into(),
@@ -277,6 +290,7 @@ mod tests {
             serde_json::to_value(&draw).expect("json"),
             serde_json::json!({"drawing": {
                 "map": 7,
+                "revision": 3,
                 "pins": [{"number": 2, "label": "2, Repair, 10:30", "look": "next",
                           "latitude": 38.7, "longitude": -9.1, "beside": 0}],
                 "frame": {"x": 0.0, "y": 90.0, "width": 390.0, "height": 320.0},
@@ -295,8 +309,16 @@ mod tests {
     #[test]
     fn events_and_answers_read_as_the_native_half_writes_them() {
         let tapped: Event =
-            serde_json::from_str(r#"{"kind":"tapped","map":7,"number":2}"#).expect("tapped");
-        assert_eq!(tapped, Event::Tapped { map: 7, number: 2 });
+            serde_json::from_str(r#"{"kind":"tapped","map":7,"revision":3,"number":2}"#)
+                .expect("tapped");
+        assert_eq!(
+            tapped,
+            Event::Tapped {
+                map: 7,
+                revision: 3,
+                number: 2
+            }
+        );
         let picture: Event =
             serde_json::from_str(r#"{"kind":"picture","map":7,"missing":true}"#).expect("picture");
         assert_eq!(
@@ -306,6 +328,19 @@ mod tests {
                 missing: true
             }
         );
+        let ended: Event =
+            serde_json::from_str(r#"{"kind":"position","map":7,"position":"denied"}"#)
+                .expect("position ended");
+        assert_eq!(
+            ended,
+            Event::Position {
+                map: 7,
+                position: Shown::Denied
+            }
+        );
+        let active: Event =
+            serde_json::from_str(r#"{"kind":"active","active":false}"#).expect("active");
+        assert_eq!(active, Event::Active { active: false });
         for (written, read) in [
             ("shown", Shown::Shown),
             ("off", Shown::Off),

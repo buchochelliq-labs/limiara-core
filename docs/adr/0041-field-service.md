@@ -931,36 +931,51 @@ Android are not offered.
   number, a label for VoiceOver, a look and a place for each pin: no
   record id, no address, no client. A record whose address is masked,
   unreadable or without coordinates has no pin, and nothing is looked up.
-- **It goes with what allowed it.** One service holds the map. Sign-out, a
-  wipe, closing or switching the workspace, a changed profile or plugin
-  and a page loaded again clear it at once. A local change, a sync and the
-  app coming back read it again; a read that fails, a locked lease
-  included, draws nothing, and one begun before a close publishes nothing.
-  A drawing the plugin refuses is handed to it again until it takes it.
+- **One session for the page's life.** The page opens a session with its
+  first records, under a word it makes up. The session stays open with no
+  records and after a read that failed, so the page always hears what
+  changes, that the workspace locked, and that a read works again. It ends
+  only when the page leaves, when what allowed it ends, or in silence.
+- **It goes with what allowed it.** Sign-out, a wipe, closing or switching
+  the workspace and a page loaded again end the session and clear the map at
+  once. A changed profile or plugin clears the map until it has been read
+  again as the member now is, also when that happens during a read. A local
+  change, a sync and the app coming back read it again; a read that fails, a
+  locked lease included, draws nothing. While the workspace is locked the
+  page shows no name or address either. A drawing the plugin refuses is
+  handed to it again until it takes it.
 - **The list and the pins change together.** After a change the shell reads
   the pins again and tells the page, also when no pin moved: the page reads
   its card again, so a new address, time, status or owner shows in the list,
   the numbers and Directions. Reading the card, a tap and the lease looked
-  at again are not changes, so nothing goes round in a circle. While it is
-  not known which records have a position, the page says it is loading,
-  locked or failed, never that they have none.
+  at again are not changes, so nothing goes round in a circle. An answer
+  names the records it found with a position and those without; one in
+  neither is still being read, and the page never says that it has none.
+  The page names the record it shows, not a number, and a tap names the
+  revision of the pins it was on, so new numbers never apply to old pins.
 - **Hiding waits for nothing.** The map lies above the page, so the page
   says that something covers it, or that it is over, beside any read under
-  way and again until the shell hears it, also after the page has left. The
-  page names each showing with a word of its own, so it can end a map it
-  does not know the number of yet, and a request of a page that left draws
-  nothing. Of two views that cross, the later stays. The shell ends a map
-  whose page has not asked what changed for 15 seconds.
+  way and again until the shell hears it, also after the page has left. An
+  ended word draws nothing again. Of two views that cross, the later stays.
+  The page stops repeating to a shell that always refuses, because silence
+  ends the map all the same: the shell ends a session when nothing has
+  waited for its next change for 15 seconds while the app is in front.
+  Behind, iOS may run the app while the page's code stands still, so that
+  silence does not count. A page whose session ended opens another once by
+  itself, then at the member's tap.
 - **The member's position.** The plugin has a location manager of its own,
   made at the first tap on "Show where I am", and asks for when-in-use
   permission then. MapKit draws the dot, and the app never receives, stores
-  or sends the position. The answer to the shell is `shown`, `off` or
+  or sends the position the map shows. (With "While Using", the arrival
+  prompt of §13 does compare positions with its addresses, on the phone
+  only.) The answer to the shell is `shown`, `off` or
   `denied`, never a place. The map does not move or widen to the member:
   that would make Apple serve the area round them, and so tell it about
   where they are. A member outside the area shown sees no dot, and nothing
   more is offered for now. The dot stops while the map is covered or the
   app is in the background, and ends with the map. The page says the member
-  is hidden only once the phone has said so. The arrival prompt (§13) keeps
+  is hidden only once the phone has said so, and that they are no longer
+  shown when the permission is taken away in Settings. The arrival prompt (§13) keeps
   its own manager; iOS holds one location permission for the app, so an
   answer given here is also what the prompt finds.
 - **Offline.** Pins, list, details and Directions work from the device's

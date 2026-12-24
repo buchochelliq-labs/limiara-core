@@ -21,6 +21,7 @@ struct FrameArgs: Decodable {
 
 struct DrawingArgs: Decodable {
     let map: Int
+    let revision: Int
     let pins: [PinArgs]
     let frame: FrameArgs
     let covered: Bool
@@ -68,12 +69,14 @@ class MapsPlugin: Plugin, CLLocationManagerDelegate {
             ) { [weak self] _ in
                 // Nobody looks at the map: iOS stops finding the phone.
                 self?.canvas?.showPosition(false)
+                self?.emit(["kind": "active", "active": false])
             })
         observers.append(
             center.addObserver(
                 forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
             ) { [weak self] _ in
                 self?.applyPosition()
+                self?.emit(["kind": "active", "active": true])
             })
     }
 
@@ -160,8 +163,8 @@ class MapsPlugin: Plugin, CLLocationManagerDelegate {
     private func surface() -> MapCanvas {
         if let canvas = canvas { return canvas }
         let made = MapCanvas()
-        made.tapped = { [weak self] map, number in
-            self?.emit(["kind": "tapped", "map": map, "number": number])
+        made.tapped = { [weak self] map, revision, number in
+            self?.emit(["kind": "tapped", "map": map, "revision": revision, "number": number])
         }
         made.picture = { [weak self] map, missing in
             self?.emit(["kind": "picture", "map": map, "missing": missing])
@@ -213,14 +216,14 @@ class MapsPlugin: Plugin, CLLocationManagerDelegate {
                 invoke.reject("the plugin is gone")
                 return
             }
-            guard args.shown, self.canvas?.map == args.map else {
-                if !args.shown {
-                    self.positionOn = nil
-                    self.applyPosition()
-                }
+            guard args.shown else {
+                self.positionOn = nil
+                self.applyPosition()
                 self.answer(invoke, "off")
                 return
             }
+            // The shell asks for a map its page has open. That map may not
+            // be drawn at this moment: the member is on it once it is.
             let asked = self.locations ?? CLLocationManager()
             if self.locations == nil {
                 self.locations = asked
@@ -259,8 +262,7 @@ class MapsPlugin: Plugin, CLLocationManagerDelegate {
         asking = []
         askRound += 1
         for wait in waits {
-            // The map they asked on may be gone by now.
-            if state == .allowed && canvas?.map == wait.map {
+            if state == .allowed {
                 positionOn = wait.map
                 answer(wait.invoke, "shown")
             } else {
@@ -272,6 +274,12 @@ class MapsPlugin: Plugin, CLLocationManagerDelegate {
 
     private func authorizationChanged() {
         answered()
+        if let on = positionOn, let asked = locations, permission(asked) != .allowed {
+            // Taken away in Settings, or it was for once only.
+            positionOn = nil
+            let why = permission(asked) == .denied ? "denied" : "off"
+            emit(["kind": "position", "map": on, "position": why])
+        }
         applyPosition()
     }
 

@@ -92,8 +92,8 @@ private enum PinPicture {
 /// once cleared. The member's own position is MapKit's to show: it is never
 /// read here, and the map does not move to it. Main thread only.
 final class MapCanvas: NSObject {
-    /// Told the map and the number of a tapped pin.
-    var tapped: ((Int, Int) -> Void)?
+    /// Told the map, the revision of its pins and the number of a tapped one.
+    var tapped: ((Int, Int, Int) -> Void)?
     /// Told whether the picture of a map is missing.
     var picture: ((Int, Bool) -> Void)?
 
@@ -266,8 +266,8 @@ extension MapCanvas: MKMapViewDelegate {
         guard let annotation = view.annotation as? PinAnnotation else { return }
         // The page says which is chosen; the same pin can be tapped again.
         mapView.deselectAnnotation(annotation, animated: false)
-        guard mapView === surface, let map = drawn?.map else { return }
-        tapped?(map, annotation.pin.number)
+        guard mapView === surface, let drawing = drawn else { return }
+        tapped?(drawing.map, drawing.revision, annotation.pin.number)
     }
 
     func mapViewDidFailLoadingMap(_ mapView: MKMapView, withError error: Error) {

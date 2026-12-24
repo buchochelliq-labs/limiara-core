@@ -187,14 +187,16 @@ have left. The calls it uses need no more than iOS 13.
 ## The map
 
 `grant.map()` gives a `MapHandle`. `changed()` answers what to draw each
-time it changes: the map's number, its pins, the rectangle in the page's
+time it changes: the map's number, the revision of its pins, its pins, the rectangle in the page's
 points, whether something of the page covers it, and which pin is chosen;
 or nothing. Draw exactly that, above the web view and only inside the
 rectangle, and on nothing remove every pin and the member's position. A
 map with a new number starts by showing all its pins; the same number
-keeps what the member moved it to. `tapped(map, number)` and
-`picture(map, missing)` report what happened, and a report about a map
-that is no longer shown is dropped.
+keeps what the member moved it to. `tapped(map, revision, number)`,
+`picture(map, missing)` and `position_ended(map, why)` report what happened;
+a report about a map that is no longer shown, or a tap on pins that have
+changed since, is dropped. `active(active)` says whether the app is in
+front.
 
 The shell's own `device-maps` plugin (iPhone, MapKit) is the only holder,
 and that is enforced as for `device.arrival`. It may show the member's own

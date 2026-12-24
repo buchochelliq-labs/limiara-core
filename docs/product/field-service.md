@@ -388,8 +388,8 @@ phone's own map, with the list below it.
 - A visit whose address has no map position is listed as such. Limiara does
   not guess where it is.
 - **Show where I am** asks for your phone's permission the first time. Your
-  phone draws it on the map: Limiara never receives, stores or sends it. The
-  map does not move to you, so you see it only when you are in the area
+  phone draws it on the map: Limiara never receives, stores or sends the
+  position the map shows. The map does not move to you, so you see it only when you are in the area
   shown. **Hide where I am** takes it off again.
 - The picture of the map comes from Apple, which is asked for the area the
   map shows. With no connection it may be blank; the list and the visits

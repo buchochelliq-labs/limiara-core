@@ -1191,7 +1191,7 @@
   "today.map.position_denied": "Esta aplicação não pode usar a posição do telemóvel. Permita a Localização para ela nas Definições do telemóvel e tente novamente.",
   "today.map.position_failed": "Não foi possível mostrar a sua posição. Tente novamente daqui a pouco.",
   "today.map.position_hide_failed": "Não foi possível ocultar a sua posição. Tente novamente daqui a pouco.",
-  "today.map.position_shown": "A sua posição está no mapa se estiver na área que ele mostra. O Limiara nunca recebe, guarda nem envia a sua posição.",
+  "today.map.position_shown": "A sua posição está no mapa se estiver na área que ele mostra. O Limiara nunca recebe, guarda nem envia a posição que o mapa mostra.",
   "today.map.list": "Pela ordem do dia",
   "today.map.open_record": "Abrir {object}",
   "today.map.open_plain": "Abrir o registo",

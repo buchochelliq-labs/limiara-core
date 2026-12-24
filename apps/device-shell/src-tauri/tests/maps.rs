@@ -257,7 +257,7 @@ async fn the_page_draws_moves_and_ends_a_map() {
         "turn": 1,
         "frame": {"x": 0, "y": 100.5, "width": 390, "height": 300},
         "covered": true,
-        "selected": 1,
+        "selected": visit,
     });
     let (status, _) = call(&shell, "PUT", MAP_VIEW_PATH, Some(view)).await;
     assert_eq!(status, 204);

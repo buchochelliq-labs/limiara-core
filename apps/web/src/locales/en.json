@@ -1191,7 +1191,7 @@
   "today.map.position_denied": "This app may not use the phone's position. Allow Location for it in the phone's Settings, then try again.",
   "today.map.position_failed": "Your position could not be shown. Try again in a moment.",
   "today.map.position_hide_failed": "Your position could not be hidden. Try again in a moment.",
-  "today.map.position_shown": "Your position is on the map if you are in the area it shows. Limiara never receives, stores or sends your position.",
+  "today.map.position_shown": "Your position is on the map if you are in the area it shows. Limiara never receives, stores or sends the position the map shows.",
   "today.map.list": "In the order of the day",
   "today.map.open_record": "Open {object}",
   "today.map.open_plain": "Open the record",

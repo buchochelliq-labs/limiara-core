@@ -292,6 +292,7 @@ This page is the roadmap's index: each bullet links the GitHub issues that track
     - a simulator test of the plugin; CI compiles the Swift only;
     - pins for visits whose address is only on their job, as the arrival prompt already falls back to;
     - days with more visits than the card's ten, other days, other lists and an object's own list;
+    - the iOS permission texts in Portuguese: those of the location, the microphone and the others in `Info.ios.plist` are in English only;
     - pt-PT review of the map's texts, and the object's own names in Portuguese with plugin label translations (ADR 0042);
     - iPad, and Android with its own map.
 - A first-run setup wizard (kind of business, features, CSV import with preview #210, invitations, a first job) and a sample-data workspace.

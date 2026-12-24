@@ -15,6 +15,7 @@ use platform_device::app::{
 use platform_device::capabilities::PluginDeclaration;
 use platform_device::maps::{
     AskedPin, Drawing, Frame, MapError, MapHandle, MapRequest, MapService, MapView, PinLook,
+    PositionEnd, Unread,
 };
 use platform_device::{device_databases, MemoryKeys};
 use platform_objects::store::sqlite::SqliteObjectStore;
@@ -167,6 +168,13 @@ fn asking(page: &str, ids: &[&str]) -> MapRequest {
 
 fn id(record: &Value) -> &str {
     record["id"].as_str().expect("id")
+}
+
+/// The revision the phone draws now.
+fn revision(maps: &MapService) -> u64 {
+    maps.drawing()
+        .map(|drawing| drawing.revision)
+        .unwrap_or_default()
 }
 
 fn numbers(drawing: &Drawing) -> Vec<u32> {
@@ -420,10 +428,14 @@ async fn a_workspace_on_the_phone_only_draws_the_members_records() {
             height: 300.0,
         },
         covered: false,
-        selected: Some(3),
+        selected: Some(id(&survey).to_owned()),
     };
     maps.view(shown.map, 1, view.clone()).expect("placed");
-    assert_eq!(drawn(&mut handle, |_| true).await.view, view);
+    let moved = drawn(&mut handle, |_| true).await;
+    assert_eq!(
+        (moved.frame, moved.covered, moved.selected),
+        (view.frame, false, Some(3))
+    );
     for bad in [f64::NAN, f64::INFINITY, -1.0, 1e9] {
         let mut view = view.clone();
         view.frame.width = bad;
@@ -432,10 +444,10 @@ async fn a_workspace_on_the_phone_only_draws_the_members_records() {
 
     // A tap is told once, by record; one on a pin that is not there, or of
     // another map, is not.
-    handle.tapped(shown.map, 2);
-    handle.tapped(shown.map + 1, 1);
+    handle.tapped(shown.map, revision(&maps), 2);
+    handle.tapped(shown.map + 1, revision(&maps), 1);
     assert_eq!(maps.next(shown.map, shown.change, SOON).await, Ok(None));
-    handle.tapped(shown.map, 3);
+    handle.tapped(shown.map, revision(&maps), 3);
     let told = maps
         .next(shown.map, shown.change, SOON)
         .await
@@ -471,7 +483,7 @@ async fn a_workspace_on_the_phone_only_draws_the_members_records() {
     assert_eq!(told.placed, [id(&boiler)]);
 
     // A tap before the page asks for other records is not told after it.
-    handle.tapped(shown.map, 1);
+    handle.tapped(shown.map, revision(&maps), 1);
     let again = maps
         .show(asking(&page, &[id(&boiler)]))
         .await
@@ -486,7 +498,7 @@ async fn a_workspace_on_the_phone_only_draws_the_members_records() {
         .expect("shown");
     assert_eq!(again.map, shown.map);
     let renumbered = drawn(&mut handle, |drawing| numbers(drawing) == [2]).await;
-    assert_eq!(renumbered.view, view);
+    assert_eq!(renumbered.frame, view.frame);
     // None with a position: nothing is drawn, and the page still has it.
     let bare = maps
         .show(asking(&page, &[id(&quote)]))
@@ -507,10 +519,8 @@ async fn a_workspace_on_the_phone_only_draws_the_members_records() {
     assert_eq!(maps.drawing(), None);
     maps.refresh().await;
     assert_eq!(maps.drawing(), None);
-    assert_eq!(
-        maps.show(asking(&fresh(), &[id(&boiler)])).await,
-        Err(MapError::NotAvailable)
-    );
+    let refused = maps.show(asking(&fresh(), &[id(&boiler)])).await;
+    assert_eq!(refused.expect("open").unread, Some(Unread::NotAvailable));
     controller
         .set_local_plugins(&[(PLUGIN.to_owned(), true)])
         .await
@@ -673,9 +683,23 @@ async fn a_locked_lease_clears_the_map_and_refuses_another() {
         .expect("still asked for")
         .expect("changed");
     assert!(told.placed.is_empty());
+    let locked = maps.show(asking(&fresh(), &[&replica.visit])).await;
+    assert_eq!(locked.expect("open").unread, Some(Unread::Locked));
+    // The page's own list is refused by the same lease, so the names on it
+    // go with the map.
+    let (status, refused) = call(
+        &controller,
+        "GET",
+        &format!(
+            "/api/v1/workspaces/{}/dashboard-cards/platform.fieldservice:todays_visits",
+            replica.session.profile.workspace.id
+        ),
+        None,
+    )
+    .await;
     assert_eq!(
-        maps.show(asking(&fresh(), &[&replica.visit])).await,
-        Err(MapError::Locked)
+        (status, &refused["code"]),
+        (409, &json!("sync.lease_expired"))
     );
     // A sync later it is read again.
     engine.record_contact_at(Utc::now()).await.expect("contact");
@@ -868,7 +892,7 @@ async fn said(
     maps: &MapService,
     map: u64,
     mut after: u64,
-    unread: Option<platform_device::maps::Unread>,
+    unread: Option<Unread>,
 ) -> platform_device::maps::Answer {
     loop {
         let answer = told(maps, map, after).await;
@@ -883,7 +907,6 @@ async fn said(
 /// position.
 #[tokio::test]
 async fn what_is_not_known_is_said_to_be_so() {
-    use platform_device::maps::Unread;
     let phone = Phone::new();
     let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
     let (engine, files) = replica.engine(&phone, replica.member());
@@ -998,12 +1021,12 @@ async fn what_happens_while_a_map_is_read_is_not_lost() {
         covered: true,
         ..MapView::default()
     };
-    maps.view(map, 7, covered.clone()).ok();
+    maps.view(map, 7, covered).ok();
     // An older word that arrives late does not uncover it.
     maps.view(map, 6, MapView::default()).ok();
     held.on.store(false, Ordering::SeqCst);
     slow.await.expect("ran").ok();
-    let view = maps.drawing().map(|drawing| drawing.view);
+    let view = maps.drawing().map(|drawing| drawing.covered);
     maps.closed();
     maps.drained().await;
     files.close_all().await;
@@ -1015,7 +1038,7 @@ async fn what_happens_while_a_map_is_read_is_not_lost() {
         matches!(&changed, Ok(Some(answer)) if answer.read == 1),
         "a change during the first read: {changed:?}"
     );
-    assert_eq!(view, Some(covered));
+    assert_eq!(view, Some(true));
 }
 
 /// A change is read soon even while a failed read waits to be tried again.
@@ -1067,4 +1090,236 @@ async fn a_map_ends_when_its_page_falls_silent() {
     files.close_all().await;
     assert_eq!((waited, still), (Ok(None), true));
     assert_eq!(after, None);
+}
+
+/// One session for the page's whole life: with nothing to draw, and after a
+/// read that failed, it still says what changed and that the lease ran out.
+#[tokio::test]
+async fn a_page_with_no_map_drawn_still_hears_what_changes() {
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (engine, files) = replica.engine(&phone, replica.member());
+    let engine = engine.with_replica();
+    engine.set_offline_limit(3_600).await.expect("limit");
+    engine.record_contact_at(Utc::now()).await.expect("contact");
+    let works = Arc::new(AtomicBool::new(true));
+    let maps = MapService::with_reads({
+        let works = works.clone();
+        move || works.load(Ordering::SeqCst)
+    });
+    maps.opened(engine.clone());
+    // The last record left the page's list; then a sync brings one.
+    let page = fresh();
+    let empty = maps
+        .show(asking(&page, &[]))
+        .await
+        .expect("a day with none");
+    assert_eq!((empty.unread, empty.placed.len()), (None, 0));
+    maps.ask();
+    let told_one = told(&maps, empty.map, empty.change).await;
+    assert_eq!(told_one.read, empty.read + 1);
+    // The page asks for it, and that read fails: nothing is drawn, and the
+    // page is told once a later one succeeds.
+    works.store(false, Ordering::SeqCst);
+    let failed = maps
+        .show(asking(&page, &[&replica.visit]))
+        .await
+        .expect("still open");
+    assert_eq!(
+        (failed.map, failed.unread),
+        (empty.map, Some(Unread::Failed))
+    );
+    assert_eq!(maps.drawing(), None);
+    works.store(true, Ordering::SeqCst);
+    maps.ask();
+    let back = said(&maps, empty.map, failed.change, None).await;
+    assert_eq!(back.placed, [replica.visit.clone()]);
+    assert!(back.read > failed.read);
+    // Another fails, and then the lease runs out: the page is told.
+    works.store(false, Ordering::SeqCst);
+    let failed = maps
+        .show(asking(&page, &[&replica.visit]))
+        .await
+        .expect("still open");
+    engine
+        .record_contact_at(Utc::now() - chrono::Duration::hours(2))
+        .await
+        .expect("contact two hours ago");
+    maps.check();
+    let locked = said(&maps, empty.map, failed.change, Some(Unread::Locked)).await;
+    assert!(locked.read > failed.read);
+    maps.closed();
+    maps.drained().await;
+    files.close_all().await;
+}
+
+/// The answer says of which records it speaks, before and after a read
+/// settles, and a tap on a pin since renumbered opens nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_speaks_only_of_the_records_it_read() {
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (engine, files) = replica.engine(&phone, replica.member());
+    let held = Arc::new(Held::default());
+    let maps = holding(&held);
+    let handle = maps.handle();
+    maps.opened(engine);
+    let page = fresh();
+    let shown = maps
+        .show(asking(&page, &[&replica.visit]))
+        .await
+        .expect("shown");
+    let before = maps.drawing().expect("drawn");
+    held.on.store(true, Ordering::SeqCst);
+    let slow = tokio::spawn({
+        let (maps, request) = (maps.clone(), asking(&page, &["vis_new", &replica.visit]));
+        async move { maps.show(request).await }
+    });
+    until("the map is being read", || {
+        held.waits.load(Ordering::SeqCst)
+    })
+    .await;
+    // A report meanwhile: the new record is neither placed nor said to have
+    // no position, and the page's choice is the record's old pin still.
+    maps.view(
+        shown.map,
+        1,
+        MapView {
+            selected: Some(replica.visit.clone()),
+            ..MapView::default()
+        },
+    )
+    .expect("viewed");
+    let old = maps.drawing().map(|drawing| drawing.selected);
+    handle.picture(shown.map, true);
+    let meanwhile = maps.next(shown.map, shown.change, SOON).await;
+    held.on.store(false, Ordering::SeqCst);
+    let settled = slow.await.expect("ran");
+    let after = maps.drawing().expect("drawn");
+    handle.tapped(shown.map, before.revision, 1);
+    handle.tapped(shown.map, before.revision, 2);
+    let crossed = maps
+        .next(
+            shown.map,
+            settled.as_ref().map(|answer| answer.change).unwrap_or(0),
+            SOON,
+        )
+        .await;
+    handle.tapped(shown.map, after.revision, 2);
+    let tapped = maps.next(shown.map, 0, SOON).await;
+    maps.closed();
+    maps.drained().await;
+    files.close_all().await;
+    let meanwhile = meanwhile.expect("open").expect("told");
+    assert_eq!(meanwhile.placed, [replica.visit.clone()]);
+    assert!(meanwhile.unplaced.is_empty());
+    assert_eq!(old, Some(Some(1)));
+    assert_eq!(settled.expect("shown").unplaced, ["vis_new".to_owned()]);
+    assert_eq!(after.selected, Some(2));
+    assert_eq!(crossed, Ok(None), "a tap on a pin since renumbered");
+    assert_eq!(
+        tapped.expect("open").expect("told").tapped,
+        Some(replica.visit.clone())
+    );
+}
+
+/// Woken in the background the page's own code does not run, so its silence
+/// is not counted; a permission taken away is told once.
+#[tokio::test]
+async fn silence_counts_only_while_the_app_is_in_front() {
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (engine, files) = replica.engine(&phone, replica.member());
+    let maps = MapService::with_tick(Duration::from_millis(20));
+    let handle = maps.handle();
+    maps.opened(engine);
+    let shown = maps
+        .show(asking(&fresh(), &[&replica.visit]))
+        .await
+        .expect("shown");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    handle.active(false);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let behind = maps.is_shown(shown.map);
+    handle.active(true);
+    handle.position_ended(shown.map, PositionEnd::Denied);
+    let ended = maps.next(shown.map, shown.change, SOON).await;
+    let again = maps.next(shown.map, shown.change + 1, SOON).await;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let front = maps.is_shown(shown.map);
+    maps.closed();
+    maps.drained().await;
+    files.close_all().await;
+    assert!(behind, "ended while the app was behind");
+    assert_eq!(
+        ended.expect("open").and_then(|answer| answer.position),
+        Some(PositionEnd::Denied)
+    );
+    assert_eq!(again, Ok(None));
+    assert!(!front);
+}
+
+/// The same member's profile or plugins changed while the page's records
+/// are read: they are read again as the member now is, and the map stays.
+/// Another member's workspace ends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_profile_change_during_a_read_does_not_end_the_map() {
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (engine, files) = replica.engine(&phone, replica.member());
+    let mut results = Vec::new();
+    for change in ["profile", "plugins", "less access", "another"] {
+        let held = Arc::new(Held::default());
+        let maps = holding(&held);
+        maps.opened(engine.clone());
+        let page = fresh();
+        let live = maps
+            .show(asking(&page, &[&replica.visit]))
+            .await
+            .expect("shown");
+        held.on.store(true, Ordering::SeqCst);
+        let slow = tokio::spawn({
+            let (maps, request) = (maps.clone(), asking(&page, &[&replica.visit]));
+            async move { maps.show(request).await }
+        });
+        until("the map is being read", || {
+            held.waits.load(Ordering::SeqCst)
+        })
+        .await;
+        let as_nobody = |member| {
+            let caller = ObjectCaller::new(
+                replica.session.profile.workspace.id,
+                member,
+                BTreeSet::new(),
+                Vec::new(),
+            );
+            replica.engine(&phone, caller).0
+        };
+        match change {
+            "profile" => maps.opened(engine.clone()),
+            "plugins" => maps.plugins_changed(),
+            "less access" => maps.opened(as_nobody(replica.session.profile.member.id)),
+            _ => maps.opened(as_nobody(Uuid::now_v7())),
+        }
+        held.on.store(false, Ordering::SeqCst);
+        let answer = slow.await.expect("ran");
+        let drawn = maps.drawing().is_some();
+        maps.closed();
+        maps.drained().await;
+        results.push((
+            change,
+            answer.map(|answer| (answer.map == live.map, answer.unread)),
+            drawn,
+        ));
+    }
+    files.close_all().await;
+    assert_eq!(
+        results,
+        [
+            ("profile", Ok((true, None)), true),
+            ("plugins", Ok((true, None)), true),
+            ("less access", Ok((true, Some(Unread::NotAvailable))), false),
+            ("another", Err(MapError::Gone), false),
+        ]
+    );
 }

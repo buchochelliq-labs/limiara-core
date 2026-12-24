@@ -847,8 +847,7 @@ fn phone_maps(app: &tauri::App<tauri::Wry>, controller: &Controller) -> crate::m
         let mut delay = std::time::Duration::from_millis(250);
         loop {
             match native.next() {
-                Ok(device_maps::Event::Tapped { map, number }) => reports.tapped(map, number),
-                Ok(device_maps::Event::Picture { map, missing }) => reports.picture(map, missing),
+                Ok(event) => crate::maps::heard(&reports, event),
                 Err(error) => {
                     // Its code only: never what it was handed.
                     eprintln!("the maps plugin could not be read: {error}");

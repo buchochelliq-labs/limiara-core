@@ -9,8 +9,10 @@
 //!   the records that have a pin (`placed`), or why that is not known
 //!   (`unread`). Records asked for with the same `page`, a word the page
 //!   makes up, take the place of that map's.
+//!   This opens the page's session, which stays open with no records and
+//!   whatever a read answers: the page hears what changes until it ends it.
 //! - `PUT /api/device/map/view` says which rectangle the page leaves free
-//!   for the map, whether something covers it, and which pin the page
+//!   for the map, whether something covers it, and which record the page
 //!   shows the details of. Of two that cross on the way, the one with the
 //!   higher `turn` stays.
 //! - `GET /api/device/map/next?map=&after=` waits up to 25 seconds for
@@ -23,8 +25,8 @@
 //! - `DELETE /api/device/map?page=` ends it, also before its number is
 //!   known, and voids a request to draw it that is still being read.
 //!
-//! The map ends by itself when the workspace closes or locks, and when the
-//! page is loaded again or stops asking what changed. A request that names a map that ended answers
+//! The map ends by itself when the workspace closes, and when the page is
+//! loaded again or, with the app in front, stops asking what changed. A request that names a map that ended answers
 //! `410 device.map_gone`.
 //!
 //! The names and places are read in the shell, as the member
@@ -35,7 +37,9 @@ use device_maps::{Draw, MapsError, Position, Shown, State};
 use http::{Method, Request, Response, StatusCode};
 use platform_device::app::Controller;
 use platform_device::capabilities::{CapabilityError, PluginDeclaration};
-use platform_device::maps::{Drawing, MapError, MapHandle, MapRequest, MapView, PinLook};
+use platform_device::maps::{
+    Drawing, MapError, MapHandle, MapRequest, MapView, PinLook, PositionEnd,
+};
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
@@ -71,6 +75,26 @@ pub trait Surface: Send + Sync {
     fn position(&self, map: u64, shown: bool) -> Result<Position, MapsError>;
 }
 
+/// Passes what the phone reported on to the map's service.
+pub fn heard(handle: &MapHandle, event: device_maps::Event) {
+    use device_maps::Event;
+    match event {
+        Event::Tapped {
+            map,
+            revision,
+            number,
+        } => handle.tapped(map, revision, number),
+        Event::Picture { map, missing } => handle.picture(map, missing),
+        Event::Position { map, position } => match position {
+            // Shown is the answer to a request, which is told by itself.
+            Shown::Shown => {}
+            Shown::Off => handle.position_ended(map, PositionEnd::Off),
+            Shown::Denied => handle.position_ended(map, PositionEnd::Denied),
+        },
+        Event::Active { active } => handle.active(active),
+    }
+}
+
 /// What the native half is handed: exactly what it draws.
 pub fn handed(drawing: Option<&Drawing>) -> Draw {
     let look = |look| match look {
@@ -82,6 +106,7 @@ pub fn handed(drawing: Option<&Drawing>) -> Draw {
     Draw {
         drawing: drawing.map(|drawing| device_maps::Drawing {
             map: drawing.map,
+            revision: drawing.revision,
             pins: drawing
                 .pins
                 .iter()
@@ -95,13 +120,13 @@ pub fn handed(drawing: Option<&Drawing>) -> Draw {
                 })
                 .collect(),
             frame: device_maps::Frame {
-                x: drawing.view.frame.x,
-                y: drawing.view.frame.y,
-                width: drawing.view.frame.width,
-                height: drawing.view.frame.height,
+                x: drawing.frame.x,
+                y: drawing.frame.y,
+                width: drawing.frame.width,
+                height: drawing.frame.height,
             },
-            covered: drawing.view.covered,
-            selected: drawing.view.selected,
+            covered: drawing.covered,
+            selected: drawing.selected,
         }),
     }
 }
@@ -160,11 +185,9 @@ pub struct Maps {
 
 fn refused(error: MapError) -> Response<Vec<u8>> {
     let status = match error {
-        MapError::NoWorkspace | MapError::Locked => StatusCode::CONFLICT,
+        MapError::NoWorkspace => StatusCode::CONFLICT,
         MapError::Invalid => StatusCode::BAD_REQUEST,
-        MapError::NotAvailable => StatusCode::NOT_FOUND,
         MapError::Gone => StatusCode::GONE,
-        MapError::Unread => StatusCode::SERVICE_UNAVAILABLE,
     };
     crate::problem(status, error.code(), &error.to_string())
 }
