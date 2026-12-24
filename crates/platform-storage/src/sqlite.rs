@@ -24,6 +24,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
+use tracing::Instrument;
 use uuid::Uuid;
 
 /// One schema change applied to every workspace file. Statements are
@@ -871,17 +872,27 @@ fn remove_with_logs(path: &std::path::Path) {
 
 /// Begins a write transaction, which holds the file's write lock.
 ///
-/// It runs in a task of its own, so it always comes to its end: sqlx waits
-/// once more after a `BEGIN` it was given has run, and a caller dropped
-/// just then would hand the connection back with the transaction open. That
-/// connection would keep the lock, and later writes would fail. When the
-/// caller has gone, the finished transaction is dropped here, which rolls
-/// it back.
+/// The `BEGIN` runs in a task of its own, so it always comes to its end:
+/// sqlx waits once more after a `BEGIN` it was given has run, and a caller
+/// dropped just then would hand the connection back with the transaction
+/// open. That connection would keep the lock, and later writes would fail.
+/// When the caller has gone, the finished transaction is dropped in the
+/// task, which rolls it back.
+///
+/// The connection is had before that, in the caller: one that goes away
+/// while it waits leaves the queue, and nothing it left behind can open the
+/// file again after a wipe.
 async fn begin_write(pool: &SqlitePool) -> Result<Transaction<'static, Sqlite>, sqlx::Error> {
-    let pool = pool.clone();
-    tokio::spawn(async move { pool.begin_with("BEGIN IMMEDIATE").await })
-        .await
-        .unwrap_or(Err(sqlx::Error::WorkerCrashed))
+    let connection = pool.acquire().await?;
+    let begin = Transaction::begin(connection, Some("BEGIN IMMEDIATE".into()));
+    match tokio::spawn(begin.in_current_span()).await {
+        Ok(begun) => begun,
+        Err(ended) => match ended.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            // The runtime is shutting down.
+            Err(_) => Err(sqlx::Error::WorkerCrashed),
+        },
+    }
 }
 
 async fn close_fully(pool: &SqlitePool) {
@@ -1025,6 +1036,41 @@ mod tests {
                 .await
                 .unwrap_or_else(|error| panic!("round {round}, {polls} polls: {error}"));
             tx.rollback().await.expect("rollback");
+        }
+    }
+
+    /// The same for one dropped while it still waits for another write.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_write_dropped_while_it_waits_for_another_leaves_the_file_unlocked() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let databases = SqliteTenantDatabases::new(directory.path(), &[WIDGETS]);
+        let tenant = Uuid::now_v7();
+        for wait in [0, 1, 5, 20] {
+            let other = databases.begin(tenant).await.expect("another write");
+            let waiting = tokio::time::timeout(
+                Duration::from_millis(wait),
+                dropped_after(usize::MAX, databases.begin(tenant)),
+            )
+            .await;
+            assert!(waiting.is_err(), "it waits for the other write");
+            other.rollback().await.expect("rollback");
+            let tx = databases.begin(tenant).await.expect("a later write");
+            tx.rollback().await.expect("rollback");
+        }
+    }
+
+    /// What a dropped write leaves running opens no file: a workspace wiped
+    /// after it stays gone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_workspace_wiped_after_a_dropped_write_stays_gone() {
+        for polls in 1..24 {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let databases = SqliteTenantDatabases::new(directory.path(), &[WIDGETS]);
+            let tenant = Uuid::now_v7();
+            drop(dropped_after(polls, databases.begin(tenant)).await);
+            databases.wipe(tenant).await.expect("wiped");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert!(!databases.path_for(tenant).exists(), "{polls} polls");
         }
     }
 
