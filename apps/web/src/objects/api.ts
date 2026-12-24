@@ -6,7 +6,7 @@ import {formatLocale} from '../i18n/format';
 
 import {addressText} from './address';
 import {binPageFromApi, binParams, binTypesFromApi, type BinPage, type BinQuery, type BinRow, type BinType} from './bin';
-import {binBatchFromApi, binDeletionFromApi, binPreviewFromApi, binToEmptyFromApi, type BinBatch, type BinChoice, type BinDeletion, type BinFate, type BinPreview, type BinToEmpty} from './binRemoval';
+import {binBatchFromApi, binDeletionFromApi, binPreviewFromApi, binToEmptyFromApi, type BinBatch, type BinChoice, type BinDeletion, type BinFate, type BinPreview, type BinToEmpty, type EmptyRequest} from './binRemoval';
 import type {CompositeCreate} from './guided';
 
 export type FieldType =
@@ -597,7 +597,7 @@ export type ObjectsClient = {
   /** What emptying the bin would take. */
   binToEmpty(signal?: AbortSignal): Promise<BinToEmpty>;
   /** Empties the next batch of the bin; `count` is what the member was asked about, then what the last batch left. */
-  emptyBin(batch: {cutoff: string; count: number; cursor?: string}): Promise<BinBatch>;
+  emptyBin(batch: EmptyRequest): Promise<BinBatch>;
   /** Archives a record (ADR 0035 G1); an edit, so it needs edit access. */
   archiveRecord(apiName: string, id: string, version: number): Promise<ObjectRecord>;
   /** Brings an archived record back to default lists. */
@@ -1308,7 +1308,7 @@ export function createFixtureObjectsClient(options: {timelines?: Record<string, 
       return {fates, deleted: fates.filter(fate => fate.code === null).length};
     },
     async binToEmpty() {
-      return {cutoff: new Date().toISOString(), count: Object.values(records).flat().filter(item => item.isDeleted).length, linked: 0, unrestorable: 0, staying: 0};
+      return {cutoff: new Date().toISOString(), fingerprint: 'sample', count: Object.values(records).flat().filter(item => item.isDeleted).length, linked: 0, unrestorable: 0, staying: 0};
     },
     async emptyBin({count}) {
       if (count !== Object.values(records).flat().filter(item => item.isDeleted).length) throw new ObjectsApiError('conflict', 'recycle_bin.changed');

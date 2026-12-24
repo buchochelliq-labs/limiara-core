@@ -115,8 +115,8 @@ describe('deleting for good', () => {
 });
 
 describe('emptying', () => {
-  const asks = {cutoff: '2026-12-24T10:15:00.123456Z', count: 214};
-  const batches = (...answers: (BinBatch | Error)[]) => vi.fn(async (_: {cutoff: string; count: number; cursor?: string}) => { const next = answers.shift(); if (!next || next instanceof Error) throw next ?? new Error('one too many'); return next; });
+  const asks = {cutoff: '2026-12-24T10:15:00.123456Z', count: 214, fingerprint: 'f'};
+  const batches = (...answers: (BinBatch | Error)[]) => vi.fn(async (_: {cutoff: string; count: number; fingerprint: string} | {cutoff: string; count: number; cursor: string}) => { const next = answers.shift(); if (!next || next instanceof Error) throw next ?? new Error('one too many'); return next; });
   const batch = (deleted: number, remaining: number, nextCursor: string | null, featureOff = 0): BinBatch => ({deleted, remaining, nextCursor, featureOff});
 
   it('sends each batch what the last one left, and goes on after one that deleted nothing', async () => {
@@ -155,8 +155,8 @@ describe('the routes', () => {
     expect(await client.deleteFromBin([{...records[0]!, linked: 3}])).toEqual({fates: [stays('a', 'recycle_bin.restored')], deleted: 0});
     expect([calls[1]?.[0], calls[1]?.[1]?.body]).toEqual(['/api/v1/workspaces/w1/recycle-bin/delete', JSON.stringify({records: [{...records[0], linked: 3}]})]);
     answers.push({deleted: 1, feature_off: 2, remaining: 3, next_cursor: 'n'});
-    expect(await client.emptyBin({cutoff: 'c', count: 4})).toEqual({deleted: 1, featureOff: 2, remaining: 3, nextCursor: 'n'});
-    expect([calls[2]?.[0], calls[2]?.[1]?.body]).toEqual(['/api/v1/workspaces/w1/recycle-bin/empty', JSON.stringify({cutoff: 'c', count: 4})]);
+    expect(await client.emptyBin({cutoff: 'c', count: 4, fingerprint: 'f'})).toEqual({deleted: 1, featureOff: 2, remaining: 3, nextCursor: 'n'});
+    expect([calls[2]?.[0], calls[2]?.[1]?.body]).toEqual(['/api/v1/workspaces/w1/recycle-bin/empty', JSON.stringify({cutoff: 'c', count: 4, fingerprint: 'f'})]);
     for (const wrong of [{data: [], linked: 0}, {data: [{id: 'b', linked: 0}], linked: 0}, {data: [{id: 'a'}], linked: 0}, {data: [{id: 'a', linked: 0}]}, null]) {
       answers.push(wrong);
       await expect(client.previewBinDeletion(records)).rejects.toThrow();
@@ -168,6 +168,8 @@ describe('the routes', () => {
     }
     answers.push({data: [{id: 'a', linked: 0, deleted: true}], deleted: 1});
     expect((await client.deleteFromBin([{...records[0]!, linked: 0}])).fates).toEqual([gone('a')]);
-    expect(() => binToEmptyFromApi({cutoff: 'c', count: 3, linked: 0, unrestorable: 0})).toThrow();
+    expect(() => binToEmptyFromApi({cutoff: 'c', fingerprint: 'f', count: 3, linked: 0, unrestorable: 0})).toThrow();
+    for (const fingerprint of [undefined, '', 7]) expect(() => binToEmptyFromApi({cutoff: 'c', fingerprint, count: 3, linked: 0, unrestorable: 0, staying: 0})).toThrow();
+    expect(binToEmptyFromApi({cutoff: 'c', fingerprint: 'f', count: 3, linked: 0, unrestorable: 0, staying: 0}).fingerprint).toBe('f');
   });
 });

@@ -17,6 +17,8 @@ export type BinDeletion = {fates: BinFate[]; deleted: number};
 /** What emptying the bin would take, at the moment `cutoff`. */
 export type BinToEmpty = {
   cutoff: string;
+  /** Which records were counted, sent back with the answer; it says nothing by itself. */
+  fingerprint: string;
   count: number;
   /** Of those, the ones deleted with another in the bin. */
   linked: number;
@@ -25,6 +27,8 @@ export type BinToEmpty = {
   /** Not counted: they are tied to a feature that is turned off. */
   staying: number;
 };
+/** The first request names what the member was asked about; each later one goes on where the last ended. */
+export type EmptyRequest = {cutoff: string; count: number} & ({fingerprint: string} | {cursor: string});
 export type BinBatch = {deleted: number; featureOff: number; remaining: number; nextCursor: string | null};
 
 export type RemovalClient = Pick<ObjectsClient, 'previewBinDeletion' | 'deleteFromBin' | 'binToEmpty' | 'emptyBin'>;
@@ -58,8 +62,8 @@ export function binDeletionFromApi(value: unknown, sent: readonly BinChoice[]): 
   return {fates: fatesFromApi(value, sent, true), deleted: counted(value, 'deleted')};
 }
 export function binToEmptyFromApi(value: unknown): BinToEmpty {
-  if (!isObject(value) || typeof value.cutoff !== 'string' || !value.cutoff) throw new ObjectsApiError('unavailable');
-  return {cutoff: value.cutoff, count: counted(value, 'count'), linked: counted(value, 'linked'), unrestorable: counted(value, 'unrestorable'), staying: counted(value, 'staying')};
+  if (!isObject(value) || typeof value.cutoff !== 'string' || !value.cutoff || typeof value.fingerprint !== 'string' || !value.fingerprint) throw new ObjectsApiError('unavailable');
+  return {cutoff: value.cutoff, fingerprint: value.fingerprint, count: counted(value, 'count'), linked: counted(value, 'linked'), unrestorable: counted(value, 'unrestorable'), staying: counted(value, 'staying')};
 }
 export function binBatchFromApi(value: unknown): BinBatch {
   if (!isObject(value)) throw new ObjectsApiError('unavailable');
@@ -214,7 +218,7 @@ export type EmptyingResult = {
 };
 
 /** Empties the bin of what the member was asked about, batch after batch. */
-export async function emptyAll(client: Pick<RemovalClient, 'emptyBin'>, {cutoff, count}: Pick<BinToEmpty, 'cutoff' | 'count'>, controls: RemovalControls = {}): Promise<EmptyingResult> {
+export async function emptyAll(client: Pick<RemovalClient, 'emptyBin'>, {cutoff, count, fingerprint}: Pick<BinToEmpty, 'cutoff' | 'count' | 'fingerprint'>, controls: RemovalControls = {}): Promise<EmptyingResult> {
   const result: EmptyingResult = {deleted: 0, featureOff: 0, remaining: count, ended: null, mayFinish: false};
   let cursor: string | null = null;
   do {
@@ -223,7 +227,7 @@ export async function emptyAll(client: Pick<RemovalClient, 'emptyBin'>, {cutoff,
     const asked: string | null = cursor;
     let batch: BinBatch;
     try {
-      batch = await within(REMOVE_MS, undefined, () => client.emptyBin({cutoff, count: result.remaining, ...(asked === null ? {} : {cursor: asked})}));
+      batch = await within(REMOVE_MS, undefined, () => client.emptyBin({cutoff, count: result.remaining, ...(asked === null ? {fingerprint} : {cursor: asked})}));
     } catch (reason) {
       return {...result, ended: reason instanceof ObjectsApiError && reason.code === 'recycle_bin.changed' ? 'changed' : endOf(reason), mayFinish: mayFinish(reason)};
     }

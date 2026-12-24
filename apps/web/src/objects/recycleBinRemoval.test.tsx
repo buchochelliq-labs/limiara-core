@@ -54,8 +54,8 @@ function workspace(rows: BinRow[] = all, {details = {b1: 3}, codes = {}}: {detai
       state.held = state.held.filter(item => !went.has(item.id));
       return {fates, deleted: fates.reduce((sum, item) => sum + (item.code === null ? 1 + item.linked : 0), 0)};
     }),
-    binToEmpty: vi.fn(async (): Promise<BinToEmpty> => ({cutoff: 'now', count: state.held.length + state.unlisted, linked: 0, unrestorable: state.unlisted, staying: state.staying})),
-    emptyBin: vi.fn(async ({count}: {count: number; cursor?: string}) => {
+    binToEmpty: vi.fn(async (): Promise<BinToEmpty> => ({cutoff: 'now', fingerprint: 'print', count: state.held.length + state.unlisted, linked: 0, unrestorable: state.unlisted, staying: state.staying})),
+    emptyBin: vi.fn(async ({count}: {count: number}) => {
       if (count !== state.held.length + state.unlisted) throw new ObjectsApiError('conflict', 'recycle_bin.changed');
       const before = state.held.length + state.unlisted;
       state.held = state.held.slice(100);
@@ -660,7 +660,7 @@ describe('the question on the screen', () => {
 describe('emptying the bin', () => {
   it('asks about the whole bin, with what the page does not show and what stays', async () => {
     const client = workspace();
-    client.binToEmpty.mockResolvedValue({cutoff: 'c', count: 214, linked: 31, unrestorable: 6, staying: 2});
+    client.binToEmpty.mockResolvedValue({cutoff: 'c', fingerprint: 'fc', count: 214, linked: 31, unrestorable: 6, staying: 2});
     await show(client);
     await press('Empty bin');
     expect(says()).toEqual([
@@ -687,7 +687,7 @@ describe('emptying the bin', () => {
     expect(words(container.querySelector('.bin-page__running p'))).toBe('Deleting for good: 100 of 250');
     expect(button('Stop')).toBeDefined();
     await door.open();
-    expect(client.emptyBin.mock.calls.map(([sent]) => sent)).toEqual([{cutoff: 'now', count: 250}, {cutoff: 'now', count: 150, cursor: 'after-150'}, {cutoff: 'now', count: 50, cursor: 'after-50'}]);
+    expect(client.emptyBin.mock.calls.map(([sent]) => sent)).toEqual([{cutoff: 'now', count: 250, fingerprint: 'print'}, {cutoff: 'now', count: 150, cursor: 'after-150'}, {cutoff: 'now', count: 50, cursor: 'after-50'}]);
     expect(notice()).toBe('250 records were deleted for good.');
     expect(words()).toContain('The recycle bin is empty');
     expect(document.activeElement?.tagName).toBe('H1');
@@ -696,10 +696,10 @@ describe('emptying the bin', () => {
   it('says what stayed and why', async () => {
     const client = workspace([...all, tied]);
     await show(client);
-    client.binToEmpty.mockResolvedValueOnce({cutoff: 'c', count: 3, linked: 0, unrestorable: 0, staying: 1});
+    client.binToEmpty.mockResolvedValueOnce({cutoff: 'c', fingerprint: 'fc', count: 3, linked: 0, unrestorable: 0, staying: 1});
     await press('Empty bin');
     client.emptyBin.mockImplementationOnce(async () => { client.state.held = [tied, row('n1', 'New')]; return {deleted: 3, featureOff: 1, remaining: 0, nextCursor: null}; });
-    client.binToEmpty.mockResolvedValueOnce({cutoff: 'd', count: 1, linked: 0, unrestorable: 0, staying: 1});
+    client.binToEmpty.mockResolvedValueOnce({cutoff: 'd', fingerprint: 'fd', count: 1, linked: 0, unrestorable: 0, staying: 1});
     await answer('Delete 3 for good');
     expect(notice()).toBe('3 records were deleted for good. 1 record is still here: it was deleted after you were asked, or something linked to it was. 1 record stays, because it is tied to a feature that is turned off.');
     expect(container.querySelectorAll('[data-bin-row]')).toHaveLength(2);
@@ -707,7 +707,7 @@ describe('emptying the bin', () => {
 
   it('asks nothing when everything in it stays', async () => {
     const client = workspace([tied]);
-    client.binToEmpty.mockResolvedValue({cutoff: 'c', count: 0, linked: 0, unrestorable: 0, staying: 1});
+    client.binToEmpty.mockResolvedValue({cutoff: 'c', fingerprint: 'fc', count: 0, linked: 0, unrestorable: 0, staying: 1});
     await show(client);
     await press('Empty bin');
     expect(question()).toBeNull();
@@ -796,7 +796,7 @@ describe('emptying the bin', () => {
 
   it('does not say that nothing is left above records that are: a clock set back keeps them from being counted', async () => {
     const client = workspace();
-    const none = {cutoff: 'c', count: 0, linked: 0, unrestorable: 0, staying: 0};
+    const none = {cutoff: 'c', fingerprint: 'fc', count: 0, linked: 0, unrestorable: 0, staying: 0};
     client.binToEmpty.mockResolvedValueOnce(none);
     await show(client);
     await press('Empty bin');
@@ -880,7 +880,7 @@ describe('emptying the bin', () => {
 
   it('speaks Portuguese', async () => {
     const client = workspace();
-    client.binToEmpty.mockResolvedValueOnce({cutoff: 'c', count: 3, linked: 1, unrestorable: 1, staying: 2});
+    client.binToEmpty.mockResolvedValueOnce({cutoff: 'c', fingerprint: 'fc', count: 3, linked: 1, unrestorable: 1, staying: 2});
     await show(client, {language: 'pt-PT'});
     await press('Esvaziar');
     expect(says()).toEqual(['Esvaziar toda a reciclagem?', 'São eliminados todos os 3 registos, mesmo os que esta página não mostra.', '1 deles foi eliminado com outro registo e não tem linha própria.', '1 deles é de um tipo que foi eliminado: não aparece na lista e já não podia ser restaurado.', '2 registos ficam, porque estão associados a uma funcionalidade desativada.', 'O que for eliminado a partir de agora fica.', 'O histórico deles também é eliminado. Não é possível anular. Se houver uma cópia de segurança anterior, ela ainda os guarda.', 'Eliminar 3 definitivamente', 'Cancelar']);
