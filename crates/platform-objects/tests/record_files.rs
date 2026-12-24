@@ -10,6 +10,7 @@ use platform_objects::*;
 use platform_storage::files::FileVariant;
 use platform_storage::sqlite::SqliteTenantDatabases;
 use serde_json::json;
+use std::future::Future as _;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -62,7 +63,8 @@ impl Workspace {
                     .map(str::to_owned)
                     .into(),
                 Vec::new(),
-            ),
+            )
+            .in_person(),
         );
         engine
             .create_object(
@@ -108,7 +110,12 @@ impl Workspace {
     async fn file(&self, record: &Record) -> Uuid {
         let mut pending = self
             .files
-            .prepare(record.id, self.field.id, b"content".to_vec(), None)
+            .prepare(
+                record.id,
+                self.field.id,
+                b"content".to_vec(),
+                Some(b"small".to_vec()),
+            )
             .expect("prepared");
         self.files
             .save(&mut pending, &mut NoReference)
@@ -119,6 +126,14 @@ impl Workspace {
 
     async fn reads(&self, id: Uuid) -> bool {
         self.files.read(id, FileVariant::Original).await.is_ok()
+    }
+
+    fn preview_on_disk(&self, id: Uuid) -> bool {
+        self.databases
+            .files()
+            .folder_for(self.id)
+            .join(format!("{id}.preview"))
+            .exists()
     }
 
     fn on_disk(&self, id: Uuid) -> bool {
@@ -410,4 +425,152 @@ async fn an_older_workspace_gains_the_deleter_and_keeps_its_files() {
             assert!(!workspace.on_disk(held[1]));
         }
     }
+}
+
+fn chosen(record: &Record, version: i64) -> BinDeletion {
+    BinDeletion {
+        record: BinChoice {
+            object: "custom:note".into(),
+            public_id: record.public_id.clone(),
+            version,
+        },
+        linked: 0,
+    }
+}
+
+/// Deleting for good and emptying the bin erase the files and thumbnails of
+/// what goes once it has gone, and of nothing else (ADR 0056 §5).
+#[tokio::test]
+async fn deleting_for_good_and_emptying_erase_the_files_of_what_goes() {
+    let workspace = Workspace::new().await;
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        let record = workspace.record().await;
+        let file = workspace.file(&record).await;
+        held.push((record, file));
+    }
+    let kept = |id: Uuid| workspace.on_disk(id) && workspace.preview_on_disk(id);
+    let gone = |id: Uuid| !workspace.on_disk(id) && !workspace.preview_on_disk(id);
+    let [first, second, third, live] = [0, 1, 2, 3].map(|number| held[number].1);
+    for number in 0..3 {
+        held[number].0 = workspace.delete(&held[number].0).await;
+    }
+    let engine = &workspace.engine;
+
+    // Refused: at another version, and by a member who may not.
+    let refused = engine
+        .delete_from_bin(&[chosen(&held[0].0, held[0].0.version - 1)], context())
+        .await
+        .expect("answer");
+    assert_eq!(refused.records, [Err(BinStays::VersionConflict)]);
+    let member = ObjectService::new(
+        workspace.store.clone(),
+        ObjectCaller::new(workspace.id, Uuid::now_v7(), Default::default(), Vec::new()).in_person(),
+    );
+    let request = [chosen(&held[0].0, held[0].0.version)];
+    assert!(member.delete_from_bin(&request, context()).await.is_err());
+    assert!(workspace.reads(first).await && kept(first));
+
+    let done = engine
+        .delete_from_bin(&request, context())
+        .await
+        .expect("answer");
+    assert_eq!((done.deleted, done.records), (1, vec![Ok(0)]));
+    assert!(gone(first));
+    let marker = workspace.row(first).await.expect("a marker");
+    assert_eq!((marker.key, marker.sha256), (None, None));
+    assert!([second, third, live].into_iter().all(kept));
+
+    // A count that no longer matches erases nothing either.
+    let asked = engine.ask_to_empty_bin().await.expect("question");
+    let mut batch = BinBatch {
+        cutoff: asked.cutoff,
+        count: 1,
+        cursor: None,
+    };
+    assert!(engine.empty_bin(&batch, context()).await.is_err());
+    assert!([second, third, live].into_iter().all(kept));
+    batch.count = asked.counts.going;
+    let done = engine.empty_bin(&batch, context()).await.expect("emptied");
+    assert_eq!((done.deleted, done.remaining), (2, 0));
+    assert!(gone(second) && gone(third));
+    assert!(workspace.reads(live).await && kept(live));
+}
+
+/// A removal that fails after the files' keys were erased is undone whole.
+#[tokio::test]
+async fn deleting_for_good_that_is_undone_erases_no_file() {
+    let workspace = Workspace::new().await;
+    let record = workspace.record().await;
+    let file = workspace.file(&record).await;
+    let record = workspace.delete(&record).await;
+    let pool = workspace.databases.pool(workspace.id).await.expect("pool");
+    // The audit entry is written last, after the records and files.
+    sqlx::query(
+        "CREATE TRIGGER crash BEFORE INSERT ON audit_log \
+         WHEN NEW.action = 'records.recycle_bin.deleted_for_good' \
+         BEGIN SELECT RAISE(ABORT, 'the phone died'); END",
+    )
+    .execute(&pool)
+    .await
+    .expect("trigger");
+    let request = [chosen(&record, record.version)];
+    let asked = workspace.engine.ask_to_empty_bin().await.expect("question");
+    let batch = BinBatch {
+        cutoff: asked.cutoff,
+        count: 1,
+        cursor: None,
+    };
+    let engine = &workspace.engine;
+    assert!(engine.delete_from_bin(&request, context()).await.is_err());
+    assert!(engine.empty_bin(&batch, context()).await.is_err());
+    assert!(workspace.reads(file).await);
+    assert!(workspace.on_disk(file) && workspace.preview_on_disk(file));
+
+    sqlx::query("DROP TRIGGER crash")
+        .execute(&pool)
+        .await
+        .expect("mended");
+    let done = engine.empty_bin(&batch, context()).await.expect("emptied");
+    assert_eq!(done.deleted, 1);
+    assert!(!workspace.on_disk(file) && !workspace.preview_on_disk(file));
+}
+
+/// Given up at any moment, as when the phone locks, each batch leaves the
+/// record with its file or neither.
+#[tokio::test]
+async fn emptying_cut_short_at_any_moment_loses_and_orphans_nothing() {
+    let workspace = Workspace::new().await;
+    let record = workspace.record().await;
+    let file = workspace.file(&record).await;
+    workspace.delete(&record).await;
+    let asked = workspace.engine.ask_to_empty_bin().await.expect("question");
+    let batch = BinBatch {
+        cutoff: asked.cutoff,
+        count: 1,
+        cursor: None,
+    };
+    let mut cuts = 0;
+    while workspace.row(file).await.expect("row").key.is_some() {
+        assert!(workspace.reads(file).await, "lost after {cuts} steps");
+        let mut tx = workspace.store.begin_read(workspace.id).await.expect("tx");
+        assert!(tx.record_by_id(record.id).await.expect("read").is_some());
+        drop(tx);
+        cuts += 1;
+        let mut emptying = Box::pin(workspace.engine.empty_bin(&batch, context()));
+        let mut left = cuts;
+        std::future::poll_fn(|cx| match left {
+            0 => std::task::Poll::Ready(()),
+            _ => {
+                left -= 1;
+                emptying.as_mut().poll(cx).map(|done| {
+                    done.expect("emptied");
+                })
+            }
+        })
+        .await;
+    }
+    assert!(cuts > 10, "cut only {cuts} times");
+    let mut tx = workspace.store.begin_read(workspace.id).await.expect("tx");
+    assert!(tx.record_by_id(record.id).await.expect("read").is_none());
 }

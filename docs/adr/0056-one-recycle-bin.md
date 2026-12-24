@@ -339,3 +339,7 @@ Slice 3, its engine and routes (the page's controls follow slice 2):
   deletion lies ahead of the cut-off for another time.
 - **Records a synced phone cannot restore** are counted whenever a record
   with a restore waiting leaves it, also when only access was taken away.
+- **Photos and signatures** go with their records, through the same store
+  function as the purge's: their keys in the transaction, their files and
+  thumbnails after it. A lock, a close or deleting the workspace cuts a batch
+  on a phone short, which undoes it (ADR 0055 §5).

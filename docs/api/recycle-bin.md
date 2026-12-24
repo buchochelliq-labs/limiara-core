@@ -214,7 +214,9 @@ well where it can be known:
 | `recycle_bin.feature_off` | It is tied to records of a turned-off plugin: turn that on first |
 | `platform.unavailable` | The server failed after others had gone; the rest was not tried |
 
-What goes is what the [purge](#recycle-bin) removes. A record that went with
+What goes is what the [purge](#recycle-bin) removes, photos and signatures
+included: their files and thumbnails are erased once the transaction is
+through, and never by one that is refused or undone. A record that went with
 another of the same request answers `"deleted": true` with `"linked": 0`,
 and counts once in `deleted`. Sending a request again is safe: what went
 answers `resource.unavailable`, and no second audit entry is written. A body

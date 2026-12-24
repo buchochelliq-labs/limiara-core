@@ -3875,3 +3875,128 @@ async fn a_lock_a_close_and_a_wipe_do_not_wait_for_a_purge_and_a_sweep() {
         phone.shut_down().await;
     }
 }
+
+/// The member's own emptying takes files and thumbnails with it, and gives
+/// way to a lock, a close and deleting the workspace as the purge does:
+/// undone, and done when it is asked for again (ADR 0056 §5).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn emptying_the_bin_gives_way_to_a_lock_a_close_and_a_wipe() {
+    for step in ["lock", "close", "delete"] {
+        let phone = Phone::new();
+        let controller = phone.launch().await;
+        let clock = TestClock::new();
+        controller.set_wall_clock(clock.clone());
+        let local = controller
+            .create_local("Notebook", "Ada")
+            .await
+            .expect("created");
+        let record = define_and_save(&controller, local.id).await;
+        let file = add_sealed(&phone, &clock, local.id, &record, false).await;
+        delete_note(&controller, local.id, &record).await;
+        clock.pass(1);
+        let empty = format!("/api/v1/workspaces/{}/recycle-bin/empty", local.id);
+        let (status, asked) = call(&controller, "GET", &empty, None).await;
+        assert_eq!((status, &asked["count"]), (200, &json!(1)), "{asked}");
+        let batch = json!({"cutoff": asked["cutoff"], "count": 1});
+
+        // Someone else writes for longer than the lock may take.
+        let databases = beside(&phone, local.id);
+        let write = databases.begin(local.id).await.expect("write");
+        let emptying = {
+            let (controller, empty, batch) = (controller.clone(), empty.clone(), batch.clone());
+            tokio::spawn(async move { call(&controller, "POST", &empty, Some(batch)).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let started = std::time::Instant::now();
+        match step {
+            "lock" => controller.suspend_local().await,
+            "close" => controller.close_local().await,
+            _ => controller.delete_local(local.id).await.expect("deleted"),
+        }
+        let took = started.elapsed();
+        assert!(
+            took < std::time::Duration::from_millis(3_000),
+            "{step}: {took:?}"
+        );
+        let (status, cut) = emptying.await.expect("answer");
+        assert_eq!(
+            (status, &cut["code"]),
+            (409, &json!("storage.workspace_locked")),
+            "{step}: {cut}"
+        );
+        drop(write);
+        databases.close_all().await;
+        if step == "delete" {
+            assert!(!file[0].parent().expect("folder").exists());
+            phone.shut_down().await;
+            continue;
+        }
+        assert!(file.iter().all(|path| path.exists()), "{step}");
+        controller.resume_local().await;
+        if step == "close" {
+            controller.open_local(local.id).await.expect("open again");
+        }
+        assert_eq!(in_the_bin(&controller, local.id).await, 1, "{step}");
+        let (status, done) = call(&controller, "POST", &empty, Some(batch)).await;
+        assert_eq!((status, &done["deleted"]), (200, &json!(1)), "{done}");
+        assert!(file.iter().all(|path| !path.exists()), "{step}");
+        controller.close_local().await;
+        phone.shut_down().await;
+    }
+}
+
+/// Records removed before a lock cut the request short are gone, though it
+/// did not succeed, so the next automatic backup takes the workspace again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deleting_for_good_that_was_cut_short_is_backed_up() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let local = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("created");
+    let record = define_and_save(&controller, local.id).await;
+    delete_note(&controller, local.id, &record).await;
+    controller.new_recovery_key().await.expect("key");
+    let folder = tempfile::tempdir().expect("folder");
+    controller
+        .choose_backup_folder(folder_of(folder.path()))
+        .await
+        .expect("chosen");
+    assert_eq!(backups_in(folder.path()).len(), 1);
+    let path = format!(
+        "/api/v1/workspaces/{}/objects/custom:note/records?status=deleted",
+        local.id
+    );
+    let (_, binned) = call(&controller, "GET", &path, None).await;
+    let version = &binned["data"][0]["version"];
+    let body = json!({"records": [
+        {"object": "custom:note", "id": record, "version": version, "linked": 0}
+    ]});
+
+    let databases = beside(&phone, local.id);
+    let write = databases.begin(local.id).await.expect("write");
+    let deleting = {
+        let controller = controller.clone();
+        let path = format!("/api/v1/workspaces/{}/recycle-bin/delete", local.id);
+        tokio::spawn(async move { call(&controller, "POST", &path, Some(body)).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    controller.suspend_local().await;
+    let (status, cut) = deleting.await.expect("answer");
+    assert_eq!(
+        (status, &cut["code"]),
+        (409, &json!("storage.workspace_locked")),
+        "{cut}"
+    );
+    drop(write);
+    databases.close_all().await;
+    controller.resume_local().await;
+    controller
+        .auto_backup(platform_device::auto_backup::BackupTrigger::Background)
+        .await
+        .expect("background");
+    assert_eq!(backups_in(folder.path()).len(), 2);
+    controller.close_local().await;
+    phone.shut_down().await;
+}

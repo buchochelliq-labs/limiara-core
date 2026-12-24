@@ -139,16 +139,18 @@ phone is locked: a lock undoes the batch under way, which is done again
 later. On a synced device neither route is served: the `GET`
 answers `404 resource.unavailable` and the `POST` `403 sync.server_only`.
 
-The one member of a local workspace may also
-[delete records for good](recycle-bin.md#deleting-for-good) and
-[empty the bin](recycle-bin.md#emptying-it) at any time, through the same routes
-as on a server. That needs no date and sets none. The cut-off is the
-device's clock, which also stamped the deletions: records deleted before it
-was set back can lie ahead of it, and stay until it passes them. On a synced
-device all four routes answer `403 sync.server_only`, the `GET` included. It
-drops the records at its next sync, and counts a restore still waiting there
-as `unrestored` in the
-[draft notices](objects.md#drafts-on-a-device).
+The one member of a local workspace may also [delete records for
+good](recycle-bin.md#deleting-for-good) and [empty the
+bin](recycle-bin.md#emptying-it) at any time, through the same routes as on a
+server. That needs no date and sets none. The cut-off is the device's clock,
+which also stamped the deletions: records deleted before it was set back can
+lie ahead of it, and stay until it passes them. A batch, or a record with its
+linked ones, still under way when the phone locks or the workspace is closed
+or deleted is undone and answers `409 storage.workspace_locked`; what earlier
+transactions removed stays removed. On a synced device all four routes answer
+`403 sync.server_only`, the `GET` included. It drops the records at its next
+sync, and counts a restore still waiting there as `unrestored` in the [draft
+notices](objects.md#drafts-on-a-device).
 
 ## Address lookup on a device
 

@@ -961,6 +961,12 @@ pub fn check_evidence(report: &Evidence, audits: Vec<(Option<Uuid>, Value)>, eve
     );
 }
 
+/// How many rows the one recycle bin shows the caller.
+async fn rows(who: &ObjectService) -> usize {
+    let page = who.bin_records(super::one_bin::everything()).await;
+    page.expect("the list").rows.len()
+}
+
 /// A detail in the bin whose master the administrator is not shown, since
 /// the workspace deleted the master's object: it is a record of its own,
 /// counted as one, and goes only when it is chosen or counted itself.
@@ -999,6 +1005,7 @@ pub async fn unshown_master(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     // While the master is shown, its details are counted as going with it.
     let asked = admin.ask_to_empty_bin().await.expect("question");
     assert_eq!((asked.counts.going, asked.counts.linked), (4, 2));
+    assert_eq!(rows(&admin).await, 2);
 
     admin
         .delete_field("custom:call", "custom:cover", master.version, context())
@@ -1025,6 +1032,8 @@ pub async fn unshown_master(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             staying: 0,
         }
     );
+    // As the list has it: each detail in a row of its own.
+    assert_eq!(rows(&admin).await, 2);
     // The master cannot be chosen, so nothing goes on its account.
     assert_eq!(
         delete_one(&admin, "custom:cover", &masters[0], 1).await,
@@ -1042,6 +1051,7 @@ pub async fn unshown_master(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let asked = admin.ask_to_empty_bin().await.expect("question");
     let (going, linked) = (asked.counts.going, asked.counts.linked);
     assert_eq!((going, linked, asked.counts.unrestorable), (3, 0, 2));
+    assert_eq!(rows(&admin).await, 1);
     let batches = empty(&admin, asked).await;
     assert_eq!(batches.iter().map(|batch| batch.deleted).sum::<u64>(), 3);
     for record in masters.iter().chain(&details) {

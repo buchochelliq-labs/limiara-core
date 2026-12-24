@@ -817,7 +817,7 @@ pub struct Controller {
     /// reports ([`Controller::set_marks`]).
     marks: std::sync::OnceLock<Arc<dyn crate::marks::ActionMarks>>,
     /// The open local workspace changed since its last automatic backup.
-    changed_since_backup: std::sync::atomic::AtomicBool,
+    changed_since_backup: Arc<std::sync::atomic::AtomicBool>,
     /// The launch asked for the most recent local workspace and it could
     /// not be opened: tried once more when the app is first seen unlocked.
     recent_local_missed: std::sync::atomic::AtomicBool,
@@ -1053,7 +1053,7 @@ impl Controller {
             file_sweep: Default::default(),
             sign_in_attempt: AtomicU64::new(0),
             marks: std::sync::OnceLock::new(),
-            changed_since_backup: std::sync::atomic::AtomicBool::new(false),
+            changed_since_backup: Default::default(),
             recent_local_missed: std::sync::atomic::AtomicBool::new(false),
             forward: tokio::sync::Mutex::new(()),
             local_objectless_plugins: Arc::default(),
@@ -3403,7 +3403,12 @@ impl Controller {
         if let Ok(mut enabled) = self.local_objectless_plugins.write() {
             enabled.clone_from(&workspace.enabled_plugins);
         }
-        let host = host.with_objectless_plugins(self.local_objectless_plugins.clone());
+        let host = host
+            .with_objectless_plugins(self.local_objectless_plugins.clone())
+            .with_closing(crate::Closing {
+                waiting: self.local_closing.clone(),
+                changed: self.changed_since_backup.clone(),
+            });
         self.local
             .arrival()
             .set_settings(workspace.arrival.clone().unwrap_or_default());
