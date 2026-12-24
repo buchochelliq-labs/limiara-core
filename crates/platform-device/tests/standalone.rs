@@ -611,6 +611,12 @@ async fn a_calendar_reads_moves_and_creates_records_in_a_local_workspace() {
 /// Every route the bridge serves, with whether a standalone workspace
 /// serves it. `{o}` is an object, `{r}` a record and `_` any other segment.
 const ROUTES: &[(&str, &str, bool)] = &[
+    ("GET", "/api/v1/workspaces/:workspace_id/recycle-bin", true),
+    (
+        "POST",
+        "/api/v1/workspaces/:workspace_id/recycle-bin/told",
+        true,
+    ),
     ("GET", "/api/v1/me", true),
     ("GET", "/api/v1/workspaces", true),
     (

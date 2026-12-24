@@ -757,6 +757,17 @@ impl TokenSink for Sink {
 
 /// The app's one workspace: signed out, signing in, or open.
 pub struct Controller {
+    /// This controller, for the task that empties a local workspace's
+    /// recycle bins.
+    me: std::sync::Weak<Controller>,
+    /// The wall clock local workspaces read
+    /// ([`Controller::set_wall_clock`]); the system's when it is not set.
+    wall_clock: std::sync::OnceLock<Arc<dyn platform_objects::WallClock>>,
+    /// Checks the open local workspace's clock and empties its recycle bins
+    /// ([`Controller::empty_recycle_bins`]).
+    removal_task: Mutex<Option<JoinHandle<()>>>,
+    /// Asks that task for a pass before its hour is up.
+    removal_ask: Arc<tokio::sync::Notify>,
     directory: PathBuf,
     settings: AppSettings,
     services: Services,
@@ -913,6 +924,10 @@ struct FolderCopy {
     set_id: String,
 }
 
+/// How often the open local workspace's clock is checked and its recycle
+/// bins are emptied (ADR 0055 §5).
+const EMPTY_BINS_EVERY: Duration = Duration::from_secs(60 * 60);
+
 /// How long the platform may take to write a backup into its folder, or
 /// to delete older ones.
 const FOLDER_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
@@ -991,9 +1006,14 @@ impl Controller {
             )
             .with_keys(Arc::new(ExistingKeys(services.local_keys.clone())))
             .existing_only()
-            .clearing_in_copies(platform_objects::store::sqlite::COPY_CLEARED_TABLES),
+            .clearing_in_copies(platform_objects::store::sqlite::COPY_CLEARED_TABLES)
+            .clearing_in_restored(platform_objects::store::sqlite::RESTORE_CLEARED_TABLES),
         );
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
+            me: me.clone(),
+            wall_clock: std::sync::OnceLock::new(),
+            removal_task: Mutex::new(None),
+            removal_ask: Arc::default(),
             directory,
             services,
             status: Mutex::new(Status::default()),
@@ -1047,6 +1067,20 @@ impl Controller {
     /// a workspace already syncing keeps its client unmarked.
     pub fn set_marks(&self, marks: Arc<dyn crate::marks::ActionMarks>) {
         let _ = self.marks.set(marks);
+    }
+
+    /// The wall clock local workspaces read for the times of their changes
+    /// and for when their recycle bins are emptied. Set once, before a
+    /// local workspace is opened; tests move it.
+    pub fn set_wall_clock(&self, clock: Arc<dyn platform_objects::WallClock>) {
+        let _ = self.wall_clock.set(clock);
+    }
+
+    fn wall_clock(&self) -> Arc<dyn platform_objects::WallClock> {
+        self.wall_clock
+            .get()
+            .cloned()
+            .unwrap_or_else(|| Arc::new(platform_objects::SystemWallClock))
     }
 
     /// The marks, if the app set them.
@@ -1216,6 +1250,7 @@ impl Controller {
             self.local.arrival().settle();
         }
         self.local.arrival().ask();
+        self.removal_ask.notify_one();
     }
 
     /// The activities in progress the member turned on for this device.
@@ -3138,6 +3173,104 @@ impl Controller {
         let _mark = self.mark(crate::marks::Action::Unlock);
         self.local_files.resume().await;
         self.local.maps().ask();
+        // The hours the phone slept did not count towards the next pass.
+        self.removal_ask.notify_one();
+    }
+
+    /// Checks the open local workspace's clock and, once its removal date
+    /// has come, removes what has been in its recycle bins for 15 days (ADR
+    /// 0055 §5). `None` when no local workspace is open: a synced
+    /// workspace's server does it. A failure removes nothing more and is
+    /// tried again at the next pass.
+    ///
+    /// Each batch holds `local_open`, which every open, close, lock and
+    /// delete holds too, so none runs while the workspace is half open or
+    /// its files are closed, and a phone being locked waits for one batch
+    /// at most.
+    pub async fn empty_recycle_bins(
+        &self,
+    ) -> Result<Option<platform_objects::PurgeOutcome>, platform_objects::ObjectError> {
+        let started = tokio::time::Instant::now();
+        let run = Uuid::now_v7();
+        let mut opened = None;
+        let mut outcome = platform_objects::PurgeOutcome::default();
+        loop {
+            let open = self.local_open.lock().await;
+            let Some((id, files)) = open.as_ref() else {
+                return Ok(opened.map(|_| outcome));
+            };
+            // Another workspace opened between two batches: its own task
+            // sees to it.
+            if *opened.get_or_insert(*id) != *id {
+                return Ok(Some(outcome));
+            }
+            let engine = ObjectService::new(
+                Arc::new(SqliteObjectStore::new(files.clone())),
+                ObjectCaller::system(*id),
+            )
+            .with_own_recycle_bin(self.wall_clock());
+            let done = engine.purge_own_batch(run, outcome.batches).await?;
+            let platform_objects::OwnPurge::Ran { purged, more } = done else {
+                outcome.complete = true;
+                return Ok(Some(outcome));
+            };
+            if purged > 0 {
+                outcome.purged += purged;
+                outcome.batches += 1;
+                // A change for the next automatic backup, as a write is.
+                self.changed_since_backup.store(true, Ordering::SeqCst);
+            }
+            drop(open);
+            if !more {
+                outcome.complete = true;
+                return Ok(Some(outcome));
+            }
+            if started.elapsed() >= platform_objects::recycle_bin::PURGE_BUDGET {
+                return Ok(Some(outcome));
+            }
+        }
+    }
+
+    /// Starts the open local workspace's passes: at once, then hourly and
+    /// whenever the app comes back. The caller holds `local_open`, so the
+    /// first waits until the workspace is fully open.
+    fn start_emptying_recycle_bins(&self) {
+        let me = self.me.clone();
+        let ask = self.removal_ask.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let Some(controller) = me.upgrade() else {
+                    return;
+                };
+                match controller.empty_recycle_bins().await {
+                    Ok(Some(outcome)) if outcome.purged > 0 => {
+                        tracing::info!(records = outcome.purged, "recycle bins emptied");
+                    }
+                    Ok(_) => {}
+                    // The phone locked, or the file could not be read.
+                    Err(error) => tracing::warn!(%error, "recycle bins not emptied"),
+                }
+                drop(controller);
+                let _ = tokio::time::timeout(EMPTY_BINS_EVERY, ask.notified()).await;
+            }
+        });
+        self.stop_emptying_recycle_bins();
+        if let Ok(mut slot) = self.removal_task.lock() {
+            *slot = Some(task);
+        }
+    }
+
+    /// Stops the passes. The caller holds `local_open`, as each batch does,
+    /// so none is cut off.
+    fn stop_emptying_recycle_bins(&self) {
+        if let Some(task) = self
+            .removal_task
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+        {
+            task.abort();
+        }
     }
 
     async fn open_locked(
@@ -3178,7 +3311,7 @@ impl Controller {
         {
             tracing::warn!(error = %error, "carried plugins not upgraded");
         }
-        let host = DeviceHost::standalone(
+        let host = DeviceHost::standalone_with_clock(
             store,
             workspace.id,
             crate::LocalOwner {
@@ -3189,6 +3322,7 @@ impl Controller {
             Workspace {
                 name: workspace.name.clone(),
             },
+            self.wall_clock(),
         );
         *open = Some((workspace.id, files));
         self.changed_since_backup.store(false, Ordering::SeqCst);
@@ -3207,6 +3341,7 @@ impl Controller {
             .set_settings(workspace.reminders.clone().unwrap_or_default());
         // Not `Ready`, so the assistant stays signed out.
         self.set_bridge(Some(Bridge::new(host)));
+        self.start_emptying_recycle_bins();
         Ok(())
     }
 
@@ -3341,6 +3476,7 @@ impl Controller {
         let Some((_, files)) = open.take() else {
             return;
         };
+        self.stop_emptying_recycle_bins();
         // Leaves the arrival prompt's watch list as it is.
         self.set_bridge(None);
         if closing == Closing::ByMember {

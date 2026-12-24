@@ -1376,6 +1376,28 @@ async fn the_replica_follows_the_servers_archive_state() {
     world.finish().await;
 }
 
+/// A synced workspace's server empties its bins, so a replica has no
+/// removal date to show or set (ADR 0055 §5).
+#[tokio::test]
+async fn a_replica_has_no_removal_date() {
+    let world = World::new().await;
+    for (method, path, body, refused, code) in [
+        ("GET", "/recycle-bin", None, 404, "resource.unavailable"),
+        (
+            "POST",
+            "/recycle-bin/told",
+            Some(json!({"bins": []})),
+            403,
+            "sync.server_only",
+        ),
+    ] {
+        let (status, answer) = world.call(method, &world.path(path), body).await;
+        assert_eq!(status, refused, "{method} {path}: {answer}");
+        assert_eq!(answer["code"], code);
+    }
+    world.finish().await;
+}
+
 #[tokio::test]
 async fn the_replica_forgets_records_the_server_purged() {
     let world = World::new().await;
