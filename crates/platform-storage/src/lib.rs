@@ -7,6 +7,7 @@
 
 pub use plugin_contract::StorageBackend;
 
+pub mod files;
 pub mod keys;
 pub mod sqlite;
 use serde::Serialize;

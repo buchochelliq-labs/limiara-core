@@ -9,6 +9,7 @@
 //! `BEGIN IMMEDIATE` so concurrent writers queue instead of failing on a
 //! lock upgrade.
 
+use crate::files::DiskFiles;
 #[cfg(feature = "encryption")]
 use crate::keys::DatabaseKey;
 use crate::keys::DatabaseKeys;
@@ -125,6 +126,10 @@ pub enum SqliteStoreError {
     /// the emptied tables: no copy is made.
     #[error("the copy could not be made without free pages")]
     CopyNotCompact,
+    /// The workspace holds sealed files, which a copy of its database does
+    /// not carry ([`SqliteTenantDatabases::with_file_keys_in`]).
+    #[error("the workspace's files are not part of the copy")]
+    FilesNotCopied,
 }
 
 /// Opens and migrates one database file per workspace, on first use.
@@ -141,6 +146,11 @@ pub struct SqliteTenantDatabases {
     /// Tables emptied in every copy [`export_copy`](Self::export_copy)
     /// makes ([`SqliteTenantDatabases::clearing_in_copies`]).
     cleared_in_copies: &'static [&'static str],
+    /// The sealed files beside the databases (ADR 0055 §3).
+    files: DiskFiles,
+    /// The table that keeps their keys
+    /// ([`SqliteTenantDatabases::with_file_keys_in`]).
+    file_keys: Option<&'static str>,
 }
 
 impl SqliteTenantDatabases {
@@ -156,8 +166,11 @@ impl SqliteTenantDatabases {
         openssl_sys::init();
         let mut all = KERNEL_TENANT_MIGRATIONS.to_vec();
         all.extend_from_slice(migrations);
+        let directory = directory.into();
         Self {
-            directory: directory.into(),
+            files: DiskFiles::new(directory.clone()),
+            file_keys: None,
+            directory,
             migrations: all,
             pools: Mutex::new(HashMap::new()),
             keys: None,
@@ -178,6 +191,26 @@ impl SqliteTenantDatabases {
         self
     }
 
+    /// Refuses to copy a workspace that holds files: `table` keeps their
+    /// keys, in a column `sealing_key`. Until a backup carries the files
+    /// too, a copy without them would lose them silently (ADR 0055,
+    /// "Slices"). The name is checked as
+    /// [`clearing_in_copies`](Self::clearing_in_copies) checks its own.
+    pub fn with_file_keys_in(mut self, table: &'static str) -> Self {
+        self.file_keys = Some(table);
+        self
+    }
+
+    /// The sealed files beside the databases. A wipe deletes a workspace's
+    /// with its database, and [`suspend`](Self::suspend) closes them.
+    ///
+    /// A caller inside a workspace's gate must not close, suspend or wipe:
+    /// those wait for it. The gate comes before the lock over the open
+    /// databases, so a caller enters it before it opens a transaction.
+    pub fn files(&self) -> &DiskFiles {
+        &self.files
+    }
+
     /// Opens only files that already exist: a missing one fails with
     /// [`SqliteStoreError::Missing`] rather than starting an empty
     /// database in its place. [`SqliteTenantDatabases::create`] makes one.
@@ -195,12 +228,16 @@ impl SqliteTenantDatabases {
         self
     }
 
-    /// Deletes a workspace's file, with its write-ahead log, and destroys
-    /// its key: what a device does when it signs out or is told to wipe.
+    /// Deletes a workspace's file, with its write-ahead log, and its folder
+    /// of sealed files, and destroys its key: what a device does when it
+    /// signs out or is told to wipe.
     /// Connections are closed first; one a caller still holds is waited
     /// for only briefly, so a caller must not hold a connection or a
     /// transaction across a wipe.
     pub async fn wipe(&self, tenant_id: Uuid) -> Result<(), SqliteStoreError> {
+        // Whoever is saving, reading or erasing a file finishes first, and
+        // nobody else starts until the folder is gone.
+        let _alone = self.files.alone(tenant_id).await;
         // Held until the key is gone, so no request reopens the file with
         // the old key while the wipe runs.
         let mut pools = self.pools.lock().await;
@@ -222,6 +259,11 @@ impl SqliteTenantDatabases {
                 }
             }
         }
+        // After the database: a folder without one is what a wipe that was
+        // cut short leaves, and the next launch deletes it.
+        if let Err(error) = self.files.delete_folder(tenant_id) {
+            failed.get_or_insert(error);
+        }
         if let Some(keys) = &self.keys {
             keys.destroy(tenant_id)
                 .await
@@ -239,6 +281,7 @@ impl SqliteTenantDatabases {
     /// is still closing while the process tears down. A workspace used
     /// afterwards is opened again.
     pub async fn close_all(&self) {
+        let _alone = self.files.all_alone(false).await;
         let mut pools = self.pools.lock().await;
         for (_, pool) in pools.drain() {
             close_fully(&pool).await;
@@ -250,7 +293,10 @@ impl SqliteTenantDatabases {
     /// [`resume`](Self::resume): what a device does when it locks and files
     /// under complete protection become unreadable, so no request reopens
     /// one in the moments before they do.
+    /// The sealed files close with them: whoever is saving or reading one
+    /// finishes first, and nobody else starts.
     pub async fn suspend(&self) {
+        let _alone = self.files.all_alone(true).await;
         let mut pools = self.pools.lock().await;
         self.suspended
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -264,6 +310,7 @@ impl SqliteTenantDatabases {
         let _pools = self.pools.lock().await;
         self.suspended
             .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.files.resume();
     }
 
     /// The path of a workspace's file. Built from the parsed tenant id only,
@@ -296,6 +343,7 @@ impl SqliteTenantDatabases {
             return Err(SqliteStoreError::Key);
         }
         plain_table_names(self.cleared_in_copies)?;
+        plain_table_names(self.file_keys.as_slice())?;
         let file_name = destination
             .file_name()
             .ok_or(SqliteStoreError::NotAFilePath)?
@@ -351,6 +399,18 @@ impl SqliteTenantDatabases {
             },
         )
         .await;
+        // Asked after the copy, so a file saved while it was made counts.
+        let result = match (result, self.file_keys) {
+            (Ok(()), Some(table)) => {
+                holds_files(&mut connection, table)
+                    .await
+                    .and_then(|holds| match holds {
+                        true => Err(SqliteStoreError::FilesNotCopied),
+                        false => Ok(()),
+                    })
+            }
+            (result, _) => result,
+        };
         drop(connection);
         let result = result.and_then(|()| {
             sync_file(&partial)?;
@@ -784,6 +844,29 @@ async fn copy_into(
     copied?;
     detached?;
     Ok(())
+}
+
+/// Whether any row of `table`, already checked, holds a file's key. A file
+/// without the table holds none.
+#[cfg(feature = "encryption")]
+async fn holds_files(
+    connection: &mut sqlx::SqliteConnection,
+    table: &str,
+) -> Result<bool, SqliteStoreError> {
+    let present: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = ?1)",
+    )
+    .bind(table)
+    .fetch_one(&mut *connection)
+    .await?;
+    if !present {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar(&format!(
+        "SELECT EXISTS (SELECT 1 FROM main.{table} WHERE sealing_key IS NOT NULL)"
+    ))
+    .fetch_one(&mut *connection)
+    .await?)
 }
 
 /// The manifest of a copy to restore, once its key opens it and every
