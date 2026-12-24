@@ -335,6 +335,11 @@ impl ObjectAccess {
             .union(self.system)
     }
 
+    /// Whether the object is a detail of another (ADR 0025).
+    pub(crate) fn is_detail(&self, object_id: Uuid) -> bool {
+        self.masters.contains_key(&object_id)
+    }
+
     pub fn for_object(&self, object_id: Uuid) -> AccessFlags {
         let flags = self.own(object_id);
         // Masters are never details themselves, so one level is enough.

@@ -795,6 +795,24 @@ impl ObjectService {
                         .collect(),
                 )
             })?;
+        // The entry of the deletion it is in the bin by names who deleted it
+        // (ADR 0056 §3); without one nobody is named.
+        let deleted_by = imported.deleted_at.and_then(|deleted_at| {
+            imported
+                .history
+                .iter()
+                .filter(|entry| entry.kind == HistoryKind::Deleted)
+                .filter(|entry| entry.changed_at >= deleted_at)
+                .max_by_key(|entry| entry.changed_at)
+                .and_then(|entry| entry.changed_by)
+                // A catch-up without it keeps what an earlier one said.
+                .or_else(|| {
+                    replacing
+                        .as_ref()
+                        .filter(|existing| existing.deleted_at == Some(deleted_at))
+                        .and_then(|existing| existing.deleted_by)
+                })
+        });
         let record = Record {
             id: imported.id,
             object_id: object.id,
@@ -822,6 +840,7 @@ impl ObjectService {
             touched_at: imported_at,
             archived_at: imported.archived_at,
             deleted_at: imported.deleted_at,
+            deleted_by,
         };
         // A number an imported name carries is not given again (ADR 0045 E4).
         if let Some(number) = object

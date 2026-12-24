@@ -127,10 +127,11 @@ pub fn user_reference(user: Option<Uuid>) -> Value {
 /// References named in records, pages of records and record history
 /// entries (`changed_by`, and `old_user` / `new_user` for owner changes),
 /// and in the device list (`member`, `revoked_by`).
-const USER_FIELDS: [&str; 8] = [
+const USER_FIELDS: [&str; 9] = [
     "owner",
     "created_by",
     "updated_by",
+    "deleted_by",
     "changed_by",
     "old_user",
     "new_user",
@@ -195,6 +196,16 @@ pub fn routes<H: ObjectsHost>() -> Router<H> {
         .route(
             "/api/v1/workspaces/:workspace_id/objects",
             get(handlers::list_objects::<H>).post(handlers::create_object::<H>),
+        )
+        // The workspace's one recycle bin (ADR 0056). `recycle-bin` itself is
+        // the device's removal date (ADR 0055 §5), served by its bridge.
+        .route(
+            "/api/v1/workspaces/:workspace_id/recycle-bin/records",
+            get(handlers::bin_records::<H>),
+        )
+        .route(
+            "/api/v1/workspaces/:workspace_id/recycle-bin/types",
+            get(handlers::bin_types::<H>),
         )
         // Record draft settings (ADR 0036 §9). API names always contain a
         // colon, so no object is called `draft-settings`.

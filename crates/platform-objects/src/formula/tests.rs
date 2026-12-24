@@ -405,6 +405,7 @@ fn record_values_follow_field_types() {
         touched_at: Utc::now(),
         archived_at: None,
         deleted_at: None,
+        deleted_by: None,
     };
     let leaf = |api: &str, field_type| Leaf::Field {
         api_name: api.into(),

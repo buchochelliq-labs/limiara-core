@@ -587,6 +587,8 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         // that the member was told (ADR 0055 §5).
         ["recycle-bin"] => get,
         ["recycle-bin", "told"] => post,
+        // The workspace's one recycle bin (ADR 0056).
+        ["recycle-bin", "records" | "types"] => get,
         // The member's own widgets on an app's Today (ADR 0048 §10, slice
         // 1), kept in the workspace's file.
         ["apps", _, "widgets"] => get || post,

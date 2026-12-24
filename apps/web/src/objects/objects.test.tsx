@@ -37,7 +37,7 @@ const project: ObjectDescription = {
 
 describe('workspace objects client', () => {
   it('addresses objects by API name and keeps record values apart from standard fields', async () => {
-    const fetcher = respond(200, {id: '000abc', object: 'custom:project', name: 'Apollo', owner: {id: 'u1', name: 'Grace'}, created_at: '2026-01-01T00:00:00Z', created_by: {id: 'u1'}, updated_at: '2026-01-02T00:00:00Z', updated_by: {id: 'u1'}, touched_at: '2026-01-02T00:00:00Z', version: 3, archived_at: null, is_deleted: false, deleted_at: null, 'custom:code': 'AP-1'});
+    const fetcher = respond(200, {id: '000abc', object: 'custom:project', name: 'Apollo', owner: {id: 'u1', name: 'Grace'}, created_at: '2026-01-01T00:00:00Z', created_by: {id: 'u1'}, updated_at: '2026-01-02T00:00:00Z', updated_by: {id: 'u1'}, touched_at: '2026-01-02T00:00:00Z', version: 3, archived_at: null, is_deleted: false, deleted_at: null, deleted_by: null, 'custom:code': 'AP-1'});
     const record = await createObjectsApiClient(workspace, fetcher).getRecord('custom:project', '000abc');
     expect(vi.mocked(fetcher).mock.calls[0]?.[0]).toBe(`/api/v1/workspaces/${workspace}/objects/custom%3Aproject/records/000abc`);
     expect(record.values).toEqual({'custom:code': 'AP-1'});
@@ -46,7 +46,7 @@ describe('workspace objects client', () => {
   });
 
   it('reads notes as a standard field, never as a value (ADR 0051 §4)', () => {
-    const shape = {id: '000abc', object: 'custom:project', name: 'Apollo', owner: null, created_at: '2026-01-01T00:00:00Z', created_by: null, updated_at: '2026-01-02T00:00:00Z', updated_by: null, touched_at: '2026-01-02T00:00:00Z', version: 3, archived_at: null, is_deleted: false, deleted_at: null, 'custom:code': 'AP-1'};
+    const shape = {id: '000abc', object: 'custom:project', name: 'Apollo', owner: null, created_at: '2026-01-01T00:00:00Z', created_by: null, updated_at: '2026-01-02T00:00:00Z', updated_by: null, touched_at: '2026-01-02T00:00:00Z', version: 3, archived_at: null, is_deleted: false, deleted_at: null, deleted_by: null, 'custom:code': 'AP-1'};
     const noted = recordFromApi({...shape, notes: 'Gate code 4512.\nAsk for Rita.'});
     expect(noted.notes).toBe('Gate code 4512.\nAsk for Rita.');
     expect(noted.values).toEqual({'custom:code': 'AP-1'});

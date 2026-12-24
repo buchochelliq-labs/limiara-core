@@ -156,7 +156,7 @@ impl ObjectService {
         self
     }
 
-    fn own_bin(&self) -> Option<&Arc<dyn WallClock>> {
+    pub(crate) fn own_bin(&self) -> Option<&Arc<dyn WallClock>> {
         self.own_bin.as_ref().filter(|_| !self.is_replica())
     }
 

@@ -77,7 +77,7 @@ pub struct PushOperation {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PushAnswer {
     /// The record as the server now has it.
-    Done(RemoteRecord),
+    Done(Box<RemoteRecord>),
     /// The operation failed, with the error's `code`. The record keeps its
     /// edits and goes again with the next push unless the member changes
     /// or discards it.

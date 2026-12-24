@@ -602,7 +602,8 @@ be a roll-up's relationship (`objects.rollup_relationship_invalid`).
 
 A record carries the standard fields of ADR 0014 (`id`, `object`, `name`,
 `owner`, `created_at`, `created_by`, `updated_at`, `updated_by`,
-`touched_at`, `version`, `archived_at`, `is_deleted`, `deleted_at`), then
+`touched_at`, `version`, `archived_at`, `is_deleted`, `deleted_at`,
+`deleted_by`), then
 `notes` when the record has notes and its object has them on (see Notes),
 followed by its values keyed by field API name, then `related`, which maps the id of
 each lookup, master-detail or related-to target the caller can read to that
@@ -617,8 +618,10 @@ its id.
  "related": {"0a0000000000003CD": "Acme"},
  "related_objects": {"0a0000000000003CD": "custom:account"}}
 ```
-`owner`, `created_by` and `updated_by` are references to the member's user
-record with their display name.
+`owner`, `created_by`, `updated_by` and `deleted_by` are references to the
+member's user record with their display name. `deleted_by` is set while the
+record is in the recycle bin, and is `null` when the system deleted it or
+when nothing says who did.
 
 A create may send `id` to keep an id a device assigned offline (ADR 0031):
 it must carry the object's key prefix and come from the device range, or
@@ -663,7 +666,7 @@ object; an unreadable target is reported like a missing one
 (`records.reference_not_found`). Deleting a target clears referencing lookups
 or, for `restrict` lookups, fails with `409 records.delete_restricted`;
 undeleting it puts the cleared values back where they were not changed since
-(see [Recycle bin](#recycle-bin)). A
+(see [Recycle bin](recycle-bin.md#recycle-bin)). A
 record in the recycle bin releases its unique values; undeleting it fails with
 `409 records.duplicate_value` if another record took one meanwhile.
 
@@ -680,7 +683,7 @@ so the refusal says only that the value would make a cycle or go too deep.
 The rule binds automations and the system as well as members. Changes to
 one field's values are made one at a time, so two at once cannot make a
 cycle between them. Undeleting a record skips a cleared value that would
-(`hierarchy`, see [Recycle bin](#recycle-bin)). Describe returns
+(`hierarchy`, see [Recycle bin](recycle-bin.md#recycle-bin)). Describe returns
 `"hierarchy": true` on such a field.
 
 ### Fields shown for some values
@@ -955,75 +958,10 @@ answers `403 sync.server_only`, and the replica takes the server's
 
 ### Recycle bin
 
-A deleted record stays in the recycle bin for 15 days (ADR 0014 §5, ADR
-0035 G2), archived or not, and can be undeleted until then. The window is
-an engine constant with no workspace setting. After it, the worker's purge
-removes the record for good, workspace by workspace, as the platform rather
-than as a member: the record, its index and search terms, its shares, its
-history, its change-log entries and the cleared lookups kept for it (below).
-It runs hourly, in bounded batches of 100 records per transaction and about
-30 seconds per workspace per pass, so a large bin empties over several
-passes; a pass with nothing due changes nothing. A record undeleted before
-the purge reaches it is never purged: each record is claimed with a write
-that checks it is still in the bin.
-
-A plugin that is turned off hides its objects with their recycle bins, so
-the purge passes over their records, and over a master with such records
-among its details, however long they have been deleted. Once the plugin is on
-again they are purged as any other: after 15 days in the bin, counted from
-the deletion.
-
-A workspace kept only on a device has no worker. The app purges it by the
-same rules once its [removal date](device.md#emptying-the-recycle-bins)
-has come. A synced device purges nothing itself.
-
-What the purge leaves and adds:
-
-- Audit entries and published events of the record's life stay, as all
-  evidence does. Each purge transaction writes one audit entry for the
-  workspace, `records.recycle_bin.purged`, with no actor, the `system`
-  source, the records it removed by object, the cut-off and
-  `retention_days`, and one `platform.objects.record-purged.v1` event per
-  record (see [Events](events.md)).
-- A record elsewhere still pointing at a purged record (one undeleted while
-  its target stayed in the bin) loses the value, as an update with the
-  `system` source, no `updated_by`, a history entry and an `updated` change.
-  Details of a purged master are purged with it, since they could never be
-  restored.
-- `GET /objects/changes` pages carry `purges`, the number of purge
-  transactions that removed records in the workspace. A purged record leaves
-  no change behind, so a synced device that sees `purges` move asks for its
-  revocation set, which now includes the records in its recycle bin (see
-  [Device sync](#device-sync)).
-
-Deleting a record clears the lookups and related-to values that point to it,
-each as an update of the referencing record, as before. Undeleting it puts
-each cleared value back (ADR 0035 G3, as Salesforce does) where the
-referencing record is out of the recycle bin and has not written that field
-since: setting the field to anything, clearing it again included, counts as
-a change. Each restore is an update of its own with the next version, a
-history entry with the `system` source, an `updated` change naming the
-field and a `record-updated` event; validation rules, lookup filters, field
-permissions and automations do not apply, as they do not to the clear. A
-cleared value is skipped when the referencing record changed the field
-(`changed`), is in the recycle bin (`deleted`), or the field or its object
-is no longer in service (`field_removed`), or when putting it back in a
-hierarchy lookup would make a cycle or a chain deeper than ten levels
-(`hierarchy`); skipped values are named, with
-their reason, in a `records.lookups.restore_skipped` audit entry. Details
-undeleted with their master get their cleared values back the same way:
-the master and every detail coming back with it are restored first, and the
-cleared values after, so links between them (a detail to another detail or
-to its master, the master to a detail) survive.
-What was kept for a record is forgotten once it is undeleted, whether each
-value came back or not, or when it is purged.
-
-`POST .../records/{id}/undelete` answers with the record and
-`lookups_restored`: `{"restored": 2, "skipped": 1, "skipped_by_reason":
-{"changed": 1}}`. These are counts only, since the member may not be able
-to read the records involved. A synced device's own undelete answers
-without it; the server restores the values when the undelete is pushed and
-the device takes them with the next pull.
+A deleted record stays in the recycle bin for 15 days and can be undeleted
+until then. What restoring brings back, what the purge removes and the
+workspace's one recycle bin across objects are in the
+[Recycle bin API](recycle-bin.md).
 
 ## Change data capture
 

@@ -1433,6 +1433,50 @@ async fn the_replica_forgets_records_the_server_purged() {
         .await;
     assert_eq!(status, 200, "{bin}");
     assert_eq!(bin["data"][0]["name"], "Acme", "{bin}");
+    // The one bin answers on the phone as on the server, with who
+    // deleted it.
+    let deleter = world.admin.caller().user_id();
+    let (status, bin) = world
+        .call("GET", &world.path("/recycle-bin/records"), None)
+        .await;
+    assert_eq!(status, 200, "{bin}");
+    let row = &bin["data"][0];
+    assert_eq!(row["id"], json!(acme.public_id), "{bin}");
+    assert_eq!(row["deleted_by"]["id"], json!(deleter), "{bin}");
+    assert!(row["kept_until"].is_string(), "{bin}");
+    assert_eq!(row["can_restore"], json!(true), "the member owns it");
+    let (status, types) = world
+        .call("GET", &world.path("/recycle-bin/types"), None)
+        .await;
+    assert_eq!(status, 200, "{types}");
+    assert_eq!(types["data"][0]["object"], ACCOUNT, "{types}");
+    assert_eq!(types["data"].as_array().map(Vec::len), Some(1));
+    for query in ["type=custom:unknown", "type=custom:secret"] {
+        let (status, answer) = world
+            .call(
+                "GET",
+                &world.path(&format!("/recycle-bin/records?{query}")),
+                None,
+            )
+            .await;
+        assert_eq!(
+            (status, &answer["code"]),
+            (404, &json!("resource.unavailable"))
+        );
+    }
+    for query in ["sort=size", "deleted_by=someone", "owner=me", "limit=many"] {
+        let (status, answer) = world
+            .call(
+                "GET",
+                &world.path(&format!("/recycle-bin/records?{query}")),
+                None,
+            )
+            .await;
+        assert_eq!(
+            (status, &answer["code"]),
+            (400, &json!("validation.failed"))
+        );
+    }
 
     // A sync before the purge keeps it there.
     let report = world.client.sync_once(context()).await.expect("sync");

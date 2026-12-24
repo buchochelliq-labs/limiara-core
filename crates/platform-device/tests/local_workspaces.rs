@@ -3388,6 +3388,71 @@ async fn a_local_workspace_empties_its_recycle_bins_once_the_date_comes() {
     phone.shut_down().await;
 }
 
+/// The one recycle bin in a workspace kept only on the phone: the day a
+/// record goes is the removal date when that is later, and there is none
+/// until the member was told (ADR 0056 §6).
+#[tokio::test]
+async fn a_local_workspace_lists_its_one_recycle_bin() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let clock = TestClock::new();
+    controller.set_wall_clock(clock.clone());
+    let local = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("created");
+    let bin = format!("/api/v1/workspaces/{}/recycle-bin", local.id);
+    let (status, types) = call(&controller, "GET", &format!("{bin}/types"), None).await;
+    assert_eq!((status, &types["data"]), (200, &json!([])));
+    let record = define_and_save(&controller, local.id).await;
+    delete_note(&controller, local.id, &record).await;
+
+    let list = format!("{bin}/records");
+    let (status, page) = call(&controller, "GET", &list, None).await;
+    assert_eq!(status, 200, "{page}");
+    let row = page["data"][0].clone();
+    assert_eq!(row["id"], json!(record));
+    assert_eq!(row["name"], "Call the plumber");
+    assert_eq!(
+        (&row["object"], &row["label"]),
+        (&json!("custom:note"), &json!("Note"))
+    );
+    assert_eq!(row["deleted_by"]["name"], "Ada", "{row}");
+    assert_eq!(row["kept_until"], Value::Null);
+    assert_eq!(row["kept_reason"], "no_removal_date");
+    assert_eq!(
+        (&row["can_restore"], &row["linked"]),
+        (&json!(true), &json!(0))
+    );
+    assert_eq!(row["belongs_to"], Value::Null);
+    assert_eq!(page["next_cursor"], Value::Null);
+    let (_, types) = call(&controller, "GET", &format!("{bin}/types"), None).await;
+    assert_eq!(
+        types["data"],
+        json!([{"object": "custom:note", "label": "Note", "plural_label": "Notes"}])
+    );
+    let (_, mine) = call(
+        &controller,
+        "GET",
+        &format!("{list}?type=custom:note&search=PLUMB&deleted_by=me&sort=name&limit=1"),
+        None,
+    )
+    .await;
+    assert_eq!(mine["data"][0]["id"], json!(record), "{mine}");
+
+    // Told: 22 days ahead, later than the record's own 15 days.
+    let status = told(&controller, local.id, json!(["custom:note"])).await;
+    let (_, page) = call(&controller, "GET", &list, None).await;
+    let row = &page["data"][0];
+    let moment = |value: &Value| {
+        chrono::DateTime::parse_from_rfc3339(value.as_str().expect("time")).expect("time")
+    };
+    assert_eq!(moment(&row["kept_until"]), moment(&status["removes_from"]));
+    assert_eq!(row["kept_reason"], Value::Null);
+    controller.close_local().await;
+    phone.shut_down().await;
+}
+
 /// Nothing is purged while the phone is locked, and the pass goes on once
 /// it is unlocked.
 #[tokio::test]

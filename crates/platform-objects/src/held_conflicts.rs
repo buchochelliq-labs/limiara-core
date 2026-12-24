@@ -75,6 +75,9 @@ struct StoredRemote {
     touched_at: DateTime<Utc>,
     archived_at: Option<DateTime<Utc>>,
     deleted_at: Option<DateTime<Utc>>,
+    /// Absent from copies kept before there was one.
+    #[serde(default)]
+    deleted_by: Option<Uuid>,
 }
 
 impl From<&RemoteRecord> for StoredRemote {
@@ -93,6 +96,7 @@ impl From<&RemoteRecord> for StoredRemote {
             touched_at: remote.touched_at,
             archived_at: remote.archived_at,
             deleted_at: remote.deleted_at,
+            deleted_by: remote.deleted_by,
         }
     }
 }
@@ -113,6 +117,7 @@ impl From<StoredRemote> for RemoteRecord {
             touched_at: stored.touched_at,
             archived_at: stored.archived_at,
             deleted_at: stored.deleted_at,
+            deleted_by: stored.deleted_by,
         }
     }
 }
@@ -666,4 +671,46 @@ struct Reviewed {
     review: ConflictReview,
     remote: RemoteRecord,
     readable: BTreeMap<String, String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A device keeps conflicts across an upgrade: one kept before the
+    /// server's copy said who deleted the record is still read.
+    #[test]
+    fn a_conflict_kept_before_there_was_a_deleter_is_read() {
+        let at = Utc::now();
+        let remote = RemoteRecord {
+            public_id: "0a4000000000001AB".into(),
+            name: "January".into(),
+            notes: None,
+            owner_id: None,
+            values: Map::new(),
+            version: 3,
+            created_at: at,
+            created_by: None,
+            updated_at: at,
+            updated_by: None,
+            touched_at: at,
+            archived_at: None,
+            deleted_at: Some(at),
+            deleted_by: Some(Uuid::now_v7()),
+        };
+        let mut kept = serde_json::to_value(StoredRemote::from(&remote)).expect("kept");
+        let read = |kept: &Value| {
+            RemoteRecord::from(serde_json::from_value::<StoredRemote>(kept.clone()).expect("read"))
+        };
+        assert_eq!(read(&kept), remote);
+        kept.as_object_mut()
+            .expect("an object")
+            .remove("deleted_by")
+            .expect("kept with it");
+        let older = RemoteRecord {
+            deleted_by: None,
+            ..remote
+        };
+        assert_eq!(read(&kept), older);
+    }
 }

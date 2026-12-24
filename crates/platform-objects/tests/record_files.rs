@@ -300,3 +300,114 @@ async fn a_file_is_out_of_reach_of_another_workspace() {
     tx.commit().await.expect("commit");
     assert!(workspace.reads(id).await);
 }
+
+/// What a phone has when it takes this version: the file of `schema`, with
+/// the rows of `workspace` that it has room for.
+async fn with_schema(workspace: Workspace, schema: &str) -> Workspace {
+    let last = SQLITE_MIGRATIONS
+        .iter()
+        .position(|migration| migration.id.starts_with(schema))
+        .expect("a schema");
+    let directory = tempfile::tempdir().expect("dir");
+    let older = SqliteTenantDatabases::new(directory.path(), &SQLITE_MIGRATIONS[..=last]);
+    let pool = older.pool(workspace.id).await.expect("pool");
+    let path = workspace.databases.path_for(workspace.id);
+    {
+        let mut file = pool.acquire().await.expect("connection");
+        sqlx::raw_sql(&format!(
+            "PRAGMA foreign_keys = OFF; ATTACH '{}' AS now",
+            path.display()
+        ))
+        .execute(&mut *file)
+        .await
+        .expect("attach");
+        let tables: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM main.sqlite_master WHERE type = 'table' \
+             AND name NOT LIKE 'sqlite_%' AND name <> 'migration_ledger'",
+        )
+        .fetch_all(&mut *file)
+        .await
+        .expect("tables");
+        for table in tables {
+            let columns: String = sqlx::query_scalar(&format!(
+                "SELECT group_concat(name, ', ') FROM pragma_table_info('{table}', 'main') \
+                 WHERE name IN (SELECT name FROM pragma_table_info('{table}', 'now'))"
+            ))
+            .fetch_one(&mut *file)
+            .await
+            .expect("columns");
+            sqlx::raw_sql(&format!(
+                "DELETE FROM main.{table}; \
+                 INSERT INTO main.{table} ({columns}) SELECT {columns} FROM now.{table}"
+            ))
+            .execute(&mut *file)
+            .await
+            .expect("rows");
+        }
+        sqlx::raw_sql("DETACH now; PRAGMA foreign_keys = ON")
+            .execute(&mut *file)
+            .await
+            .expect("detach");
+    }
+    older.close_all().await;
+    workspace.databases.close_all().await;
+    for end in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{end}", path.display()));
+    }
+    std::fs::copy(older.path_for(workspace.id), &path).expect("the older file");
+    let databases = Arc::new(SqliteTenantDatabases::new(
+        workspace._directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases.clone()));
+    Workspace {
+        files: RecordFiles::new(
+            store.clone(),
+            Arc::new(databases.files().clone()),
+            workspace.id,
+        ),
+        engine: ObjectService::new(store.clone(), workspace.engine.caller().clone()),
+        databases,
+        store,
+        ..workspace
+    }
+}
+
+/// Files and who deleted a record are kept in one store: an upgrade from
+/// the schema before the deleter, and from the last one released before
+/// both, keeps what is in the bin and says who deleted it.
+#[tokio::test]
+async fn an_older_workspace_gains_the_deleter_and_keeps_its_files() {
+    for (schema, has_files) in [("0079_", true), ("0074_", false)] {
+        let workspace = Workspace::new().await;
+        let deleter = workspace.engine.caller().user_id();
+        let live = workspace.record().await;
+        let binned = workspace.record().await;
+        let mut held = Vec::new();
+        if has_files {
+            held = vec![workspace.file(&live).await, workspace.file(&binned).await];
+        }
+        workspace.delete(&binned).await;
+
+        let workspace = with_schema(workspace, schema).await;
+        let page = workspace
+            .engine
+            .bin_records(BinRequest::default())
+            .await
+            .expect("the bin");
+        assert_eq!(page.rows.len(), 1, "{schema}");
+        assert_eq!(page.rows[0].public_id, binned.public_id, "{schema}");
+        assert_eq!(page.rows[0].deleted_by, Some(deleter), "{schema}");
+        for id in &held {
+            assert!(workspace.reads(*id).await, "{schema}");
+        }
+        // The upgraded workspace takes files, and the purge takes theirs.
+        let last = workspace.file(&live).await;
+        assert!(workspace.reads(last).await, "{schema}");
+        assert_eq!(workspace.purge(16).await, 1, "{schema}");
+        if has_files {
+            assert!(workspace.reads(held[0]).await);
+            assert!(!workspace.on_disk(held[1]));
+        }
+    }
+}

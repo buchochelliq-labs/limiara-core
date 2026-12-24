@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted (2026-12-24), not built. The product owner approved the screens and the
+Accepted (2026-12-24). Slice 1 is built, with the points under
+[As built](#as-built). The product owner approved the screens and the
 points under [As decided](#as-decided).
 
 Asked for by the product owner: a generic recycle bin like Salesforce's, "across the
@@ -126,7 +127,11 @@ afterwards.
 ### 4. Linked records and restoring
 
 - **Deleted with its master:** no row of its own while the record in `deleted_with` is
-  itself in the bin. Once that record is back, a detail left behind has a row.
+  itself in the bin and the member can see it there, since that row speaks for both.
+  A member who could read the detail but cannot see that record gets a row for the
+  detail, which says only that something it belongs to is deleted: decision 1 below
+  comes before keeping the list short. Once that record is back, a detail left behind
+  has a row.
   Otherwise a detail whose feature was off when its master was restored would be
   purged unseen: `restore_details` passes over it and leaves `deleted_with` set. The
   master's row says "and 3 linked records", and restoring it brings them back, as ADR
@@ -266,3 +271,37 @@ By the product owner, 2026-12-24, with the screens:
 3. **Deleted reports come later,** not in the first version.
 4. **Synced phones only restore at first,** with no deleting for good.
 5. **The page sits beside Settings,** and never becomes a tab by itself.
+
+## As built
+
+Slice 1, where the text above left a choice open or could not be followed to
+the letter:
+
+- **Two deleted masters.** A detail with two masters in the bin names neither
+  and offers no button, since restoring one would not bring it back. Once one
+  is restored from its own row, the detail names the other.
+- **The master is named only with "Restore both":** when the member may
+  restore the detail as well as the master.
+- **A detail deleted with a record the member cannot see** has a row of its
+  own. Two masters make this possible: the first decides who reads the detail,
+  and the second can be someone else's private record. The same rule decides
+  the types and the search, and a filter by type does not change it. It also
+  covers a master whose own feature is off, which has no row.
+- **`deleted_by` is not one of the standard fields of ADR 0014.** Those are on
+  every record resource, and contacts from before the object engine answer no
+  deleter. Like `owner` and `notes`, it belongs to the object routes.
+- **The upgrade works out who deleted what before it locks the records.** A
+  record deleted again meanwhile keeps no name.
+- **More partial indexes** than §3 names: by object and name, and on SQLite by
+  object and deletion time. An object whose every record a member reads is
+  listed from its own part of the bin, so records of other objects cost
+  nothing.
+- **Only members who see everything walk the whole bin.** They have no hidden
+  rows for the time to tell of. "Deleted by me" walks what the member
+  deleted, which they know.
+- **A synced phone cannot tell that a feature is off** on the server from an
+  object the member lost, so it shows the day after 15 days for a record §7
+  keeps longer.
+- **Records in the bin before the upgrade** name their deleter on the server,
+  not on synced phones until the record next changes: the upgrade writes no
+  change for them.

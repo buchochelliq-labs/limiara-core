@@ -613,6 +613,16 @@ async fn a_calendar_reads_moves_and_creates_records_in_a_local_workspace() {
 const ROUTES: &[(&str, &str, bool)] = &[
     ("GET", "/api/v1/workspaces/:workspace_id/recycle-bin", true),
     (
+        "GET",
+        "/api/v1/workspaces/:workspace_id/recycle-bin/records",
+        true,
+    ),
+    (
+        "GET",
+        "/api/v1/workspaces/:workspace_id/recycle-bin/types",
+        true,
+    ),
+    (
         "POST",
         "/api/v1/workspaces/:workspace_id/recycle-bin/told",
         true,

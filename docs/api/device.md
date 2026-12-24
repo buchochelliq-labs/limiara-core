@@ -31,7 +31,8 @@ request answers `403 local.unavailable`:
 - composite requests, which create, change and delete several records all
   or none, as the guided create wizard does (ADR 0046);
 - `search` and `query`;
-- when its [recycle bins](#emptying-the-recycle-bins) start being emptied.
+- the workspace's [one recycle bin](recycle-bin.md#the-workspaces-one-recycle-bin),
+  and when its [recycle bins](#emptying-the-recycle-bins) start being emptied.
 
 Quick actions, automations, object and field permissions, sharing, owner
 changes, archiving, reports, bulk jobs, draft settings, the assistant policy
@@ -97,7 +98,7 @@ it to its own web view only, under `/api/device/local`:
 
 ## Emptying the recycle bins
 
-A server's worker purges [recycle bins](objects.md#recycle-bin) 15 days after
+A server's worker purges [recycle bins](recycle-bin.md#recycle-bin) 15 days after
 a record is deleted. In a local workspace the app does, under one stored
 date (ADR 0055): while there is none, nothing is purged. The sealed files of
 a record go with it, and by the same date so do files a record stopped

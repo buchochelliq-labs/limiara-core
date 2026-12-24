@@ -27,6 +27,7 @@ fn remote(public_id: &str, name: &str, version: i64) -> RemoteRecord {
         touched_at: at,
         archived_at: None,
         deleted_at: None,
+        deleted_by: None,
     }
 }
 
@@ -71,6 +72,29 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             .as_str()
             .to_owned()
     };
+
+    // Who deleted a record says nothing of one that is live.
+    let mut copy = remote(&id(900), "Live", 1);
+    copy.deleted_by = Some(Uuid::now_v7());
+    let live = replica
+        .apply_remote("custom:account", &copy, None)
+        .await
+        .expect("a live copy");
+    assert_eq!(record(live).deleted_by, None);
+    copy.version = 2;
+    copy.deleted_at = Some(copy.updated_at);
+    let gone = replica
+        .apply_remote("custom:account", &copy, None)
+        .await
+        .expect("a copy in the bin");
+    assert_eq!(record(gone).deleted_by, copy.deleted_by);
+    copy.version = 3;
+    copy.deleted_at = None;
+    let back = replica
+        .apply_remote("custom:account", &copy, None)
+        .await
+        .expect("restored");
+    assert_eq!(record(back).deleted_by, None);
 
     // Only a replica's engine stores server records.
     let error = server_side

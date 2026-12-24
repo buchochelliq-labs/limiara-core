@@ -1076,6 +1076,9 @@ pub struct Record {
     pub touched_at: DateTime<Utc>,
     pub archived_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
+    /// Who deleted a record in the recycle bin (ADR 0056 §3); `None` for
+    /// the system, or when it is not known.
+    pub deleted_by: Option<Uuid>,
 }
 
 /// One typed value in the index pivot.
