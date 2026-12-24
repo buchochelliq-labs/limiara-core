@@ -120,14 +120,23 @@ impl BigWorkspace {
     ) -> Vec<String> {
         let mut out = Vec::new();
         let owners = |mine: usize, count: usize, few: Uuid, other: Uuid| -> Vec<Uuid> {
+            // Many are spread among the other's, as members' records are.
+            let every = if mine < 100 { 1 } else { count / mine };
             (0..count)
-                .map(|at| if at < mine { few } else { other })
+                .map(|at| {
+                    let own = at % every == 0 && at / every < mine;
+                    if own {
+                        few
+                    } else {
+                        other
+                    }
+                })
                 .collect()
         };
         let (few, other) = (self.few, self.other);
         let to =
             |columns: &[String], this: &mut Self, out: &mut Vec<String>, kind, gone, owners| {
-                this.copy(out, columns, uuid, time, kind, gone, owners, &[])
+                this.copy(out, columns, uuid, time, kind, gone, owners, &[], &[])
             };
         let accounts = to(
             columns,
@@ -143,7 +152,7 @@ impl BigWorkspace {
             &mut out,
             1,
             false,
-            owners(20, live / 8, few, other),
+            owners(800, live / 8, few, other),
         );
         to(
             columns,
@@ -153,7 +162,7 @@ impl BigWorkspace {
             false,
             owners(0, live / 8, few, other),
         );
-        to(
+        let halls = to(
             columns,
             self,
             &mut out,
@@ -191,6 +200,7 @@ impl BigWorkspace {
                 gone,
                 owners(0, count, few, other),
                 &of,
+                if gone { &halls } else { &[] },
             );
         }
         out
@@ -207,6 +217,9 @@ impl BigWorkspace {
         gone: bool,
         owners: Vec<Uuid>,
         masters: &[Uuid],
+        // Went with these, of the other member, as a detail does with a
+        // second master.
+        with: &[Uuid],
     ) -> Vec<Uuid> {
         let from = self.samples[kind][usize::from(gone)].clone();
         let own = [
@@ -216,6 +229,8 @@ impl BigWorkspace {
             "name_key",
             "owner_id",
             "deleted_at",
+            "deleted_by",
+            "deleted_with",
         ];
         let rest: Vec<&str> = columns
             .iter()
@@ -242,11 +257,21 @@ impl BigWorkspace {
                         at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
                     )
                 });
+                // One in fifty by the member who sees few.
+                let by = match from.deleted_at {
+                    None => format!("NULL{uuid}"),
+                    Some(_) if self.next.is_multiple_of(50) => format!("'{}'{uuid}", self.few),
+                    Some(_) => format!("'{}'{uuid}", self.other),
+                };
+                let went = match with.get((start * 500 + at) % with.len().max(1)) {
+                    Some(root) => format!("'{root}'{uuid}"),
+                    None => format!("NULL{uuid}"),
+                };
                 let comma = if at == 0 { "" } else { ", " };
                 let _ = write!(
                     records,
                     "{comma}('{id}'{uuid}, '{public}', 'Bulk {place}', 'bulk {place}', \
-                     '{owner}'{uuid}, {deleted}{cast})",
+                     '{owner}'{uuid}, {deleted}{cast}, {by}, {went})",
                     cast = if from.deleted_at.is_none() { time } else { "" }
                 );
                 if let Some(master) = masters.get(start * 500 + at) {
@@ -259,8 +284,10 @@ impl BigWorkspace {
                 made.push(id);
             }
             out.push(format!(
-                "INSERT INTO records (id, public_id, name, name_key, owner_id, deleted_at, {rest}) \
-                 SELECT v.column1, v.column2, v.column3, v.column4, v.column5, v.column6, {rest} \
+                "INSERT INTO records (id, public_id, name, name_key, owner_id, deleted_at, deleted_by, \
+                 deleted_with, {rest}) \
+                 SELECT v.column1, v.column2, v.column3, v.column4, v.column5, v.column6, \
+                 v.column7, v.column8, {rest} \
                  FROM records CROSS JOIN (VALUES {records}) v WHERE id = '{}'{uuid}",
                 from.id
             ));
@@ -300,26 +327,65 @@ impl BigWorkspace {
         for sort in [BinSort::Latest, BinSort::Oldest, BinSort::Name] {
             for search in [None, Some("bulk".to_owned())] {
                 for deleted_by in [None, Some(self.few)] {
-                    plans.push((
-                        format!("{sort:?} {search:?} {}", deleted_by.is_some()),
-                        BinPlan {
-                            scope: self.scope(),
-                            deleted_by,
-                            window: if search.is_some() {
-                                BIN_SEARCH_WINDOW
-                            } else {
-                                50
-                            },
-                            search: search.clone(),
-                            sort,
-                            after: None,
-                            limit: 50,
-                        },
-                    ));
+                    let name = format!("{sort:?} {search:?} {}", deleted_by.is_some());
+                    let mut plan = self.first_page(self.scope(), sort, deleted_by);
+                    if search.is_some() {
+                        plan.window = BIN_SEARCH_WINDOW;
+                    }
+                    plan.search = search.clone();
+                    plans.push((name, plan));
                 }
             }
         }
         plans
+    }
+
+    fn first_page(&self, scope: BinScope, sort: BinSort, deleted_by: Option<Uuid>) -> BinPlan {
+        BinPlan {
+            seen: scope.clone(),
+            scope,
+            deleted_by,
+            search: None,
+            sort,
+            after: None,
+            limit: 50,
+            window: 50,
+        }
+    }
+
+    /// The read each of the bin's indexes is there for, with the index: of
+    /// the member who sees few, of one who reads every record, and of one
+    /// who reads every record of some objects.
+    pub fn index_reads(&self) -> Vec<(&'static str, BinPlan)> {
+        let [account, case, notice, line] = self.objects;
+        let every = BinScope {
+            open: vec![account, case, notice, line],
+            everything: true,
+            groups: Default::default(),
+            ..self.scope()
+        };
+        let some = BinScope {
+            open: vec![notice],
+            ..self.scope()
+        };
+        vec![
+            (
+                "records_bin_owner_idx",
+                self.first_page(self.scope(), BinSort::Latest, None),
+            ),
+            (
+                "records_bin_deleter_idx",
+                self.first_page(every.clone(), BinSort::Latest, Some(self.few)),
+            ),
+            (
+                "records_bin_name_idx",
+                self.first_page(every, BinSort::Name, None),
+            ),
+            (
+                "records_bin_object_name_idx",
+                self.first_page(some, BinSort::Name, None),
+            ),
+        ]
     }
 
     /// Lists, searches and types through the engine, as a member who sees

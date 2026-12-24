@@ -31,7 +31,7 @@ request answers `403 local.unavailable`:
 - composite requests, which create, change and delete several records all
   or none, as the guided create wizard does (ADR 0046);
 - `search` and `query`;
-- the workspace's [one recycle bin](objects.md#the-workspaces-one-recycle-bin),
+- the workspace's [one recycle bin](recycle-bin.md#the-workspaces-one-recycle-bin),
   with deleting for good and emptying it, and when its
   [recycle bins](#emptying-the-recycle-bins) start being emptied.
 
@@ -99,9 +99,11 @@ it to its own web view only, under `/api/device/local`:
 
 ## Emptying the recycle bins
 
-A server's worker purges [recycle bins](objects.md#recycle-bin) 15 days after
+A server's worker purges [recycle bins](recycle-bin.md#recycle-bin) 15 days after
 a record is deleted. In a local workspace the app does, under one stored
-date (ADR 0055): while there is none, nothing is purged.
+date (ADR 0055): while there is none, nothing is purged. The sealed files of
+a record go with it, and by the same date so do files a record stopped
+holding, and those of a deleted field or object, 15 days after.
 
 - `GET .../recycle-bin` answers `{"set", "removes_from", "notice", "bins":
   [{"object", "plural_label", "records", "restorable"}]}`. `set` says whether the date is
@@ -124,20 +126,22 @@ seen or more than 7 days later. A smaller step back, as when a phone corrects
 its clock, changes nothing and leaves that latest time where it was; a record
 deleted meanwhile can go up to that hour early. The app compares them when the
 workspace opens, every hour while it is open, before each purge transaction
-and in the transaction of each delete. A phone opened less than once a week therefore keeps deleted records
-for longer, and may keep them without limit. A move forward of 7 days or less
+and in the transaction of each delete, of a record, a field or an object. A
+phone opened less than once a week therefore keeps deleted records for
+longer, and may keep them without limit. A move forward of 7 days or less
 is not noticed and shortens the 15 days, and the wait for the date, by as
 much; several such moves add up and can use up both.
 
 Turning a plugin on clears the date, and so does restoring a backup: the
 member is told again before anything goes. The purge runs when the workspace
 opens, when the app comes back to the front and hourly, never while the
-phone is locked. On a synced device neither route is served: the `GET`
+phone is locked: a lock undoes the batch under way, which is done again
+later. On a synced device neither route is served: the `GET`
 answers `404 resource.unavailable` and the `POST` `403 sync.server_only`.
 
 The one member of a local workspace may also
-[delete records for good](objects.md#deleting-for-good) and
-[empty the bin](objects.md#emptying-it) at any time, through the same routes
+[delete records for good](recycle-bin.md#deleting-for-good) and
+[empty the bin](recycle-bin.md#emptying-it) at any time, through the same routes
 as on a server. That needs no date and sets none. The cut-off is the
 device's clock, which also stamped the deletions: records deleted before it
 was set back can lie ahead of it, and stay until it passes them. On a synced

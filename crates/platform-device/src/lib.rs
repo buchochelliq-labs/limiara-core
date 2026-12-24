@@ -53,6 +53,7 @@ mod conflicts;
 mod drafts;
 pub mod energy_share;
 pub mod feed;
+mod file_sweep;
 pub mod maps;
 pub mod marks;
 pub mod plugins;
@@ -77,6 +78,7 @@ use tower::ServiceExt;
 use tower_http::request_id::{MakeRequestUuid, RequestId, SetRequestIdLayer};
 use uuid::Uuid;
 
+pub use platform_storage::files::FileProtection;
 pub use platform_storage::keys::{DatabaseKey, DatabaseKeys, KeyError, MemoryKeys};
 
 /// The device's workspace files, encrypted with SQLCipher under keys from
@@ -96,6 +98,7 @@ pub fn device_databases(
         )
         .with_keys(keys)
         .clearing_in_copies(platform_objects::store::sqlite::COPY_CLEARED_TABLES)
+        .with_file_keys_in(platform_objects::store::sqlite::FILE_KEYS_TABLE)
         .clearing_in_restored(platform_objects::store::sqlite::RESTORE_CLEARED_TABLES),
     )
 }

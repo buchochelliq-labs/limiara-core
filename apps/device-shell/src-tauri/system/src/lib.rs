@@ -650,7 +650,8 @@ mod ios {
         }
 
         /// Makes `path` a directory under complete file protection, with
-        /// everything already in it.
+        /// everything already in it but the contents of folders named
+        /// `*.files`, each of which is protected by a call of its own.
         pub fn protect(&self, path: &str) -> Result<(), SystemError> {
             self.0
                 .run_mobile_plugin::<Done>("protect", Path { path })

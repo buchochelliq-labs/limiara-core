@@ -39,6 +39,8 @@ pub(super) struct Writer {
     sql: String,
     params: Vec<Param>,
     aliases: usize,
+    /// Where each id bound by `bind_id` is.
+    ids: std::collections::BTreeMap<Uuid, usize>,
 }
 
 impl Writer {
@@ -49,6 +51,7 @@ impl Writer {
             sql: String::new(),
             params: Vec::new(),
             aliases: 0,
+            ids: std::collections::BTreeMap::new(),
         }
     }
 
@@ -59,9 +62,27 @@ impl Writer {
 
     pub(super) fn bind(&mut self, param: Param) -> &mut Self {
         self.params.push(param);
+        self.place(self.params.len())
+    }
+
+    /// Binds an id once, however often the statement names it: a manager's
+    /// long list of owners stands in every part of a union, and a statement
+    /// takes only so many parameters.
+    pub(super) fn bind_id(&mut self, id: Uuid) -> &mut Self {
+        match self.ids.get(&id) {
+            Some(place) => self.place(*place),
+            None => {
+                self.bind(Param::Uuid(id));
+                self.ids.insert(id, self.params.len());
+                self
+            }
+        }
+    }
+
+    fn place(&mut self, number: usize) -> &mut Self {
         let placeholder = match self.dialect {
-            Dialect::Postgres => format!("${}", self.params.len()),
-            Dialect::Sqlite => format!("?{}", self.params.len()),
+            Dialect::Postgres => format!("${number}"),
+            Dialect::Sqlite => format!("?{number}"),
         };
         self.sql.push_str(&placeholder);
         self

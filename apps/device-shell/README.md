@@ -130,6 +130,8 @@ iOS:
   are unavailable rather than unprotected. The simulator does not enforce
   protection classes, so there the class is set but not checked. When the
   phone locks, the local files close and stay closed until it unlocks.
+  Each workspace's folder of sealed files (ADR 0055) gets and checks the
+  same class before its first file is written.
 - Settings → Limiara: Server address (suggested on the sign-in screen),
   Sync on mobile data, Sync only while charging, Start in local workspace,
   Remind me there is no backup, Your name (for new local workspaces),

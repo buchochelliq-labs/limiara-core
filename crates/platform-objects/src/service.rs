@@ -875,7 +875,7 @@ impl ObjectService {
             return Err(ObjectError::VersionConflict);
         }
         object.version += 1;
-        object.updated_at = Utc::now();
+        object.updated_at = self.stamp_time();
         object.updated_by = Some(self.caller.user_id());
         if tx.update_object(object, expected_version).await? {
             Ok(())
@@ -922,6 +922,9 @@ impl ObjectService {
         before.retain(|_, owner| *owner != object.id);
         object.status = DefinitionStatus::Deleted;
         self.write_object(tx.as_mut(), &mut object, expected_version)
+            .await?;
+        // The files of its records wait from now (ADR 0055 §5).
+        self.note_removal_clock(tx.as_mut(), object.updated_at)
             .await?;
         if !still_working(&before, tx.as_mut()).await? {
             return Err(ObjectError::Conflict("objects.object_in_use"));
@@ -1744,7 +1747,10 @@ impl ObjectService {
         rules_before.remove(&field.id);
         field.status = DefinitionStatus::Deleted;
         field.version += 1;
-        field.updated_at = Utc::now();
+        field.updated_at = self.stamp_time();
+        // The files it held wait from now (ADR 0055 §5).
+        self.note_removal_clock(tx.as_mut(), field.updated_at)
+            .await?;
         field.updated_by = Some(self.caller.user_id());
         if !tx.update_field(&field, expected_version).await? {
             return Err(ObjectError::VersionConflict);

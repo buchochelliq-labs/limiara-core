@@ -93,7 +93,7 @@ pub struct BinRow {
     pub kept: Kept,
     /// Whether the caller may restore it now, by itself.
     pub can_restore: bool,
-    /// Records deleted with it that come back with it, of those the caller
+    /// Records deleted with it and listed under it, of those the caller
     /// may read.
     pub linked: i64,
     pub belongs_to: Option<BelongsTo>,
@@ -341,6 +341,7 @@ impl ObjectService {
         };
         let plan = BinPlan {
             scope,
+            seen: readable.scope(self, None),
             deleted_by: request.deleted_by_me.then(|| self.caller().user_id()),
             search,
             sort: request.sort,

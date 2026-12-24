@@ -16,8 +16,11 @@
 //!   than an hour back ([`CLOCK_CORRECTION`]) or 7 days on. The
 //!   latest time the workspace has seen is kept beside it and compared when
 //!   the app opens the workspace, each hour while it is open, before each
-//!   purge transaction and in the transaction of each delete, since a
-//!   delete takes its time from the clock.
+//!   purge transaction and in the transaction of each delete, of a record,
+//!   a field or an object, since a delete takes its time from the clock.
+//! - **Files wait for it too:** those a record stopped holding, and those of
+//!   a deleted field or object, are erased by the same purge once they have
+//!   waited the bin's 15 days.
 //! - **Turning a plugin on clears it:** its bins open again, and the member
 //!   has not been told about them.
 //! - **A restored backup has none:** the storage layer empties the table
@@ -126,6 +129,9 @@ pub struct RemovalStatus {
     pub bins: Vec<RemovalBin>,
 }
 
+/// Removed files erased per transaction.
+pub const REMOVED_FILES_BATCH: u32 = 100;
+
 /// What one purge transaction did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnPurge {
@@ -133,6 +139,8 @@ pub enum OwnPurge {
     Held,
     Ran {
         purged: u64,
+        /// Files erased beyond those of the records that went.
+        files: u64,
         /// Whether more may be due.
         more: bool,
     },
@@ -243,7 +251,8 @@ impl ObjectService {
 
     /// One purge transaction in a workspace kept only on this device. The
     /// clock and the date are read in the same transaction, before anything
-    /// is looked for; a failure to read them purges nothing. Refused for
+    /// is looked for; a failure to read them purges nothing. Removed files
+    /// go with the records, up to [`REMOVED_FILES_BATCH`] of them. Refused for
     /// any other workspace, whose server purges it.
     pub async fn purge_own_batch(&self, run: &mut PurgeRun) -> Result<OwnPurge, ObjectError> {
         let mut tx = self.begin().await?;
@@ -259,7 +268,13 @@ impl ObjectService {
         let done = if due(state, now) {
             let cutoff = now - RECYCLE_BIN_RETENTION;
             let (purged, more) = self.purge_batch_in(tx.as_mut(), cutoff, run, now).await?;
-            OwnPurge::Ran { purged, more }
+            // Those of the records that went are erased already.
+            let files = tx.erase_removed_files(cutoff, REMOVED_FILES_BATCH).await?;
+            OwnPurge::Ran {
+                purged,
+                files,
+                more: more || files == u64::from(REMOVED_FILES_BATCH),
+            }
         } else {
             OwnPurge::Held
         };
