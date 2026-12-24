@@ -1056,10 +1056,7 @@ impl Controller {
     /// How the platform protects the local workspaces' files while the
     /// device is locked. Set once, before [`Controller::resume`]: without
     /// it an iPhone keeps no files.
-    pub fn set_file_protection(
-        &self,
-        protection: Arc<dyn platform_storage::files::FileProtection>,
-    ) {
+    pub fn set_file_protection(&self, protection: Arc<dyn crate::FileProtection>) {
         self.local_files.files().set_protection(protection);
     }
 

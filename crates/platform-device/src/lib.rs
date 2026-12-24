@@ -77,6 +77,7 @@ use tower::ServiceExt;
 use tower_http::request_id::{MakeRequestUuid, RequestId, SetRequestIdLayer};
 use uuid::Uuid;
 
+pub use platform_storage::files::FileProtection;
 pub use platform_storage::keys::{DatabaseKey, DatabaseKeys, KeyError, MemoryKeys};
 
 /// The device's workspace files, encrypted with SQLCipher under keys from
