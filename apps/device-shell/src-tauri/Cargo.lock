@@ -3422,6 +3422,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "libc",
  "libsqlite3-sys",
  "openssl-sys",
  "platform-audit",
@@ -3429,6 +3430,7 @@ dependencies = [
  "platform-events",
  "plugin-contract",
  "rand 0.9.5",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

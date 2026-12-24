@@ -2010,8 +2010,8 @@ async fn sqlite_upgrade_names_who_deleted_what_is_in_the_bin() {
     let mut file = pool.acquire().await.expect("connection");
     let migration = SQLITE_MIGRATIONS
         .iter()
-        .find(|migration| migration.id.starts_with("0079_"))
-        .expect("0079");
+        .find(|migration| migration.id.starts_with("0080_"))
+        .expect("0080");
     let indexes: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'records_bin_%'",
     )

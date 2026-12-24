@@ -674,7 +674,8 @@ Built: every workspace file on a device is encrypted with SQLCipher.
   engine reports as `409 storage.key_unavailable`, never as an empty
   workspace.
 - `SqliteTenantDatabases::wipe` closes the workspace's pool, deletes the
-  file and its write-ahead log, and destroys the key, holding the lock
+  file, its write-ahead log and the folder of its sealed files
+  ([ADR 0055](0055-photos-and-signatures.md)), and destroys the key, holding the lock
   that opens pools until the key is gone, so a request made during the
   wipe opens a fresh workspace under a new key. The app calls it on
   sign-out and on `auth.device_wipe_required`.

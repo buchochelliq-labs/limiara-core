@@ -18,6 +18,8 @@ libsqlite3-sys = { version = "=0.30.1", optional = true, features = ["bundled-sq
 # The OpenSSL SQLCipher links, to initialise it without an exit handler.
 openssl-sys = { version = "0.9.118", optional = true }
 rand.workspace = true
+# Seals the files records hold (ADR 0055 §3).
+ring.workspace = true
 zeroize.workspace = true
 chrono.workspace = true
 platform-audit.workspace = true
@@ -32,6 +34,10 @@ plugin-contract.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# Already in Cargo.lock; the open flag that refuses links.
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
