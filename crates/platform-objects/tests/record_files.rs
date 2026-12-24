@@ -452,8 +452,8 @@ async fn deleting_for_good_and_emptying_erase_the_files_of_what_goes() {
     let kept = |id: Uuid| workspace.on_disk(id) && workspace.preview_on_disk(id);
     let gone = |id: Uuid| !workspace.on_disk(id) && !workspace.preview_on_disk(id);
     let [first, second, third, live] = [0, 1, 2, 3].map(|number| held[number].1);
-    for number in 0..3 {
-        held[number].0 = workspace.delete(&held[number].0).await;
+    for (record, _) in held.iter_mut().take(3) {
+        *record = workspace.delete(record).await;
     }
     let engine = &workspace.engine;
 
