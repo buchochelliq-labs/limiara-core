@@ -50,8 +50,6 @@ struct Server {
     workspace: Uuid,
     role: Uuid,
     device: Uuid,
-    /// While set, the server has no change stream to follow.
-    streamless: Arc<AtomicBool>,
     /// Who signs in in the browser next.
     signs_in: Arc<Mutex<Uuid>>,
     /// How many times a device read the object list: once each time it
@@ -120,10 +118,6 @@ async fn authenticate(State(server): State<Server>, mut request: Request, next: 
     if request.method() == axum::http::Method::GET && request.uri().path().ends_with("/objects") {
         server.definitions_read.fetch_add(1, Ordering::SeqCst);
     }
-    if request.uri().path().ends_with("/changes/stream") && server.streamless.load(Ordering::SeqCst)
-    {
-        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
-    }
     if request.uri().path().ends_with("/composite") {
         server.pushes.fetch_add(1, Ordering::SeqCst);
     }
@@ -133,11 +127,7 @@ async fn authenticate(State(server): State<Server>, mut request: Request, next: 
         permissions: server.access(user_id).permissions,
         source: platform_objects::MutationSource::device(Some(server.device)),
     });
-    // Finished even when the device hangs up, for the same reason a stream
-    // is not offered to one that signs out (`Server::streamless`).
-    tokio::spawn(next.run(request))
-        .await
-        .unwrap_or_else(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    next.run(request).await
 }
 
 /// The system browser, where whoever the server says signs in at once and
@@ -257,7 +247,6 @@ impl World {
             workspace,
             role,
             device: Uuid::now_v7(),
-            streamless: Arc::new(AtomicBool::new(false)),
             signs_in: Arc::new(Mutex::new(member)),
             definitions_read: Arc::new(AtomicUsize::new(0)),
             profiles_read: Arc::new(AtomicUsize::new(0)),
@@ -1335,10 +1324,6 @@ async fn the_next_member_to_sign_in_starts_with_reminders_off() {
     const REMINDER: &str = "platform.fieldservice:next_visit";
     let everything = [OBJECTS_MANAGE_PERMISSION, RECORDS_MODIFY_ALL_PERMISSION];
     let world = World::new(&everything).await;
-    // Signing out hangs up on what is under way. A change stream dropped
-    // while it begins a transaction leaves this server's one SQLite file
-    // locked, so there is none: each sign-in's first sync is what matters.
-    world.server.streamless.store(true, Ordering::SeqCst);
     let (ada, grace) = (world.member, Uuid::now_v7());
     world.server.members.lock().expect("members").insert(
         grace,
