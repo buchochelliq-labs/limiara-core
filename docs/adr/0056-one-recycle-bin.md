@@ -288,11 +288,17 @@ the letter:
   and the second can be someone else's private record. The same rule decides
   the types and the search, and a filter by type does not change it. It also
   covers a master whose own feature is off, which has no row.
+- **Such a detail can have no date and no reason for it.** It shows
+  `kept_until: null` when something else tied to the hidden master belongs to
+  a feature that is off, since the purge then keeps them all. The member is
+  not told why, as that would tell of the hidden record, and any date would
+  be false.
 - **`deleted_by` is not one of the standard fields of ADR 0014.** Those are on
   every record resource, and contacts from before the object engine answer no
   deleter. Like `owner` and `notes`, it belongs to the object routes.
 - **The upgrade works out who deleted what before it locks the records.** A
-  record deleted again meanwhile keeps no name.
+  record deleted again meanwhile keeps no name, and neither does one first
+  deleted between the two.
 - **More partial indexes** than §3 names: by object and name, and on SQLite by
   object and deletion time. An object whose every record a member reads is
   listed from its own part of the bin, so records of other objects cost
@@ -342,4 +348,5 @@ Slice 3, its engine and routes (the page's controls follow slice 2):
 - **Photos and signatures** go with their records, through the same store
   function as the purge's: their keys in the transaction, their files and
   thumbnails after it. A lock, a close or deleting the workspace cuts a batch
-  on a phone short, which undoes it (ADR 0055 §5).
+  on a phone short, which undoes it (ADR 0055 §5). A file that a live record
+  stopped holding is not in the bin, and waits for its own 15 days.

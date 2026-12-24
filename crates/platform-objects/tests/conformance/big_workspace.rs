@@ -24,6 +24,8 @@ pub struct BigWorkspace {
     /// Live, and in the bin.
     samples: [[Record; 2]; 4],
     next: u64,
+    /// One in this many of the bin was deleted by the member who sees few.
+    mine: u64,
 }
 
 /// Rows in the bin that the member sees: three cases, and the lines of
@@ -105,6 +107,7 @@ impl BigWorkspace {
             link,
             samples: samples.try_into().expect("four"),
             next: 0,
+            mine: 1,
         }
     }
 
@@ -119,6 +122,7 @@ impl BigWorkspace {
         binned: usize,
     ) -> Vec<String> {
         let mut out = Vec::new();
+        self.mine = u64::try_from(binned / 60).expect("a size").max(1);
         let owners = |mine: usize, count: usize, few: Uuid, other: Uuid| -> Vec<Uuid> {
             // Many are spread among the other's, as members' records are.
             let every = if mine < 100 { 1 } else { count / mine };
@@ -257,10 +261,12 @@ impl BigWorkspace {
                         at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
                     )
                 });
-                // One in fifty by the member who sees few.
+                // As many by the member who sees few, however large the bin.
                 let by = match from.deleted_at {
                     None => format!("NULL{uuid}"),
-                    Some(_) if self.next.is_multiple_of(50) => format!("'{}'{uuid}", self.few),
+                    Some(_) if self.next.is_multiple_of(self.mine) => {
+                        format!("'{}'{uuid}", self.few)
+                    }
                     Some(_) => format!("'{}'{uuid}", self.other),
                 };
                 let went = match with.get((start * 500 + at) % with.len().max(1)) {

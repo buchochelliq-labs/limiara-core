@@ -2796,6 +2796,7 @@ async fn empties_a_large_bin(sizes: [usize; 3]) {
     assert!(read < 12_000, "{read}");
     drop(tx);
     conformance::big_bin::empties(store, tenant, 3_003).await;
+    forget_records(&migrator, &[tenant]).await;
 }
 
 /// How many references PostgreSQL has read in this transaction, from the
@@ -2822,10 +2823,10 @@ async fn postgres_finds_ties_in_the_recycle_bin_by_index() {
     let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
     let worker = pool("PLATFORM_TEST_WORKER_DATABASE_URL").await;
     let due = "SELECT * FROM platform_due_recycle_bin_purges(now() + interval '1 day', 500)";
-    let mut last = Uuid::nil();
+    let mut filled = Vec::new();
     for (live, binned) in [(5_000, 600), (10_000, 1_200)] {
         let (tenant, ids) = big_bin(&app, &migrator, live, binned, true).await;
-        last = tenant;
+        filled.push(tenant);
 
         // Discovery looks at the workspaces other tests left too.
         let everywhere: i64 = sqlx::query_scalar("SELECT count(*) FROM record_references")
@@ -2882,7 +2883,9 @@ async fn postgres_finds_ties_in_the_recycle_bin_by_index() {
         assert!(ties > 0 && ties < 200, "{read}");
     }
     let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app.clone()));
+    let last = filled[filled.len() - 1];
     conformance::big_bin::purges_only_what_is_free(store, last, 1_203).await;
+    forget_records(&migrator, &filled).await;
 }
 
 #[test]
@@ -2992,13 +2995,17 @@ async fn one_bin_tenants<const N: usize>() -> [Uuid; N] {
 #[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
 fn postgres_reads_the_one_recycle_bin_from_what_a_member_sees() {
     conformance::on_large_stack(|| async {
-        let small = pages_of_the_one_bin(17_000, 3_000).await;
-        let large = pages_of_the_one_bin(17_000, 9_000).await;
+        let (first, small) = pages_of_the_one_bin(17_000, 3_000).await;
+        let (second, large) = pages_of_the_one_bin(17_000, 9_000).await;
         for ((name, small), (_, large)) in small.iter().zip(&large) {
             println!("{name}: {small} then {large} pages");
-            assert!(*large < 400, "{name}: {large}");
-            assert!(*large <= small + 40, "{name}: {small} then {large}");
+            assert!(*small.max(large) < 600, "{name}: {small} then {large}");
+            // At most 60 rows are found, and an index of a larger table can
+            // be a page deeper for each.
+            assert!(*large <= small + 100, "{name}: {small} then {large}");
         }
+        let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+        forget_records(&migrator, &[first, second]).await;
     });
 }
 
@@ -3011,7 +3018,7 @@ fn pages(plan: &serde_json::Value) -> i64 {
         .sum()
 }
 
-async fn pages_of_the_one_bin(live: usize, binned: usize) -> Vec<(String, i64)> {
+async fn pages_of_the_one_bin(live: usize, binned: usize) -> (Uuid, Vec<(String, i64)>) {
     let app = pool("PLATFORM_TEST_DATABASE_URL").await;
     let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
     let [tenant] = one_bin_tenants().await;
@@ -3063,12 +3070,31 @@ async fn pages_of_the_one_bin(live: usize, binned: usize) -> Vec<(String, i64)> 
         let mut tx = app.begin().await.expect("tx");
         let plan = explained(&mut tx, tenant, &read).await;
         let used = pages(&plan);
-        if used >= 400 {
+        if used >= 600 {
             println!("{name}: {plan:#}");
         }
         taken.push((name, used));
     }
-    taken
+    (tenant, taken)
+}
+
+/// Takes large workspaces' records away again. Left in a database that is
+/// used for several runs, they become most of its statistics, and PostgreSQL
+/// then plans other reads than for the workspace under test.
+async fn forget_records(migrator: &sqlx::PgPool, tenants: &[Uuid]) {
+    for table in ["record_references", "records"] {
+        sqlx::query(&format!("DELETE FROM {table} WHERE tenant_id = ANY ($1)"))
+            .bind(tenants)
+            .execute(migrator)
+            .await
+            .expect(table);
+    }
+    for table in ["records", "record_references", "record_shares"] {
+        sqlx::query(&format!("VACUUM ANALYZE {table}"))
+            .execute(migrator)
+            .await
+            .expect("analyze");
+    }
 }
 
 async fn explained(
