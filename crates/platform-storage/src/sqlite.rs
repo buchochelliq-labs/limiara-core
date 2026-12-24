@@ -551,15 +551,12 @@ impl SqliteTenantDatabases {
         &self,
         tenant_id: Uuid,
     ) -> Result<Transaction<'static, Sqlite>, SqliteStoreError> {
-        Ok(self
-            .pool(tenant_id)
-            .await?
-            .begin_with("BEGIN IMMEDIATE")
-            .await?)
+        let pool = self.pool(tenant_id).await?;
+        Ok(begin_write(&pool).await?)
     }
 
     async fn migrate(&self, pool: &SqlitePool) -> Result<(), SqliteStoreError> {
-        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = begin_write(pool).await?;
         sqlx::query(LEDGER).execute(&mut *tx).await?;
         for migration in &self.migrations {
             let checksum = format!("{:x}", Sha256::digest(migration.sql.as_bytes()));
@@ -872,6 +869,21 @@ fn remove_with_logs(path: &std::path::Path) {
     }
 }
 
+/// Begins a write transaction, which holds the file's write lock.
+///
+/// It runs in a task of its own, so it always comes to its end: sqlx waits
+/// once more after a `BEGIN` it was given has run, and a caller dropped
+/// just then would hand the connection back with the transaction open. That
+/// connection would keep the lock, and later writes would fail. When the
+/// caller has gone, the finished transaction is dropped here, which rolls
+/// it back.
+async fn begin_write(pool: &SqlitePool) -> Result<Transaction<'static, Sqlite>, sqlx::Error> {
+    let pool = pool.clone();
+    tokio::spawn(async move { pool.begin_with("BEGIN IMMEDIATE").await })
+        .await
+        .unwrap_or(Err(sqlx::Error::WorkerCrashed))
+}
+
 async fn close_fully(pool: &SqlitePool) {
     let deadline = tokio::time::Instant::now() + CLOSE_WAIT;
     // `close` itself waits for every connection in use, so each call is
@@ -980,6 +992,41 @@ mod tests {
         id: "0001_widgets",
         sql: "CREATE TABLE p_widgets (tenant_id TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (tenant_id, id));",
     };
+
+    /// Polls `future` at most `polls` times, then drops it: a request whose
+    /// caller went away while it waited.
+    async fn dropped_after<F: std::future::Future>(polls: usize, future: F) -> Option<F::Output> {
+        let mut future = Box::pin(future);
+        let mut left = polls;
+        std::future::poll_fn(move |context| {
+            if left == 0 {
+                return std::task::Poll::Ready(None);
+            }
+            left -= 1;
+            future.as_mut().poll(context).map(Some)
+        })
+        .await
+    }
+
+    /// A write that is dropped while it begins leaves no transaction open:
+    /// one left open would keep the file's write lock, and every later
+    /// write would fail until the app restarts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_write_dropped_while_it_begins_leaves_the_file_unlocked() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let databases = SqliteTenantDatabases::new(directory.path(), &[WIDGETS]);
+        let tenant = Uuid::now_v7();
+        databases.pool(tenant).await.expect("open");
+        for round in 0..400 {
+            let polls = 1 + round % 6;
+            drop(dropped_after(polls, databases.begin(tenant)).await);
+            let tx = databases
+                .begin(tenant)
+                .await
+                .unwrap_or_else(|error| panic!("round {round}, {polls} polls: {error}"));
+            tx.rollback().await.expect("rollback");
+        }
+    }
 
     #[tokio::test]
     async fn each_workspace_gets_its_own_migrated_file() {
