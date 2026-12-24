@@ -369,44 +369,41 @@ impl ObjectService {
     /// the details that came back with it. This is the one place a record
     /// hands the member's work over as it leaves. Ids the replica does not
     /// hold are passed over.
-    pub async fn forget_remote(
+    ///
+    /// Everything the server named in one answer goes in one call, so that a
+    /// detail is not told of again beside its master.
+    pub async fn forget_revoked(
         &self,
-        api_name: &str,
-        public_ids: &[String],
+        revoked: &BTreeMap<String, Vec<String>>,
     ) -> Result<usize, ObjectError> {
         if !self.is_replica() {
             return Err(ObjectError::PermissionDenied);
         }
         let mut tx = self.begin().await?;
-        let Some(object) = tx.object_by_api_name(api_name).await? else {
-            tx.commit().await?;
-            return Ok(0);
-        };
-        // Unpushed edits are kept as the member's draft first (ADR 0036
-        // §10, ADR 0041 §8), with only the fields they may still read.
-        let fields_only = crate::ObjectAccess::resolve(self.caller(), BTreeMap::new());
-        let hidden = self
-            .hidden_fields(tx.as_mut(), &fields_only, &object)
-            .await?;
-        let mut forgotten = Vec::new();
+        // Counted before anything goes, while a master can still be asked.
         let mut unrestored = 0;
-        for public_id in public_ids {
-            if let Some(record) = tx.record(object.id, public_id).await? {
-                if waits_to_be_restored(tx.as_mut(), &record).await? {
-                    if !came_with_its_master(tx.as_mut(), &object, &record).await? {
+        let mut leaving = Vec::new();
+        for (api_name, public_ids) in revoked {
+            let Some(object) = tx.object_by_api_name(api_name).await? else {
+                continue;
+            };
+            let mut records = Vec::new();
+            for public_id in public_ids {
+                if let Some(record) = tx.record(object.id, public_id).await? {
+                    if waits_to_be_restored(tx.as_mut(), &record).await?
+                        && !came_with_its_master(tx.as_mut(), &object, &record).await?
+                    {
                         unrestored += 1;
                     }
-                    told_with_its_master(tx.as_mut(), &record).await?;
+                    records.push(record);
                 }
-                self.keep_unsent_edits(tx.as_mut(), &object, &record, &hidden)
-                    .await?;
-                // The member's open form drafts of it keep only what they
-                // typed, never the name or start values the server sent.
-                self.strip_form_drafts(tx.as_mut(), &object, &record)
-                    .await?;
-                tx.forget_record(record.id).await?;
-                forgotten.push(record.public_id);
             }
+            leaving.push((object, records));
+        }
+        let mut gone = Vec::new();
+        for (object, records) in leaving {
+            let records = self.forget_records(tx.as_mut(), &object, records).await?;
+            gone.push((object.api_name, records));
         }
         if unrestored > 0 {
             tx.add_local_draft_notices(
@@ -419,14 +416,49 @@ impl ObjectService {
             .await?;
         }
         tx.commit().await?;
-        let count = forgotten.len();
-        if !forgotten.is_empty() {
-            self.observe(crate::ReplicaEvent::RecordsForgotten {
-                object: object.api_name,
-                records: forgotten,
-            });
+        let mut count = 0;
+        for (object, records) in gone {
+            count += records.len();
+            if !records.is_empty() {
+                self.observe(crate::ReplicaEvent::RecordsForgotten { object, records });
+            }
         }
         Ok(count)
+    }
+
+    /// As [`Self::forget_revoked`], for records of one object.
+    pub async fn forget_remote(
+        &self,
+        api_name: &str,
+        public_ids: &[String],
+    ) -> Result<usize, ObjectError> {
+        self.forget_revoked(&BTreeMap::from([(
+            api_name.to_owned(),
+            public_ids.to_vec(),
+        )]))
+        .await
+    }
+
+    async fn forget_records(
+        &self,
+        tx: &mut dyn ObjectTx,
+        object: &ObjectDefinition,
+        records: Vec<Record>,
+    ) -> Result<Vec<String>, ObjectError> {
+        // Unpushed edits are kept as the member's draft first (ADR 0036
+        // §10, ADR 0041 §8), with only the fields they may still read.
+        let fields_only = crate::ObjectAccess::resolve(self.caller(), BTreeMap::new());
+        let hidden = self.hidden_fields(tx, &fields_only, object).await?;
+        let mut forgotten = Vec::new();
+        for record in records {
+            self.keep_unsent_edits(tx, object, &record, &hidden).await?;
+            // The member's open form drafts of it keep only what they
+            // typed, never the name or start values the server sent.
+            self.strip_form_drafts(tx, object, &record).await?;
+            tx.forget_record(record.id).await?;
+            forgotten.push(record.public_id);
+        }
+        Ok(forgotten)
     }
 }
 
@@ -1334,35 +1366,6 @@ async fn came_with_its_master(
         }
     }
     Ok(false)
-}
-
-/// Marks the details of `master`, whose restore is told of now, so that
-/// they are not told of again when they leave later: their object may come
-/// in another call, when the master is no longer there to ask.
-async fn told_with_its_master(tx: &mut dyn ObjectTx, master: &Record) -> Result<(), ObjectError> {
-    for (field_id, detail) in tx.referencing_all(master.id).await? {
-        let Some(detail) = tx.record_by_id(detail).await? else {
-            continue;
-        };
-        let Some(object) = tx.object_by_id(detail.object_id).await? else {
-            continue;
-        };
-        if !object.masters().iter().any(|field| field.id == field_id) {
-            continue;
-        }
-        if let Some(taken) = tx
-            .remote_version(detail.id)
-            .await?
-            .filter(|taken| taken.deleted)
-        {
-            let told = crate::RemoteVersion {
-                deleted: false,
-                ..taken
-            };
-            tx.set_remote_version(detail.id, told).await?;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

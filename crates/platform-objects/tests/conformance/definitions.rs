@@ -8,6 +8,7 @@ use super::push::{flush, remote};
 use super::{body, caller, context, field, object, service, ADMIN_PERMISSIONS};
 use platform_objects::*;
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -566,8 +567,8 @@ pub async fn overtaken_restores(store: Arc<dyn ObjectStore>) {
     let north = add(&server, CREW, json!({"name": "North"})).await;
     take(CREW, &north).await;
     let mut told = 0;
-    // The job with its visits in both orders, then one visit by itself.
-    for round in 0..3 {
+    // The job with its visits, then one visit by itself.
+    for round in 0..2 {
         let job = add(&server, JOB, json!({"name": "Roof"})).await;
         take(JOB, &job).await;
         let mut visits = Vec::new();
@@ -576,7 +577,7 @@ pub async fn overtaken_restores(store: Arc<dyn ObjectStore>) {
             take(VISIT, &visit).await;
             visits.push(visit.public_id);
         }
-        let (object, id, leaving) = if round < 2 {
+        let (object, id, leaving) = if round == 0 {
             (JOB, &job.public_id, &visits[..])
         } else {
             (VISIT, &visits[0], &visits[..1])
@@ -587,7 +588,7 @@ pub async fn overtaken_restores(store: Arc<dyn ObjectStore>) {
         for (object, id) in leaving
             .iter()
             .map(|id| (VISIT, id))
-            .chain((round < 2).then_some((JOB, &job.public_id)))
+            .chain((round == 0).then_some((JOB, &job.public_id)))
         {
             let deleted = server.get_record(object, id, true).await.expect("deleted");
             take(object, &deleted).await;
@@ -597,19 +598,42 @@ pub async fn overtaken_restores(store: Arc<dyn ObjectStore>) {
             let back = device.get_record(VISIT, id, false).await;
             back.expect("live here");
         }
-        let mut calls = vec![(VISIT, leaving.to_vec())];
-        if round < 2 {
-            calls.push((JOB, vec![job.public_id.clone()]));
+        let mut gone = BTreeMap::from([(VISIT.to_owned(), leaving.to_vec())]);
+        if round == 0 {
+            gone.insert(JOB.to_owned(), vec![job.public_id.clone()]);
         }
-        if round == 1 {
-            calls.reverse();
-        }
-        for (object, ids) in calls {
-            let gone = device.forget_remote(object, &ids).await.expect("forget");
-            assert_eq!(gone, ids.len());
-        }
+        let count = device.forget_revoked(&gone).await.expect("forget");
+        assert_eq!(count, gone.values().map(Vec::len).sum::<usize>());
         told += 1;
         let notices = device.local_draft_notices().await.expect("notices");
         assert_eq!(notices.unrestored, told, "round {round}");
     }
+
+    // A visit that came back with its crew still has its restore sent when
+    // only the crew leaves: telling of one never settles the other.
+    let job = add(&server, JOB, json!({"name": "Roof"})).await;
+    take(JOB, &job).await;
+    let visit = visit(&server, "Four", &job, &north).await;
+    take(VISIT, &visit).await;
+    delete(&device, CREW, &north.public_id).await;
+    delete(&server, CREW, &north.public_id).await;
+    for (object, id) in [(VISIT, &visit.public_id), (CREW, &north.public_id)] {
+        let deleted = server.get_record(object, id, true).await.expect("deleted");
+        take(object, &deleted).await;
+    }
+    undelete(&device, CREW, &north.public_id).await;
+    let queued = |batch: platform_objects::PushBatch| {
+        let sent = format!("{batch:?}");
+        [&visit.public_id, &north.public_id].map(|id| sent.contains(id.as_str()))
+    };
+    let before = device.push_queue().await.expect("queue");
+    assert_eq!(queued(before), [true, true]);
+    device
+        .forget_remote(CREW, std::slice::from_ref(&north.public_id))
+        .await
+        .expect("forget");
+    let after = device.push_queue().await.expect("queue");
+    assert_eq!(queued(after), [true, false]);
+    let notices = device.local_draft_notices().await.expect("notices");
+    assert_eq!(notices.unrestored, told + 1);
 }

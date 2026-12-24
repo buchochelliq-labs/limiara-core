@@ -911,9 +911,8 @@ impl<T: SyncTransport> SyncClient<T> {
             chunk.entry(object).or_default().push(id);
             size += 1;
             if size == MANIFEST_MAX || pending.peek().is_none() {
-                for (object, revoked) in self.net(self.transport.revocations(&chunk)).await? {
-                    forgotten += self.engine().forget_remote(&object, &revoked).await?;
-                }
+                let revoked = self.net(self.transport.revocations(&chunk)).await?;
+                forgotten += self.engine().forget_revoked(&revoked).await?;
                 chunk.clear();
                 size = 0;
             }

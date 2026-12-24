@@ -385,9 +385,9 @@ The engine and its routes:
   question comes with a fingerprint, a digest over the workspace, the cut-off
   and the internal id and version of every record in the count. The first
   batch must bring it, and removes nothing when the bin answers to another.
-  Those ids hold 74 random bits and no answer lists them, so nobody can try
-  out which records a fingerprint stands for: it says no more than the counts
-  beside it.
+  Those ids hold 74 random bits, and the only one an answer carries is the
+  last that a batch looked at, in its cursor. So nobody can try out which
+  records a fingerprint stands for: it says no more than the counts beside it.
 - **Every later batch holds on to what the one before left.** Its cursor
   carries the fingerprint of the records that remained when that batch
   committed, with the engine's own edits to them, so the client has nothing
