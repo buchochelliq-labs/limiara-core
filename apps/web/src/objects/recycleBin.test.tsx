@@ -111,6 +111,33 @@ describe('a restore that fails', () => {
   });
 });
 
+// People say a control's name to voice control and find text on a page by typing it, so no mark they
+// cannot see may be in either: a value in a heading or a message is in a <bdi> instead (ADR 0042 §9).
+describe('the text of the recycle bin', () => {
+  const headings = () => [...container.querySelectorAll('h1, .page-header__breadcrumb')].map(item => item.textContent);
+  const names = () => [...container.querySelectorAll('[aria-label]')].map(item => item.getAttribute('aria-label'));
+  it('has no marks nobody can see, on a phone and on a wide screen', async () => {
+    for (const compact of [true, false]) {
+      narrow = compact;
+      const client = binClient(deleted(), new ObjectsApiError('conflict', 'records.duplicate_value'));
+      await show(client);
+      expect(headings()).toEqual(['Objects / Appointment', 'Appointments recycle bin']);
+      expect(names()).toContain('Restore Air-con repair');
+      expect(names().join()).not.toMatch(/[\u2066-\u2069]/);
+      expect([...container.querySelectorAll('label')].map(item => item.textContent).join()).not.toMatch(/[\u2066-\u2069]/);
+      await act(async () => { restoreOf('Air-con repair')?.click(); });
+      await settle();
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe('Air-con repair could not be restored because another record now uses one of its unique values.');
+      vi.mocked(client.undeleteRecord).mockImplementation(async () => ({...deleted()[1]!, isDeleted: false, lookupsRestored: {restored: 2, skipped: 0}}));
+      await act(async () => { restoreOf('Air-con repair')?.click(); });
+      await settle();
+      expect(container.querySelector('[role="status"]')?.textContent).toBe('Air-con repair was restored. 2 links to it were restored.');
+      act(() => root.unmount());
+      root = createRoot(container);
+    }
+  });
+});
+
 describe('the recycle bin in Portuguese', () => {
   it('is all in the member’s language, narrow and wide', async () => {
     for (const compact of [true, false]) {

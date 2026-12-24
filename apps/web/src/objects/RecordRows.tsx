@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState, type PointerEvent as ReactPointerEvent} from 'react';
 import {CalendarBlank, CheckCircle, DotsThree, NavigationArrow, Phone, Trash} from '@phosphor-icons/react';
 import {Alert, Badge, Button, Modal, TextField} from '../components/ui';
-import {useT} from '../i18n';
+import {quote, useT} from '../i18n';
 import {isMaskedValue} from './address';
 import {RECYCLE_BIN_RETENTION_DAYS, formatValue, ObjectsApiError, optionOutcome, readableFields, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient} from './api';
 import {inputValue, parseDayKey, parseInstant, valueFromInput} from './calendarRange';
@@ -137,7 +137,7 @@ export function RecordRows({client, object, records, routeOf, onNavigate, onChan
           onMenuChange={value => { setOpen(null); setMenu(value ? record.id : null); }}
           onRun={action => run(record, action)}>
           {confirming?.id === record.id && <div className="object-confirm record-row__confirm" role="alertdialog" aria-labelledby={`record-row-confirm-${record.id}`} aria-describedby={`record-row-confirm-help-${record.id}`}>
-            <p><strong id={`record-row-confirm-${record.id}`}>{t('objects.rows.delete_confirm', {name: record.name})}</strong> <span id={`record-row-confirm-help-${record.id}`}>{t('objects.rows.delete_help', {days: RECYCLE_BIN_RETENTION_DAYS})}</span></p>
+            <p><strong id={`record-row-confirm-${record.id}`}>{t.rich('objects.rows.delete_confirm', {name: quote(record.name)})}</strong> <span id={`record-row-confirm-help-${record.id}`}>{t('objects.rows.delete_help', {days: RECYCLE_BIN_RETENTION_DAYS})}</span></p>
             <div className="object-page__actions">
               <Button variant="danger" loading={busy === record.id} onClick={() => void remove(record)} autoFocus>{t('common.delete')}</Button>
               <Button variant="secondary" disabled={busy === record.id} onClick={() => setConfirming(null)}>{t('common.cancel')}</Button>
@@ -165,14 +165,14 @@ export function RecordRows({client, object, records, routeOf, onNavigate, onChan
 /** Puts a deleted record back. */
 export function RestoreButton({record, busy, onRestore}: {record: ObjectRecord; busy: boolean; onRestore: (record: ObjectRecord) => void}) {
   const t = useT();
-  return <Button size="small" variant="secondary" disabled={busy} aria-label={t('recycle_bin.restore_name', {name: record.name})} onClick={() => onRestore(record)}>{t('recycle_bin.restore')}</Button>;
+  return <Button size="small" variant="secondary" disabled={busy} aria-label={t.accessibleName('recycle_bin.restore_name', {name: record.name})} onClick={() => onRestore(record)}>{t('recycle_bin.restore')}</Button>;
 }
 
 /** A recycle bin on a phone: the same rows, each with the day it was deleted and Restore in sight. A deleted record opens no page. */
-export function DeletedRows({object, records, deletedOn, failure, busy, onRestore}: {object: ObjectDescription; records: ObjectRecord[]; deletedOn: (record: ObjectRecord) => string; failure: {id: string; text: string} | null; busy: boolean; onRestore: (record: ObjectRecord) => void}) {
+export function DeletedRows({object, records, deletedOn, failure, busy, onRestore}: {object: ObjectDescription; records: ObjectRecord[]; deletedOn: (record: ObjectRecord) => string; failure: {id: string; text: React.ReactNode} | null; busy: boolean; onRestore: (record: ObjectRecord) => void}) {
   const t = useT();
   const none = () => undefined;
-  return <ul className="record-rows" aria-label={t('recycle_bin.title', {objects: object.pluralLabel})}>
+  return <ul className="record-rows" aria-label={t.accessibleName('recycle_bin.title', {objects: object.pluralLabel})}>
     {records.map(record => <SwipeRow key={record.id} record={record} actions={[]} open={null} menuOpen={false} busy={busy} summary={summaryOf(object, record, undefined)}
       detail={t('recycle_bin.deleted_on', {date: deletedOn(record)})} badge={record.archivedAt && <Badge variant="warning">{t('objects.archived')}</Badge>}
       button={<RestoreButton record={record} busy={busy} onRestore={onRestore} />} onOpenRecord={none} onOpenChange={none} onMenuChange={none} onRun={none}>
