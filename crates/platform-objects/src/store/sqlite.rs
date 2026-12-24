@@ -1679,6 +1679,50 @@ const BIN_TIES: &str = "\
      CROSS JOIN object_definitions o ON o.tenant_id = ?1 AND o.id = n.object_id \
      WHERE n.deleted_at IS NOT NULL OR o.suspended";
 
+/// [`ObjectTx::bin_details`] for the ids in the JSON array `?2`.
+const BIN_DETAILS: &str = "\
+     WITH wanted (id) AS MATERIALIZED (SELECT value FROM json_each(?2)) \
+     SELECT d.id AS detail, m.id AS master, m.deleted_at \
+     FROM wanted w \
+     CROSS JOIN records d ON d.tenant_id = ?1 AND d.id = w.id AND d.deleted_at IS NOT NULL \
+     CROSS JOIN record_references l ON l.tenant_id = ?1 AND l.record_id = d.id \
+     CROSS JOIN field_definitions f ON f.tenant_id = ?1 AND f.id = l.field_id \
+       AND f.field_type = 'master_detail' \
+     CROSS JOIN records m ON m.tenant_id = ?1 AND m.id = l.target_id AND m.deleted_at IS NOT NULL \
+     UNION \
+     SELECT d.id, m.id, m.deleted_at \
+     FROM wanted w \
+     CROSS JOIN records m ON m.tenant_id = ?1 AND m.id = w.id AND m.deleted_at IS NOT NULL \
+     CROSS JOIN record_references l ON l.tenant_id = ?1 AND l.target_id = m.id \
+     CROSS JOIN field_definitions f ON f.tenant_id = ?1 AND f.id = l.field_id \
+       AND f.field_type = 'master_detail' \
+     CROSS JOIN records d ON d.tenant_id = ?1 AND d.id = l.record_id AND d.deleted_at IS NOT NULL";
+
+/// [`ObjectTx::bin_counts`] of workspace `?1` before `?2`.
+fn bin_counts_sql() -> String {
+    format!(
+        "{HELD}, bin (active, linked, kept) AS ( \
+           SELECT o.status = 'active', \
+             r.deleted_with IS NOT NULL AND EXISTS (SELECT 1 FROM records m \
+               JOIN object_definitions mo ON mo.tenant_id = ?1 AND mo.id = m.object_id \
+                 AND mo.status = 'active' \
+               WHERE m.tenant_id = ?1 AND m.id = r.deleted_with AND m.deleted_at IS NOT NULL), \
+             r.id IN (SELECT id FROM held) \
+           FROM records r JOIN object_definitions o ON o.tenant_id = ?1 AND o.id = r.object_id \
+           WHERE r.tenant_id = ?1 AND r.deleted_at IS NOT NULL AND r.deleted_at < ?2) \
+         SELECT count(*) FILTER (WHERE NOT kept), \
+           count(*) FILTER (WHERE NOT kept AND active AND linked), \
+           count(*) FILTER (WHERE NOT kept AND NOT active), \
+           count(*) FILTER (WHERE kept) FROM bin"
+    )
+}
+
+/// The reads of deleting for good, for the tests of how SQLite runs them.
+#[doc(hidden)]
+pub fn bin_removal_reads() -> [String; 2] {
+    [bin_counts_sql(), BIN_DETAILS.to_owned()]
+}
+
 fn id_from(text: &str) -> Result<Uuid, ObjectError> {
     Uuid::parse_str(text).map_err(|_| ObjectError::Invariant)
 }
@@ -5968,6 +6012,38 @@ impl ObjectTx for SqliteObjectTx {
             .collect()
     }
 
+    async fn bin_details(&mut self, ids: &[Uuid]) -> Result<Vec<super::BinDetail>, ObjectError> {
+        let wanted = serde_json::to_string(ids).map_err(|_| ObjectError::Invariant)?;
+        let rows: Vec<(String, String, String)> = sqlx::query_as(BIN_DETAILS)
+            .bind(&self.tenant)
+            .bind(wanted)
+            .fetch_all(&mut *self.tx)
+            .await?;
+        rows.iter()
+            .map(|(detail, master, deleted_at)| {
+                Ok(super::BinDetail {
+                    detail: id_from(detail)?,
+                    master: id_from(master)?,
+                    master_deleted_at: parse_timestamp(deleted_at).ok_or(ObjectError::Invariant)?,
+                })
+            })
+            .collect()
+    }
+
+    async fn bin_counts(&mut self, before: DateTime<Utc>) -> Result<crate::BinCounts, ObjectError> {
+        let (going, linked, unrestorable, staying) = sqlx::query_as(&bin_counts_sql())
+            .bind(&self.tenant)
+            .bind(timestamp(before))
+            .fetch_one(&mut *self.tx)
+            .await?;
+        Ok(crate::BinCounts {
+            going,
+            linked,
+            unrestorable,
+            staying,
+        })
+    }
+
     async fn bin_page(&mut self, plan: &BinPlan) -> Result<Vec<BinRecord>, ObjectError> {
         let rendered = bin::page(Dialect::Sqlite, self.tenant_id, plan);
         let rows = self.run_query(&rendered).await?;
@@ -6506,10 +6582,11 @@ impl ObjectTx for SqliteObjectTx {
     ) -> Result<(), ObjectError> {
         sqlx::query(
             "INSERT INTO replica_draft_notices \
-               (tenant_id, member_id, expired, kept, dropped, returned) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (tenant_id, member_id) DO UPDATE SET \
+               (tenant_id, member_id, expired, kept, dropped, returned, unrestored) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (tenant_id, member_id) DO UPDATE SET \
              expired = expired + excluded.expired, kept = kept + excluded.kept, \
-             dropped = dropped + excluded.dropped, returned = returned + excluded.returned",
+             dropped = dropped + excluded.dropped, returned = returned + excluded.returned, \
+             unrestored = unrestored + excluded.unrestored",
         )
         .bind(&self.tenant)
         .bind(member.to_string())
@@ -6517,6 +6594,7 @@ impl ObjectTx for SqliteObjectTx {
         .bind(notices.kept)
         .bind(notices.dropped)
         .bind(notices.returned)
+        .bind(notices.unrestored)
         .execute(&mut *self.tx)
         .await?;
         Ok(())
@@ -6526,24 +6604,22 @@ impl ObjectTx for SqliteObjectTx {
         &mut self,
         member: Uuid,
     ) -> Result<crate::LocalDraftNotices, ObjectError> {
-        let found: Option<(i64, i64, i64, i64)> = sqlx::query_as(
-            "SELECT expired, kept, dropped, returned FROM replica_draft_notices \
+        let found: Option<(i64, i64, i64, i64, i64)> = sqlx::query_as(
+            "SELECT expired, kept, dropped, returned, unrestored FROM replica_draft_notices \
              WHERE tenant_id = ?1 AND member_id = ?2",
         )
         .bind(&self.tenant)
         .bind(member.to_string())
         .fetch_optional(&mut *self.tx)
         .await?;
-        Ok(
-            found.map_or_else(Default::default, |(expired, kept, dropped, returned)| {
-                crate::LocalDraftNotices {
-                    expired,
-                    kept,
-                    dropped,
-                    returned,
-                }
-            }),
-        )
+        let (expired, kept, dropped, returned, unrestored) = found.unwrap_or_default();
+        Ok(crate::LocalDraftNotices {
+            expired,
+            kept,
+            dropped,
+            returned,
+            unrestored,
+        })
     }
 
     async fn acknowledge_local_draft_notices(
@@ -6554,7 +6630,7 @@ impl ObjectTx for SqliteObjectTx {
         sqlx::query(
             "UPDATE replica_draft_notices SET expired = max(expired - ?3, 0), \
              kept = max(kept - ?4, 0), dropped = max(dropped - ?5, 0), \
-             returned = max(returned - ?6, 0) \
+             returned = max(returned - ?6, 0), unrestored = max(unrestored - ?7, 0) \
              WHERE tenant_id = ?1 AND member_id = ?2",
         )
         .bind(&self.tenant)
@@ -6563,6 +6639,7 @@ impl ObjectTx for SqliteObjectTx {
         .bind(seen.kept.max(0))
         .bind(seen.dropped.max(0))
         .bind(seen.returned.max(0))
+        .bind(seen.unrestored.max(0))
         .execute(&mut *self.tx)
         .await?;
         if seen.returned > 0 {
@@ -6582,7 +6659,7 @@ impl ObjectTx for SqliteObjectTx {
         }
         sqlx::query(
             "DELETE FROM replica_draft_notices WHERE tenant_id = ?1 AND member_id = ?2 \
-             AND expired = 0 AND kept = 0 AND dropped = 0 AND returned = 0",
+             AND expired = 0 AND kept = 0 AND dropped = 0 AND returned = 0 AND unrestored = 0",
         )
         .bind(&self.tenant)
         .bind(member.to_string())

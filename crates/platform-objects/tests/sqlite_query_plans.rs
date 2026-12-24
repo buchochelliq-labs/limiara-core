@@ -12,7 +12,9 @@ use platform_objects::query::plan::{
 };
 use platform_objects::query::sql::{self, Dialect, Rendered};
 use platform_objects::search::SearchPlan;
-use platform_objects::store::sqlite::{recycle_bin_reads, SqliteObjectStore, SQLITE_MIGRATIONS};
+use platform_objects::store::sqlite::{
+    bin_removal_reads, recycle_bin_reads, SqliteObjectStore, SQLITE_MIGRATIONS,
+};
 use platform_objects::{ObjectStore, RecordStatus};
 use platform_storage::sqlite::{SqliteTenantDatabases, KERNEL_TENANT_MIGRATIONS};
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
@@ -501,6 +503,88 @@ async fn steps_of_the_one_bin(live: usize, binned: usize) -> Vec<(String, u64)> 
             .expect("handle")
             .remove_progress_handler();
         taken.push((name, steps.load(Ordering::Relaxed)));
+    }
+    taken
+}
+
+/// The reads of deleting for good cost what the bin holds, however many
+/// records are live, and a workspace of 20,000 records with 3,000 in the
+/// bin empties (ADR 0056 §5).
+#[test]
+fn emptying_the_bin_costs_what_is_in_it_and_not_the_workspace() {
+    conformance::on_large_stack(|| async {
+        let few = steps_of_emptying([2_000, 3_000, 0], None).await;
+        let many = steps_of_emptying([17_000, 3_000, 0], Some(3_003)).await;
+        for (few, many) in few.iter().zip(&many) {
+            println!("{few} then {many} steps");
+            assert!(*many < few + few / 10 + 1_000, "{few} then {many}");
+            assert!(*many < 1_000_000, "{many}");
+        }
+        // And where all of them belong to one record, which takes them with
+        // it.
+        steps_of_emptying([17_000, 0, 3_000], Some(3_003)).await;
+    });
+}
+
+async fn steps_of_emptying(sizes: [usize; 3], going: Option<i64>) -> Vec<u64> {
+    let directory = tempfile::tempdir().expect("dir");
+    let files = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(files.clone()));
+    let mut big = conformance::big_bin::BigBin::new(&store, TENANT).await;
+    let pool = files.pool(TENANT).await.expect("pool");
+    let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('records')")
+        .fetch_all(&pool)
+        .await
+        .expect("columns");
+    for statement in big.bin_to_empty(&columns, "", sizes) {
+        sqlx::query(&statement)
+            .execute(&pool)
+            .await
+            .expect("copies");
+    }
+    let window: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM records WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id LIMIT 500",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("window");
+    let mut connection = pool.acquire().await.expect("connection");
+    let steps = Arc::new(AtomicU64::new(0));
+    let count = steps.clone();
+    connection
+        .lock_handle()
+        .await
+        .expect("handle")
+        .set_progress_handler(100, move || {
+            count.fetch_add(100, Ordering::Relaxed);
+            true
+        });
+    let window = serde_json::to_string(&window).expect("ids");
+    let mut taken = Vec::new();
+    for (read, second) in bin_removal_reads()
+        .iter()
+        .zip(["9999-01-01T00:00:00.000000Z", window.as_str()])
+    {
+        steps.store(0, Ordering::Relaxed);
+        sqlx::query(read)
+            .bind(TENANT.to_string())
+            .bind(second)
+            .fetch_all(&mut *connection)
+            .await
+            .expect("read");
+        taken.push(steps.load(Ordering::Relaxed));
+    }
+    connection
+        .lock_handle()
+        .await
+        .expect("handle")
+        .remove_progress_handler();
+    drop(connection);
+    if let Some(going) = going {
+        conformance::big_bin::empties(store, TENANT, going).await;
     }
     taken
 }

@@ -1034,8 +1034,12 @@ the device takes them with the next pull.
 | --- | --- |
 | `GET /recycle-bin/records` | Deleted records of every object, as far as the member may see them |
 | `GET /recycle-bin/types` | The objects with such a record, to filter by |
+| `POST /recycle-bin/delete/preview` | What [deleting some for good](#deleting-for-good) would take |
+| `POST /recycle-bin/delete` | Deletes them for good |
+| `GET /recycle-bin/empty` | What [emptying it](#emptying-it) would take |
+| `POST /recycle-bin/empty` | Empties the next batch |
 
-Both lie directly under the workspace, beside `/objects` (ADR 0056), and
+They lie directly under the workspace, beside `/objects` (ADR 0056), and
 answer alike on a server and on a device.
 [API clients](#api-clients) are refused them, as any route outside the
 object routes: they read each object's bin with `?status=deleted`.
@@ -1102,6 +1106,104 @@ plugins are not listed.
 
 `GET /recycle-bin/types` answers `{"data": [{"object": "custom:visit",
 "label": "Visit", "plural_label": "Visits"}]}`, by plural label.
+
+#### Deleting for good
+
+Only for a member holding `records.modify_all` who is there themselves, in a
+browser session or on the phone that alone keeps the workspace (ADR 0056
+§5). Others get `403 auth.permission_denied`, or `403
+recycle_bin.in_person_only` where something acts for the member. A bearer
+token is refused before that, with `403 auth.client_route_denied`. A synced
+phone answers `403 sync.server_only`: the server decides. All this goes for
+the questions too, and for emptying.
+
+First the question. `POST /recycle-bin/delete/preview` takes 1 to 100
+records, each once, as the list showed them:
+
+```json
+{"records": [{"object": "custom:job", "id": "0010000000000031a2", "version": 4}]}
+```
+
+It answers with one entry for each, in the same order. `linked` is how many
+other records in the bin go with it: every detail, those deleted separately
+and those with a second master included. The outer `linked` counts each of
+them once, and none that was chosen itself:
+
+```json
+{"data": [{"object": "custom:job", "id": "0010000000000031a2", "linked": 3}], "linked": 3}
+```
+
+`POST /recycle-bin/delete` takes the same with the `linked` each was shown
+with, and answers `200` with what became of each. `deleted` is every record
+that went, the linked ones included:
+
+```json
+{
+  "data": [
+    {"object": "custom:job", "id": "0010000000000031a2", "deleted": true, "linked": 3},
+    {"object": "custom:job", "id": "0010000000000032b7", "deleted": false,
+     "error": {"code": "recycle_bin.restored"}}
+  ],
+  "deleted": 4
+}
+```
+
+Each record goes with its linked ones in a transaction of its own, so one
+that stays stops no other. A record that stays says why, in the preview as
+well where it can be known:
+
+| Code | Meaning |
+| --- | --- |
+| `resource.unavailable` | It is not there: unknown, of another type, of an object out of service, or gone already |
+| `recycle_bin.restored` | It is out of the bin |
+| `records.version_conflict` | It is not at the version that was shown, as after a restore and a second deletion |
+| `recycle_bin.linked_changed` | More would go with it than was shown, or a detail of it is out of the bin: ask again |
+| `recycle_bin.feature_off` | It is tied to records of a turned-off plugin: turn that on first |
+| `platform.unavailable` | The server failed after others had gone; the rest was not tried |
+
+What goes is what the [purge](#recycle-bin) removes. A record that went with
+another of the same request answers `"deleted": true` with `"linked": 0`,
+and counts once in `deleted`. Sending a request again is safe: what went
+answers `resource.unavailable`, and no second audit entry is written. A body
+of another shape answers `400 validation.failed`, and nothing is done.
+
+#### Emptying it
+
+`GET /recycle-bin/empty` answers with the moment and the counts to ask the
+member about:
+
+```json
+{"cutoff": "2026-12-24T10:15:00.123456Z", "count": 214, "linked": 31, "unrestorable": 6, "staying": 2}
+```
+
+`count` is every record that would go. Of those, `linked` were deleted with
+another that is in the bin as well, so they have no row of their own, and
+`unrestorable` are of deleted objects, which the list does not show and
+nothing can restore. `staying` are those tied to a turned-off plugin, and
+are not in `count`.
+
+`POST /recycle-bin/empty` with `{"cutoff": "...", "count": 214}` removes the
+first batch, in one transaction:
+
+```json
+{"deleted": 103, "feature_off": 2, "remaining": 111, "next_cursor": "eyJ0Ijo..."}
+```
+
+Send the same `cutoff`, `remaining` as the `count` and `next_cursor` as the
+`cursor` for the next, until `next_cursor` is `null`. A batch is 100 records,
+and more when the last of them takes its details with it. `feature_off` is
+how many this batch passed over; a batch can remove none and still have a
+next. Records deleted after the cut-off stay, and so does what is left when
+the caller stops.
+
+Before a batch removes anything it counts again. Where the first finds any
+other number than `count`, or a later one more than `count`, it answers `409
+recycle_bin.changed` and removes nothing: ask the member again. Records
+restored while it runs only leave fewer. A cut-off ahead of the server's
+clock answers the same, and a cursor that is not one `400
+validation.failed`. A batch whose answer was lost can be sent again: the
+first is then refused as changed unless it had removed nothing, and a later
+one takes what follows its cursor.
 
 ## Change data capture
 
@@ -1864,8 +1966,8 @@ routes as the signed-in member, over the workspace's encrypted replica:
 | `PUT /drafts/{draft}` | Writes a form's whole draft (below). |
 | `DELETE /drafts/{draft}` | Discards one (`204`, also when it is not there). |
 | `POST /drafts/sweep` | Deletes drafts past the expiry now, by the lease's trusted time: `{"expired": 1}`. |
-| `GET /drafts/notices` | The counts for the next notice: `{"expired": 0, "dropped": 0, "kept": 1, "returned": 0}`. `dropped` counts the member's unsent changes that went with a field that left the device, with no field and no value; the shell shows one sentence for it, not the number. `returned` counts the records whose unsent changes were handed back because the member may no longer change those fields (below). |
-| `POST /drafts/notices` | Acknowledges the counts shown, `{"expired", "kept", "dropped", "returned"}` (non-negative; each optional), and answers what is left. |
+| `GET /drafts/notices` | The counts for the next notice: `{"expired": 0, "dropped": 0, "kept": 1, "returned": 0, "unrestored": 0}`. `dropped` counts the member's unsent changes that went with a field that left the device, with no field and no value; the shell shows one sentence for it, not the number. `returned` counts the records whose unsent changes were handed back because the member may no longer change those fields (below). `unrestored` counts the records the member restored on the device that left it before the restore was sent: deleted for good or purged on the server, or no longer theirs to see, which the device cannot tell apart. |
+| `POST /drafts/notices` | Acknowledges the counts shown, `{"expired", "kept", "dropped", "returned", "unrestored"}` (non-negative; each optional), and answers what is left. |
 
 On a synced device, the drafts of an object the member can no longer read
 (the server no longer describes it to them, so the replica holds it as
@@ -2665,7 +2767,8 @@ created, updated, deleted, undeleted, archived and unarchived
 (`record-archived`, `record-unarchived`, with the record payload), records
 purged from the recycle bin (`record-purged`, one per record, with one
 `records.recycle_bin.purged` audit entry per purge transaction rather than
-one per record), and reports created, updated and
+one per record, or `records.recycle_bin.deleted_for_good` where a member did
+it, with the member and the records' ids, never their names), and reports created, updated and
 deleted (`report-created`, `report-updated`, `report-deleted`, naming the
 report, chart and visibility but not the query), reports added to and
 taken off an app's Today (`platform.objects.app-card-added.v1`,

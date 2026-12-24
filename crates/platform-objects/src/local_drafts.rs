@@ -92,6 +92,11 @@ pub struct LocalDraftNotices {
     /// Records whose unsent changes were handed back as a draft because
     /// the member may no longer change those fields (ADR 0024 §3).
     pub returned: i64,
+    /// Records the member restored here that left the device before the
+    /// restore was sent, as when they were deleted for good meanwhile (ADR
+    /// 0056 §5): counted, never named, since the device cannot tell that
+    /// from access taken away.
+    pub unrestored: i64,
 }
 
 /// Which of a member's drafts a deletion covers.

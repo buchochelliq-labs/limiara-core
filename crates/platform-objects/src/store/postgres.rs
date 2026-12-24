@@ -37,6 +37,35 @@ const HELD_IN_BIN: &str = "SELECT held FROM platform_records_held_in_bin($1) AS 
 
 /// [`ObjectTx::bin_ties`] for the ids `$2` (migration 0081).
 const BIN_TIES: &str = "SELECT record_id, other_id, hidden FROM platform_recycle_bin_ties($1, $2)";
+const BIN_DETAILS: &str =
+    "SELECT detail_id, master_id, master_deleted_at FROM platform_recycle_bin_details($1, $2)";
+/// [`ObjectTx::bin_counts`] of workspace `$1` before `$2`: going, linked,
+/// unrestorable and staying. What is held is looked for only while something
+/// is out of service.
+const BIN_COUNTS: &str = "\
+     WITH held (id) AS MATERIALIZED ( \
+       SELECT h.id FROM platform_records_held_in_bin($1) AS h (id) \
+       WHERE EXISTS (SELECT 1 FROM object_definitions WHERE tenant_id = $1 AND suspended)), \
+     bin (active, linked, kept) AS ( \
+       SELECT o.status = 'active', \
+         r.deleted_with IS NOT NULL AND EXISTS (SELECT 1 FROM records m \
+           JOIN object_definitions mo ON mo.tenant_id = $1 AND mo.id = m.object_id \
+             AND mo.status = 'active' \
+           WHERE m.tenant_id = $1 AND m.id = r.deleted_with AND m.deleted_at IS NOT NULL), \
+         r.id IN (SELECT held.id FROM held) \
+       FROM records r JOIN object_definitions o ON o.tenant_id = $1 AND o.id = r.object_id \
+       WHERE r.tenant_id = $1 AND r.deleted_at IS NOT NULL AND r.deleted_at < $2) \
+     SELECT count(*) FILTER (WHERE NOT kept), \
+       count(*) FILTER (WHERE NOT kept AND active AND linked), \
+       count(*) FILTER (WHERE NOT kept AND NOT active), \
+       count(*) FILTER (WHERE kept) FROM bin";
+
+/// The reads of deleting for good, for the tests of how PostgreSQL runs
+/// them.
+#[doc(hidden)]
+pub fn bin_removal_reads() -> [&'static str; 2] {
+    [BIN_COUNTS, BIN_DETAILS]
+}
 
 /// The recycle bin's reads that follow ties between records, for the tests
 /// of how PostgreSQL runs them.
@@ -3997,6 +4026,36 @@ impl ObjectTx for PostgresObjectTx {
                 hidden,
             })
             .collect())
+    }
+
+    async fn bin_details(&mut self, ids: &[Uuid]) -> Result<Vec<super::BinDetail>, ObjectError> {
+        let rows: Vec<(Uuid, Uuid, DateTime<Utc>)> = sqlx::query_as(BIN_DETAILS)
+            .bind(self.tenant_id)
+            .bind(ids)
+            .fetch_all(&mut *self.tx)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(detail, master, master_deleted_at)| super::BinDetail {
+                detail,
+                master,
+                master_deleted_at,
+            })
+            .collect())
+    }
+
+    async fn bin_counts(&mut self, before: DateTime<Utc>) -> Result<crate::BinCounts, ObjectError> {
+        let (going, linked, unrestorable, staying) = sqlx::query_as(BIN_COUNTS)
+            .bind(self.tenant_id)
+            .bind(before)
+            .fetch_one(&mut *self.tx)
+            .await?;
+        Ok(crate::BinCounts {
+            going,
+            linked,
+            unrestorable,
+            staying,
+        })
     }
 
     async fn bin_page(&mut self, plan: &BinPlan) -> Result<Vec<BinRecord>, ObjectError> {

@@ -364,7 +364,8 @@ impl ObjectService {
     /// they may still read (ADR 0041 §8), which they may discard; their
     /// open edit and action drafts of the records lose the record name and
     /// start values the server sent (ADR 0036 §10). A conflict held for
-    /// such a record keeps no copy of it. This is the one place a record
+    /// such a record keeps no copy of it. A restore still waiting to be sent
+    /// is counted for the member's next notice (ADR 0056 §5). This is the one place a record
     /// hands the member's work over as it leaves. Ids the replica does not
     /// hold are passed over.
     pub async fn forget_remote(
@@ -387,8 +388,15 @@ impl ObjectService {
             .hidden_fields(tx.as_mut(), &fields_only, &object)
             .await?;
         let mut forgotten = Vec::new();
+        let mut unrestored = 0;
         for public_id in public_ids {
             if let Some(record) = tx.record(object.id, public_id).await? {
+                // Live here and deleted as the server last sent it: a
+                // restore that was waiting, and now cannot be done.
+                let taken = tx.remote_version(record.id).await?;
+                if record.deleted_at.is_none() && taken.is_some_and(|taken| taken.deleted) {
+                    unrestored += 1;
+                }
                 self.keep_unsent_edits(tx.as_mut(), &object, &record, &hidden)
                     .await?;
                 // The member's open form drafts of it keep only what they
@@ -398,6 +406,16 @@ impl ObjectService {
                 tx.forget_record(record.id).await?;
                 forgotten.push(record.public_id);
             }
+        }
+        if unrestored > 0 {
+            tx.add_local_draft_notices(
+                self.caller().user_id(),
+                crate::LocalDraftNotices {
+                    unrestored,
+                    ..Default::default()
+                },
+            )
+            .await?;
         }
         tx.commit().await?;
         let count = forgotten.len();

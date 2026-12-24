@@ -3242,6 +3242,141 @@ async fn a_local_workspace_lists_its_one_recycle_bin() {
     phone.shut_down().await;
 }
 
+/// The one member of a workspace kept only on the phone deletes for good
+/// and empties the bin as an administrator does with a server, by the
+/// phone's own clock and without waiting for the removal date (ADR 0056
+/// §5).
+#[tokio::test]
+async fn a_local_workspace_deletes_for_good_and_empties_its_bin() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let clock = TestClock::new();
+    // Behind the real time, so any other clock would show.
+    clock.pass(-3);
+    controller.set_wall_clock(clock.clone());
+    let local = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("created");
+    let bin = format!("/api/v1/workspaces/{}/recycle-bin", local.id);
+    let notes = format!(
+        "/api/v1/workspaces/{}/objects/custom:note/records",
+        local.id
+    );
+    let first = define_and_save(&controller, local.id).await;
+    delete_note(&controller, local.id, &first).await;
+    let version = |row: &Value| row["version"].clone();
+    let (_, page) = call(&controller, "GET", &format!("{bin}/records"), None).await;
+    let shown = version(&page["data"][0]);
+
+    // The question, then the deletion, each refusing what it does not know.
+    let mut chosen = json!({"object": "custom:note", "id": first, "version": shown});
+    let (status, asked) = call(
+        &controller,
+        "POST",
+        &format!("{bin}/delete/preview"),
+        Some(json!({"records": [chosen]})),
+    )
+    .await;
+    assert_eq!(status, 200, "{asked}");
+    assert_eq!(
+        asked,
+        json!({"data": [{"object": "custom:note", "id": first, "linked": 0}], "linked": 0})
+    );
+    let delete = format!("{bin}/delete");
+    for body in [
+        json!({}),
+        json!({"records": [chosen]}),
+        json!({"records": [], "all": true}),
+    ] {
+        let (status, refused) = call(&controller, "POST", &delete, Some(body)).await;
+        assert_eq!(
+            (status, &refused["code"]),
+            (400, &json!("validation.failed")),
+            "{refused}"
+        );
+    }
+    chosen["linked"] = json!(0);
+    let mut unknown = chosen.clone();
+    unknown["id"] = json!("never");
+    let request = json!({"records": [chosen, unknown]});
+    let (status, done) = call(&controller, "POST", &delete, Some(request.clone())).await;
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(
+        done,
+        json!({
+            "data": [
+                {"object": "custom:note", "id": first, "deleted": true, "linked": 0},
+                {"object": "custom:note", "id": "never", "deleted": false,
+                 "error": {"code": "resource.unavailable"}},
+            ],
+            "deleted": 1,
+        })
+    );
+    // Asked again, as after an answer that never came.
+    let (_, again) = call(&controller, "POST", &delete, Some(request)).await;
+    assert_eq!(again["deleted"], 0, "{again}");
+    assert_eq!(again["data"][0]["error"]["code"], "resource.unavailable");
+    assert_eq!(in_the_bin(&controller, local.id).await, 0);
+
+    // Emptying takes what was counted, and leaves what is deleted later.
+    let mut others = Vec::new();
+    for name in ["Two", "Three", "Later"] {
+        let (status, made) = call(&controller, "POST", &notes, Some(json!({"name": name}))).await;
+        assert_eq!(status, 201, "{made}");
+        others.push(made["id"].as_str().expect("id").to_owned());
+    }
+    for id in &others[..2] {
+        delete_note(&controller, local.id, id).await;
+    }
+    clock.pass(1);
+    let empty = format!("{bin}/empty");
+    let (status, asked) = call(&controller, "GET", &empty, None).await;
+    assert_eq!(status, 200, "{asked}");
+    assert_eq!(
+        (
+            &asked["count"],
+            &asked["linked"],
+            &asked["unrestorable"],
+            &asked["staying"]
+        ),
+        (&json!(2), &json!(0), &json!(0), &json!(0)),
+        "{asked}"
+    );
+    clock.pass(1);
+    delete_note(&controller, local.id, &others[2]).await;
+    let (status, refused) = call(
+        &controller,
+        "POST",
+        &empty,
+        Some(json!({"cutoff": asked["cutoff"], "count": 1})),
+    )
+    .await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (409, &json!("recycle_bin.changed"))
+    );
+    let (status, done) = call(
+        &controller,
+        "POST",
+        &empty,
+        Some(json!({"cutoff": asked["cutoff"], "count": 2, "cursor": null})),
+    )
+    .await;
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(
+        done,
+        json!({"deleted": 2, "feature_off": 0, "remaining": 0, "next_cursor": null})
+    );
+    let (_, page) = call(&controller, "GET", &format!("{bin}/records"), None).await;
+    assert_eq!(page["data"][0]["id"], json!(others[2]), "{page}");
+    assert_eq!(page["data"].as_array().map(Vec::len), Some(1));
+    // The removal date is as it was: none.
+    assert_eq!(removal(&controller, local.id).await["set"], false);
+    controller.close_local().await;
+    phone.shut_down().await;
+}
+
 /// Nothing is purged while the phone is locked, and the pass goes on once
 /// it is unlocked.
 #[tokio::test]

@@ -121,6 +121,18 @@ fn error_problem(
                 Vec::new(),
             )
         }
+        ObjectError::Conflict(code @ platform_objects::bin_removal::BIN_IN_PERSON_ONLY) => (
+            StatusCode::FORBIDDEN,
+            code,
+            "deleting for good is only for a member who is signed in themselves",
+            Vec::new(),
+        ),
+        ObjectError::Conflict(code @ "sync.server_only") => (
+            StatusCode::FORBIDDEN,
+            code,
+            "this change is made on the server; it is not available on a synced device",
+            Vec::new(),
+        ),
         ObjectError::Conflict(code) => (
             StatusCode::CONFLICT,
             code,
@@ -191,12 +203,15 @@ fn invalid_query() -> Response {
 }
 
 /// The request's context, with the source its host verified (#233).
-fn context(request_id: &RequestId, caller: &Caller) -> MutationContext {
+pub(crate) fn context(request_id: &RequestId, caller: &Caller) -> MutationContext {
     MutationContext::new(crate::correlation_id(request_id)).with_source(caller.source)
 }
 
 /// The engine service for this request's verified member.
-async fn service<H: ObjectsHost>(state: &H, caller: &Caller) -> Result<ObjectService, Response> {
+pub(crate) async fn service<H: ObjectsHost>(
+    state: &H,
+    caller: &Caller,
+) -> Result<ObjectService, Response> {
     state.engine(caller).await
 }
 
@@ -847,7 +862,7 @@ pub async fn create_object<H: ObjectsHost>(
     }
 }
 
-fn invalid_body() -> Response {
+pub(crate) fn invalid_body() -> Response {
     problem(
         StatusCode::BAD_REQUEST,
         "validation.failed",

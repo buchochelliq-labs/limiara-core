@@ -224,6 +224,7 @@ fn notices_json(notices: LocalDraftNotices) -> Value {
         "dropped": notices.dropped,
         "kept": notices.kept,
         "returned": notices.returned,
+        "unrestored": notices.unrestored,
     })
 }
 
@@ -255,6 +256,10 @@ pub(crate) struct Seen {
     /// they may no longer change those fields (ADR 0024 §3).
     #[serde(default)]
     returned: i64,
+    /// Records restored here that left before the restore was sent (ADR
+    /// 0056 §5).
+    #[serde(default)]
+    unrestored: i64,
 }
 
 /// Acknowledges what the shell showed: those counts are taken off, and
@@ -273,7 +278,14 @@ pub(crate) async fn acknowledge_notices(
             "name the expired and kept counts shown",
         );
     };
-    if seen.expired < 0 || seen.kept < 0 || seen.dropped < 0 || seen.returned < 0 {
+    let counts = [
+        seen.expired,
+        seen.kept,
+        seen.dropped,
+        seen.returned,
+        seen.unrestored,
+    ];
+    if counts.iter().any(|count| *count < 0) {
         return problem(
             StatusCode::UNPROCESSABLE_ENTITY,
             "drafts.invalid",
@@ -285,6 +297,7 @@ pub(crate) async fn acknowledge_notices(
         kept: seen.kept,
         dropped: seen.dropped,
         returned: seen.returned,
+        unrestored: seen.unrestored,
     };
     match host.engine().acknowledge_local_draft_notices(seen).await {
         Ok(left) => Json(notices_json(left)).into_response(),

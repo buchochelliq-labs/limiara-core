@@ -32,6 +32,11 @@
 //! about to remove ([`PurgeRun`]), so a plugin turned off meanwhile is
 //! respected and one turned on waits for the next run.
 //!
+//! **A member deleting for good or emptying the bin** (ADR 0056 §5,
+//! [`crate::bin_removal`]) removes records the same way, through
+//! [`ObjectService::remove_claimed`], under an audit action of its own that
+//! names them.
+//!
 //! **A workspace kept only on a device** has no worker: the app purges it
 //! through [`ObjectService::purge_own_batch`], under the removal date
 //! ([`crate::removal_date`]).
@@ -169,6 +174,11 @@ impl PurgeRun {
             after: None,
             held: None,
         }
+    }
+
+    /// What the run leaves alone, read by [`ObjectService::prepare_purge`].
+    pub(crate) fn into_held(self) -> BTreeSet<Uuid> {
+        self.held.unwrap_or_default()
     }
 
     pub(crate) fn is_ready(&self) -> bool {
@@ -550,84 +560,104 @@ impl ObjectService {
             ..MutationContext::new(run)
         }
         .with_source(crate::MutationSource::system());
-        let mut objects: BTreeMap<Uuid, Option<ObjectDefinition>> = BTreeMap::new();
-        let mut going: Vec<Record> = Vec::new();
-        let mut claimed: BTreeSet<Uuid> = BTreeSet::new();
-        let mut cleared = 0usize;
-        let mut pending: Vec<(Uuid, Option<DateTime<Utc>>)> = candidates
-            .into_iter()
-            .map(|id| (id, Some(cutoff)))
-            .collect();
-        while let Some((id, before)) = pending.pop() {
-            if claimed.contains(&id) || !tx.claim_purge(id, before).await? {
+        let mut claimed = ClaimedRecords::default();
+        // The latest deletion first, as details go after their master.
+        for id in candidates.into_iter().rev() {
+            if claimed.holds(id) {
                 continue;
             }
-            let Some(record) = tx.record_by_id(id).await? else {
-                continue;
-            };
-            claimed.insert(id);
-            for (field_id, referencing_id) in tx.referencing_all(id).await? {
-                if claimed.contains(&referencing_id) || referencing_id == id {
-                    continue;
-                }
-                let Some(child) = tx.record_by_id(referencing_id).await? else {
-                    continue;
-                };
-                let Some(owner) = object_of(tx, &mut objects, child.object_id).await? else {
-                    continue;
-                };
-                let Some(field) = owner.fields.iter().find(|field| field.id == field_id) else {
-                    continue;
-                };
-                if field.field_type == FieldType::MasterDetail {
-                    // A detail cannot outlive its master: it goes too,
-                    // whenever it was deleted.
-                    if child.deleted_at.is_some() {
-                        pending.push((child.id, None));
-                    }
-                    continue;
-                }
-                let api_name = field.api_name.clone();
-                if child.values.contains_key(&api_name) {
-                    self.write_reference(tx, &owner, child, &api_name, None, context)
-                        .await?;
-                    cleared += 1;
-                }
+            if let Some(taken) = claimed.claim(tx, id, Some(cutoff), None).await? {
+                claimed.add(taken);
             }
-            going.push(record);
         }
-        if going.is_empty() {
+        if claimed.is_empty() {
             return Ok((0, more));
         }
-        let ids: Vec<Uuid> = going.iter().map(|record| record.id).collect();
-        let purged = tx.purge_records(&ids).await?;
-        if purged != ids.len() as u64 {
+        let removal = Removal {
+            correlation_id: run,
+            causation_id: Some(run),
+            actor: None,
+            action: PURGED_ACTION,
+            count: "purged",
+            source: Some(crate::MutationSource::system()),
+            at: purged_at,
+            evidence: json!({
+                "deleted_before": cutoff,
+                "retention_days": RECYCLE_BIN_RETENTION_DAYS,
+                "batch": pass.batches + 1,
+            }),
+        };
+        let removed = self
+            .remove_claimed(tx, &mut claimed, context, removal)
+            .await?;
+        pass.batches += 1;
+        Ok((removed.records, more))
+    }
+
+    /// Removes what was claimed for good: links to it from records that
+    /// stay, the records with all the store keeps of them, and the evidence,
+    /// one event for each record and one audit entry. The purge, deleting
+    /// for good and emptying the bin all end here.
+    pub(crate) async fn remove_claimed(
+        &self,
+        tx: &mut dyn ObjectTx,
+        claimed: &mut ClaimedRecords,
+        context: MutationContext,
+        removal: Removal,
+    ) -> Result<Removed, ObjectError> {
+        let system = context.with_source(crate::MutationSource::system());
+        let mut edited = Vec::new();
+        for link in std::mem::take(&mut claimed.links) {
+            if claimed.holds(link.record) {
+                continue;
+            }
+            // Held first, so that no edit comes between the read and the
+            // write.
+            tx.lock_record(link.record, true).await?;
+            let Some(record) = tx.record_by_id(link.record).await? else {
+                continue;
+            };
+            let Some(owner) = object_of(tx, &mut claimed.objects, record.object_id).await? else {
+                continue;
+            };
+            if record.values.contains_key(&link.field) {
+                let (id, before) = (record.id, record.version);
+                let after = self
+                    .write_reference(tx, &owner, record, &link.field, None, system)
+                    .await?
+                    .version;
+                edited.push((id, before, after));
+            }
+        }
+        let ids: Vec<Uuid> = claimed.records.keys().copied().collect();
+        let records = tx.purge_records(&ids).await?;
+        if records != ids.len() as u64 {
             return Err(ObjectError::Invariant);
         }
         let mut by_object: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for record in &going {
-            let api_name = match object_of(tx, &mut objects, record.object_id).await? {
-                Some(object) => object.api_name,
-                None => match tx.object_by_id(record.object_id).await? {
-                    Some(object) => object.api_name,
-                    None => return Err(ObjectError::Invariant),
-                },
-            };
+        for record in claimed.records.values() {
+            let api_name = object_of(tx, &mut claimed.objects, record.object_id)
+                .await?
+                .ok_or(ObjectError::Invariant)?
+                .api_name;
+            let mut payload = json!({
+                "object": api_name,
+                "entity_id": record.public_id,
+                "version": record.version,
+                "deleted_at": record.deleted_at,
+                "purged_at": removal.at,
+            });
+            if let (Some(source), Some(payload)) = (removal.source, payload.as_object_mut()) {
+                payload.insert("source".into(), json!(source.kind));
+            }
             let event = EventEnvelope::with_context(
                 RECORD_PURGED_V1,
                 ENGINE_CONTEXT,
                 self.caller().tenant_id(),
-                None,
-                run,
-                Some(run),
-                json!({
-                    "object": api_name,
-                    "entity_id": record.public_id,
-                    "version": record.version,
-                    "deleted_at": record.deleted_at,
-                    "purged_at": purged_at,
-                    "source": crate::SourceKind::System,
-                }),
+                removal.actor,
+                removal.correlation_id,
+                removal.causation_id,
+                payload,
             );
             tx.append_event(&event).await?;
             by_object
@@ -635,28 +665,156 @@ impl ObjectService {
                 .or_default()
                 .push(record.public_id.clone());
         }
+        let mut metadata = removal.evidence;
+        if let Some(metadata) = metadata.as_object_mut() {
+            metadata.insert(removal.count.into(), json!(records));
+            metadata.insert("records".into(), json!(by_object));
+            metadata.insert("cleared_references".into(), json!(edited.len()));
+            if let Some(source) = removal.source {
+                metadata.insert("source".into(), json!(source));
+            }
+        }
         let mut audit = AuditEvent::with_context(
             Some(self.caller().tenant_id()),
-            None,
-            run,
-            Some(run),
-            PURGED_ACTION,
+            removal.actor,
+            removal.correlation_id,
+            removal.causation_id,
+            removal.action,
             "recycle_bin".to_owned(),
-            json!({
-                "purged": purged,
-                "records": by_object,
-                "cleared_references": cleared,
-                "deleted_before": cutoff,
-                "retention_days": RECYCLE_BIN_RETENTION_DAYS,
-                "batch": pass.batches + 1,
-                "source": crate::MutationSource::system(),
-            }),
+            metadata,
         );
-        audit.occurred_at = purged_at;
+        audit.occurred_at = removal.at;
         tx.append_audit(&audit).await?;
         tx.note_purge().await?;
-        pass.batches += 1;
-        Ok((purged, more))
+        Ok(Removed { records, edited })
+    }
+}
+
+/// Who removes records for good, and what the evidence says of it.
+pub(crate) struct Removal {
+    pub correlation_id: Uuid,
+    pub causation_id: Option<Uuid>,
+    pub actor: Option<Uuid>,
+    /// The audit action.
+    pub action: &'static str,
+    /// What the audit entry calls the number of records.
+    pub count: &'static str,
+    pub source: Option<crate::MutationSource>,
+    pub at: DateTime<Utc>,
+    /// What else the audit entry holds: an object, never names or values.
+    pub evidence: Value,
+}
+
+/// What [`ObjectService::remove_claimed`] did.
+pub(crate) struct Removed {
+    pub records: u64,
+    /// Records that stay and lost a link, with their versions before and
+    /// after.
+    pub edited: Vec<(Uuid, i64, i64)>,
+}
+
+/// A lookup of a record to one that is going.
+struct Link {
+    record: Uuid,
+    field: String,
+}
+
+/// A record claimed with the details that go with it, none added yet.
+pub(crate) struct Taken {
+    /// The record itself first.
+    pub records: Vec<Record>,
+    links: Vec<Link>,
+    /// A detail that must not go with it: in use, or deleted after the
+    /// moment asked for.
+    pub barred: bool,
+}
+
+/// Records held for removal in one transaction.
+#[derive(Default)]
+pub(crate) struct ClaimedRecords {
+    records: BTreeMap<Uuid, Record>,
+    links: Vec<Link>,
+    objects: BTreeMap<Uuid, Option<ObjectDefinition>>,
+}
+
+impl ClaimedRecords {
+    pub fn holds(&self, id: Uuid) -> bool {
+        self.records.contains_key(&id)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    pub fn add(&mut self, taken: Taken) {
+        self.links.extend(taken.links);
+        self.records
+            .extend(taken.records.into_iter().map(|record| (record.id, record)));
+    }
+
+    /// Holds `id`, if it is still in the bin and went there before `before`,
+    /// and every detail of it in the bin: a detail cannot outlive its
+    /// master, whenever it was deleted. One deleted at `barred_from` or
+    /// later bars it instead. `None` when the record is not in the bin.
+    pub async fn claim(
+        &mut self,
+        tx: &mut dyn ObjectTx,
+        id: Uuid,
+        before: Option<DateTime<Utc>>,
+        barred_from: Option<DateTime<Utc>>,
+    ) -> Result<Option<Taken>, ObjectError> {
+        let mut taken = Taken {
+            records: Vec::new(),
+            links: Vec::new(),
+            barred: false,
+        };
+        let mut seen = BTreeSet::from([id]);
+        let mut pending = vec![(id, before)];
+        while let Some((id, before)) = pending.pop() {
+            if !tx.claim_purge(id, before).await? {
+                // A detail that left the bin since it was read.
+                taken.barred |= seen.len() > 1 && tx.record_by_id(id).await?.is_some();
+                continue;
+            }
+            let Some(record) = tx.record_by_id(id).await? else {
+                continue;
+            };
+            for (field_id, referencing_id) in tx.referencing_all(id).await? {
+                if self.holds(referencing_id) || referencing_id == id {
+                    continue;
+                }
+                let Some(child) = tx.record_by_id(referencing_id).await? else {
+                    continue;
+                };
+                let Some(owner) = object_of(tx, &mut self.objects, child.object_id).await? else {
+                    continue;
+                };
+                let Some(field) = owner.fields.iter().find(|field| field.id == field_id) else {
+                    continue;
+                };
+                if field.field_type != FieldType::MasterDetail {
+                    taken.links.push(Link {
+                        record: child.id,
+                        field: field.api_name.clone(),
+                    });
+                } else if let Some(deleted_at) = child.deleted_at {
+                    taken.barred |= barred_from.is_some_and(|from| deleted_at >= from);
+                    if seen.insert(child.id) {
+                        pending.push((child.id, None));
+                    }
+                } else {
+                    // What is left live of a deleted object is out of reach
+                    // and keeps nothing.
+                    taken.barred |= owner.is_active() && field.is_active();
+                }
+            }
+            taken.records.push(record);
+        }
+        Ok((!taken.records.is_empty()).then_some(taken))
     }
 }
 

@@ -177,6 +177,28 @@ impl BigBin {
         statements
     }
 
+    /// Statements copying `live` live bookings, and into the bin `loose`
+    /// projects tied to nothing and `details` bookings of one master.
+    pub fn bin_to_empty(
+        &mut self,
+        columns: &[String],
+        uuid: &str,
+        [live, loose, details]: [usize; 3],
+    ) -> Vec<String> {
+        let mut statements = self.copies(columns, uuid, live, details, false);
+        let project = self.free[1].clone();
+        self.copy(
+            &mut statements,
+            columns,
+            uuid,
+            &project,
+            [Uuid::nil(); 2],
+            loose,
+            [],
+        );
+        statements
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn copy(
         &mut self,
@@ -186,7 +208,7 @@ impl BigBin {
         from: &Record,
         fields: [Uuid; 2],
         count: usize,
-        masters: [Uuid; 2],
+        masters: impl IntoIterator<Item = Uuid> + Clone,
     ) {
         let rest: Vec<&str> = columns
             .iter()
@@ -203,7 +225,7 @@ impl BigBin {
                 let id = Uuid::from_u128(self.tenant.as_u128() ^ (u128::from(self.next) << 70));
                 let public = format!("{}{:0>13}zz", &from.public_id[..3], self.next);
                 let _ = write!(records, "{}('{id}'{uuid}, '{public}')", comma(&records));
-                for (field, master) in fields.iter().zip(masters) {
+                for (field, master) in fields.iter().zip(masters.clone()) {
                     let _ = write!(
                         references,
                         "{}('{}'{uuid}, '{field}'{uuid}, '{id}'{uuid}, '{master}'{uuid})",
@@ -218,6 +240,9 @@ impl BigBin {
                  CROSS JOIN (VALUES {records}) v WHERE id = '{}'{uuid}",
                 from.id
             ));
+            if references.is_empty() {
+                continue;
+            }
             statements.push(format!(
                 "INSERT INTO record_references (tenant_id, field_id, record_id, target_id) \
                  VALUES {references}"
@@ -254,4 +279,43 @@ pub async fn purges_only_what_is_free(store: Arc<dyn ObjectStore>, tenant: Uuid,
         .expect("bin");
     assert_eq!(left.len(), held);
     assert_eq!(tx.held_in_bin().await.expect("held").len(), held);
+}
+
+/// Empties a bin holding `going` records and three held ones the way the
+/// page does, and says how long each step took.
+pub async fn empties(store: Arc<dyn ObjectStore>, tenant: Uuid, going: i64) -> usize {
+    let admin = service(
+        &store,
+        caller(tenant, Uuid::now_v7(), &ADMIN_PERMISSIONS, &[]).in_person(),
+    );
+    let start = std::time::Instant::now();
+    let asked = admin.ask_to_empty_bin().await.expect("question");
+    println!("question {:?}: {:?}", start.elapsed(), asked.counts);
+    assert_eq!((asked.counts.going, asked.counts.staying), (going, 3));
+    let mut batch = BinBatch {
+        cutoff: asked.cutoff,
+        count: going,
+        cursor: None,
+    };
+    let (mut batches, mut slowest, mut largest, mut deleted) = (0, Default::default(), 0, 0);
+    let whole = std::time::Instant::now();
+    loop {
+        let start = std::time::Instant::now();
+        let done = admin.empty_bin(&batch, context()).await.expect("batch");
+        slowest = std::cmp::max(slowest, start.elapsed());
+        largest = std::cmp::max(largest, done.deleted);
+        batches += 1;
+        deleted += done.deleted;
+        batch.count = done.remaining;
+        batch.cursor = done.next_cursor;
+        if batch.cursor.is_none() {
+            break;
+        }
+    }
+    println!(
+        "{deleted} records in {batches} batches, {:?}: the slowest {slowest:?}, the largest {largest}",
+        whole.elapsed()
+    );
+    assert_eq!((deleted, batch.count), (going as u64, 0));
+    batches
 }

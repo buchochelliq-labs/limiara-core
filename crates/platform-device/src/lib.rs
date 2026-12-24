@@ -257,7 +257,10 @@ impl DeviceHost {
                 owner.user_id,
                 permissions.clone(),
                 vec![owner.role_id],
-            ),
+            )
+            // Whoever holds the phone is its one member, and no token
+            // reaches this engine.
+            .in_person(),
         )
         .with_client_ids()
         .with_own_recycle_bin(clock);
@@ -483,7 +486,9 @@ fn path_workspace(path: &str) -> Option<&str> {
 /// overwritten by the next definitions refresh.
 fn reaches_the_server(method: &Method, path: &str) -> bool {
     if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
-        return true;
+        // The question before emptying the bin: only the server's count is
+        // the workspace's, and only it may empty it (ADR 0056 §8).
+        return !path.ends_with("/recycle-bin/empty");
     }
     let Some(rest) = path
         .strip_prefix("/api/v1/workspaces/")
@@ -586,6 +591,9 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         ["recycle-bin", "told"] => post,
         // The workspace's one recycle bin (ADR 0056).
         ["recycle-bin", "records" | "types"] => get,
+        // Deleting for good and emptying it, by its one member.
+        ["recycle-bin", "delete"] | ["recycle-bin", "delete", "preview"] => post,
+        ["recycle-bin", "empty"] => get || post,
         // The member's own widgets on an app's Today (ADR 0048 §10, slice
         // 1), kept in the workspace's file.
         ["apps", _, "widgets"] => get || post,

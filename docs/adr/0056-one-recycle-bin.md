@@ -2,8 +2,8 @@
 
 ## Status
 
-Accepted (2026-12-24). Slice 1 is built, with the points under
-[As built](#as-built). The product owner approved the screens and the
+Accepted (2026-12-24). Slice 1 is built, and so are the engine and routes of
+slice 3, with the points under [As built](#as-built). The product owner approved the screens and the
 points under [As decided](#as-decided).
 
 Asked for by the product owner: a generic recycle bin like Salesforce's, "across the
@@ -94,7 +94,8 @@ declares anything.
 | `GET .../recycle-bin/records` | A page of rows: `type`, `search`, `deleted_by=me`, `sort`, `cursor`, `limit` |
 | `GET .../recycle-bin/types` | The types with a row the member can see |
 | `POST .../recycle-bin/restore` | One outcome for each of up to 100 records |
-| `POST .../recycle-bin/delete` | The same, deleting for good |
+| `POST .../recycle-bin/delete/preview` | How many linked records go with each of them |
+| `POST .../recycle-bin/delete` | One outcome for each, deleting for good |
 | `GET .../recycle-bin/empty` | The cut-off and the count for the question |
 | `POST .../recycle-bin/empty` | One batch, and where the next starts |
 
@@ -291,3 +292,36 @@ the letter:
 - **Records in the bin before the upgrade** name their deleter on the server,
   not on synced phones until the record next changes: the upgrade writes no
   change for them.
+
+Slice 3, its engine and routes (the page's controls follow slice 2):
+
+- **A question of its own.** §5 has the page say how many linked records go,
+  "every detail the purge would take", while a row's `linked` counts fewer:
+  only those deleted with it that the member may read. So
+  `delete/preview` counts them, and `delete` takes each number back. More
+  than were shown leaves the record in the bin; fewer is fine.
+- **In person.** `records.modify_all` is not enough by itself: the engine
+  also asks that the member is there, in a browser session or on the phone
+  that alone keeps the workspace, as the host that verified them says. An API
+  client, a device's token, an assistant and a job are refused.
+- **The count is made again in every batch,** not only before the first.
+  Later batches refuse only when more is left than the batch before said, as
+  a restore meanwhile only leaves fewer. The count and the removal share a
+  transaction, which is undone if they do not add up.
+- **A batch holds 100 records, or more when the last of them has details.**
+  A record and its details go in one transaction, so that a page closed half
+  way leaves no master that can be restored without them. The size of that
+  transaction is the number of its details, as in the purge. For the same
+  reason a detail waits for a master further on in the bin.
+- **A detail deleted after the cut-off** keeps its master, whose removal would
+  take it, and both stay. So does a detail in use, which a master in the bin
+  should not have.
+- **A master the administrator is not shown.** They may read every record, so
+  only two things hide one: a feature turned off, which keeps the detail too,
+  and a deleted object. A detail that went with a record of a deleted object
+  is counted as a record of its own, not among the linked. Nothing is
+  removed on account of a master that cannot be chosen.
+- **A clock set back** on a phone-only workspace leaves records whose
+  deletion lies ahead of the cut-off for another time.
+- **Records a synced phone cannot restore** are counted whenever a record
+  with a restore waiting leaves it, also when only access was taken away.

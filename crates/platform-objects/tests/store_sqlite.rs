@@ -1997,3 +1997,125 @@ async fn sqlite_upgrade_names_who_deleted_what_is_in_the_bin() {
     drop(file);
     conformance::one_bin::after_upgrade(&store, tenant, &before).await;
 }
+
+/// The evidence of deleting for good (ADR 0056 §5): one audit entry for each
+/// transaction, with the member and the records' ids and no name, and one
+/// event for each record.
+async fn check_bin_evidence(
+    databases: &SqliteTenantDatabases,
+    tenant: uuid::Uuid,
+    report: &conformance::bin_removal::Evidence,
+) {
+    let pool = databases.pool(tenant).await.expect("pool");
+    let audits: Vec<(Option<String>, String)> = sqlx::query_as(
+        "SELECT actor_id, metadata FROM audit_log \
+         WHERE action = 'records.recycle_bin.deleted_for_good'",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("audit");
+    let events: Vec<String> = sqlx::query_scalar(
+        "SELECT envelope FROM outbox WHERE event_type = 'platform.objects.record-purged.v1'",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("events");
+    conformance::bin_removal::check_evidence(
+        report,
+        audits
+            .iter()
+            .map(|(actor, metadata)| {
+                (
+                    actor.as_deref().and_then(|id| id.parse().ok()),
+                    serde_json::from_str(metadata).expect("metadata"),
+                )
+            })
+            .collect(),
+        events
+            .iter()
+            .map(|event| serde_json::from_str(event).expect("event"))
+            .collect(),
+    );
+}
+
+#[test]
+fn sqlite_store_only_a_person_who_may_change_every_record_deletes_for_good() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let databases = Arc::new(SqliteTenantDatabases::new(
+            directory.path(),
+            SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+        conformance::bin_removal::who_may(store, uuid::Uuid::now_v7(), uuid::Uuid::now_v7()).await;
+    });
+}
+
+#[test]
+fn sqlite_store_deletes_for_good_what_the_member_was_shown() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let databases = Arc::new(SqliteTenantDatabases::new(
+            directory.path(),
+            SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases.clone()));
+        let tenant = uuid::Uuid::now_v7();
+        let report = conformance::bin_removal::deleting(store, tenant).await;
+        check_bin_evidence(&databases, tenant, &report).await;
+    });
+}
+
+#[test]
+fn sqlite_store_lets_a_restore_and_a_deletion_for_good_race() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let databases = Arc::new(SqliteTenantDatabases::new(
+            directory.path(),
+            SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+        conformance::bin_removal::races(store, uuid::Uuid::now_v7()).await;
+    });
+}
+
+#[test]
+fn sqlite_store_empties_the_bin_of_what_was_counted() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let databases = Arc::new(SqliteTenantDatabases::new(
+            directory.path(),
+            SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases.clone()));
+        let tenant = uuid::Uuid::now_v7();
+        let report = conformance::bin_removal::emptying(store, tenant).await;
+        check_bin_evidence(&databases, tenant, &report).await;
+    });
+}
+
+#[test]
+fn sqlite_store_keeps_what_a_turned_off_plugin_ties_when_emptying() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let databases = Arc::new(SqliteTenantDatabases::new(
+            directory.path(),
+            SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+        conformance::bin_removal::staying(store, uuid::Uuid::now_v7()).await;
+    });
+}
+
+#[test]
+fn sqlite_store_counts_a_detail_of_an_unshown_master_when_emptying() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let databases = Arc::new(SqliteTenantDatabases::new(
+            directory.path(),
+            SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+        conformance::bin_removal::unshown_master(store, uuid::Uuid::now_v7()).await;
+    });
+}

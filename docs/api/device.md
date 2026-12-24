@@ -32,7 +32,8 @@ request answers `403 local.unavailable`:
   or none, as the guided create wizard does (ADR 0046);
 - `search` and `query`;
 - the workspace's [one recycle bin](objects.md#the-workspaces-one-recycle-bin),
-  and when its [recycle bins](#emptying-the-recycle-bins) start being emptied.
+  with deleting for good and emptying it, and when its
+  [recycle bins](#emptying-the-recycle-bins) start being emptied.
 
 Quick actions, automations, object and field permissions, sharing, owner
 changes, archiving, reports, bulk jobs, draft settings, the assistant policy
@@ -133,6 +134,17 @@ member is told again before anything goes. The purge runs when the workspace
 opens, when the app comes back to the front and hourly, never while the
 phone is locked. On a synced device neither route is served: the `GET`
 answers `404 resource.unavailable` and the `POST` `403 sync.server_only`.
+
+The one member of a local workspace may also
+[delete records for good](objects.md#deleting-for-good) and
+[empty the bin](objects.md#emptying-it) at any time, through the same routes
+as on a server. That needs no date and sets none. The cut-off is the
+device's clock, which also stamped the deletions: records deleted before it
+was set back can lie ahead of it, and stay until it passes them. On a synced
+device all four routes answer `403 sync.server_only`, the `GET` included. It
+drops the records at its next sync, and counts a restore still waiting there
+as `unrestored` in the
+[draft notices](objects.md#drafts-on-a-device).
 
 ## Address lookup on a device
 

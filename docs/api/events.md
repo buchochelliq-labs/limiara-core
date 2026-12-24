@@ -150,7 +150,7 @@ events share one payload.
 | `platform.objects.record-undeleted.v1` | A record is restored from the recycle bin. | Record payload |
 | `platform.objects.record-archived.v1` | A record is archived (ADR 0035 G1). | Record payload |
 | `platform.objects.record-unarchived.v1` | An archived record is brought back. | Record payload |
-| `platform.objects.record-purged.v1` | The recycle-bin purge removed a record for good, 15 days after its deletion (ADR 0035 G2). | Purged record payload |
+| `platform.objects.record-purged.v1` | A record was removed for good: by the recycle-bin purge, 15 days after its deletion (ADR 0035 G2), or by a member deleting for good or emptying the bin (ADR 0056 §5). | Purged record payload |
 
 ### Record payload
 
@@ -169,8 +169,10 @@ One event per purged record, so a consumer keyed on records (a read model,
 a search index, an integration) drops it as it handles any other record
 event; a batch event would make every consumer split it again, and would
 grow with the batch. The record is gone, so the payload names it and when
-it went, never its values. The event has no actor; the purge's audit entry,
-`records.recycle_bin.purged`, covers the whole batch.
+it went, never its values. After a purge the event has no actor and the audit entry
+`records.recycle_bin.purged` covers the whole batch. After a member's
+deletion it names the member, and the entry is
+`records.recycle_bin.deleted_for_good`.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -178,8 +180,8 @@ it went, never its values. The event has no actor; the purge's audit entry,
 | `entity_id` | string | The record's public ID; it is never reused. |
 | `version` | integer | The record's last version. |
 | `deleted_at` | timestamp | When it went to the recycle bin. |
-| `purged_at` | timestamp | When the purge removed it. |
-| `source` | string | Always `system`. |
+| `purged_at` | timestamp | When it was removed. |
+| `source` | string | `system` for the purge, else what the member used: `web`, or `device` for a workspace kept only there. |
 
 Undeleting a record also restores the lookups its deletion cleared on other
 records (ADR 0035 G3): each restore is a `record-updated` event of the

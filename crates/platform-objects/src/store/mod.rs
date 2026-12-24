@@ -103,6 +103,15 @@ pub struct BinTie {
     pub hidden: bool,
 }
 
+/// A record in the recycle bin and a master of it that is there too
+/// ([`ObjectTx::bin_details`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BinDetail {
+    pub detail: Uuid,
+    pub master: Uuid,
+    pub master_deleted_at: chrono::DateTime<chrono::Utc>,
+}
+
 /// One roll-up summary for one master record (ADR 0026).
 #[derive(Debug, Clone, Copy)]
 pub struct RollupQuery {
@@ -836,6 +845,15 @@ pub trait ObjectTx: Send {
     /// matter to [`Self::held_in_bin`]: those also in the bin, and those
     /// hidden.
     async fn bin_ties(&mut self, ids: &[Uuid]) -> Result<Vec<BinTie>, ObjectError>;
+    /// The pairs of a detail and its master, both in the bin, of which
+    /// either is one of `ids`.
+    async fn bin_details(&mut self, ids: &[Uuid]) -> Result<Vec<BinDetail>, ObjectError>;
+    /// How many records went to the bin before `before`, those held there
+    /// ([`Self::held_in_bin`]) apart from the rest.
+    async fn bin_counts(
+        &mut self,
+        before: chrono::DateTime<chrono::Utc>,
+    ) -> Result<crate::BinCounts, ObjectError>;
     /// The rows of the workspace's one recycle bin a plan asks for (ADR 0056
     /// §3), in its order: see [`crate::query::bin::page`].
     async fn bin_page(

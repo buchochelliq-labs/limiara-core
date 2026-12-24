@@ -1226,6 +1226,11 @@ mod tests {
             "apps/platform.sales:sales/widgets",
             "apps/platform.sales:sales/widgets/018f0000-0000-7000-8000-000000000004",
             "contacts/people",
+            // Deleting for good needs a person (ADR 0056 §5).
+            "recycle-bin/records",
+            "recycle-bin/delete",
+            "recycle-bin/delete/preview",
+            "recycle-bin/empty",
             "objectsx",
             "bulkhead",
             "syncs",

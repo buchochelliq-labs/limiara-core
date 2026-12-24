@@ -1388,8 +1388,34 @@ async fn the_replica_follows_the_servers_archive_state() {
 #[tokio::test]
 async fn a_replica_has_no_removal_date() {
     let world = World::new().await;
+    let one = json!({"object": ACCOUNT, "id": "never", "version": 1, "linked": 0});
+    let shown = json!({"object": ACCOUNT, "id": "never", "version": 1});
     for (method, path, body, refused, code) in [
         ("GET", "/recycle-bin", None, 404, "resource.unavailable"),
+        // Deleting for good needs the server, questions included (ADR 0056
+        // §8).
+        ("GET", "/recycle-bin/empty", None, 403, "sync.server_only"),
+        (
+            "POST",
+            "/recycle-bin/empty",
+            Some(json!({"cutoff": "2026-12-24T10:00:00Z", "count": 0})),
+            403,
+            "sync.server_only",
+        ),
+        (
+            "POST",
+            "/recycle-bin/delete",
+            Some(json!({"records": [one]})),
+            403,
+            "sync.server_only",
+        ),
+        (
+            "POST",
+            "/recycle-bin/delete/preview",
+            Some(json!({"records": [shown]})),
+            403,
+            "sync.server_only",
+        ),
         (
             "POST",
             "/recycle-bin/told",
@@ -1402,6 +1428,106 @@ async fn a_replica_has_no_removal_date() {
         assert_eq!(status, refused, "{method} {path}: {answer}");
         assert_eq!(answer["code"], code);
     }
+    world.finish().await;
+}
+
+/// A record deleted for good on the server leaves the phone at its next
+/// sync, and the member is told that the restore they had waiting there
+/// could not be done, without its name (ADR 0056 §5).
+#[tokio::test]
+async fn the_replica_tells_of_a_restore_overtaken_by_deleting_for_good() {
+    let world = World::new().await;
+    let bin = world.path("/recycle-bin/records");
+    let notices = world.path("/drafts/notices");
+    let mut gone = Vec::new();
+    for name in ["Restored here", "Left in the bin"] {
+        let (status, made) = world
+            .call(
+                "POST",
+                &world.path("/objects/custom:account/records"),
+                Some(json!({"name": name})),
+            )
+            .await;
+        assert_eq!(status, 201, "{made}");
+        gone.push(made["id"].as_str().expect("id").to_owned());
+    }
+    world.client.sync_once(context()).await.expect("push");
+    for id in &gone {
+        let record = world
+            .admin
+            .get_record(ACCOUNT, id, false)
+            .await
+            .expect("pushed");
+        world
+            .admin
+            .delete_record(ACCOUNT, id, record.version, context())
+            .await
+            .expect("delete on the server");
+    }
+    world.client.sync_once(context()).await.expect("sync");
+    let (_, page) = world.call("GET", &bin, None).await;
+    assert_eq!(page["data"].as_array().map(Vec::len), Some(2), "{page}");
+
+    // Offline, the member restores one of them.
+    let row = page["data"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == json!(gone[0])))
+        .expect("the row");
+    let one = world.path(&format!("/objects/custom:account/records/{}", gone[0]));
+    let (status, restored) = world
+        .call(
+            "POST",
+            &format!("{one}/undelete?expected_version={}", row["version"]),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{restored}");
+
+    // Meanwhile an administrator deletes both for good on the server.
+    let admin = ObjectService::new(
+        world.server_store.clone(),
+        world.admin.caller().clone().in_person(),
+    );
+    let mut chosen = Vec::new();
+    for id in &gone {
+        let record = admin
+            .get_record(ACCOUNT, id, true)
+            .await
+            .expect("in the bin");
+        chosen.push(platform_objects::BinDeletion {
+            record: platform_objects::BinChoice {
+                object: ACCOUNT.into(),
+                public_id: id.clone(),
+                version: record.version,
+            },
+            linked: 0,
+        });
+    }
+    let done = admin
+        .delete_from_bin(&chosen, context())
+        .await
+        .expect("deleted for good");
+    assert_eq!(done.deleted, 2, "{done:?}");
+
+    let (_, before) = world.call("GET", &notices, None).await;
+    assert_eq!(before["unrestored"], 0, "{before}");
+    world.client.sync_once(context()).await.expect("sync");
+    world.client.sync_once(context()).await.expect("and again");
+    let (_, page) = world.call("GET", &bin, None).await;
+    assert_eq!(page["data"], json!([]));
+    let (status, _) = world.call("GET", &one, None).await;
+    assert_eq!(status, 404);
+    // Told once, of the one that was waiting; nothing is kept of either.
+    let (status, told) = world.call("GET", &notices, None).await;
+    assert_eq!(status, 200, "{told}");
+    assert_eq!(
+        told,
+        json!({"expired": 0, "dropped": 0, "kept": 0, "returned": 0, "unrestored": 1})
+    );
+    let (status, left) = world
+        .call("POST", &notices, Some(json!({"unrestored": 1})))
+        .await;
+    assert_eq!((status, &left["unrestored"]), (200, &json!(0)), "{left}");
     world.finish().await;
 }
 
@@ -2129,7 +2255,7 @@ async fn notices_are_read_then_acknowledged() {
     assert_eq!(status, 200, "{notices}");
     assert_eq!(
         notices,
-        json!({"expired": 0, "dropped": 0, "kept": 0, "returned": 0})
+        json!({"expired": 0, "dropped": 0, "kept": 0, "returned": 0, "unrestored": 0})
     );
     let (status, refused) = world
         .call(

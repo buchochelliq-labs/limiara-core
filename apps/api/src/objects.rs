@@ -10,7 +10,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use platform_objects::store::PostgresObjectStore;
-use platform_objects::{ObjectCaller, ObjectService};
+use platform_objects::{ObjectCaller, ObjectService, SourceKind};
 use platform_objects_http::{Caller, ObjectsHost};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -44,6 +44,12 @@ impl ObjectsHost for AppState {
             roles,
         )
         .with_reports(reports);
+        // A browser session is the member there themselves; a token stands
+        // in for them.
+        let engine_caller = match caller.source.kind {
+            SourceKind::Web => engine_caller.in_person(),
+            _ => engine_caller,
+        };
         Ok(ObjectService::new(
             Arc::new(PostgresObjectStore::new(pool.clone())),
             engine_caller,

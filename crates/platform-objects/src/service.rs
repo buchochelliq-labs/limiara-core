@@ -251,6 +251,11 @@ impl ObjectService {
         self
     }
 
+    /// Whether a device's assistant writes through this engine.
+    pub(crate) fn marks_an_assistant(&self) -> bool {
+        self.assistant_marker.is_some()
+    }
+
     pub(crate) fn set_observer(&mut self, observer: Arc<dyn crate::ReplicaObserver>) {
         self.observer = Some(observer);
     }
