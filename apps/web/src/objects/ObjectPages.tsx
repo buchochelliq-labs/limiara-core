@@ -1,5 +1,5 @@
 import {Phone} from '@phosphor-icons/react';
-import React, {useEffect, useMemo, useRef, useState, type RefObject} from 'react';
+import React, {Fragment, useEffect, useMemo, useRef, useState, type RefObject} from 'react';
 import {Alert, Badge, Button, EmptyState, Modal, Select, Skeleton, TagInput, TextField} from '../components/ui';
 import {formatRecordTimestamp} from '../plugin-ui/standard-fields/model';
 import {engineNamed, formatValue, holdsReference, isReference, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient, optionOutcome, type PicklistOption, type QuickAction, type RecordLink, type RecordListStatus, type RecordPage, type RelatedList, type ValidationIssue, type LookupRestore, RECYCLE_BIN_RETENTION_DAYS, canCompleteAction, offeredOn, runsAsAction, canEditField, canReadField, canSetField, isShown, readableFields} from './api';
@@ -179,16 +179,20 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
   // Fields the member cannot read are never listed (G5).
   const columns = useMemo(() => object ? readableFields(object.fields).slice(0, 4) : [], [object]);
   const [restoring, setRestoring] = useState<string | null>(null);
+  /** Why a record was not restored, said at its row: the top of the page may be out of sight. */
+  const [restoreFailure, setRestoreFailure] = useState<{id: string; text: string} | null>(null);
   const deletedOn = (record: ObjectRecord) => t.intl.formatDate(new Date(record.deletedAt ?? record.updatedAt), {dateStyle: 'medium'});
   const restore = async (record: ObjectRecord) => {
     if (!object) return;
     setRestoring(record.id);
+    setRestoreFailure(null);
+    setNotice('');
     try {
       const restored = await client.undeleteRecord(object.apiName, record.id, record.version);
       setNotice(`${t('recycle_bin.restored', {name: record.name})}${describeLookupRestore(t, restored.lookupsRestored)}`);
       setAttempt(value => value + 1);
     } catch (error) {
-      setNotice(restoreProblem(t, error, record.name));
+      setRestoreFailure({id: record.id, text: restoreProblem(t, error, record.name)});
     } finally {
       setRestoring(null);
     }
@@ -239,18 +243,20 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
     {/* On a phone, rows that swipe to their actions (and offer them in a ••• menu) stand in for the table. */}
     {page.status === 'ready' && page.value.records.length > 0 && compact && !bin && <RecordRows client={client} object={object} records={page.value.records} routeOf={record => recordRoute(object.apiName, record.id)} onNavigate={onNavigate}
       onChanged={saved => { setNotice(saved); setAttempt(value => value + 1); }} onCloseWithForm={(record, field, value) => setClosingRow({record, field, value})} />}
-    {page.status === 'ready' && page.value.records.length > 0 && compact && bin && <DeletedRows object={object} records={page.value.records} deletedOn={deletedOn} busy={restoring !== null} onRestore={record => void restore(record)} />}
+    {page.status === 'ready' && page.value.records.length > 0 && compact && bin && <DeletedRows object={object} records={page.value.records} deletedOn={deletedOn} failure={restoreFailure} busy={restoring !== null} onRestore={record => void restore(record)} />}
     {closingRow && <RecordModal client={client} object={object} record={closingRow.record} title={t('objects.rows.close_as', {value: closingRow.field.options.find(option => option.value === closingRow.value)?.label ?? closingRow.value})} changes={{[closingRow.field.apiName]: closingRow.value}} offerNew={false} onNavigate={onNavigate} onClose={() => setClosingRow(null)} onSaved={saved => { setClosingRow(null); setNotice(t('objects.rows.saved', {name: saved.name})); setAttempt(value => value + 1); }} />}
     {page.status === 'ready' && page.value.records.length > 0 && !compact && <div className="object-table-wrap">
       <table className="object-table">
         <caption className="sr-only">{object.pluralLabel}</caption>
         <thead><tr><th scope="col">{object.nameLabel}</th>{columns.map(field => <th scope="col" key={field.apiName}>{field.label}</th>)}<th scope="col">{bin ? t('recycle_bin.deleted') : 'Last modified'}</th>{bin && <th scope="col"><span className="sr-only">{t('common.actions')}</span></th>}</tr></thead>
-        <tbody>{page.value.records.map(record => <tr key={record.id}>
+        <tbody>{page.value.records.map(record => <Fragment key={record.id}><tr>
           <th scope="row">{bin ? record.name : <a href={recordRoute(object.apiName, record.id)} onClick={event => { event.preventDefault(); onNavigate(recordRoute(object.apiName, record.id)); }}>{record.name}</a>}{record.archivedAt && <> <Badge variant="warning">{t('objects.archived')}</Badge></>}</th>
           {columns.map(field => <td key={field.apiName}>{formatValue(field, record.values[field.apiName], record.related)}</td>)}
           <td>{bin ? deletedOn(record) : formatRecordTimestamp(record.updatedAt)}</td>
           {bin && <td><RestoreButton record={record} busy={restoring !== null} onRestore={record => void restore(record)} /></td>}
-        </tr>)}</tbody>
+        </tr>
+        {bin && restoreFailure?.id === record.id && <tr><td colSpan={columns.length + 3}><Alert variant="danger" title={restoreFailure.text} /></td></tr>}
+        </Fragment>)}</tbody>
       </table>
     </div>}
     {page.status === 'ready' && (cursor || page.value.nextCursor) && <div className="object-pager">

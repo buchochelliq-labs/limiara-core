@@ -216,8 +216,12 @@ gives no number of days. So nothing goes at the update:
   stays until dismissed. A deleted object cannot be brought back, nor can
   its records, so they go with the rest: the notice counts them, and says
   they can no longer be restored where the link would be. The page reports
-  that it was shown once the text and every bin named have been in front,
-  and that sets the date. With empty bins, the first time the page is in front
+  that it was shown once the text and every bin named have been in front
+  for a second and a half, together or one after another, and that sets the
+  date. It is accepted that this shows the notice was on the screen, not
+  that it was read: with VoiceOver, a member may have it on the screen and
+  not hear it yet. It is announced, stays until dismissed, and leaves 22
+  days. With empty bins, the first time the page is in front
   sets it.
 - **It is always 22 days ahead:** the 15 days and 7 more, the largest jump
   of the clock that goes unnoticed.

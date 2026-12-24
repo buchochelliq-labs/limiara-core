@@ -333,7 +333,8 @@ button.record-path__step:focus-visible { outline: 2px solid var(--focus-ring, va
 .record-row__text { display: grid; gap: 2px; min-width: 0; flex: 1; }
 .record-row__name { font-weight: 650; color: var(--text-primary); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; -webkit-touch-callout: none; }
 .record-row__name::after { content: ""; position: absolute; inset: 0; }
-/* A deleted record opens nothing, so its name covers no row. */
+/* A deleted record opens nothing: its name covers no row, and is shown whole, as no page shows it. */
+.record-row__name--plain { white-space: normal; overflow-wrap: anywhere; }
 .record-row__name--plain::after { content: none; }
 .record-row__name:focus-visible { outline: none; }
 .record-row__name:focus-visible::after { box-shadow: inset var(--focus-shadow); border-radius: var(--radius-sm); }

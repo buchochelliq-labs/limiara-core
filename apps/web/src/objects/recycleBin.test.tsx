@@ -86,6 +86,31 @@ describe('the recycle bin on a phone', () => {
   });
 });
 
+describe('a restore that fails', () => {
+  it('says so at its row, once to a screen reader, until it works', async () => {
+    for (const compact of [true, false]) {
+      narrow = compact;
+      const client = binClient(deleted(), new ObjectsApiError('conflict', 'records.duplicate_value'));
+      await show(client);
+      await act(async () => { restoreOf('Air-con repair')?.click(); });
+      await settle();
+      const spoken = [...container.querySelectorAll('[role="alert"], [role="status"], [aria-live]')].filter(item => item.textContent?.includes('could not be restored'));
+      expect(spoken).toHaveLength(1);
+      const [problem] = spoken;
+      if (compact) expect(problem?.closest('.record-row')?.textContent).toContain('Air-con repair');
+      else expect(problem?.closest('tr')?.previousElementSibling?.textContent).toContain('Air-con repair');
+      // The next try clears it.
+      vi.mocked(client.undeleteRecord).mockImplementation(async () => ({...deleted()[1]!, isDeleted: false, lookupsRestored: null}));
+      await act(async () => { restoreOf('Air-con repair')?.click(); });
+      await settle();
+      expect(words()).not.toContain('could not be restored');
+      expect(words()).toContain('Air-con repair was restored.');
+      act(() => root.unmount());
+      root = createRoot(container);
+    }
+  });
+});
+
 describe('the recycle bin in Portuguese', () => {
   it('is all in the member’s language, narrow and wide', async () => {
     for (const compact of [true, false]) {

@@ -169,13 +169,15 @@ export function RestoreButton({record, busy, onRestore}: {record: ObjectRecord; 
 }
 
 /** A recycle bin on a phone: the same rows, each with the day it was deleted and Restore in sight. A deleted record opens no page. */
-export function DeletedRows({object, records, deletedOn, busy, onRestore}: {object: ObjectDescription; records: ObjectRecord[]; deletedOn: (record: ObjectRecord) => string; busy: boolean; onRestore: (record: ObjectRecord) => void}) {
+export function DeletedRows({object, records, deletedOn, failure, busy, onRestore}: {object: ObjectDescription; records: ObjectRecord[]; deletedOn: (record: ObjectRecord) => string; failure: {id: string; text: string} | null; busy: boolean; onRestore: (record: ObjectRecord) => void}) {
   const t = useT();
   const none = () => undefined;
   return <ul className="record-rows" aria-label={t('recycle_bin.title', {objects: object.pluralLabel})}>
     {records.map(record => <SwipeRow key={record.id} record={record} actions={[]} open={null} menuOpen={false} busy={busy} summary={summaryOf(object, record, undefined)}
       detail={t('recycle_bin.deleted_on', {date: deletedOn(record)})} badge={record.archivedAt && <Badge variant="warning">{t('objects.archived')}</Badge>}
-      button={<RestoreButton record={record} busy={busy} onRestore={onRestore} />} onOpenRecord={none} onOpenChange={none} onMenuChange={none} onRun={none} />)}
+      button={<RestoreButton record={record} busy={busy} onRestore={onRestore} />} onOpenRecord={none} onOpenChange={none} onMenuChange={none} onRun={none}>
+      {failure?.id === record.id && <Alert variant="danger" className="record-row__confirm" title={failure.text} />}
+    </SwipeRow>)}
   </ul>;
 }
 
