@@ -1,0 +1,148 @@
+// The phone's own map (ADR 0041 §10): the page says which records to draw
+// and which rectangle it leaves free, and the native shell draws them there,
+// above the page. The page sends no name, address or place, and is never
+// told where the member is: only whether the phone shows them on its map.
+// In a browser the shell is absent and no map is offered.
+
+export const mapPath = '/api/device/map';
+export const mapViewPath = '/api/device/map/view';
+export const mapNextPath = '/api/device/map/next';
+export const mapPositionPath = '/api/device/map/position';
+
+/** The most records one map draws, as the shell bounds it. */
+export const MAX_MAP_PINS = 50;
+/** The most characters said of a pin beside its name, as the shell bounds it. */
+export const MAX_PIN_DETAIL = 120;
+
+/** How a pin looks: the one to go to, finished, ended without being finished, or any other. */
+export type PinLook = 'next' | 'finished' | 'stopped' | 'other';
+
+/** A record to draw; `detail` is what VoiceOver says of it beside its number and name. */
+export type MapPin = {record: string; look: PinLook; detail: string};
+
+export type MapFrame = {x: number; y: number; width: number; height: number};
+export type MapView = {frame: MapFrame; covered: boolean; /** The record whose pin is drawn larger. */ selected: string | null};
+
+/** Why the shell does not know which records have a pin. */
+export type MapUnread = 'loading' | 'locked' | 'not_available' | 'failed';
+
+/** The map as the shell answers it. */
+export type MapAnswer = {
+  map: number;
+  /** Counts what changed; the next change is asked for after it. */
+  change: number;
+  /** Counts the times the records may have changed since the map was first shown: with a higher one, the page's own list is old. */
+  read: number;
+  /** Why it is not known which records have a pin; `null` when it is. */
+  unread: MapUnread | null;
+  /** The records with a pin, by id; none while that is not known. */
+  placed: string[];
+  /** The records read and found without a position. One in neither is not read yet. */
+  unplaced: string[];
+  /** The phone could not load the picture under the pins. */
+  pictureMissing: boolean;
+  /** The record whose pin the member tapped. */
+  tapped: string | null;
+  /** Said once when the phone stopped showing the member without being asked to, and why. */
+  position: Exclude<MapPosition, 'shown'> | null;
+};
+
+/** Whether the phone shows the member where they are. Where that is, is never said. */
+export type MapPosition = 'shown' | 'off' | 'denied';
+
+/** Why a request came to nothing: the phone ended the map, or did not do as asked. */
+export type MapFailure = 'gone' | 'failed';
+
+export class DeviceMapError extends Error {
+  constructor(readonly reason: MapFailure) {
+    super(reason);
+  }
+}
+
+export type DeviceMapClient = {
+  /** Whether this device draws maps; `false` whenever it does not say so. */
+  available(signal?: AbortSignal): Promise<boolean>;
+  /**
+   * Draws `pins`, or none, in their order. `page` is a word the page makes up
+   * for its session with the phone's map: with it again, they take the place
+   * of those before.
+   */
+  show(page: string, object: string, address: string, pins: readonly MapPin[]): Promise<MapAnswer>;
+  /** Of two that cross on the way, the one with the higher `turn` stays. */
+  view(map: number, turn: number, view: MapView): Promise<void>;
+  /** Waits a while for a change after `after`; `null` when there was none. */
+  next(map: number, after: number, signal?: AbortSignal): Promise<MapAnswer | null>;
+  /** Shows the member where they are, or hides it. The phone asks them first, once. */
+  position(map: number, shown: boolean): Promise<MapPosition>;
+  /** Ends the map shown with the word `page`, also one still being drawn. */
+  hide(page: string): Promise<void>;
+};
+
+const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
+const ids = (value: unknown): string[] => Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
+
+const unreads: readonly MapUnread[] = ['loading', 'locked', 'not_available', 'failed'];
+
+function answerFrom(value: unknown): MapAnswer {
+  const body = record(value);
+  if (!count(body.map) || !count(body.change)) throw new DeviceMapError('failed');
+  return {
+    map: body.map,
+    change: body.change,
+    read: count(body.read) ? body.read : 0,
+    unread: body.unread === undefined || body.unread === null ? null : unreads.find(reason => reason === body.unread) ?? 'failed',
+    placed: ids(body.placed),
+    unplaced: ids(body.unplaced),
+    pictureMissing: body.picture_missing === true,
+    tapped: typeof body.tapped === 'string' ? body.tapped : null,
+    position: body.position === 'off' || body.position === 'denied' ? body.position : null,
+  };
+}
+
+export function createDeviceMapClient(fetcher: typeof fetch = (...args) => fetch(...args)): DeviceMapClient {
+  async function send(path: string, init: RequestInit = {}, json?: unknown): Promise<Response> {
+    let response: Response;
+    try {
+      response = await fetcher(path, {
+        ...init, cache: 'no-store',
+        headers: {Accept: 'application/json', ...(json === undefined ? {} : {'Content-Type': 'application/json'})},
+        ...(json === undefined ? {} : {body: JSON.stringify(json)}),
+      });
+    } catch {
+      throw new DeviceMapError('failed');
+    }
+    if (response.ok) return response;
+    const code = record(await response.json().catch(() => ({}))).code;
+    throw new DeviceMapError(code === 'device.map_gone' ? 'gone' : 'failed');
+  }
+  const read = (response: Response): Promise<unknown> => response.json().catch(() => { throw new DeviceMapError('failed'); });
+  return {
+    async available(signal) {
+      try {
+        return record(await read(await send(mapPath, {signal}))).available === true;
+      } catch {
+        return false;
+      }
+    },
+    async show(page, object, address, pins) {
+      return answerFrom(await read(await send(mapPath, {method: 'POST'}, {page, object, address, pins: pins.slice(0, MAX_MAP_PINS)})));
+    },
+    async view(map, turn, {frame, covered, selected}) {
+      await send(mapViewPath, {method: 'PUT'}, {map, turn, frame, covered, selected});
+    },
+    async next(map, after, signal) {
+      const response = await send(`${mapNextPath}?map=${map}&after=${after}`, {signal});
+      return response.status === 204 ? null : answerFrom(await read(response));
+    },
+    async position(map, shown) {
+      const {position} = record(await read(await send(mapPositionPath, {method: 'POST'}, {map, shown})));
+      if (position !== 'shown' && position !== 'off' && position !== 'denied') throw new DeviceMapError('failed');
+      return position;
+    },
+    async hide(page) {
+      await send(`${mapPath}?page=${encodeURIComponent(page)}`, {method: 'DELETE'});
+    },
+  };
+}

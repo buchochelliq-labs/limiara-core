@@ -751,6 +751,8 @@ engine and host are built, and cannot change afterwards:
   activity in progress (#364), and `device.notices` the third, built with
   the reminder; the three named above stay withheld, and
   the test checks them.)*
+  *(Amended 2026-12-24 by ADR 0041 §10: `device.map` too. Its holder is
+  handed only the pins the shell read as the owner.)*
 - `/api/v1/workspaces` reports the workspace's mode, and the UI
   contributions leave out what a local workspace does not serve, so the
   shell hides those actions instead of failing on them. The shell keeps

@@ -49,7 +49,7 @@ answered as them; the Next visit card always comes first:
 | --- | --- |
 | Next visit | Your first visit today that is not done or cancelled, with its time, status and address, **Navigate**, and the visit's quick actions you may use now; once started, its checklist and **Done**. |
 | Done today | How many of your visits today are Done, with yesterday's number under it. |
-| Today's visits | Up to ten of your visits today, in order. |
+| Today's visits | Up to ten of your visits today, in order. In the iPhone app, **Map** shows them [on a map](#todays-visits-on-a-map). |
 | Requests to assess | How many requests are New or Assessing. |
 | Unscheduled jobs | Up to ten jobs with no visit scheduled yet, oldest first; its heading opens the Unscheduled jobs report. |
 
@@ -375,6 +375,26 @@ works the same in a workspace that lives only on the phone.
 - It can come through a Focus, if you let the app send time-sensitive
   notifications in the phone's settings (iOS 15 or later).
 
+## Today's visits on a map
+
+In the iPhone app, **Map** on the Today's visits card shows them on the
+phone's own map, with the list below it.
+
+- Pins are numbered in the order of your day, as in the list. The next
+  visit is solid; the others are outlined; Done ones are grey with a tick
+  and Cancelled ones grey with a dash.
+- Tap a pin, or the visit in the list, for its time, its client and address
+  where you may see them, **Directions** and **Open visit**.
+- A visit whose address has no map position is listed as such. Limiara does
+  not guess where it is.
+- **Show where I am** asks for your phone's permission the first time. Your
+  phone draws it on the map: Limiara never receives, stores or sends the
+  position the map shows. The map does not move to you, so you see it only when you are in the area
+  shown. **Hide where I am** takes it off again.
+- The picture of the map comes from Apple, which is asked for the area the
+  map shows. With no connection it may be blank; the list and the visits
+  still work.
+
 ## Not yet
 
 These parts of ADR 0041 §7 follow in later slices, as the engine learns to
@@ -391,7 +411,7 @@ take them from a plugin:
   Scheduled when its first visit is made;
 - a visit's address filled from its job's site address;
 - checklist items that follow their visit's sharing;
-- in the Jobs app, quick actions on the next visit, clients (once Contacts is a dependency) and the map;
+- in the Jobs app, quick actions on the next visit, clients (once Contacts is a dependency) and a map of more than today's visits;
 - areas and the Office and Technician role templates;
 - Portuguese labels;
 - signature and photos, once the file field exists.

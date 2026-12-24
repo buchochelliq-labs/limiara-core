@@ -7,9 +7,10 @@
 //!
 //! These are not user permissions, which the engine checks for the member,
 //! and they grant nothing in the workspace: a plugin holding one still
-//! reads records only through the engine as the member. Of them, only
+//! reads records only through the engine as the member. Of them,
 //! `device.arrival` needs an OS permission (location), which the phone asks
-//! the member for when they turn the arrival prompt on.
+//! the member for when they turn the arrival prompt on, and `device.map`
+//! asks for it only to show them where they are.
 //!
 //! In a local workspace (ADR 0024, "Standalone workspaces") the change
 //! feed, the route context and the assistant stay closed. `device.arrival`
@@ -24,12 +25,18 @@
 //! since what it shows comes from the member's records and a tap it
 //! reports is taken as the member's. `device.notices` is the same again:
 //! it carries a text, a time and an id each, and never a record.
+//! `device.map` (ADR 0041 §10) works in a local workspace too: it carries,
+//! only while the member has the map open, a number, a label and a place
+//! for each pin the shell read as them, and no record's id. It asks the
+//! OS for the member's location only when they tap to see it on the map,
+//! and what the OS answers stays in the native map.
 
 use crate::activity::{ActivityHandle, ActivityService};
 use crate::arrival::{ArrivalHandle, ArrivalService};
 use crate::assistant::confirm::{AssistantClock, SystemClock};
 use crate::assistant::{AssistantBridge, AssistantService};
 use crate::feed::{ChangeSubscription, ReplicaFeed};
+use crate::maps::{MapHandle, MapService};
 use crate::reminders::{ReminderHandle, ReminderService};
 use crate::route::{RouteContext, RouteSubscription};
 use std::collections::BTreeSet;
@@ -62,22 +69,31 @@ pub enum LocalCapability {
     /// which there are comes from the member's records, so only the
     /// shell's own plugin holds it.
     Notices,
+    /// `device.map`: the pins the phone draws on its own map while a page
+    /// shows one (ADR 0041 §10), and saying one was tapped. It reads no
+    /// record; names and places come from the member's records, so only
+    /// the shell's own plugin holds it.
+    Map,
 }
 
 impl LocalCapability {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::ReplicaChanges,
         Self::RouteContext,
         Self::Assistant,
         Self::Arrival,
         Self::Activity,
         Self::Notices,
+        Self::Map,
     ];
 
     /// Whether only the shell's own plugins may declare the capability:
     /// the shell refuses it in a plugin an app adds.
     pub fn shell_only(self) -> bool {
-        matches!(self, Self::Arrival | Self::Activity | Self::Notices)
+        matches!(
+            self,
+            Self::Arrival | Self::Activity | Self::Notices | Self::Map
+        )
     }
 
     /// The capability's stable name.
@@ -89,6 +105,7 @@ impl LocalCapability {
             Self::Arrival => "device.arrival",
             Self::Activity => "device.activity",
             Self::Notices => "device.notices",
+            Self::Map => "device.map",
         }
     }
 }
@@ -183,6 +200,7 @@ pub struct LocalServices {
     arrival: ArrivalService,
     activity: ActivityService,
     reminders: ReminderService,
+    maps: MapService,
 }
 
 impl Default for LocalServices {
@@ -214,6 +232,7 @@ impl LocalServices {
             arrival: ArrivalService::default(),
             activity: ActivityService::default(),
             reminders: ReminderService::default(),
+            maps: MapService::default(),
         }
     }
 
@@ -235,6 +254,12 @@ impl LocalServices {
     /// workspace, a local one included, with the member's device setting.
     pub fn reminders(&self) -> &ReminderService {
         &self.reminders
+    }
+
+    /// The map's service (ADR 0041 §10): opened and closed with the
+    /// workspace, a local one included.
+    pub fn maps(&self) -> &MapService {
+        &self.maps
     }
 
     /// The services with `arrival` in place of the default arrival
@@ -275,7 +300,8 @@ impl LocalServices {
     /// the activity handle, once its member turned an activity on: it
     /// carries a label, a start time and a token. And so does the notices
     /// handle, once its member turned a reminder on: it carries texts,
-    /// times and ids made of a token.
+    /// times and ids made of a token. And so does the map handle, while the
+    /// member has a map open: it carries numbers, labels and places.
     pub fn grant(&self, declaration: &PluginDeclaration) -> PluginGrant {
         let declared = |capability| declaration.capabilities.contains(&capability);
         PluginGrant {
@@ -287,6 +313,7 @@ impl LocalServices {
             arrival: declared(LocalCapability::Arrival).then(|| self.arrival.clone()),
             activity: declared(LocalCapability::Activity).then(|| self.activity.clone()),
             reminders: declared(LocalCapability::Notices).then(|| self.reminders.clone()),
+            maps: declared(LocalCapability::Map).then(|| self.maps.clone()),
         }
     }
 }
@@ -302,6 +329,7 @@ pub struct PluginGrant {
     arrival: Option<ArrivalService>,
     activity: Option<ActivityService>,
     reminders: Option<ReminderService>,
+    maps: Option<MapService>,
 }
 
 impl PluginGrant {
@@ -318,6 +346,7 @@ impl PluginGrant {
             LocalCapability::Arrival => self.arrival.is_some(),
             LocalCapability::Activity => self.activity.is_some(),
             LocalCapability::Notices => self.reminders.is_some(),
+            LocalCapability::Map => self.maps.is_some(),
         }
     }
 
@@ -351,6 +380,14 @@ impl PluginGrant {
             .clone()
             .map(ReminderHandle::new)
             .ok_or_else(|| self.refused(LocalCapability::Notices))
+    }
+
+    /// What the phone draws on its map, and its taps (`device.map`).
+    pub fn map(&self) -> Result<MapHandle, CapabilityError> {
+        self.maps
+            .clone()
+            .map(MapHandle::new)
+            .ok_or_else(|| self.refused(LocalCapability::Map))
     }
 
     /// Subscribes to the replica change feed (`device.replica_changes`).
@@ -397,15 +434,19 @@ mod tests {
         assert_eq!(LocalCapability::Arrival.as_str(), "device.arrival");
         assert_eq!(LocalCapability::Activity.as_str(), "device.activity");
         assert_eq!(LocalCapability::Notices.as_str(), "device.notices");
+        assert_eq!(LocalCapability::Map.as_str(), "device.map");
         // What comes from the member's records is kept to the shell's own
-        // plugins: the arrival prompt's circles, the activity in progress
-        // and the reminders.
+        // plugins: the arrival prompt's circles, the activity in progress,
+        // the reminders and the map's pins.
         for capability in LocalCapability::ALL {
             assert_eq!(
                 capability.shell_only(),
                 matches!(
                     capability,
-                    LocalCapability::Arrival | LocalCapability::Activity | LocalCapability::Notices
+                    LocalCapability::Arrival
+                        | LocalCapability::Activity
+                        | LocalCapability::Notices
+                        | LocalCapability::Map
                 )
             );
         }
@@ -503,5 +544,14 @@ mod tests {
             .grant(&PluginDeclaration::new("notices", &["device.notices"]).expect("declaration"));
         assert!(notices.notices().is_ok() && notices.holds(LocalCapability::Notices));
         assert!(notices.activity().is_err() && notices.replica_changes().is_err());
+        // Nor what a map draws.
+        assert_eq!(
+            notices.map().map(|_| ()).map_err(|error| error.code()),
+            Err("device.capability_not_granted")
+        );
+        let map =
+            services.grant(&PluginDeclaration::new("maps", &["device.map"]).expect("declaration"));
+        assert!(map.map().is_ok() && map.holds(LocalCapability::Map));
+        assert!(map.arrival().is_err() && map.replica_changes().is_err());
     }
 }

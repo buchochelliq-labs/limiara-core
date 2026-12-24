@@ -72,6 +72,12 @@ workspace grants the local capabilities that reach no record and no
 network, which are `device.activity`, `device.notices` and
 `device.arrival`, and still only after the member's opt-in on that device
 (§7). Every other capability stays withheld there.
+ADR 0041 §10 adds a fourth, `device.map`: its holder is handed numbered
+pins the shell read as the owner, no record and no id, and draws them only
+while the member has the map open. It does reach a network: the phone asks
+Apple for the picture of the area shown, and sends no pin or label with it.
+It has no opt-in of its own, because opening the map is the member's act
+each time.
 
 What they mean for field service is plugin metadata, shaped like
 `[[arrival_prompts]]` (#367):

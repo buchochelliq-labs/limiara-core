@@ -406,6 +406,55 @@ record.
 The setting is kept as the activity's is, and starts off for whoever
 signs in next.
 
+## The map on a device
+
+The phone's own map under a page of the app
+([ADR 0041](../adr/0041-field-service.md) §10), on the iPhone app only;
+elsewhere `available` is false and the other calls answer `503
+device.map_unavailable`. No route takes or answers a name, an address or a
+position.
+
+- `GET /api/device/map` answers `available`: this device draws maps and a
+  workspace is open.
+- `POST /api/device/map` takes `page` (a word the page makes up for its
+  session), `object`, `address` (the address field) and `pins`, up to 50 of
+  `{"record", "look", "detail"}` in the order they are numbered: `look` is
+  `next`, `finished`, `stopped` or `other`, and `detail` up to 120
+  characters VoiceOver says after the record's name. The first request opens
+  the session, which stays open with no pins and whatever a read answers;
+  with the same `page`, the pins take the place of those before. It answers:
+  - `map`, the session's number, and `change`, which counts its changes;
+  - `read`, which counts the times the records may have changed: with a
+    higher one the page reads its own list again;
+  - `placed`, the ids that have a pin, and `unplaced`, those read and found
+    without a position; one in neither has not been read;
+  - while neither is known, `unread`: `loading`, `locked` (until the device
+    syncs), `not_available` (the member cannot read the object or the field)
+    or `failed` (it is tried again);
+  - `picture_missing`; and, once each, `tapped`, the id of a record whose pin
+    was tapped, and `position`, `off` or `denied`, when the phone stopped
+    showing the member without being asked to.
+- `PUT /api/device/map/view` takes `map`, `turn` (a number that grows with
+  each view: a lower one that arrives late changes nothing), `frame` (`x`,
+  `y`, `width` and `height` in the page's points), `covered` and `selected`
+  (the id of the record whose pin is drawn larger, or null).
+- `GET /api/device/map/next?map=&after=` waits up to 25 seconds for a
+  change after the change `after`: `200` with the same answer as the
+  `POST`, or `204`.
+- `POST /api/device/map/position` with `{"map", "shown"}` shows the member
+  where they are, or hides it. The first time, the phone asks them. It
+  answers `position`: `shown`, `off` or `denied`.
+- `DELETE /api/device/map?page=` ends the session with that word. It waits
+  for no read, and the word opens nothing again.
+
+The session ends by itself when the workspace closes, when the page is
+loaded again and when, with the app in front, neither a `POST` nor a `next`
+has waited for 15 seconds. A `next` the page gave up still waits its 25
+seconds, so a map whose end was never heard stays drawn for some 40 seconds
+at worst. A call that names one that ended answers `410 device.map_gone`. The
+other refusals are `400 device.map_invalid` and `409
+device.map_no_workspace`.
+
 ## Speech on a device
 
 Voice answers and voice notes (ADR 0051) turn what the member says into

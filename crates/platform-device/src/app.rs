@@ -33,6 +33,7 @@ use crate::assistant::DeviceAssistantSettings;
 use crate::capabilities::{LocalServices, PluginDeclaration, PluginGrant};
 use crate::energy_share::{EnergyDays, EnergySharing, EnergySharingError, EnergySharingStatus};
 use crate::feed::{ClearReason, FeedTap};
+use crate::maps::MapService;
 use crate::reminders::{ReminderService, ReminderSettings, ReminderSettingsError};
 use crate::{
     device_databases, Bridge, DatabaseKey, DatabaseKeys, DeviceHost, KeyError, Member, Workspace,
@@ -1108,12 +1109,16 @@ impl Controller {
                 self.local
                     .reminders()
                     .opened(bridge.host().engine().clone());
+                // And so does the map (ADR 0041 §10).
+                self.local.maps().opened(bridge.host().engine().clone());
             }
             _ => {
                 self.local.arrival().detached();
                 // What the phone shows stays until the app knows better.
                 self.local.activity().detached();
                 self.local.reminders().detached();
+                // The map is part of the page: with no workspace, none.
+                self.local.maps().closed();
             }
         }
         if let Ok(mut slot) = self.bridge.write() {
@@ -1563,6 +1568,8 @@ impl Controller {
         self.local.activity().ask();
         // One made, moved or cancelled changes what is reminded of.
         self.local.reminders().ask();
+        // One deleted or given another address moves on the map.
+        self.local.maps().ask();
         if let Some(sync) = self.sync.read().ok().and_then(|sync| sync.clone()) {
             sync.local_change();
         }
@@ -1888,6 +1895,7 @@ impl Controller {
             self.local.arrival().clone(),
             self.local.activity().clone(),
             self.local.reminders().clone(),
+            self.local.maps().clone(),
             stopped,
         ));
         *active = Some(Active {
@@ -2020,6 +2028,8 @@ impl Controller {
         // Nor is what is reminded of the same (ADR 0054 §5), and the lease
         // lasts longer.
         self.local.reminders().ask();
+        // A record may have left the member's sight, or moved.
+        self.local.maps().ask();
         let mut open = false;
         self.update(|status| {
             status.last_synced_at = Some(Utc::now());
@@ -2702,6 +2712,7 @@ impl Controller {
         self.local.arrival().closed();
         self.local.activity().closed();
         self.local.reminders().closed();
+        self.local.maps().closed();
         // Plugins hear it before the replica goes, so they can clear what
         // they derived from it; nothing the workspace reports after it is
         // published.
@@ -2711,6 +2722,7 @@ impl Controller {
         self.local.arrival().drained().await;
         self.local.activity().drained().await;
         self.local.reminders().drained().await;
+        self.local.maps().drained().await;
         stop_worker(&mut active).await;
         self.forget(&active).await;
         // Only now can another sign-in start: nothing of this workspace is
@@ -2764,11 +2776,13 @@ impl Controller {
         self.local.arrival().closed();
         self.local.activity().closed();
         self.local.reminders().closed();
+        self.local.maps().closed();
         self.local.feed().clear(&active.tap, ClearReason::SignedOut);
         self.local.assistant().drained().await;
         self.local.arrival().drained().await;
         self.local.activity().drained().await;
         self.local.reminders().drained().await;
+        self.local.maps().drained().await;
         stop_worker(&mut active).await;
         let shared = {
             let stored = active.sink.stored.lock().await;
@@ -3037,6 +3051,8 @@ impl Controller {
         // and nothing to remind of.
         self.local.activity().ask();
         self.local.reminders().ask();
+        // Nor may a map still show its records.
+        self.local.maps().plugins_changed();
         Ok(())
     }
 
@@ -3115,11 +3131,13 @@ impl Controller {
         self.local_files.suspend().await;
     }
 
-    /// The phone unlocked: the next request opens the local file again.
+    /// The phone unlocked: the next request opens the local file again. A
+    /// page showing a map is told, for what it could not read meanwhile.
     pub async fn resume_local(&self) {
         let _open = self.local_open.lock().await;
         let _mark = self.mark(crate::marks::Action::Unlock);
         self.local_files.resume().await;
+        self.local.maps().ask();
     }
 
     async fn open_locked(
@@ -3267,8 +3285,10 @@ impl Controller {
             self.local.activity().detached();
             // The reminders already written are shown with the app closed.
             self.local.reminders().detached();
+            self.local.maps().closed();
             self.local.activity().drained().await;
             self.local.reminders().drained().await;
+            self.local.maps().drained().await;
             self.local.assistant().drained().await;
             stop_worker(&mut active).await;
             // Suspended, not just closed: a request still holding the old
@@ -3336,6 +3356,7 @@ impl Controller {
         self.local.arrival().drained().await;
         self.local.activity().drained().await;
         self.local.reminders().drained().await;
+        self.local.maps().drained().await;
         files.close_all().await;
         self.signed_out(None);
     }
@@ -4133,6 +4154,7 @@ async fn watch_lease(
     arrival: ArrivalService,
     activity: ActivityService,
     reminders: ReminderService,
+    maps: MapService,
     mut stopped: watch::Receiver<bool>,
 ) {
     loop {
@@ -4140,10 +4162,11 @@ async fn watch_lease(
             return;
         }
         // A lease that just locked empties what the phone watches, and
-        // ends what its lock screen shows.
+        // ends what its lock screen and its map show.
         arrival.ask();
         activity.ask();
         reminders.ask();
+        maps.check();
         let wait = match tap.check_lease(&engine).await {
             Ok(lease) => lease
                 .expires_at

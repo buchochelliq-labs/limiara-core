@@ -1,0 +1,47 @@
+import {describe, expect, it, vi} from 'vitest';
+import {createDeviceMapClient, MAX_MAP_PINS, type MapPin} from './map';
+
+const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), {status, headers: {'content-type': 'application/json'}});
+const pin = (record: string): MapPin => ({record, look: 'other', detail: '10:30'});
+
+describe('the phone\'s map client', () => {
+  it('sends which records to draw, never a name or a place, and reads the answer', async () => {
+    const fetcher = vi.fn(async () => json({map: 3, change: 1, placed: ['a', 7], unplaced: ['b'], position: 'denied', read: 2, picture_missing: true, tapped: 'a'}));
+    const client = createDeviceMapClient(fetcher as unknown as typeof fetch);
+    expect(await client.show('p', 'o', 'address', [pin('a')])).toEqual({map: 3, change: 1, read: 2, unread: null, placed: ['a'], unplaced: ['b'], position: 'denied', pictureMissing: true, tapped: 'a'});
+    const [path, init] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
+    expect([path, init.method]).toEqual(['/api/device/map', 'POST']);
+    expect(JSON.parse(String(init.body))).toEqual({page: 'p', object: 'o', address: 'address', pins: [{record: 'a', look: 'other', detail: '10:30'}]});
+  });
+
+  it('says why it is not known which records have a pin', async () => {
+    const told = async (unread: unknown) => (await createDeviceMapClient((async () => json({map: 1, change: 2, unread, placed: []})) as unknown as typeof fetch).next(1, 1))?.unread;
+    expect([await told('locked'), await told('loading'), await told('unheard'), await told(undefined)]).toEqual(['locked', 'loading', 'failed', null]);
+  });
+
+  it('sends no more records than the shell draws', async () => {
+    const fetcher = vi.fn(async () => json({map: 1, change: 1, placed: []}));
+    await createDeviceMapClient(fetcher as unknown as typeof fetch).show('p', 'o', 'a', Array.from({length: MAX_MAP_PINS + 1}, (_, index) => pin(String(index))));
+    const [, init] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
+    expect((JSON.parse(String(init.body)) as {pins: unknown[]}).pins).toHaveLength(MAX_MAP_PINS);
+  });
+
+  it('says there is no map whenever the shell does not say there is one', async () => {
+    for (const answer of [async () => json({available: false}), async () => json({}, 404), async () => new Response('x'), async () => { throw new Error('off'); }]) {
+      expect(await createDeviceMapClient(answer as unknown as typeof fetch).available()).toBe(false);
+    }
+    expect(await createDeviceMapClient((async () => json({available: true})) as unknown as typeof fetch).available()).toBe(true);
+  });
+
+  it('tells why a request came to nothing, and nothing new from a failure', async () => {
+    const refusing = (code: string, status: number) => createDeviceMapClient((async () => json({code}, status)) as unknown as typeof fetch);
+    await expect(refusing('device.map_gone', 410).next(1, 1)).rejects.toMatchObject({reason: 'gone'});
+    await expect(refusing('device.map_unavailable', 503).show('p', 'o', 'a', [])).rejects.toMatchObject({reason: 'failed'});
+    expect(await createDeviceMapClient((async () => new Response(null, {status: 204})) as unknown as typeof fetch).next(1, 1)).toBeNull();
+  });
+
+  it('is told whether the member is shown, and refuses any other answer', async () => {
+    expect(await createDeviceMapClient((async () => json({position: 'denied'})) as unknown as typeof fetch).position(1, true)).toBe('denied');
+    await expect(createDeviceMapClient((async () => json({position: {latitude: 1}})) as unknown as typeof fetch).position(1, true)).rejects.toMatchObject({reason: 'failed'});
+  });
+});

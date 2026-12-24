@@ -11,7 +11,9 @@
 //! Presentations:
 //!
 //! - `list`: up to ten records of a record query, each with its name and
-//!   up to three of the fields the query selects (`fields`);
+//!   up to three of the fields the query selects (`fields`); optionally
+//!   with what a device needs to show the same records on a map (`map`),
+//!   and then with fields through one of their lookups (`through`);
 //! - `count`: the number of records a `SELECT COUNT() … FROM …` query
 //!   counts, without `GROUP BY`, optionally beside a comparison period
 //!   (`compare`): a second count over the same object, under the same
@@ -108,9 +110,34 @@ pub struct DashboardCardDecl {
     /// no other action, so actions a workspace adds never crowd these out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<String>,
-    /// For `next` only: fields of the record one of its lookups points at.
+    /// For `next`, and for a `list` with a `map`: fields of the record one
+    /// of the record's lookups points at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub through: Option<CardThroughDecl>,
+    /// For `list` only: what shows its records on a map as well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map: Option<CardMapDecl>,
+}
+
+/// How a `list` card's records are shown on a map, on a device that has
+/// one: where each is, when it is and how far along it is, by short names
+/// of the card object's own fields. The engine reads them as the member; a
+/// member who may not read the address, the start or the status is offered
+/// the card without its map.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CardMapDecl {
+    /// An address field: its coordinates, as they were saved, place the
+    /// record. Nothing is looked up from its text.
+    pub address: String,
+    /// A date and time field.
+    pub starts: String,
+    /// A date and time field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends: Option<String>,
+    /// A single-value picklist, whose options' outcomes say which records
+    /// are finished.
+    pub status: String,
 }
 
 /// Up to three `fields` of the record the card's record points at through
@@ -401,6 +428,9 @@ pub fn validate_cards(
                 issue("a card's target names one of the plugin's objects or reports, or a dependency's")
             })?;
         }
+        if card.map.is_some() && card.presentation != CardPresentation::List {
+            return Err(issue("only a list card has a map"));
+        }
         match card.presentation {
             CardPresentation::Report => {
                 if card.compare.is_some() {
@@ -460,11 +490,19 @@ pub fn validate_cards(
                     }
                     if presentation == CardPresentation::Next {
                         check_card_actions(&card.actions, &outline, scope).map_err(issue)?;
-                        if let Some(through) = &card.through {
-                            check_through(through, &outline, scope).map_err(issue)?;
+                    } else if !card.actions.is_empty() {
+                        return Err(issue("only a next card has actions"));
+                    }
+                    if let Some(map) = &card.map {
+                        check_map(map, &outline, scope).map_err(issue)?;
+                    }
+                    if let Some(through) = &card.through {
+                        if presentation == CardPresentation::List && card.map.is_none() {
+                            return Err(issue(
+                                "only a next card, or a list card with a map, has through fields",
+                            ));
                         }
-                    } else if !card.actions.is_empty() || card.through.is_some() {
-                        return Err(issue("only a next card has actions or through fields"));
+                        check_through(through, &outline, scope).map_err(issue)?;
                     }
                     if outline.grouped || outline.select.iter().any(|item| item.contains('(')) {
                         return Err(issue(
@@ -584,7 +622,40 @@ fn check_card_actions(
     Ok(())
 }
 
-/// A `next` card's through fields: a lookup of the card's own object to
+/// A `list` card's map: fields of the plugin's own object, each of the
+/// type its place on the map needs.
+fn check_map(
+    map: &CardMapDecl,
+    card: &QueryOutline,
+    scope: &AppScope<'_>,
+) -> Result<(), &'static str> {
+    let Some(object) = own_object(card, scope) else {
+        return Err("a card with a map reads one of the plugin's own objects");
+    };
+    let is = |name: &str, field_type: ObjectFieldType| {
+        object
+            .fields
+            .iter()
+            .any(|field| field.name == name && field.field_type == field_type)
+    };
+    if !is(&map.address, ObjectFieldType::Address) {
+        return Err("a map's address is one of its object's address fields");
+    }
+    if !is(&map.starts, ObjectFieldType::DateTime)
+        || map
+            .ends
+            .as_deref()
+            .is_some_and(|ends| !is(ends, ObjectFieldType::DateTime))
+    {
+        return Err("a map's starts and ends are date and time fields of its object");
+    }
+    if !is(&map.status, ObjectFieldType::Picklist) {
+        return Err("a map's status is one of its object's single-value picklists");
+    }
+    Ok(())
+}
+
+/// A card's through fields: a lookup of the card's own object to
 /// another of the plugin's objects, and up to three of that object's fields.
 fn check_through(
     through: &CardThroughDecl,

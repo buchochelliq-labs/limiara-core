@@ -23,6 +23,7 @@
 
 use crate::model::{FieldType, ObjectDefinition};
 use crate::query::QueryRequest;
+use crate::record_places::coordinates;
 use crate::service::ObjectService;
 use crate::{ObjectError, QuickActionKind, Record};
 use chrono::{DateTime, Utc};
@@ -71,18 +72,6 @@ fn not_for_member(error: &ObjectError) -> bool {
         error,
         ObjectError::Validation(_) | ObjectError::NotFound | ObjectError::PermissionDenied
     )
-}
-
-/// The coordinates an address value holds, when both are numbers in range.
-fn coordinates(value: Option<&Value>) -> Option<(f64, f64)> {
-    let address = value?.as_object()?;
-    let latitude = address.get(crate::address::LATITUDE)?.as_f64()?;
-    let longitude = address.get(crate::address::LONGITUDE)?.as_f64()?;
-    (latitude.is_finite()
-        && longitude.is_finite()
-        && (-90.0..=90.0).contains(&latitude)
-        && (-180.0..=180.0).contains(&longitude))
-    .then_some((latitude, longitude))
 }
 
 fn instant(value: Option<&Value>) -> Option<DateTime<Utc>> {

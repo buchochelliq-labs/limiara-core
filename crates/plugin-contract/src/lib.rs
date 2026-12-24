@@ -3455,6 +3455,86 @@ checklist = { object = "item", field = "visit", done = "done", required = "requi
     }
 
     #[test]
+    fn a_list_cards_map_is_validated_when_the_manifest_is_read() {
+        const CARD: &str = r#"
+[[objects.fields]]
+name = "begins"
+label = "Begins"
+field_type = "date_time"
+
+[[objects.fields]]
+name = "over"
+label = "Over"
+field_type = "date_time"
+
+[[objects.fields]]
+name = "place"
+label = "Place"
+field_type = "address"
+
+[[objects.fields]]
+name = "site"
+label = "Site"
+field_type = "lookup"
+reference_object = "example.work:site"
+
+[[objects]]
+name = "site"
+label = "Site"
+plural_label = "Sites"
+key_prefix = "sit"
+
+[[objects.fields]]
+name = "access"
+label = "Access"
+field_type = "long_text"
+
+[[dashboard_cards]]
+name = "todays"
+label = "Today"
+presentation = "list"
+query = "SELECT name FROM example.work:visit WHERE owner = $me"
+map = { address = "place", starts = "begins", ends = "over", status = "status" }
+through = { lookup = "site", fields = ["access"] }
+"#;
+        let manifest =
+            |cards: &str| objects_manifest("example.work", &format!("{VISIT_WORK}{cards}"));
+        let parsed = manifest(CARD).expect("a valid map");
+        let map = parsed.dashboard_cards[0].map.as_ref().expect("the map");
+        assert_eq!(map.address, "place");
+        assert_eq!(map.ends.as_deref(), Some("over"));
+        manifest(&CARD.replacen("ends = \"over\", ", "", 1)).expect("an end is optional");
+        let refused = |from: &str, to: &str| {
+            assert!(CARD.contains(from), "{from}");
+            match manifest(&CARD.replacen(from, to, 1)) {
+                Err(ManifestError::InvalidDashboardCard { reason, .. }) => reason,
+                other => panic!("expected a card error, got {other:?}"),
+            }
+        };
+        assert!(
+            refused("presentation = \"list\"", "presentation = \"next\"")
+                .contains("only a list card has a map")
+        );
+        assert!(refused("address = \"place\"", "address = \"begins\"").contains("address"));
+        assert!(refused("starts = \"begins\"", "starts = \"place\"").contains("date and time"));
+        assert!(refused("ends = \"over\"", "ends = \"nope\"").contains("date and time"));
+        assert!(refused("status = \"status\"", "status = \"site\"").contains("picklist"));
+        // Without a map a list has nowhere to show another record's fields.
+        assert!(refused(
+            "map = { address = \"place\", starts = \"begins\", ends = \"over\", status = \"status\" }\n",
+            ""
+        )
+        .contains("through fields"));
+        assert!(refused("fields = [\"access\"]", "fields = []").contains("1 to 3"));
+        // Nor has a count or a report card a map.
+        assert!(refused(
+            "presentation = \"list\"\nquery = \"SELECT name FROM",
+            "presentation = \"count\"\nquery = \"SELECT COUNT() FROM"
+        )
+        .contains("only a list card has a map"));
+    }
+
+    #[test]
     fn next_card_actions_and_through_fields_are_validated_when_the_manifest_is_read() {
         const CARD: &str = r#"
 [[objects.fields]]

@@ -239,3 +239,55 @@
 .widget-builder__order > .ui-field { flex: 1 1 12rem; min-width: 0; }
 .widget-builder__query { margin: 0; padding: var(--space-3); overflow-x: auto; white-space: pre-wrap; word-break: break-word; border-radius: var(--radius-md); background: var(--surface-subtle); font-size: var(--text-sm); }
 .widget-builder__actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
+
+/* The card's records on the phone's map (ADR 0041 §10). The map itself is a
+   native view drawn above the page exactly over the slot, so nothing here
+   may lie over the slot: the header and the notices sit above it, the list
+   below it, or beside it on a phone held sideways. Under the shell's
+   dialogs and drawers, which cover it. */
+.today-card__row--map { align-items: center; }
+.today-map { position: fixed; inset: 0; z-index: 42; display: grid; grid-template: auto auto minmax(9rem, 1fr) auto / minmax(0, 1fr); padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px); color: var(--text-primary); background: var(--surface-canvas); overflow: hidden; }
+.today-map:focus { outline: none; box-shadow: none; }
+.today-map__header { grid-row: 1; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); padding: var(--space-2); }
+.today-map__header .ui-button { min-height: var(--target-min); }
+.today-map__header .today-map__me { padding-inline: var(--space-2); }
+.today-map__header .ui-button > span { gap: var(--space-1); }
+.today-map__back { padding-inline: var(--space-1); }
+.today-map__title { flex: 1 1 auto; margin: 0; font-size: var(--text-md, 1rem); line-height: var(--leading-tight); font-weight: 700; }
+.today-map__notices { grid-row: 2; display: grid; gap: var(--space-2); padding: 0 var(--space-3); }
+.today-map__notice { margin: 0 0 var(--space-2); padding: var(--space-3); border: 1px solid var(--border-warning); border-radius: var(--radius-md); font-size: var(--text-sm); background: var(--surface-warning); }
+.today-map__slot { grid-row: 3; display: grid; place-items: center; min-height: 0; padding: var(--space-3); overflow: hidden; color: var(--text-secondary); background: var(--surface-muted); }
+.today-map__message { display: grid; justify-items: center; gap: var(--space-3); max-width: 22rem; text-align: center; }
+.today-map__message p { margin: 0; }
+.today-map__message > svg { width: 1.75rem; height: 1.75rem; }
+.today-map__sheet { grid-row: 4; max-height: 52dvh; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-4) var(--space-4) calc(var(--space-4) + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--border-subtle); background: var(--surface-raised); }
+.today-map__count { margin: 0 0 var(--space-2); font-weight: 700; }
+.today-map__empty { margin: 0; color: var(--text-muted); }
+.today-map__list { margin: 0; padding: 0; list-style: none; }
+.today-map__list li { border-top: 1px solid var(--border-subtle); }
+.today-map__row { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-3); width: 100%; min-height: var(--target-min); padding: var(--space-2) 0; border: 0; color: inherit; text-align: start; background: transparent; cursor: pointer; }
+.today-map__badge { display: grid; place-items: center; min-width: 1.75rem; height: 1.75rem; padding: 0 var(--space-1); box-sizing: border-box; border: 2px solid var(--action-primary); border-radius: var(--radius-pill); color: var(--action-primary); font-size: var(--text-sm); font-weight: 700; background: var(--surface-raised); }
+.today-map__badge--next { color: var(--text-on-accent); background: var(--action-primary); }
+.today-map__badge--finished, .today-map__badge--stopped { border-color: var(--text-muted); color: var(--surface-raised); background: var(--text-muted); }
+.today-map__badge--missing { border-style: dashed; border-color: var(--text-muted); color: var(--text-muted); }
+.today-map__time { font-weight: 700; font-variant-numeric: tabular-nums; }
+.today-map__what { display: grid; min-width: 0; }
+.today-map__name { font-weight: 700; overflow-wrap: anywhere; }
+.today-map__row--finished .today-map__name, .today-map__row--finished .today-map__time, .today-map__row--stopped .today-map__name, .today-map__row--stopped .today-map__time { color: var(--text-muted); }
+.today-map__where { margin: 0; color: var(--text-muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.today-map__status { color: var(--text-action); font-size: var(--text-sm); font-weight: 700; }
+.today-map__details { display: grid; gap: var(--space-1); }
+.today-map__all { justify-self: start; min-height: var(--target-min); margin-inline-start: calc(-1 * var(--space-2)); padding-inline: var(--space-1) var(--space-2); }
+.today-map__line { margin: 0; color: var(--text-action); font-size: var(--text-sm); font-weight: 700; }
+.today-map__heading { margin: 0; font-size: var(--text-xl); line-height: var(--leading-tight); overflow-wrap: anywhere; }
+.today-map__heading:focus { outline: none; box-shadow: none; }
+.today-map__through { margin: 0; overflow-wrap: anywhere; }
+.today-map__address { font-style: normal; overflow-wrap: anywhere; }
+.today-map__actions { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-3); }
+.today-map__actions > .ui-button { flex: 1 1 9rem; }
+@media (orientation: landscape) and (max-height: 32rem) {
+  .today-map { grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1fr); }
+  .today-map__header, .today-map__notices { grid-column: 1 / -1; }
+  .today-map__sheet { grid-row: 3; grid-column: 2; max-height: none; border-top: 0; border-inline-start: 1px solid var(--border-subtle); }
+}
+@media (forced-colors: active) { .today-map__badge { forced-color-adjust: none; } }

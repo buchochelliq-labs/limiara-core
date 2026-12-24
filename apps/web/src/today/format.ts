@@ -8,7 +8,7 @@
 import {formatValue, type FieldType, type ObjectDescription, type ObjectField} from '../objects/api';
 import {addressText, isMaskedValue} from '../objects/address';
 import {routeObject} from '../shell/apps';
-import type {CardAction, CardBody, CardChecklist, CardCompare, CardRecord} from './api';
+import type {CardAction, CardBody, CardChecklist, CardCompare, CardMap, CardRecord} from './api';
 
 /** Standard fields that hold a member's user id. */
 const USER_FIELDS = new Set(['owner', 'created_by', 'updated_by']);
@@ -41,7 +41,7 @@ export type ShownThrough = {key: string; label: string; text: string; long: bool
 
 /** A card ready to draw. */
 export type ShownCard =
-  | {presentation: 'list'; records: ShownRecord[]}
+  | {presentation: 'list'; records: ShownRecord[]; map?: CardMap}
   | {presentation: 'count'; count: number; compare?: CardCompare}
   | {presentation: 'next'; record: ShownRecord | null; actions: CardAction[]; checklist?: CardChecklist}
   | Extract<CardBody, {presentation: 'report'}>;
@@ -131,7 +131,7 @@ export async function prepareCard(body: CardBody, lookups: CardLookups): Promise
     const through = (given ?? []).map(field => ({key: field.key, label: field.label, text: clipThrough(formatCardValue(field.key, field.value, undefined, undefined)), long: field.type === 'long_text'})).filter(field => field.text.trim() !== '');
     return {...rest, fields, ...(through.length ? {through} : {})};
   };
-  if (body.presentation === 'list') return {presentation: 'list', records: body.records.map(show)};
+  if (body.presentation === 'list') return {presentation: 'list', records: body.records.map(show), ...(body.map ? {map: body.map} : {})};
   const next = body.record ? withPeriod(body.record, show) : null;
   return {presentation: 'next', record: next, actions: next ? body.actions ?? [] : [], ...(next && body.checklist ? {checklist: body.checklist} : {})};
 }

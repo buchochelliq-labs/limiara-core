@@ -895,6 +895,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "device-maps"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+]
+
+[[package]]
 name = "device-notices"
 version = "0.1.0"
 dependencies = [
@@ -943,6 +953,7 @@ dependencies = [
  "device-browser",
  "device-contacts",
  "device-keystore",
+ "device-maps",
  "device-notices",
  "device-places",
  "device-push",

@@ -899,6 +899,102 @@ picked up.
 - **Native code** maps the platform's calls onto bridge requests and back.
   It holds no business logic and names no object.
 
+#### As built: today's visits on the iPhone
+
+The first part is built, for the iPhone only: a **Map** button on the
+Today card that lists today's visits. Other days, other lists, iPad and
+Android are not offered.
+
+- **The manifest says what is mapped.** A `list` card may declare `map`:
+  the object's address field, its start, an optional end, and the status
+  field ([objects](../plugins/objects.md#dashboard-cards)). The engine
+  answers it only on a device, and only to a member who can read the
+  address, the start and the status. The shell and the native code learn nothing of visits: "Next",
+  finished and stopped follow the outcomes the status field already
+  declares (ADR 0037 §1), and every other word is the object's own label or
+  the app's catalogue.
+- **The map is native; everything around it is the page.** The page leaves
+  a rectangle free and the plugin lays an `MKMapView` over it, above the
+  web view. The header, notices, list and details are web, above and below
+  that rectangle, so they keep the app's text size, language, theme,
+  keyboard and VoiceOver behaviour, and names and addresses need not be
+  handed to native code to be listed. The mock-up floats the header and the
+  sheet over the map. A web view cannot show part of itself above a native
+  view that lies on it, and a map under a see-through web view would have
+  to pass touches between the two. So nothing overlaps the map, and the
+  sheet is not dragged. When a dialog, a drawer or the arrival question
+  covers the rectangle, the map is hidden until it is gone.
+- **The shell reads, not the page.** The page sends the object, the
+  address field and up to 50 record ids in order, each with a look and the
+  words said beside its name (its time and state). The shell reads names
+  and coordinates through the engine as the member and hands the plugin a
+  number, a label for VoiceOver, a look and a place for each pin: no
+  record id, no address, no client. A record whose address is masked,
+  unreadable or without coordinates has no pin, and nothing is looked up.
+- **One session for the page's life.** The page opens a session with its
+  first records, under a word it makes up. The session stays open with no
+  records and after a read that failed, so the page always hears what
+  changes, that the workspace locked, and that a read works again. It ends
+  only when the page leaves, when what allowed it ends, or in silence.
+- **It goes with what allowed it.** Sign-out, a wipe, closing or switching
+  the workspace and a page loaded again end the session and clear the map at
+  once. A changed profile or plugin clears the map until it has been read
+  again as the member now is, also when that happens during a read. A local
+  change, a sync and the app coming back read it again; a read that fails, a
+  locked lease included, draws nothing. While the workspace is locked the
+  page shows no name or address either, until its records have been read
+  again. The page keeps the map while its card is read again after a failure
+  that may pass, for some 15 seconds, and without names while the phone's
+  files are locked; after an unlock the shell reads the map again at once. A
+  card that is refused or no longer there closes it. A drawing the plugin refuses is
+  handed to it again until it takes it.
+- **The list and the pins change together.** After a change the shell reads
+  the pins again and tells the page, also when no pin moved: the page reads
+  its card again, so a new address, time, status or owner shows in the list,
+  the numbers and Directions. Reading the card, a tap and the lease looked
+  at again are not changes, so nothing goes round in a circle. An answer
+  names the records it found with a position and those without; one in
+  neither has not been read, and the page never says that it has none.
+  The page names the record it shows, not a number, and a tap names the
+  revision of the pins it was on, so new numbers never apply to old pins.
+- **Hiding waits for nothing.** The map lies above the page, so the page
+  says that something covers it, or that it is over, beside any read under
+  way and again until the shell hears it, also after the page has left. An
+  ended word draws nothing again. Of two views that cross, the later stays.
+  The page stops repeating to a shell that always refuses, because silence
+  ends the map all the same: the shell ends a session when nothing has
+  waited for its next change for 15 seconds while the app is in front. A
+  request the page gave up still waits up to 25 seconds in the shell, so at
+  worst a map whose end was never heard stays drawn for some 40 seconds.
+  Behind, iOS may run the app while the page's code stands still, so that
+  silence does not count. A page whose session ended opens another once by
+  itself, then at the member's tap.
+- **The member's position.** The plugin has a location manager of its own,
+  made at the first tap on "Show where I am", and asks for when-in-use
+  permission then. MapKit draws the dot, and the app never receives, stores
+  or sends the position the map shows. (With "While Using", the arrival
+  prompt of §13 does compare positions with its addresses, on the phone
+  only.) The answer to the shell is `shown`, `off` or
+  `denied`, never a place. The map does not move or widen to the member:
+  that would make Apple serve the area round them, and so tell it about
+  where they are. A member outside the area shown sees no dot, and nothing
+  more is offered for now. The dot stops while the map is covered or the
+  app is in the background, and ends with the map. The page says the member
+  is hidden only once the phone has said so, and that they are no longer
+  shown when the permission is taken away in Settings. The arrival prompt (§13) keeps
+  its own manager; iOS holds one location permission for the app, so an
+  answer given here is also what the prompt finds.
+- **Offline.** Pins, list, details and Directions work from the device's
+  copy. The picture comes from Apple and may be blank, and the page says so.
+- **The app switcher.** The app has no snapshot guard. A snapshot of the
+  map screen shows numbered pins, and the list as any page of the app does.
+- **A workspace on the phone only** has the same map: its grant includes
+  `device.map` (ADR 0054 §2).
+- **Limits.** The map shows what the card lists, at most ten records. Only
+  the visit's own address is used; the arrival prompt also falls back to
+  the job's site address, the map does not. The Swift is compiled by CI
+  only, and has not yet run on an iPhone.
+
 ### 11. The map view on the web
 
 An object home can show its records on a **map**, for objects with an

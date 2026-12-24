@@ -20,6 +20,7 @@ so sharing, permissions and the offline lease still decide.
 | `device.activity` | What the phone shows as in progress on its lock screen ([ADR 0054](../adr/0054-notifications-the-phone-writes.md) §2): a label, a start time, the time from which that is no longer known to be true and an opaque token, or nothing; and reporting that it was tapped. It reads no record, but what it shows comes from the member's records and a tap is taken as the member's, so it is the shell's own: no plugin an app adds may declare it. |
 | `device.notices` | The notices the phone shows at a time of their own ([ADR 0054](../adr/0054-notifications-the-phone-writes.md) §2): a text, a time and an opaque id each; and reporting that one was tapped. It reads no record, but which there are comes from the member's records, so it is the shell's own: no plugin an app adds may declare it. |
 | `device.arrival` | The arrival prompt's circles (ADR 0041 §13): an opaque token, a centre, a radius and a window each, with the question's words; and reporting that one was entered, left or answered. It reads no record, but the centres come from the member's records, so it is the shell's own: no plugin an app adds may declare it. |
+| `device.map` | The phone's own map under a page of the app ([ADR 0041](../adr/0041-field-service.md) §10): numbered pins with a label, a look and a place each, and the rectangle they are drawn in, or nothing; and reporting that a pin was tapped or the picture is missing. It reads no record, but the pins come from the member's records, so it is the shell's own: no plugin an app adds may declare it. |
 
 Declare them with `platform_device::capabilities::PluginDeclaration`, and
 ask the controller for the grant when the shell builds the plugin:
@@ -34,13 +35,15 @@ let refused = grant.replica_changes();    // not declared: device.capability_not
 An unknown capability name refuses the whole declaration
 (`device.capability_unknown`). Two need an OS
 permission, asked when the member turns the feature on: `device.arrival`
-(location and notifications) and `device.notices` (notifications). The
+(location and notifications) and `device.notices` (notifications).
+`device.map` needs none to draw; showing the member on the map asks for
+location while the app is in use, at their first tap. The
 web view reaches none of them: no route of the local command bridge
 serves the feed, and the route context only takes messages from the web
 shell, never hands them back.
 
-A local workspace grants only `device.arrival`, `device.activity` and
-`device.notices`
+A local workspace grants only `device.arrival`, `device.activity`,
+`device.notices` and `device.map`
 ([ADR 0054](../adr/0054-notifications-the-phone-writes.md) §2); the feed,
 the route context and the assistant stay closed there.
 
@@ -181,6 +184,27 @@ entry cannot be, and says when the phone last entered or left a watched
 place (ADR 0041 §13, an accepted residual). The plugin also asks iOS
 which side of a circle the phone is on, for a place it is not known to
 have left. The calls it uses need no more than iOS 13.
+
+## The map
+
+`grant.map()` gives a `MapHandle`. `changed()` answers what to draw each
+time it changes: the map's number, the revision of its pins, its pins, the rectangle in the page's
+points, whether something of the page covers it, and which pin is chosen;
+or nothing. Draw exactly that, above the web view and only inside the
+rectangle, and on nothing remove every pin and the member's position. A
+map with a new number starts by showing all its pins; the same number
+keeps what the member moved it to. `tapped(map, revision, number)`,
+`picture(map, missing)` and `position_ended(map, why)` report what happened;
+a report about a map that is no longer shown, or a tap on pins that have
+changed since, is dropped. `active(active)` says whether the app is in
+front.
+
+The shell's own `device-maps` plugin (iPhone, MapKit) is the only holder,
+and that is enforced as for `device.arrival`. It may show the member's own
+position, at their tap, and answers only whether it does: a position is
+never returned, stored, logged or sent. It is built by CI's iOS job but
+has not yet run on an iPhone. The page's side is
+[`/api/device/map`](../api/device.md#the-map-on-a-device).
 
 ## The replica change feed
 

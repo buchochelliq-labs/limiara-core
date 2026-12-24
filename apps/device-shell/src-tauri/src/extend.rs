@@ -19,7 +19,7 @@
 //! capability refuses the declaration, and a handle the plugin did not
 //! declare is refused (`device.capability_not_granted`). A capability that
 //! is the shell's own (`device.arrival`, `device.activity`,
-//! `device.notices`) refuses the
+//! `device.notices`, `device.map`) refuses the
 //! plugin (`device.capability_shell_only`). A plugin holding a
 //! capability still reads records only through the engine as the member.
 //! The web view reaches none of it.
@@ -32,6 +32,7 @@ use std::collections::BTreeSet;
 pub const SHELL_PLUGINS: &[&str] = &[
     device_arrival::NAME,
     device_keystore::NAME,
+    device_maps::NAME,
     device_notices::NAME,
     device_browser::NAME,
     device_push::NAME,
@@ -133,7 +134,7 @@ impl<A> ExtraPlugin<A> {
         // What only the shell's own plugins hold is not for an app's: the
         // arrival prompt's circles come from the member's records, and an
         // answer reported through them is taken as the member's; what the
-        // lock screen shows comes from their records too.
+        // lock screen and the map show comes from their records too.
         if let Some(capability) = declaration
             .capabilities()
             .iter()
@@ -330,14 +331,14 @@ mod tests {
     }
 
     #[test]
-    fn an_extra_plugin_cannot_declare_what_the_lock_screen_shows() {
-        for capability in ["device.activity", "device.notices"] {
+    fn an_extra_plugin_cannot_declare_what_the_lock_screen_or_the_map_shows() {
+        for capability in ["device.activity", "device.notices", "device.map"] {
             let refused = ExtraPlugin::<()>::new(
                 declared("device-extra", &[capability]),
                 tauri_plugin("device-extra"),
                 |_, _| Ok(()),
             )
-            .expect_err("what the lock screen shows is the shell's");
+            .expect_err("what the phone shows of records is the shell's");
             assert_eq!(refused.code(), "device.capability_shell_only");
             assert_eq!(
                 refused,

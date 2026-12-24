@@ -29,9 +29,12 @@
 	<!-- The arrival prompt (ADR 0041 §13), off until the member turns it
 	     on: asked then, after the app's own explanation. iOS tells the app
 	     only that the phone entered a circle around an address of today;
-	     the position is never read, stored or sent. -->
+	     the position is never read, stored or sent. The map of today's
+	     addresses (§10) asks for the same permission the first time the
+	     member taps "Show where I am": iOS draws the position itself, and
+	     the app never reads it. -->
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Limiara asks you a question you turned on when you reach an address on today's schedule. Your position stays on this iPhone: it is never stored or sent anywhere.</string>
+	<string>Limiara shows you on the map when you ask it to, and asks a question you turned on when you reach an address on today's schedule. Your position is used only on this iPhone, and is never stored or sent.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>Allow "Always" so Limiara can ask the question you turned on when you reach an address on today's schedule, even with the app closed. Your position stays on this iPhone: it is never stored or sent anywhere.</string>
 	<!-- The activity in progress on the lock screen and in the Dynamic

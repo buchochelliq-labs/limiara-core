@@ -56,6 +56,7 @@ pub mod progress_activities;
 pub mod push;
 pub mod query;
 pub mod quick_actions;
+pub mod record_places;
 pub mod recycle_bin;
 pub mod related;
 pub mod related_actions;
@@ -88,8 +89,8 @@ pub use assistant_policy::{
     UpdateAssistantPolicy, UpdateAssistantSettings, WorkspaceAssistantPolicy,
 };
 pub use dashboard_cards::{
-    CardAnswer, CardBody, CardCompare, CardField, CardRecord, CardReport, ResolvedCard,
-    MAX_REPORT_CARD_ROWS,
+    CardAnswer, CardBody, CardCompare, CardField, CardMap, CardRecord, CardRecordOnMap, CardReport,
+    ResolvedCard, MAX_REPORT_CARD_ROWS,
 };
 pub use dashboard_layouts::{
     DashboardLayout, LayoutWidget, PutDashboardLayout, WidgetSize, DASHBOARD_LAYOUT_INVALID,
