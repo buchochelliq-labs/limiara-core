@@ -67,7 +67,11 @@ pub enum BinKey {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BinPlan {
+    /// The records to list.
     pub scope: BinScope,
+    /// Everything the caller sees, also when `scope` is of one type: what
+    /// went with a record that has a row is listed under that one.
+    pub seen: BinScope,
     /// Only records this member deleted.
     pub deleted_by: Option<Uuid>,
     /// Text the name's key contains.
@@ -93,29 +97,56 @@ impl BinPlan {
 
 fn ids(writer: &mut Writer, ids: &[Uuid]) {
     writer.push("(");
-    writer.bind_list(ids.iter().copied().map(Param::Uuid));
+    for (index, id) in ids.iter().enumerate() {
+        if index > 0 {
+            writer.push(", ");
+        }
+        writer.bind_id(*id);
+    }
     writer.push(")");
 }
 
-/// `alias` is in the bin and has a row of its own: the record it was deleted
-/// with is not in the bin any more (ADR 0056 §4). A scalar subquery, looked
-/// up by key for each row, never a list of the whole bin.
-fn listed(writer: &mut Writer, tenant: Uuid, alias: &str) {
-    writer.push(&format!(
-        " AND {alias}.deleted_at IS NOT NULL \
-         AND (SELECT p.deleted_at FROM records p WHERE p.tenant_id = "
-    ));
-    writer.bind(Param::Uuid(tenant));
-    writer.push(&format!(" AND p.id = {alias}.deleted_with) IS NULL"));
+/// `r` is in the bin and has a row of its own: it went by itself, or the
+/// record it went with is back, or `seen` does not let the caller see that
+/// record's row, which would speak for it (ADR 0056 §4). A scalar subquery,
+/// looked up by key for each row, never a list of the whole bin.
+fn listed(writer: &mut Writer, tenant: Uuid, seen: &BinScope) {
+    writer.push(
+        " AND r.deleted_at IS NOT NULL AND (r.deleted_with IS NULL \
+         OR (SELECT 1 FROM records p WHERE p.tenant_id = ",
+    );
+    writer.bind_id(tenant);
+    writer.push(" AND p.id = r.deleted_with AND p.deleted_at IS NOT NULL");
+    // A detail goes with a master, and masters are no details, so their own
+    // rule is all there is to ask. It is asked of those who see everything
+    // too: the record may be of an object out of service.
+    writer.push(" AND (1 = 0");
+    if !seen.open.is_empty() {
+        writer.push(" OR p.object_id IN ");
+        ids(writer, &seen.open);
+    }
+    for (owners, group) in &seen.groups {
+        if group.objects.is_empty() {
+            continue;
+        }
+        writer.push(" OR (p.object_id IN ");
+        ids(writer, &group.objects);
+        writer.push(" AND (p.owner_id IN ");
+        ids(writer, owners);
+        writer.push(" OR (SELECT 1 FROM record_shares s WHERE ");
+        shared_with(writer, tenant, seen);
+        writer.push(" AND s.record_id = p.id LIMIT 1) IS NOT NULL))");
+    }
+    writer.push(")) IS NULL)");
 }
 
 /// The page's conditions on `r`.
-fn filters(writer: &mut Writer, tenant: Uuid, plan: Option<&BinPlan>) {
-    listed(writer, tenant, "r");
+fn filters(writer: &mut Writer, tenant: Uuid, seen: &BinScope, plan: Option<&BinPlan>) {
+    listed(writer, tenant, seen);
     let Some(plan) = plan else { return };
     if let Some(member) = plan.deleted_by {
         writer.push(" AND r.deleted_by = ");
-        writer.bind(Param::Uuid(member));
+        writer.bind_id(member);
     }
     if let Some((key, id)) = &plan.after {
         let (column, _, comparison) = plan.order();
@@ -125,7 +156,7 @@ fn filters(writer: &mut Writer, tenant: Uuid, plan: Option<&BinPlan>) {
             BinKey::Name(name) => Param::Text(name.clone()),
         });
         writer.push(", ");
-        writer.bind(Param::Uuid(*id));
+        writer.bind_id(*id);
         writer.push(")");
     }
 }
@@ -133,9 +164,9 @@ fn filters(writer: &mut Writer, tenant: Uuid, plan: Option<&BinPlan>) {
 /// The records shared with the caller, as `s`.
 fn shared_with(writer: &mut Writer, tenant: Uuid, scope: &BinScope) {
     writer.push("s.tenant_id = ");
-    writer.bind(Param::Uuid(tenant));
+    writer.bind_id(tenant);
     writer.push(" AND ((s.grantee_kind = 'user' AND s.grantee_id = ");
-    writer.bind(Param::Uuid(scope.user_id));
+    writer.bind_id(scope.user_id);
     writer.push(")");
     if !scope.role_ids.is_empty() {
         writer.push(" OR (s.grantee_kind = 'role' AND s.grantee_id IN ");
@@ -173,6 +204,7 @@ fn arms(
     column: &str,
     mut first: bool,
 ) {
+    let seen = plan.map_or(scope, |plan| &plan.seen);
     let mut union = |writer: &mut Writer| {
         if !std::mem::take(&mut first) {
             writer.push(" UNION ");
@@ -189,30 +221,30 @@ fn arms(
             writer.push(&format!(
                 "SELECT {column} FROM records r{owner_index} WHERE r.tenant_id = "
             ));
-            writer.bind(Param::Uuid(tenant));
+            writer.bind_id(tenant);
             writer.push(" AND r.owner_id IN ");
             ids(writer, owners);
             writer.push(" AND r.object_id IN ");
             ids(writer, &group.objects);
-            filters(writer, tenant, plan);
+            filters(writer, tenant, seen, plan);
         }
         if !group.fields.is_empty() {
             union(writer);
             writer.push(&format!(
                 "SELECT {column} FROM records m{join}record_references l ON l.tenant_id = "
             ));
-            writer.bind(Param::Uuid(tenant));
+            writer.bind_id(tenant);
             writer.push(" AND l.target_id = m.id AND l.field_id IN ");
             ids(writer, &group.fields);
             writer.push(&format!("{join}records r ON r.tenant_id = "));
-            writer.bind(Param::Uuid(tenant));
+            writer.bind_id(tenant);
             writer.push(" AND r.id = l.record_id WHERE m.tenant_id = ");
-            writer.bind(Param::Uuid(tenant));
+            writer.bind_id(tenant);
             writer.push(" AND m.object_id IN ");
             ids(writer, &group.masters);
             writer.push(" AND m.owner_id IN ");
             ids(writer, owners);
-            filters(writer, tenant, plan);
+            filters(writer, tenant, seen, plan);
         }
     }
     if !private.is_empty() {
@@ -220,26 +252,26 @@ fn arms(
         writer.push(&format!(
             "SELECT {column} FROM record_shares s{join}records r ON r.tenant_id = "
         ));
-        writer.bind(Param::Uuid(tenant));
+        writer.bind_id(tenant);
         writer.push(" AND r.id = s.record_id WHERE ");
         shared_with(writer, tenant, scope);
         writer.push(" AND r.object_id IN ");
         ids(writer, &private);
-        filters(writer, tenant, plan);
+        filters(writer, tenant, seen, plan);
     }
     if !fields.is_empty() {
         union(writer);
         writer.push(&format!(
             "SELECT {column} FROM record_shares s{join}record_references l ON l.tenant_id = "
         ));
-        writer.bind(Param::Uuid(tenant));
+        writer.bind_id(tenant);
         writer.push(" AND l.target_id = s.record_id AND l.field_id IN ");
         ids(writer, &fields);
         writer.push(&format!("{join}records r ON r.tenant_id = "));
-        writer.bind(Param::Uuid(tenant));
+        writer.bind_id(tenant);
         writer.push(" AND r.id = l.record_id WHERE ");
         shared_with(writer, tenant, scope);
-        filters(writer, tenant, plan);
+        filters(writer, tenant, seen, plan);
     }
 }
 
@@ -256,13 +288,13 @@ fn open_arm(writer: &mut Writer, dialect: Dialect, tenant: Uuid, plan: &BinPlan)
         writer.push("SELECT t.id FROM (VALUES ");
         for (index, object) in plan.scope.open.iter().enumerate() {
             writer.push(if index > 0 { ", (" } else { "(" });
-            writer.bind(Param::Uuid(*object));
+            writer.bind_id(*object);
             writer.push(")");
         }
         writer.push(") o (id) CROSS JOIN LATERAL (SELECT r.id FROM records r WHERE r.tenant_id = ");
-        writer.bind(Param::Uuid(tenant));
+        writer.bind_id(tenant);
         writer.push(" AND r.object_id = o.id");
-        filters(writer, tenant, Some(plan));
+        filters(writer, tenant, &plan.seen, Some(plan));
         writer.push(&order);
         writer.bind(window);
         writer.push(") t");
@@ -279,10 +311,10 @@ fn open_arm(writer: &mut Writer, dialect: Dialect, tenant: Uuid, plan: &BinPlan)
         "SELECT t.id FROM (SELECT r.id FROM records r{} WHERE r.tenant_id = ",
         by_index(dialect, index)
     ));
-    writer.bind(Param::Uuid(tenant));
+    writer.bind_id(tenant);
     writer.push(" AND r.object_id IN ");
     ids(writer, &plan.scope.open);
-    filters(writer, tenant, Some(plan));
+    filters(writer, tenant, &plan.seen, Some(plan));
     writer.push(&order);
     writer.bind(window);
     writer.push(") t");
@@ -315,20 +347,20 @@ pub fn page(dialect: Dialect, tenant: Uuid, plan: &BinPlan) -> Rendered {
          FROM visible v{}records r ON r.tenant_id = ",
         join(dialect)
     ));
-    writer.bind(Param::Uuid(tenant));
+    writer.bind_id(tenant);
     writer.push(&format!(
         " AND r.id = v.id ORDER BY r.{column} {direction}, r.id {direction} LIMIT "
     ));
     writer.bind(Param::Int(i64::from(plan.window) + 1));
-    writer.push("), judged AS (SELECT s.*, ");
+    writer.push("), judged AS (SELECT w.*, ");
     match &plan.search {
         None => {
             writer.push("1 = 1");
         }
         Some(term) => {
             writer.push(match dialect {
-                Dialect::Postgres => "strpos(s.name_key, ",
-                Dialect::Sqlite => "instr(s.name_key, ",
+                Dialect::Postgres => "strpos(w.name_key, ",
+                Dialect::Sqlite => "instr(w.name_key, ",
             });
             writer.bind(Param::Text(term.clone()));
             writer.push(") > 0");
@@ -337,7 +369,7 @@ pub fn page(dialect: Dialect, tenant: Uuid, plan: &BinPlan) -> Rendered {
     writer.push(" AS matches, (SELECT count(*) FROM scanned) > ");
     writer.bind(Param::Int(i64::from(plan.window)));
     writer.push(
-        " AS more FROM scanned s) \
+        " AS more FROM scanned w) \
          SELECT id, object_id, public_id, name, name_key, version, owner_id, deleted_at, \
            deleted_by, matches, more, place FROM judged WHERE place <= ",
     );
@@ -356,16 +388,16 @@ pub fn types(dialect: Dialect, tenant: Uuid, scope: &BinScope) -> Rendered {
     if open {
         // One look into each object's bin.
         writer.push("SELECT o.id AS object_id FROM object_definitions o WHERE o.tenant_id = ");
-        writer.bind(Param::Uuid(tenant));
+        writer.bind_id(tenant);
         writer.push(" AND o.id IN ");
         ids(&mut writer, &scope.open);
         writer.push(&format!(
             " AND (SELECT 1 FROM records r{} WHERE r.tenant_id = ",
             by_index(dialect, "records_bin_object_idx")
         ));
-        writer.bind(Param::Uuid(tenant));
+        writer.bind_id(tenant);
         writer.push(" AND r.object_id = o.id");
-        filters(&mut writer, tenant, None);
+        filters(&mut writer, tenant, scope, None);
         writer.push(" LIMIT 1) IS NOT NULL");
     }
     arms(
@@ -400,7 +432,7 @@ fn readable(writer: &mut Writer, tenant: Uuid, scope: &BinScope, alias: &str) {
         }
         if !group.fields.is_empty() {
             writer.push(" OR EXISTS (SELECT 1 FROM record_references l JOIN records m ON m.tenant_id = l.tenant_id AND m.id = l.target_id WHERE l.tenant_id = ");
-            writer.bind(Param::Uuid(tenant));
+            writer.bind_id(tenant);
             writer.push(&format!(" AND l.record_id = {alias}.id AND l.field_id IN "));
             ids(writer, &group.fields);
             writer.push(" AND (m.owner_id IN ");
@@ -420,7 +452,7 @@ pub fn linked(dialect: Dialect, tenant: Uuid, scope: &BinScope, roots: &[Uuid]) 
     writer.push(
         "SELECT d.deleted_with AS root, count(*) AS records FROM records d WHERE d.tenant_id = ",
     );
-    writer.bind(Param::Uuid(tenant));
+    writer.bind_id(tenant);
     writer.push(" AND d.deleted_with IN ");
     ids(&mut writer, roots);
     writer.push(" AND d.deleted_at IS NOT NULL AND ");
@@ -451,7 +483,7 @@ pub fn masters(
          WHERE l.tenant_id = ",
         join(dialect)
     ));
-    writer.bind(Param::Uuid(tenant));
+    writer.bind_id(tenant);
     writer.push(" AND l.record_id IN ");
     ids(&mut writer, details);
     writer.push(" AND l.field_id IN ");

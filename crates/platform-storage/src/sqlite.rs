@@ -9,6 +9,7 @@
 //! `BEGIN IMMEDIATE` so concurrent writers queue instead of failing on a
 //! lock upgrade.
 
+use crate::files::DiskFiles;
 #[cfg(feature = "encryption")]
 use crate::keys::DatabaseKey;
 use crate::keys::DatabaseKeys;
@@ -21,6 +22,7 @@ use sqlx::{ConnectOptions, Sqlite, Transaction};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -125,22 +127,42 @@ pub enum SqliteStoreError {
     /// the emptied tables: no copy is made.
     #[error("the copy could not be made without free pages")]
     CopyNotCompact,
+    /// The workspace holds sealed files, which a copy of its database does
+    /// not carry ([`SqliteTenantDatabases::with_file_keys_in`]).
+    #[error("the workspace's files are not part of the copy")]
+    FilesNotCopied,
 }
+
+/// The databases that are open.
+type Pools = HashMap<Uuid, SqlitePool>;
 
 /// Opens and migrates one database file per workspace, on first use.
 pub struct SqliteTenantDatabases {
     directory: PathBuf,
     migrations: Vec<TenantMigration>,
-    pools: Mutex<HashMap<Uuid, SqlitePool>>,
+    pools: Arc<Mutex<Pools>>,
     keys: Option<Arc<dyn DatabaseKeys>>,
     /// Whether [`SqliteTenantDatabases::pool`] makes a missing file.
     create_missing: bool,
-    /// Set by [`SqliteTenantDatabases::suspend`]; read and written only
-    /// while holding `pools`.
-    suspended: std::sync::atomic::AtomicBool,
+    /// Set by [`SqliteTenantDatabases::suspend`] without waiting for
+    /// `pools`, so whoever holds them checks it again before handing one out.
+    suspended: Arc<AtomicBool>,
     /// Tables emptied in every copy [`export_copy`](Self::export_copy)
     /// makes ([`SqliteTenantDatabases::clearing_in_copies`]).
     cleared_in_copies: &'static [&'static str],
+    /// The sealed files beside the databases (ADR 0055 §3).
+    files: DiskFiles,
+    /// The table that keeps their keys
+    /// ([`SqliteTenantDatabases::with_file_keys_in`]).
+    file_keys: Option<&'static str>,
+    /// Held through each [`suspend`](SqliteTenantDatabases::suspend) and
+    /// [`resume`](SqliteTenantDatabases::resume), so they take effect in the
+    /// order they were asked for.
+    locking: Mutex<()>,
+    /// What a close or a lock, and a wipe, may take in all
+    /// ([`SqliteTenantDatabases::waiting_at_most`]).
+    closing_wait: Duration,
+    wiping_wait: Duration,
     /// Tables emptied in every file [`import_copy`](Self::import_copy)
     /// makes ([`SqliteTenantDatabases::clearing_in_restored`]).
     #[cfg_attr(not(feature = "encryption"), allow(dead_code))]
@@ -160,13 +182,19 @@ impl SqliteTenantDatabases {
         openssl_sys::init();
         let mut all = KERNEL_TENANT_MIGRATIONS.to_vec();
         all.extend_from_slice(migrations);
+        let directory = directory.into();
         Self {
-            directory: directory.into(),
+            files: DiskFiles::new(directory.clone()),
+            file_keys: None,
+            locking: Mutex::new(()),
+            closing_wait: CLOSE_WAIT,
+            wiping_wait: WIPE_WAIT,
+            directory,
             migrations: all,
-            pools: Mutex::new(HashMap::new()),
+            pools: Arc::default(),
             keys: None,
             create_missing: true,
-            suspended: std::sync::atomic::AtomicBool::new(false),
+            suspended: Arc::default(),
             cleared_in_copies: &[],
             cleared_in_restored: &[],
         }
@@ -181,6 +209,37 @@ impl SqliteTenantDatabases {
     pub fn clearing_in_copies(mut self, tables: &'static [&'static str]) -> Self {
         self.cleared_in_copies = tables;
         self
+    }
+
+    /// Refuses to copy a workspace that holds files: `table` keeps their
+    /// keys, in a column `sealing_key`. Until a backup carries the files
+    /// too, a copy without them would lose them silently (ADR 0055,
+    /// "Slices"). The name is checked as
+    /// [`clearing_in_copies`](Self::clearing_in_copies) checks its own.
+    pub fn with_file_keys_in(mut self, table: &'static str) -> Self {
+        self.file_keys = Some(table);
+        self
+    }
+
+    /// How long [`suspend`](Self::suspend) and
+    /// [`close_all`](Self::close_all), and a [`wipe`](Self::wipe), take at
+    /// most for those still using a workspace. For tests only, and so not in
+    /// the documentation: the limits a device needs are the defaults.
+    #[doc(hidden)]
+    pub fn waiting_at_most(mut self, closing: Duration, wiping: Duration) -> Self {
+        self.closing_wait = closing;
+        self.wiping_wait = wiping;
+        self
+    }
+
+    /// The sealed files beside the databases. A wipe deletes a workspace's
+    /// with its database, and [`suspend`](Self::suspend) closes them.
+    ///
+    /// A caller inside a workspace's gate must not close, suspend or wipe:
+    /// those wait for it. The gate comes before the lock over the open
+    /// databases, so a caller enters it before it opens a transaction.
+    pub fn files(&self) -> &DiskFiles {
+        &self.files
     }
 
     /// Empties `tables` in every file [`import_copy`](Self::import_copy)
@@ -212,18 +271,46 @@ impl SqliteTenantDatabases {
         self
     }
 
-    /// Deletes a workspace's file, with its write-ahead log, and destroys
-    /// its key: what a device does when it signs out or is told to wipe.
+    /// Deletes a workspace's file, with its write-ahead log, and its folder
+    /// of sealed files, and destroys its key: what a device does when it
+    /// signs out or is told to wipe.
     /// Connections are closed first; one a caller still holds is waited
     /// for only briefly, so a caller must not hold a connection or a
     /// transaction across a wipe.
+    ///
+    /// Every wait shares one limit, and past it the wipe goes on: also when
+    /// another workspace is still being opened or wiped, and the open
+    /// databases cannot be had. This one's is then deleted while open, and
+    /// closed before anyone who asks later gets a database.
     pub async fn wipe(&self, tenant_id: Uuid) -> Result<(), SqliteStoreError> {
+        // Whoever is saving, reading or erasing a file finishes first, and
+        // nobody else starts until the folder is gone.
+        let (gates, end) = deadlines(self.wiping_wait);
+        let _alone = self.files.alone(tenant_id, gates).await;
         // Held until the key is gone, so no request reopens the file with
         // the old key while the wipe runs.
-        let mut pools = self.pools.lock().await;
-        if let Some(pool) = pools.remove(&tenant_id) {
-            close_fully(&pool).await;
-        }
+        let mut turn = Box::pin(self.pools.clone().lock_owned());
+        let pools = tokio::time::timeout_at(end, &mut turn).await.ok();
+        let Some(mut pools) = pools else {
+            tracing::warn!("a workspace is wiped while another is being opened or wiped");
+            let wiped = self.delete(tenant_id).await;
+            // Only closed, not deleted again: a restore may have put a new
+            // file there. The turn is kept, so whoever asks from now on
+            // comes after it.
+            tokio::spawn(async move {
+                close_one(&mut *turn.await, tenant_id, after(CLOSE_WAIT)).await;
+            });
+            return wiped;
+        };
+        close_one(&mut pools, tenant_id, end.min(after(CLOSE_WAIT))).await;
+        let wiped = self.delete(tenant_id).await;
+        drop(pools);
+        wiped
+    }
+
+    /// Deletes a workspace's file, its logs and its folder of sealed files,
+    /// and destroys its key.
+    async fn delete(&self, tenant_id: Uuid) -> Result<(), SqliteStoreError> {
         let path = self.path_for(tenant_id);
         // Every file is tried, and the key destroyed, even when a delete
         // fails: whatever is left of the file is unreadable without it.
@@ -239,6 +326,11 @@ impl SqliteTenantDatabases {
                 }
             }
         }
+        // After the database: a folder without one is what a wipe that was
+        // cut short leaves, and the next launch deletes it.
+        if let Err(error) = self.files.delete_folder(tenant_id) {
+            failed.get_or_insert(error);
+        }
         if let Some(keys) = &self.keys {
             keys.destroy(tenant_id)
                 .await
@@ -247,7 +339,6 @@ impl SqliteTenantDatabases {
         if let Some(error) = failed {
             return Err(error.into());
         }
-        drop(pools);
         Ok(())
     }
 
@@ -255,10 +346,15 @@ impl SqliteTenantDatabases {
     /// them is left open. An app calls it before it exits, so no connection
     /// is still closing while the process tears down. A workspace used
     /// afterwards is opened again.
+    /// Whoever is saving or reading a file finishes first. The wait for
+    /// them and for the connections has one limit in all, past which the
+    /// close goes on.
     pub async fn close_all(&self) {
-        let mut pools = self.pools.lock().await;
-        for (_, pool) in pools.drain() {
-            close_fully(&pool).await;
+        let (gates, end) = deadlines(self.closing_wait);
+        let _alone = self.files.all_alone(gates).await;
+        match tokio::time::timeout_at(end, self.pools.lock()).await {
+            Ok(mut pools) => close_each(&mut pools, end).await,
+            Err(_) => tracing::warn!("databases are left open while one is being opened"),
         }
     }
 
@@ -267,20 +363,45 @@ impl SqliteTenantDatabases {
     /// [`resume`](Self::resume): what a device does when it locks and files
     /// under complete protection become unreadable, so no request reopens
     /// one in the moments before they do.
+    ///
+    /// From the start nobody new gets a database or a sealed file. What is
+    /// under way with a connection or a file it already has may finish, for
+    /// as long as the one limit lasts: the device does not wait longer
+    /// before it makes the files unreadable. Past the limit, a database left
+    /// open behind another's opening or wipe is closed as soon as that ends,
+    /// unless [`resume`](Self::resume) came first.
     pub async fn suspend(&self) {
-        let mut pools = self.pools.lock().await;
-        self.suspended
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        for (_, pool) in pools.drain() {
-            close_fully(&pool).await;
+        let _order = self.locking.lock().await;
+        self.suspended.store(true, Ordering::SeqCst);
+        self.files.suspend();
+        let end = after(self.closing_wait);
+        // Its own task, which outlasts the limit: whoever opens or wipes a
+        // workspace holds the pools meanwhile, and may end in any way.
+        let (pools, suspended) = (self.pools.clone(), self.suspended.clone());
+        let wait = self.closing_wait;
+        let closing = tokio::spawn(async move {
+            let mut pools = pools.lock().await;
+            // The device may have unlocked by now.
+            if suspended.load(Ordering::SeqCst) {
+                close_each(&mut pools, after(wait)).await;
+            }
+        });
+        // Together, since nobody inside a gate can open a database any more.
+        let (_, closed) = tokio::join!(
+            self.files.all_alone(end),
+            tokio::time::timeout_at(end, closing)
+        );
+        if closed.is_err() {
+            tracing::warn!("the device locks while a database is still in use");
         }
     }
 
-    /// Opens files again on the next request, once the device unlocks.
+    /// Opens files again on the next request, once the device unlocks. A
+    /// [`suspend`](Self::suspend) under way ends first.
     pub async fn resume(&self) {
-        let _pools = self.pools.lock().await;
-        self.suspended
-            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let _order = self.locking.lock().await;
+        self.suspended.store(false, Ordering::SeqCst);
+        self.files.resume();
     }
 
     /// The path of a workspace's file. Built from the parsed tenant id only,
@@ -309,10 +430,32 @@ impl SqliteTenantDatabases {
         key: &DatabaseKey,
         manifest: &str,
     ) -> Result<(), SqliteStoreError> {
+        self.export_copy_and(
+            tenant_id,
+            destination,
+            key,
+            manifest,
+            std::future::ready(()),
+        )
+        .await
+    }
+
+    /// [`export_copy`](Self::export_copy), running `copied` once the copy
+    /// has read the workspace, for the test that saves a file just then.
+    #[cfg(feature = "encryption")]
+    async fn export_copy_and(
+        &self,
+        tenant_id: Uuid,
+        destination: &std::path::Path,
+        key: &DatabaseKey,
+        manifest: &str,
+        copied: impl std::future::Future<Output = ()>,
+    ) -> Result<(), SqliteStoreError> {
         if self.keys.is_none() {
             return Err(SqliteStoreError::Key);
         }
         plain_table_names(self.cleared_in_copies)?;
+        plain_table_names(self.file_keys.as_slice())?;
         let file_name = destination
             .file_name()
             .ok_or(SqliteStoreError::NotAFilePath)?
@@ -365,9 +508,25 @@ impl SqliteTenantDatabases {
             Finish::AddManifest {
                 manifest,
                 cleared: self.cleared_in_copies,
+                file_keys: self.file_keys,
             },
         )
         .await;
+        copied.await;
+        // The copy holds no file's key ([`copy_into`]). One saved since it
+        // was read is not in it, and restoring it would be sound. It is
+        // refused all the same: until a backup carries files, none is
+        // reported as made of a workspace that has one by then.
+        let result =
+            match (result, self.file_keys) {
+                (Ok(()), Some(table)) => holds_files(&mut connection, "main", table)
+                    .await
+                    .and_then(|holds| match holds {
+                        true => Err(SqliteStoreError::FilesNotCopied),
+                        false => Ok(()),
+                    }),
+                (result, _) => result,
+            };
         drop(connection);
         let result = result.and_then(|()| {
             sync_file(&partial)?;
@@ -501,13 +660,17 @@ impl SqliteTenantDatabases {
     }
 
     async fn open(&self, tenant_id: Uuid, create: bool) -> Result<SqlitePool, SqliteStoreError> {
+        let suspended = || self.suspended.load(Ordering::SeqCst);
+        // Before waiting: a lock holds the pools while it closes them.
+        if suspended() {
+            return Err(SqliteStoreError::Suspended);
+        }
         let mut pools = self.pools.lock().await;
+        if suspended() {
+            return Err(SqliteStoreError::Suspended);
+        }
         if let Some(pool) = pools.get(&tenant_id) {
             return Ok(pool.clone());
-        }
-        // Checked while holding the pools, which `suspend` holds too.
-        if self.suspended.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(SqliteStoreError::Suspended);
         }
         let path = self.path_for(tenant_id);
         // Checked while holding the pools, which a wipe holds too.
@@ -555,7 +718,7 @@ impl SqliteTenantDatabases {
                 .execute(&pool)
                 .await
             {
-                close_fully(&pool).await;
+                close_fully(&pool, after(CLOSE_WAIT)).await;
                 return match error {
                     sqlx::Error::Database(_) => Err(SqliteStoreError::Key),
                     other => Err(other.into()),
@@ -564,6 +727,11 @@ impl SqliteTenantDatabases {
         }
         self.migrate(&pool).await?;
         pools.insert(tenant_id, pool.clone());
+        // The device locked meanwhile. The lock closes this one too, once it
+        // has the pools ([`suspend`](Self::suspend)).
+        if suspended() {
+            return Err(SqliteStoreError::Suspended);
+        }
         Ok(pool)
     }
 
@@ -633,8 +801,25 @@ impl SqliteTenantDatabases {
     }
 }
 
-/// How long [`close_fully`] waits for connections still in use.
+/// How long closing files waits in all, for files and connections still in
+/// use. A device that locks makes its files unreadable seconds later.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
+
+/// How long a wipe waits in all. It must happen, so past this it goes on:
+/// what a straggler then writes has no key left to open it, or fails, and
+/// is swept or deleted later.
+const WIPE_WAIT: Duration = Duration::from_secs(10);
+
+/// When to stop waiting for the files' gates, and when for connections too:
+/// a gate that never opens leaves time to close the connections.
+fn deadlines(wait: Duration) -> (tokio::time::Instant, tokio::time::Instant) {
+    let start = tokio::time::Instant::now();
+    (start + wait - CLOSE_WAIT.min(wait / 2), start + wait)
+}
+
+fn after(wait: Duration) -> tokio::time::Instant {
+    tokio::time::Instant::now() + wait
+}
 
 /// Each connection's page cache, in KiB. SQLite's default is 2 MiB; on an
 /// encrypted file every page that leaves the cache is decrypted again when
@@ -651,7 +836,7 @@ const MAX_CONNECTIONS: u32 = 4;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Closes a pool and returns once none of its connections is open, or once
-/// [`CLOSE_WAIT`] has passed with connections still in use.
+/// `deadline` has passed with connections still in use.
 ///
 /// sqlx 0.8's `Pool::close` can return while connections are still open:
 /// a connection on its way back to the pool when the close starts is put
@@ -689,6 +874,8 @@ enum Finish<'a> {
     AddManifest {
         manifest: &'a str,
         cleared: &'a [&'a str],
+        /// The table that keeps files' keys: a copy with any is refused.
+        file_keys: Option<&'a str>,
     },
     /// A restored workspace: the copy's manifest is not part of it, and
     /// `cleared` tables are emptied.
@@ -756,7 +943,19 @@ async fn copy_into(
             .execute(&mut *tx)
             .await?;
         match finish {
-            Finish::AddManifest { manifest, cleared } => {
+            Finish::AddManifest {
+                manifest,
+                cleared,
+                file_keys,
+            } => {
+                // Asked of the copy itself, so the answer is about what was
+                // exported, whatever is erased from the workspace meanwhile.
+                // Refused here, the keys are never committed to it.
+                if let Some(table) = file_keys {
+                    if holds_files(&mut tx, name, table).await? {
+                        return Err(SqliteStoreError::FilesNotCopied);
+                    }
+                }
                 if !cleared.is_empty() {
                     // Deleted content is overwritten, so the copy keeps no
                     // trace of the rows. The bundled SQLCipher already
@@ -806,6 +1005,30 @@ async fn copy_into(
     copied?;
     detached?;
     Ok(())
+}
+
+/// Whether any row of `table`, already checked, in the database `name` holds
+/// a file's key. A database without the table holds none.
+#[cfg(feature = "encryption")]
+async fn holds_files(
+    connection: &mut sqlx::SqliteConnection,
+    name: &str,
+    table: &str,
+) -> Result<bool, SqliteStoreError> {
+    let present: bool = sqlx::query_scalar(&format!(
+        "SELECT EXISTS (SELECT 1 FROM {name}.sqlite_master WHERE type = 'table' AND name = ?1)"
+    ))
+    .bind(table)
+    .fetch_one(&mut *connection)
+    .await?;
+    if !present {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar(&format!(
+        "SELECT EXISTS (SELECT 1 FROM {name}.{table} WHERE sealing_key IS NOT NULL)"
+    ))
+    .fetch_one(&mut *connection)
+    .await?)
 }
 
 /// Empties `tables`, already checked, in the attached database `name`; one
@@ -949,8 +1172,7 @@ async fn begin_as(
     }
 }
 
-async fn close_fully(pool: &SqlitePool) {
-    let deadline = tokio::time::Instant::now() + CLOSE_WAIT;
+async fn close_fully(pool: &SqlitePool, deadline: tokio::time::Instant) {
     // `close` itself waits for every connection in use, so each call is
     // bounded by what is left of the limit.
     if tokio::time::timeout_at(deadline, pool.close())
@@ -968,6 +1190,22 @@ async fn close_fully(pool: &SqlitePool) {
             return;
         }
     }
+}
+
+async fn close_one(pools: &mut Pools, tenant_id: Uuid, deadline: tokio::time::Instant) {
+    if let Some(pool) = pools.remove(&tenant_id) {
+        close_fully(&pool, deadline).await;
+    }
+}
+
+/// Closes every pool at once, so one held for long takes no time from the
+/// others.
+async fn close_each(pools: &mut Pools, deadline: tokio::time::Instant) {
+    let mut closing = tokio::task::JoinSet::new();
+    for (_, pool) in pools.drain() {
+        closing.spawn(async move { close_fully(&pool, deadline).await });
+    }
+    while closing.join_next().await.is_some() {}
 }
 
 /// Timestamps are stored as fixed-width UTC text so text order is time order.
@@ -1057,6 +1295,79 @@ mod tests {
         id: "0001_widgets",
         sql: "CREATE TABLE p_widgets (tenant_id TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (tenant_id, id));",
     };
+
+    /// Copies a workspace while `meanwhile` runs, just after the copy read
+    /// it, and answers what came of it and the names left where it went.
+    #[cfg(feature = "encryption")]
+    async fn copied_while(
+        before: &str,
+        meanwhile: &str,
+    ) -> (Result<(), SqliteStoreError>, Vec<String>) {
+        const FILES: TenantMigration = TenantMigration {
+            owner: "test.files",
+            id: "0001_files",
+            sql: "CREATE TABLE held_files (tenant_id TEXT NOT NULL, sealing_key BLOB)",
+        };
+        let directory = tempfile::tempdir().expect("dir");
+        let databases = SqliteTenantDatabases::new(directory.path().join("live"), &[FILES])
+            .with_keys(Arc::new(crate::keys::MemoryKeys::new()))
+            .with_file_keys_in("held_files");
+        let tenant = Uuid::now_v7();
+        let pool = databases.create(tenant).await.expect("workspace");
+        sqlx::query(before).execute(&pool).await.expect("before");
+        let copies = directory.path().join("copies");
+        std::fs::create_dir(&copies).expect("copies");
+        let key = DatabaseKey::generate();
+        let change = async {
+            sqlx::query(meanwhile).execute(&pool).await.expect("change");
+        };
+        let copied = databases
+            .export_copy_and(tenant, &copies.join("copy"), &key, "{}", change)
+            .await;
+        databases.close_all().await;
+        let left = std::fs::read_dir(&copies)
+            .expect("copies")
+            .map(|entry| {
+                let name = entry.expect("entry").file_name();
+                name.into_string().expect("name")
+            })
+            .collect();
+        (copied, left)
+    }
+
+    #[cfg(feature = "encryption")]
+    const SAVE: &str = "INSERT INTO held_files (tenant_id, sealing_key) VALUES ('t', x'07')";
+
+    #[cfg(feature = "encryption")]
+    #[tokio::test]
+    async fn a_file_saved_while_a_copy_is_made_refuses_the_copy() {
+        let (copied, left) = copied_while("SELECT 1", SAVE).await;
+        assert!(matches!(copied, Err(SqliteStoreError::FilesNotCopied)));
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// The copy still has the file's key and its record, and the file itself
+    /// is gone: restored, it would hold a file nobody can read.
+    #[cfg(feature = "encryption")]
+    #[tokio::test]
+    async fn a_file_erased_while_a_copy_is_made_refuses_the_copy() {
+        for erase in [
+            "UPDATE held_files SET sealing_key = NULL",
+            "DELETE FROM held_files",
+        ] {
+            let (copied, left) = copied_while(SAVE, erase).await;
+            assert!(
+                matches!(copied, Err(SqliteStoreError::FilesNotCopied)),
+                "{copied:?}"
+            );
+            assert!(left.is_empty(), "{left:?}");
+        }
+        // One erased before is no part of the copy.
+        let marker = "INSERT INTO held_files (tenant_id) VALUES ('t')";
+        let (copied, left) = copied_while(marker, "SELECT 1").await;
+        copied.expect("copied");
+        assert_eq!(left, ["copy"]);
+    }
 
     /// A read goes on beside a write, sees none of it, and holds up none.
     #[tokio::test]

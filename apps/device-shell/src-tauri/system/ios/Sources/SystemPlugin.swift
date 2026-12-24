@@ -286,6 +286,10 @@ class SystemPlugin: Plugin {
     /// Creates `path` if needed and gives it, and everything in it, the
     /// complete protection class: unreadable while the phone is locked.
     /// Files created in it later take the directory's class.
+    ///
+    /// What is in a workspace's folder of sealed files (`<id>.files`) is
+    /// passed over from the directory above, since there can be thousands:
+    /// such a folder is given here itself before its first file is written.
     @objc public func protect(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(PathArgs.self)
         let manager = FileManager.default
@@ -313,7 +317,17 @@ class SystemPlugin: Plugin {
             try protect(args.path)
             if let contents = manager.enumerator(atPath: args.path) {
                 for case let name as String in contents {
-                    try protect((args.path as NSString).appendingPathComponent(name))
+                    do {
+                        try protect((args.path as NSString).appendingPathComponent(name))
+                    } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+                        // Deleted since it was listed, as a sweep or SQLite
+                        // may: nothing is left to protect. Any other failure
+                        // still fails.
+                        continue
+                    }
+                    if name.hasSuffix(".files") {
+                        contents.skipDescendants()
+                    }
                 }
             }
         } catch {

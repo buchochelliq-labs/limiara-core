@@ -6,6 +6,7 @@ use super::{BinMaster, BinRecord, ObjectStore, ObjectTx};
 use crate::query::bin::{self, BinPlan, BinScope};
 use crate::query::plan::{AggregatePlan, Cell, CellKind, Param, RecordPlan};
 use crate::query::sql::{self, Dialect, Rendered};
+use crate::record_files::RecordFile;
 use crate::values::name_key;
 use crate::{
     AccessFlags, ActivityKind, ChangeKind, DefinitionStatus, DeleteBehaviour, FieldDefinition,
@@ -22,6 +23,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use platform_audit::AuditEvent;
 use platform_events::EventEnvelope;
+use platform_storage::files::{DiskFiles, FileKey};
 use platform_storage::sqlite::{
     append_audit, append_outbox, parse_timestamp, timestamp, SqliteStoreError,
     SqliteTenantDatabases, TenantMigration,
@@ -1592,6 +1594,39 @@ CREATE INDEX quick_actions_target_idx ON quick_actions (tenant_id, target_object
 /// them ([`SqliteTenantDatabases::clearing_in_copies`]).
 pub const COPY_CLEARED_TABLES: &[&str] = &["replica_drafts", "replica_draft_notices"];
 
+/// The table that keeps files' keys, so that a backup copy knows whether the
+/// workspace holds any ([`SqliteTenantDatabases::with_file_keys_in`]).
+pub const FILE_KEYS_TABLE: &str = "record_files";
+
+/// Erases files of workspace `?1`, to be narrowed: the key goes, and what
+/// it says the file held. The row stays, as a marker.
+const ERASE: &str = "UPDATE record_files SET sealing_key = NULL, sha256 = NULL \
+     WHERE tenant_id = ?1 AND sealing_key IS NOT NULL";
+
+/// [`ObjectTx::erase_removed_files`]: workspace `?1`, before `?2`, at most
+/// `?3`. Each half finds its files by an index of its own; `CROSS JOIN`
+/// keeps SQLite from starting with the files.
+pub(crate) const ERASE_REMOVED: &str = "UPDATE record_files \
+     SET sealing_key = NULL, sha256 = NULL \
+     WHERE tenant_id = ?1 AND sealing_key IS NOT NULL AND id IN ( \
+       SELECT h.id FROM record_files h \
+       LEFT JOIN field_definitions f ON f.tenant_id = h.tenant_id AND f.id = h.field_id \
+       LEFT JOIN object_definitions o ON o.tenant_id = f.tenant_id AND o.id = f.object_id \
+       WHERE h.tenant_id = ?1 AND h.sealing_key IS NOT NULL AND h.removed_at < ?2 \
+         AND coalesce(f.suspended, 0) = 0 AND coalesce(o.suspended, 0) = 0 \
+       UNION \
+       SELECT h.id FROM field_definitions f \
+       LEFT JOIN object_definitions o ON o.tenant_id = f.tenant_id AND o.id = f.object_id \
+       CROSS JOIN record_files h ON h.tenant_id = f.tenant_id AND h.field_id = f.id \
+       WHERE f.tenant_id = ?1 AND h.sealing_key IS NOT NULL \
+         AND (f.deleted_at < ?2 OR o.deleted_at < ?2) \
+         AND f.suspended = 0 AND coalesce(o.suspended, 0) = 0 \
+       ORDER BY 1 LIMIT ?3) RETURNING id";
+
+fn ids_json(ids: &[Uuid]) -> Result<String, ObjectError> {
+    serde_json::to_string(ids).map_err(|_| ObjectError::Invariant)
+}
+
 /// Tables a restored backup starts without ([`SqliteTenantDatabases::clearing_in_restored`]):
 /// the removal date belongs to the member who was told on the device the
 /// backup was made on, so a restored workspace tells them again before
@@ -1731,7 +1766,8 @@ fn storage(error: SqliteStoreError) -> ObjectError {
         | SqliteStoreError::NotATableName(_)
         | SqliteStoreError::NotUnicodePath
         | SqliteStoreError::NotAFilePath
-        | SqliteStoreError::CopyNotCompact => ObjectError::Invariant,
+        | SqliteStoreError::CopyNotCompact
+        | SqliteStoreError::FilesNotCopied => ObjectError::Invariant,
     }
 }
 
@@ -1743,6 +1779,9 @@ impl ObjectStore for SqliteObjectStore {
             tx,
             tenant: tenant_id.to_string(),
             tenant_id,
+            files: self.databases.files().clone(),
+            erased: Vec::new(),
+            erased_at_savepoint: 0,
         }))
     }
 
@@ -1756,6 +1795,9 @@ impl ObjectStore for SqliteObjectStore {
             tx,
             tenant: tenant_id.to_string(),
             tenant_id,
+            files: self.databases.files().clone(),
+            erased: Vec::new(),
+            erased_at_savepoint: 0,
         }))
     }
 }
@@ -1764,9 +1806,24 @@ struct SqliteObjectTx {
     tx: Transaction<'static, Sqlite>,
     tenant: String,
     tenant_id: Uuid,
+    files: DiskFiles,
+    /// Files whose keys this transaction removed, deleted once it commits.
+    erased: Vec<Uuid>,
+    /// How many of them were erased before the savepoint.
+    erased_at_savepoint: usize,
 }
 
 impl SqliteObjectTx {
+    /// Keeps the ids an erasing statement returned, for after the commit.
+    fn erase_after_commit(&mut self, ids: Vec<String>) -> Result<u64, ObjectError> {
+        let count = ids.len() as u64;
+        for id in ids {
+            self.erased
+                .push(Uuid::parse_str(&id).map_err(|_| ObjectError::Invariant)?);
+        }
+        Ok(count)
+    }
+
     /// Replaces a related-to field's allowlist rows with its current list;
     /// other fields keep none.
     async fn write_reference_objects(
@@ -6059,6 +6116,14 @@ impl ObjectTx for SqliteObjectTx {
                 continue;
             }
             purged += removed;
+            // Their keys go with the records' history (ADR 0055 §5). The
+            // rows stay, as markers.
+            let files = sqlx::query_scalar(&format!("{ERASE} AND record_id = ?2 RETURNING id"))
+                .bind(&self.tenant)
+                .bind(&id)
+                .fetch_all(&mut *self.tx)
+                .await?;
+            self.erase_after_commit(files)?;
             for statement in [
                 "DELETE FROM record_references WHERE tenant_id = ?1 AND target_id = ?2",
                 "DELETE FROM record_index WHERE tenant_id = ?1 AND record_id = ?2",
@@ -7248,10 +7313,152 @@ impl ObjectTx for SqliteObjectTx {
         Ok(())
     }
 
+    async fn add_record_file(&mut self, file: &RecordFile) -> Result<(), ObjectError> {
+        let size = |bytes: u64| i64::try_from(bytes).map_err(|_| ObjectError::Invariant);
+        sqlx::query(
+            "INSERT INTO record_files (tenant_id, id, record_id, field_id, sealing_key, sha256, \
+               bytes, preview_bytes, added_at, removed_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        )
+        .bind(&self.tenant)
+        .bind(file.id.to_string())
+        .bind(file.record_id.to_string())
+        .bind(file.field_id.to_string())
+        .bind(file.key.as_ref().map(|key| &key.as_bytes()[..]))
+        .bind(&file.sha256)
+        .bind(size(file.bytes)?)
+        .bind(file.preview_bytes.map(size).transpose()?)
+        .bind(timestamp(file.added_at))
+        .bind(file.removed_at.map(timestamp))
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn record_file(&mut self, id: Uuid) -> Result<Option<RecordFile>, ObjectError> {
+        let row = sqlx::query(
+            "SELECT record_id, field_id, sealing_key, sha256, bytes, preview_bytes, added_at, \
+               removed_at \
+             FROM record_files WHERE tenant_id = ?1 AND id = ?2",
+        )
+        .bind(&self.tenant)
+        .bind(id.to_string())
+        .fetch_optional(&mut *self.tx)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let uuid = |column: &str| {
+            Uuid::parse_str(&row.try_get::<String, _>(column)?).map_err(|_| ObjectError::Invariant)
+        };
+        let size = |bytes: i64| u64::try_from(bytes).map_err(|_| ObjectError::Invariant);
+        Ok(Some(RecordFile {
+            id,
+            record_id: uuid("record_id")?,
+            field_id: uuid("field_id")?,
+            key: row
+                .try_get::<Option<&[u8]>, _>("sealing_key")?
+                .map(|key| {
+                    key.try_into()
+                        .map(FileKey::from_bytes)
+                        .map_err(|_| ObjectError::Invariant)
+                })
+                .transpose()?,
+            sha256: row.try_get("sha256")?,
+            bytes: size(row.try_get("bytes")?)?,
+            preview_bytes: row
+                .try_get::<Option<i64>, _>("preview_bytes")?
+                .map(size)
+                .transpose()?,
+            added_at: time(&row, "added_at")?,
+            removed_at: optional_time(&row, "removed_at")?,
+        }))
+    }
+
+    async fn set_file_removed(
+        &mut self,
+        id: Uuid,
+        at: Option<DateTime<Utc>>,
+    ) -> Result<bool, ObjectError> {
+        let changed = sqlx::query(
+            "UPDATE record_files SET removed_at = ?3 \
+             WHERE tenant_id = ?1 AND id = ?2 AND sealing_key IS NOT NULL",
+        )
+        .bind(&self.tenant)
+        .bind(id.to_string())
+        .bind(at.map(timestamp))
+        .execute(&mut *self.tx)
+        .await?
+        .rows_affected();
+        Ok(changed == 1)
+    }
+
+    async fn keyed_files(&mut self, ids: &[Uuid]) -> Result<Vec<Uuid>, ObjectError> {
+        let keyed: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM record_files WHERE tenant_id = ?1 AND sealing_key IS NOT NULL \
+             AND id IN (SELECT value FROM json_each(?2))",
+        )
+        .bind(&self.tenant)
+        .bind(ids_json(ids)?)
+        .fetch_all(&mut *self.tx)
+        .await?;
+        keyed
+            .iter()
+            .map(|id| Uuid::parse_str(id).map_err(|_| ObjectError::Invariant))
+            .collect()
+    }
+
+    async fn erase_files(&mut self, ids: &[Uuid]) -> Result<u64, ObjectError> {
+        let erased = sqlx::query_scalar(&format!(
+            "{ERASE} AND id IN (SELECT value FROM json_each(?2)) RETURNING id"
+        ))
+        .bind(&self.tenant)
+        .bind(ids_json(ids)?)
+        .fetch_all(&mut *self.tx)
+        .await?;
+        self.erase_after_commit(erased)
+    }
+
+    async fn erase_removed_files(
+        &mut self,
+        before: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<u64, ObjectError> {
+        let erased = sqlx::query_scalar(ERASE_REMOVED)
+            .bind(&self.tenant)
+            .bind(timestamp(before))
+            .bind(i64::from(limit))
+            .fetch_all(&mut *self.tx)
+            .await?;
+        self.erase_after_commit(erased)
+    }
+
+    async fn erase_files_without_record(&mut self) -> Result<u64, ObjectError> {
+        let erased = sqlx::query_scalar(&format!(
+            "{ERASE} AND NOT EXISTS (SELECT 1 FROM records r \
+               WHERE r.tenant_id = ?1 AND r.id = record_files.record_id) RETURNING id"
+        ))
+        .bind(&self.tenant)
+        .fetch_all(&mut *self.tx)
+        .await?;
+        self.erase_after_commit(erased)
+    }
+
+    async fn forget_erased_files(&mut self) -> Result<u64, ObjectError> {
+        Ok(
+            sqlx::query("DELETE FROM record_files WHERE tenant_id = ?1 AND sealing_key IS NULL")
+                .bind(&self.tenant)
+                .execute(&mut *self.tx)
+                .await?
+                .rows_affected(),
+        )
+    }
+
     async fn savepoint(&mut self) -> Result<(), ObjectError> {
         sqlx::query("SAVEPOINT object_step")
             .execute(&mut *self.tx)
             .await?;
+        self.erased_at_savepoint = self.erased.len();
         Ok(())
     }
 
@@ -7259,6 +7466,8 @@ impl ObjectTx for SqliteObjectTx {
         sqlx::query("ROLLBACK TO SAVEPOINT object_step")
             .execute(&mut *self.tx)
             .await?;
+        // Files erased since have their keys back.
+        self.erased.truncate(self.erased_at_savepoint);
         Ok(())
     }
 
@@ -7271,6 +7480,8 @@ impl ObjectTx for SqliteObjectTx {
 
     async fn commit(self: Box<Self>) -> Result<(), ObjectError> {
         self.tx.commit().await?;
+        // Only now: a file goes after the commit that took its key.
+        self.files.remove_erased(self.tenant_id, &self.erased);
         Ok(())
     }
 }

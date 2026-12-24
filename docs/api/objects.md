@@ -1090,15 +1090,17 @@ plugins are not listed.
   and `null` for others.
 - `can_restore` says whether the member may restore the record now, by itself,
   with `POST .../records/{id}/undelete` and this `version`.
-- `linked` is how many records deleted with it come back with it. They have
-  no row of their own while the record they were deleted with is in the bin.
+- `linked` is how many records that the member may read were deleted with it.
+  They have no row of their own while the member sees this one. Restoring it
+  brings them back, except one that waits for another deleted master.
 - `belongs_to` is `null` unless a master of the record is in the bin too, so
   that the record cannot come back alone. The master is named only when the
   member may read both it and the master-detail field, and may restore both
   records: restore the master first, then the record. Otherwise it is
   `{"can_restore": false}`, which says only that something it belongs to is
   deleted. That is also the answer while two masters of the record are in
-  the bin, since restoring one of them does not bring it back.
+  the bin, since restoring one of them does not bring it back, and for a
+  record that was deleted with one the member cannot see.
 
 `GET /recycle-bin/types` answers `{"data": [{"object": "custom:visit",
 "label": "Visit", "plural_label": "Visits"}]}`, by plural label.

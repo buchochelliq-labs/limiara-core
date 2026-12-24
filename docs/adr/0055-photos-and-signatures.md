@@ -2,8 +2,11 @@
 
 ## Status
 
-Accepted (2026-12-24), not built. Issues #198, #331, #37. The product owner
+Accepted (2026-12-24). Issues #198, #331, #37. The product owner
 approved the screens and the points under [As decided](#as-decided).
+Of slice 1, the file port and storage are built, with the changes under
+[As built](#as-built-slice-1); no field or route uses them yet. The recycle
+bin's purge on the phone and its notice are the rest of that slice.
 
 Chosen by the product owner: photos and a customer's signature on a visit,
 on the iPhone first, for one person offline with no server, and behaving
@@ -601,6 +604,67 @@ does not know the migration.
 
 **Only on an iPhone:** the camera, a lock while it is open, memory with
 48-megapixel photos, a large backup to iCloud Drive.
+
+## As built, slice 1
+
+Where the file port and storage differ from the text above, or settle what
+it left open:
+
+- **A lock refuses first, then waits, but not for long.** From its start
+  nobody new gets a database or a file. A save or a read that already has
+  its connection or its file may finish, for 2 seconds in all, however many
+  gates and connections are held; the lock then goes on. A save that needed
+  the database later is kept and tried again. A database left open past
+  that, behind another's opening or wipe, closes as soon as that ends unless
+  the device unlocked first.
+- **A lock and an unlock take effect in the order they were asked for.** An
+  unlock during a lock waits for it to end.
+- **A wipe waits up to 10 seconds in all,** for files, connections and other
+  workspaces being opened or wiped, then goes on, since it must
+  happen. A straggler then has no key or no database, and what it leaves is
+  swept, or deleted at the next launch.
+- **Closing files takes the gates too,** not only a lock and a wipe, with
+  the lock's limit.
+- **One save at a time asks for a folder's protection,** and a folder made
+  again is protected again. At launch the shell protects the folder itself
+  but does not list the files in it, which can be thousands; it does before
+  the first file of each launch goes there.
+- **A marker forgets the content's hash** with the key, since the hash
+  could show which picture it was. The row keeps its ids, sizes and dates.
+- **Markers are forgotten by the sweep,** and only when the workspace
+  certainly has no backup key. A key that cannot be read keeps them.
+- **Only a refusal known to be final deletes the image:** a rule, a
+  permission, a missing record, a unique value another record holds, or a
+  record or its master in the recycle bin. Any other answer keeps it, codes
+  added later too, since it may be the only copy: a version conflict, a
+  time-out or an expired lease can pass when the save is tried again. A save
+  tried again after a final refusal gets that refusal again.
+- **A save given up half way keeps the image,** its key and its place in the
+  sweep's notes, with whoever asked for it.
+- **Links are never followed.** A link in the place of the directory or of
+  a file is refused, and deleting one leaves what it points to.
+- **On iOS, no protection means no file.** If the shell gave no way to
+  protect the directory, or its check fails, nothing is written there.
+- **A backup of a workspace that holds files is refused** until slice 4
+  carries them, so that no backup silently lacks them.
+- **PostgreSQL has no `record_files` table.** A server has no file store
+  before §11, and where a server keeps files' keys needs its own decision.
+  Its store refuses a file with `files.unavailable`, and erases none.
+- **The purge erases a record's files itself,** in its own transaction.
+  Removed files, and those of deleted fields and objects, go in the same
+  transaction on the phone, at most 100 at a time, and only once the date
+  has come. A purge that fails or is cut short keeps the records and the
+  files, or leaves files without a key for the sweep.
+- **Deleting a field or an object notes the clock,** as deleting a record
+  does, and takes its time from the same clock, since its files wait from
+  then.
+- **The purge gives way to a lock, a close and a delete of the workspace:**
+  the batch under way is undone rather than waited for, and the next pass
+  does it again. The sweep stops at the lock, and is stopped before the
+  files close.
+- **A backup copy is asked itself whether it holds a file's key,** before it
+  is committed, since the purge and the sweep can erase the last one while
+  the copy is made. A file saved meanwhile refuses the copy too.
 
 ## Alternatives considered
 

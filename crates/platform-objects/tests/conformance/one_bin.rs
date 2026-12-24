@@ -21,6 +21,7 @@ const MEMBER: AccessFlags = AccessFlags {
 };
 const PLUGIN: &str = "example.tracker";
 const TICKET: &str = "example.tracker:ticket";
+const OTHER: &str = "example.tracker:milestone";
 const SEE_LINK: &str = "custom.links.read";
 
 fn master(name: &str, target: &str) -> CreateField {
@@ -629,14 +630,16 @@ pub async fn details(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert_eq!(only.rows[0].linked, 3);
 
     // The hall goes too. Restoring the plan leaves the booking waiting for
-    // it, still without a row.
+    // it: without a row for those who see the hall's.
     delete(&cy, "custom:venue", &venue.public_id).await;
     let hall = row(&cy, "Hall").await.expect("hall");
     assert_eq!(hall.linked, 0, "the booking went with the plan");
     undelete(&ana, "custom:plan", &plan.public_id).await;
     let alone = row(&ana, "January").await.expect("January");
     assert!(alone.can_restore && alone.belongs_to.is_none());
-    assert!(row(&ana, "Both").await.is_none());
+    let waits = row(&ana, "Both").await.expect("ana sees no hall");
+    assert_eq!(waits.belongs_to, Some(BelongsTo::Unnamed));
+    assert!(!waits.can_restore);
     assert!(row(&admin, "Both").await.is_none());
     // A linked record is counted only for those who read it.
     assert_eq!(row(&admin, "Hall").await.expect("hall").linked, 1);
@@ -818,6 +821,26 @@ pub async fn turned_off(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .create_field(TICKET, master("project", "custom:project"), context())
         .await
         .expect("master");
+    admin
+        .create_object(object("part", "Part"), context())
+        .await
+        .expect("part");
+    for (name, target) in [("project", "custom:project"), ("ticket", OTHER)] {
+        admin
+            .create_field("custom:part", master(name, target), context())
+            .await
+            .expect(name);
+    }
+    let yard = add(&admin, "custom:project", json!({"name": "Yard"})).await;
+    let other = add(&admin, OTHER, json!({"name": "Board"})).await;
+    add(
+        &admin,
+        "custom:part",
+        json!({"name": "Gate", "custom:project": yard.public_id, "custom:ticket": other.public_id}),
+    )
+    .await;
+    delete(&admin, OTHER, &other.public_id).await;
+    assert!(row(&admin, "Gate").await.is_none());
     let roof = add(&admin, "custom:project", json!({"name": "Roof"})).await;
     let lone = add(&admin, "custom:project", json!({"name": "Lone"})).await;
     add(
@@ -839,6 +862,11 @@ pub async fn turned_off(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         assert_eq!(held.kept, Kept::FeatureOff { told });
         assert_eq!(held.linked, 0, "nothing of the feature shows");
         assert_eq!(held.can_restore, told);
+        // What went with a record of the feature shows, naming nothing.
+        let gate = row(who, "Gate").await.expect("gate");
+        assert_eq!(gate.kept, Kept::FeatureOff { told });
+        assert_eq!(gate.belongs_to, Some(BelongsTo::Unnamed));
+        assert!(!gate.can_restore);
         let free = row(who, "Lone").await.expect("lone");
         assert!(matches!(free.kept, Kept::Until(_)));
         let refused = who
@@ -852,10 +880,13 @@ pub async fn turned_off(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     }
     // Restored meanwhile, the project leaves its ticket behind.
     undelete(&admin, "custom:project", &roof.public_id).await;
-    assert_eq!(names(&rows(&admin).await), ["Lone".to_owned()].into());
+    assert_eq!(
+        names(&rows(&admin).await),
+        ["Gate", "Lone"].map(String::from).into()
+    );
     let kinds = admin.bin_types().await.expect("types");
-    assert_eq!(kinds.len(), 1);
-    assert_eq!(kinds[0].object, "custom:project");
+    let kinds: Vec<&str> = kinds.iter().map(|kind| kind.object.as_str()).collect();
+    assert_eq!(kinds, ["custom:part", "custom:project"]);
     installer
         .resume_plugin_objects(PLUGIN, context())
         .await
@@ -863,7 +894,11 @@ pub async fn turned_off(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let left = row(&admin, "Slates").await.expect("left behind");
     assert!(left.can_restore && left.belongs_to.is_none());
     assert!(matches!(left.kept, Kept::Until(_)));
-    assert_eq!(admin.bin_types().await.expect("types").len(), 2);
+    assert!(
+        row(&admin, "Gate").await.is_none(),
+        "the milestone's row says it"
+    );
+    assert_eq!(admin.bin_types().await.expect("types").len(), 3);
     undelete(&admin, TICKET, &left.public_id).await;
     assert!(row(&admin, "Slates").await.is_none());
 }
@@ -877,6 +912,9 @@ pub struct Upgraded {
     pub again: [Record; 2],
     /// The same, for the test to remove the entries of the last deletion.
     pub unknown: [Record; 2],
+    /// Deleted by the second member, for the test to delete again while the
+    /// upgrade runs.
+    pub later: Record,
     /// Deleted and restored.
     pub live: Record,
 }
@@ -902,6 +940,8 @@ pub async fn before_upgrade(store: &Arc<dyn ObjectStore>, tenant: Uuid) -> Upgra
             made.push(delete(&second, object, &record.public_id).await);
         }
     }
+    let later = add(&first, "custom:plain", json!({"name": "later"})).await;
+    let later = delete(&second, "custom:plain", &later.public_id).await;
     let live = add(&first, "custom:plain", json!({"name": "live"})).await;
     delete(&first, "custom:plain", &live.public_id).await;
     let live = undelete(&first, "custom:plain", &live.public_id).await;
@@ -911,6 +951,7 @@ pub async fn before_upgrade(store: &Arc<dyn ObjectStore>, tenant: Uuid) -> Upgra
         second: second_id,
         again: [again, plain_again],
         unknown: [unknown, plain_unknown],
+        later,
         live,
     }
 }
@@ -935,4 +976,287 @@ pub async fn after_upgrade(store: &Arc<dyn ObjectStore>, tenant: Uuid, before: &
     // the last one is gone.
     let second = Some(before.second);
     assert_eq!(deleted_by, [second, second, None, None, None]);
+}
+
+/// A detail that went with a record the member cannot see has a row of its
+/// own, which names nothing: they could read it, and no other row speaks
+/// for it. Members who see that record find the detail counted on its row.
+pub async fn hidden_masters(store: Arc<dyn ObjectStore>, tenant: Uuid) {
+    let admin = service(
+        &store,
+        caller(tenant, Uuid::now_v7(), &ADMIN_PERMISSIONS, &[]),
+    );
+    let viewer = service(
+        &store,
+        caller(tenant, Uuid::now_v7(), &[RECORDS_VIEW_ALL_PERMISSION], &[]),
+    );
+    let [role, crew, halls, plans_only, ana_id, cy_id] = std::array::from_fn(|_| Uuid::now_v7());
+    let as_ana = |roles: &[Uuid]| service(&store, caller(tenant, ana_id, &[], roles));
+    let ana = as_ana(&[role]);
+    let cy = service(&store, caller(tenant, cy_id, &[], &[role]));
+    for name in ["plan", "venue"] {
+        let mut definition = object(name, name);
+        definition.sharing_model = Some(SharingModel::Private);
+        admin
+            .create_object(definition, context())
+            .await
+            .expect(name);
+    }
+    admin
+        .create_object(object("booking", "booking"), context())
+        .await
+        .expect("booking");
+    for (name, target) in [("plan", "custom:plan"), ("venue", "custom:venue")] {
+        admin
+            .create_field("custom:booking", master(name, target), context())
+            .await
+            .expect(name);
+    }
+    for object in ["custom:plan", "custom:venue", "custom:booking"] {
+        for (group, allowed) in [(role, true), (plans_only, object != "custom:venue")] {
+            if allowed {
+                admin
+                    .set_object_permission(object, group, MEMBER, context())
+                    .await
+                    .expect("members");
+            }
+        }
+    }
+    let every = AccessFlags {
+        view_all: true,
+        ..MEMBER
+    };
+    admin
+        .set_object_permission("custom:venue", halls, every, context())
+        .await
+        .expect("every hall");
+
+    // Ana's plan decides who reads each booking; the halls are Cy's.
+    let plan = add(&ana, "custom:plan", json!({"name": "Boiler cover"})).await;
+    let mut venues = Vec::new();
+    for (name, shared) in [
+        ("private", None),
+        ("shared", Some((GranteeKind::User, ana_id))),
+        ("crew", Some((GranteeKind::Role, crew))),
+    ] {
+        let venue = add(&cy, "custom:venue", json!({"name": format!("Hall {name}")})).await;
+        if let Some((kind, grantee)) = shared {
+            cy.share_record(
+                "custom:venue",
+                &venue.public_id,
+                kind,
+                grantee,
+                ShareAccess::Read,
+                context(),
+            )
+            .await
+            .expect("share");
+        }
+        add(
+            &admin,
+            "custom:booking",
+            json!({"name": format!("Booking {name}"), "custom:plan": plan.public_id,
+                "custom:venue": venue.public_id}),
+        )
+        .await;
+        venues.push(venue);
+    }
+    for venue in &venues {
+        delete(&cy, "custom:venue", &venue.public_id).await;
+    }
+
+    let every_hall = ["Hall private", "Hall shared", "Hall crew"];
+    let with_crew = as_ana(&[role, crew]);
+    let with_halls = as_ana(&[role, halls]);
+    let without_halls = as_ana(&[plans_only]);
+    for (who, member, seen, own_rows) in [
+        ("admin", &admin, &every_hall[..], &[][..]),
+        ("viewer", &viewer, &every_hall[..], &[][..]),
+        // Cy deleted the bookings with the halls, and may read none.
+        ("cy", &cy, &every_hall[..], &[][..]),
+        (
+            "ana",
+            &ana,
+            &["Hall shared"][..],
+            &["Booking private", "Booking crew"][..],
+        ),
+        (
+            "ana of the crew",
+            &with_crew,
+            &["Hall shared", "Hall crew"][..],
+            &["Booking private"][..],
+        ),
+        ("ana with every hall", &with_halls, &every_hall[..], &[][..]),
+    ] {
+        let expected: BTreeSet<String> = seen
+            .iter()
+            .chain(own_rows)
+            .map(ToString::to_string)
+            .collect();
+        for sort in [BinSort::Latest, BinSort::Oldest, BinSort::Name] {
+            let request = BinRequest {
+                sort,
+                ..BinRequest::default()
+            };
+            assert_eq!(
+                names(&paged(member, &request, 1).await),
+                expected,
+                "{who} {sort:?}"
+            );
+        }
+        let bookings: BTreeSet<String> = own_rows.iter().map(ToString::to_string).collect();
+        let searched = BinRequest {
+            search: Some("booking".into()),
+            ..everything()
+        };
+        assert_eq!(names(&paged(member, &searched, 1).await), bookings, "{who}");
+        // The type narrows the rows, not what the member sees of the halls.
+        let typed = BinRequest {
+            object: Some("custom:booking".into()),
+            ..everything()
+        };
+        assert_eq!(names(&paged(member, &typed, 1).await), bookings, "{who}");
+        let kinds: BTreeSet<String> = member
+            .bin_types()
+            .await
+            .expect("types")
+            .into_iter()
+            .map(|kind| kind.object)
+            .collect();
+        let mut expected = BTreeSet::new();
+        if !seen.is_empty() {
+            expected.insert("custom:venue".to_owned());
+        }
+        if !own_rows.is_empty() {
+            expected.insert("custom:booking".to_owned());
+        }
+        assert_eq!(kinds, expected, "{who}");
+        for found in rows(member).await {
+            if found.object == "custom:booking" {
+                assert_eq!(found.belongs_to, Some(BelongsTo::Unnamed), "{who}");
+                assert!(!found.can_restore, "{who}");
+                assert_eq!(found.linked, 0, "{who}");
+            } else {
+                assert_eq!(found.linked, i64::from(who != "cy"), "{who}");
+            }
+        }
+    }
+    // A member who reads no venues reads no booking, live or in the bin.
+    assert!(rows(&without_halls).await.is_empty());
+    assert!(without_halls.bin_types().await.expect("types").is_empty());
+    let mine = BinRequest {
+        deleted_by_me: true,
+        ..everything()
+    };
+    let cys = cy.bin_records(mine).await.expect("cy's").rows;
+    assert_eq!(names(&cys), every_hall.map(String::from).into());
+
+    // With the plan in the bin too, ana still finds the booking.
+    delete(&ana, "custom:plan", &plan.public_id).await;
+    let waits = row(&ana, "Booking private").await.expect("booking");
+    assert_eq!(waits.belongs_to, Some(BelongsTo::Unnamed));
+    undelete(&ana, "custom:plan", &plan.public_id).await;
+    // The hall back, its booking is.
+    undelete(&cy, "custom:venue", &venues[0].public_id).await;
+    assert!(row(&ana, "Booking private").await.is_none());
+}
+
+/// A cursor names a place, not a right: another member's, or one from
+/// before the caller lost records, answers what the caller sees now.
+pub async fn cursors(store: Arc<dyn ObjectStore>, tenant: Uuid) {
+    let admin = service(
+        &store,
+        caller(tenant, Uuid::now_v7(), &ADMIN_PERMISSIONS, &[]),
+    );
+    let [role, crew, ana_id] = std::array::from_fn(|_| Uuid::now_v7());
+    let ana = service(&store, caller(tenant, ana_id, &[], &[role, crew]));
+    let ben = service(&store, caller(tenant, Uuid::now_v7(), &[], &[role]));
+    let mut definition = object("case", "case");
+    definition.sharing_model = Some(SharingModel::Private);
+    admin
+        .create_object(definition, context())
+        .await
+        .expect("case");
+    admin
+        .set_object_permission("custom:case", role, MEMBER, context())
+        .await
+        .expect("members");
+    // By name and by time alike: ana's, ben's shared with the crew, ben's.
+    for number in 0..4 {
+        for (who, kind) in [(&ana, "a"), (&ben, "crew"), (&ben, "z")] {
+            let name = format!("{number} {kind}");
+            let case = add(who, "custom:case", json!({"name": name})).await;
+            if kind == "crew" {
+                who.share_record(
+                    "custom:case",
+                    &case.public_id,
+                    GranteeKind::Role,
+                    crew,
+                    ShareAccess::Read,
+                    context(),
+                )
+                .await
+                .expect("share");
+            }
+            delete(who, "custom:case", &case.public_id).await;
+        }
+    }
+    // Ana after she left the crew.
+    let left = service(&store, caller(tenant, ana_id, &[], &[role]));
+    for sort in [BinSort::Oldest, BinSort::Name] {
+        for search in [None, Some(" ".to_owned() + "z")] {
+            let first = BinRequest {
+                sort,
+                limit: Some(2),
+                ..BinRequest::default()
+            };
+            // The page ends at "0 crew", which only ana and ben see.
+            let page = ana.bin_records(first.clone()).await.expect("page");
+            assert_eq!(page.rows[1].name, "0 crew");
+            let next = |search: &Option<String>| BinRequest {
+                cursor: page.next_cursor.clone(),
+                search: search.clone(),
+                sort,
+                ..everything()
+            };
+            let found = |rows: Vec<BinRow>| rows.into_iter().map(|row| row.name);
+            let on = left.bin_records(next(&None)).await.expect("left the crew");
+            assert_eq!(
+                found(on.rows).collect::<Vec<_>>(),
+                ["1 a", "2 a", "3 a"],
+                "{sort:?}"
+            );
+            assert_eq!(on.next_cursor, None);
+            let on = ben.bin_records(next(&None)).await.expect("ben");
+            assert_eq!(
+                found(on.rows).collect::<Vec<_>>(),
+                ["0 z", "1 crew", "1 z", "2 crew", "2 z", "3 crew", "3 z"],
+                "{sort:?}"
+            );
+            let on = left.bin_records(next(&search)).await.expect("search");
+            let expected: &[&str] = match search {
+                None => &["1 a", "2 a", "3 a"],
+                Some(_) => &[],
+            };
+            assert_eq!(found(on.rows).collect::<Vec<_>>(), expected, "{sort:?}");
+            assert_eq!(on.next_cursor, None);
+        }
+    }
+    // Without the object at all, it is an empty bin like any other.
+    let nobody = service(&store, caller(tenant, ana_id, &[], &[]));
+    let page = ana
+        .bin_records(BinRequest {
+            limit: Some(1),
+            ..BinRequest::default()
+        })
+        .await
+        .expect("page");
+    let on = nobody
+        .bin_records(BinRequest {
+            cursor: page.next_cursor,
+            ..everything()
+        })
+        .await
+        .expect("no access");
+    assert!(on.rows.is_empty() && on.next_cursor.is_none());
 }

@@ -562,3 +562,96 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
         ],
     }
 }
+
+/// Who deleted an imported record in the bin comes from the entry of that
+/// deletion (ADR 0056 §3): never from an earlier one that was undone, and a
+/// catch-up without the entry keeps what an earlier import said, for the
+/// same deletion only.
+pub async fn deleters(store: Arc<dyn ObjectStore>, tenant: Uuid) {
+    let importer = Uuid::now_v7();
+    let admin = service(&store, caller(tenant, importer, &ADMIN_PERMISSIONS, &[]));
+    let migrator = service(&store, ObjectCaller::migrator(tenant, importer));
+    let org = admin
+        .create_object(object("org", "Org"), context())
+        .await
+        .expect("org");
+    let [first, second] = std::array::from_fn(|_| Uuid::now_v7());
+    let start = DateTime::from_timestamp(1_700_000_000, 0).expect("time");
+    let day = |days: i64| start + Duration::days(days);
+    let entry = |kind, at, by| ImportedHistory {
+        id: Some(Uuid::now_v7()),
+        kind,
+        field: None,
+        old_value: None,
+        new_value: None,
+        changed_at: at,
+        changed_by: by,
+        version: None,
+    };
+    let gone = |sequence, at: Option<DateTime<Utc>>, history| ImportedRecord {
+        deleted_at: at,
+        history,
+        ..record(&org.key_prefix, sequence, json!({"name": "Org"}), start)
+    };
+    let twice = || {
+        vec![
+            entry(HistoryKind::Deleted, day(2), Some(first)),
+            entry(HistoryKind::Undeleted, day(3), Some(first)),
+            // Written a moment after the record was stamped.
+            entry(
+                HistoryKind::Deleted,
+                day(4) + Duration::milliseconds(3),
+                Some(second),
+            ),
+            entry(HistoryKind::Updated, day(5), Some(first)),
+        ]
+    };
+    let cases = [
+        (gone(1, Some(day(4)), twice()), Some(second)),
+        // Only the entry of the deletion that was undone.
+        (gone(2, Some(day(4)), twice()[..2].to_vec()), None),
+        (gone(3, Some(day(4)), Vec::new()), None),
+        // The system deleted it.
+        (
+            gone(
+                4,
+                Some(day(4)),
+                vec![entry(HistoryKind::Deleted, day(4), None)],
+            ),
+            None,
+        ),
+        // Restored since.
+        (gone(5, None, twice()), None),
+    ];
+    let named = async |id: &str| {
+        admin
+            .get_record(ORG, id, true)
+            .await
+            .expect("imported")
+            .deleted_by
+    };
+    let records = cases.iter().map(|(record, _)| record.clone()).collect();
+    migrator
+        .import_records(ORG, records, 10, context())
+        .await
+        .expect("import");
+    for (record, deleter) in &cases {
+        assert_eq!(named(&record.public_id).await, *deleter, "{record:?}");
+    }
+
+    let mut again = cases[0].0.clone();
+    again.history = Vec::new();
+    for (deleted_at, deleter, why) in [
+        (Some(day(4)), Some(second), "the same deletion"),
+        (Some(day(6)), None, "another deletion"),
+        (None, None, "restored"),
+    ] {
+        again.deleted_at = deleted_at;
+        again.version += 1;
+        migrator
+            .replace_imported_records(ORG, vec![again.clone()], 10, context())
+            .await
+            .expect(why);
+        assert_eq!(named(&again.public_id).await, deleter, "{why}");
+    }
+}
