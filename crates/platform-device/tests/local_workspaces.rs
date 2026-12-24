@@ -853,6 +853,12 @@ async fn a_suspended_workspace_closes_its_file_and_reopens_once_the_phone_unlock
     assert_eq!(status, 409, "{body}");
     assert_eq!(body["code"], "storage.workspace_locked");
     assert!(!open(&phone), "a request reopened a suspended file");
+    // The workspace's features are refused the same way: an empty list
+    // would read as a workspace without any.
+    let features = format!("/api/v1/workspaces/{}/ui/contributions", local.id);
+    let (status, body) = call(&controller, "GET", &features, None).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["code"], "storage.workspace_locked");
 
     controller.resume_local().await;
     let (status, body) = call(&controller, "GET", &path, None).await;

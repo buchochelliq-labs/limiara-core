@@ -419,6 +419,8 @@
   "shell.feature.enabled": "Funcionalidade ativada",
   "shell.feature.ready": "A funcionalidade {feature} está pronta",
   "shell.feature.ready_detail": "A aplicação carregou este destino a partir da contribuição da funcionalidade. As listas e os registos aparecem aqui sem alterar o contexto do espaço de trabalho.",
+  "shell.files_locked.body": "O seu espaço de trabalho volta a aparecer assim que o telemóvel deixar o Limiara lê-lo.",
+  "shell.files_locked.title": "Os ficheiros deste telemóvel estão bloqueados",
   "shell.help": "Ajuda",
   "shell.home.features_enabled": "{count, plural, one {# funcionalidade ativada} other {# funcionalidades ativadas}} em {workspace}.",
   "shell.home.features_enabled_here": "{count, plural, one {# funcionalidade ativada} other {# funcionalidades ativadas}} neste espaço de trabalho.",

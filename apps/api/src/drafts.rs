@@ -111,16 +111,12 @@ fn unavailable() -> Response {
 
 /// The `drafts` block of the server's UI contributions (ADR 0036 §3): web
 /// drafts live in the browser, with the workspace's expiry and the limits.
-/// Without the expiry setting, the block is left out and the shell keeps no
-/// drafts, as with a host that offers none.
-pub(crate) fn contribution(expiry_days: Option<i32>) -> Option<Value> {
-    expiry_days.map(|expiry_days| {
-        json!({
-            "store": "browser",
-            "expiry_days": expiry_days,
-            "max_drafts": DRAFTS_PER_WORKSPACE_MAX,
-            "max_bytes": DRAFT_BYTES_MAX,
-        })
+pub(crate) fn contribution(expiry_days: i32) -> Value {
+    json!({
+        "store": "browser",
+        "expiry_days": expiry_days,
+        "max_drafts": DRAFTS_PER_WORKSPACE_MAX,
+        "max_bytes": DRAFT_BYTES_MAX,
     })
 }
 
@@ -132,12 +128,11 @@ mod tests {
 
     #[test]
     fn the_contribution_names_the_browser_store_and_the_limits() {
-        let block = contribution(Some(7)).expect("a block");
+        let block = contribution(7);
         assert_eq!(block["store"], "browser");
         assert_eq!(block["expiry_days"], 7);
         assert_eq!(block["max_drafts"], 50);
         assert_eq!(block["max_bytes"], 1_048_576);
-        assert!(contribution(None).is_none());
     }
 
     async fn reached() -> &'static str {

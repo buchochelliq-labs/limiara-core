@@ -202,12 +202,13 @@ async fn service<H: ObjectsHost>(state: &H, caller: &Caller) -> Result<ObjectSer
 /// Navigation contributions for engine objects the caller can read and an
 /// administrator placed in navigation, plus the engine's system permissions
 /// the caller holds. The shell discovers both from the UI contribution
-/// endpoint like any feature's (ADR 0015); when the engine is unavailable
-/// the workspace simply shows no object entries.
+/// endpoint like any feature's (ADR 0015). When the engine cannot be read
+/// this and the other contributions below are its refusal, as on every
+/// other route: an empty list would read as access taken away.
 pub async fn ui_contributions<H: ObjectsHost>(
     state: &H,
     caller: &Caller,
-) -> (Vec<Value>, Vec<String>) {
+) -> Result<(Vec<Value>, Vec<String>), Response> {
     let permissions = [
         platform_objects::OBJECTS_MANAGE_PERMISSION,
         platform_objects::RECORDS_VIEW_ALL_PERMISSION,
@@ -222,16 +223,11 @@ pub async fn ui_contributions<H: ObjectsHost>(
     .filter(|permission| caller.permissions.contains(*permission))
     .map(str::to_owned)
     .collect();
-    let Ok(service) = service(state, caller).await else {
-        return (Vec::new(), permissions);
-    };
-    let objects = match service.list_objects().await {
-        Ok(objects) => objects,
-        Err(_) => {
-            tracing::warn!("object navigation unavailable");
-            return (Vec::new(), permissions);
-        }
-    };
+    let service = service(state, caller).await?;
+    let objects = service.list_objects().await.map_err(|error| {
+        tracing::warn!("object navigation unavailable");
+        error_response(error)
+    })?;
     // Reports run over the objects the caller can read (ADR 0027).
     let reports = json!({
         "id": "reports",
@@ -255,66 +251,58 @@ pub async fn ui_contributions<H: ObjectsHost>(
         })
         .chain(std::iter::once(reports))
         .collect();
-    (navigation, permissions)
+    Ok((navigation, permissions))
 }
 
 /// The apps the workspace's plugins declare (ADR 0041 §6), resolved for
 /// the caller by the engine: only items they can read, and no app without
 /// one. `plugins` are the manifests of the plugins the workspace has;
-/// `reports` says whether the host serves reports. When the engine is
-/// unavailable the workspace shows no apps, and the shell falls back to
-/// "All features", which grants nothing either.
+/// `reports` says whether the host serves reports.
 pub async fn app_contributions<H: ObjectsHost>(
     state: &H,
     caller: &Caller,
     plugins: &[&plugin_contract::Manifest],
     reports: bool,
-) -> Vec<Value> {
+) -> Result<Vec<Value>, Response> {
     if plugins.iter().all(|manifest| manifest.apps.is_empty()) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let Ok(service) = service(state, caller).await else {
-        return Vec::new();
-    };
+    let service = service(state, caller).await?;
     match service.resolve_apps(plugins, reports).await {
-        Ok(apps) => apps
+        Ok(apps) => Ok(apps
             .iter()
             .filter_map(|app| serde_json::to_value(app).ok())
-            .collect(),
-        Err(_) => {
+            .collect()),
+        Err(error) => {
             tracing::warn!("apps unavailable");
-            Vec::new()
+            Err(error_response(error))
         }
     }
 }
 
 /// The guided creates the workspace's plugins declare (ADR 0046 §8),
 /// resolved for the caller by the engine: only for objects they may
-/// create, with only the steps they may use. When the engine is
-/// unavailable none are offered, and New opens the full form, which grants
-/// nothing either.
+/// create, with only the steps they may use.
 pub async fn guided_create_contributions<H: ObjectsHost>(
     state: &H,
     caller: &Caller,
     plugins: &[&plugin_contract::Manifest],
-) -> Vec<Value> {
+) -> Result<Vec<Value>, Response> {
     if plugins
         .iter()
         .all(|manifest| manifest.guided_creates.is_empty())
     {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let Ok(service) = service(state, caller).await else {
-        return Vec::new();
-    };
+    let service = service(state, caller).await?;
     match service.resolve_guided_creates(plugins).await {
-        Ok(guided) => guided
+        Ok(guided) => Ok(guided
             .iter()
             .filter_map(|guided| serde_json::to_value(guided).ok())
-            .collect(),
-        Err(_) => {
+            .collect()),
+        Err(error) => {
             tracing::warn!("guided creates unavailable");
-            Vec::new()
+            Err(error_response(error))
         }
     }
 }
@@ -1746,15 +1734,17 @@ fn draft_settings_json(settings: &platform_objects::DraftSettings) -> Value {
 }
 
 /// The workspace's draft expiry in days, for the `drafts` block of a
-/// host's UI contributions; `None` when the engine cannot answer, so the
-/// shell keeps no drafts rather than guessing an expiry.
-pub async fn draft_expiry_days<H: ObjectsHost>(state: &H, caller: &Caller) -> Option<i32> {
-    let service = service(state, caller).await.ok()?;
+/// host's UI contributions; the engine's refusal when it cannot answer.
+pub async fn draft_expiry_days<H: ObjectsHost>(
+    state: &H,
+    caller: &Caller,
+) -> Result<i32, Response> {
+    let service = service(state, caller).await?;
     match service.draft_settings().await {
-        Ok(settings) => Some(settings.expiry_days),
-        Err(_) => {
+        Ok(settings) => Ok(settings.expiry_days),
+        Err(error) => {
             tracing::warn!("record draft settings unavailable");
-            None
+            Err(error_response(error))
         }
     }
 }
@@ -1814,15 +1804,17 @@ pub async fn update_draft_settings<H: ObjectsHost>(
 
 /// The default theme the workspace's administrators chose, for the
 /// `themes` block of a host's UI contributions (ADR 0047 §8); `None` when
-/// they chose none or the engine cannot answer, which gives the built-in
-/// theme.
-pub async fn workspace_default_theme<H: ObjectsHost>(state: &H, caller: &Caller) -> Option<String> {
-    let service = service(state, caller).await.ok()?;
+/// they chose none, which gives the built-in theme.
+pub async fn workspace_default_theme<H: ObjectsHost>(
+    state: &H,
+    caller: &Caller,
+) -> Result<Option<String>, Response> {
+    let service = service(state, caller).await?;
     match service.workspace_settings().await {
-        Ok(settings) => settings.default_theme,
-        Err(_) => {
+        Ok(settings) => Ok(settings.default_theme),
+        Err(error) => {
             tracing::warn!("workspace settings unavailable");
-            None
+            Err(error_response(error))
         }
     }
 }

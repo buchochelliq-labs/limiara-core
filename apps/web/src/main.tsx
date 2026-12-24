@@ -9,7 +9,8 @@ import {DeviceGate, FEATURES_CHANGED_EVENT} from './device/DeviceGate';
 import {inDeviceShell} from './device/session';
 import {prepareBrowserDrafts, signOut} from './drafts/runtime';
 import {RouteReporter} from './shell/route-context';
-import {revalidated} from './shell/revalidation';
+import {FilesLocked} from './shell/FilesLocked';
+import {HOLD_MS, HOLD_RETRY_MS, refusalOf, revalidated} from './shell/revalidation';
 import {LanguageProvider, prepareLanguage, useT} from './i18n';
 // Original's type (ADR 0047 §3), bundled and served from the app's own origin.
 import '@fontsource-variable/plus-jakarta-sans/wght.css';
@@ -27,6 +28,9 @@ function LimiaraApp() {
   const [reloadKey, setReloadKey] = useState(0);
   const requestSequence = useRef(new WorkspaceRequestSequence());
   const revalidationInFlight = useRef(false);
+  /** While the features cannot be read, for now: since when the app was in front, and how often it was tried. */
+  const held = useRef<{since: number; tried: number; timer?: number} | undefined>(undefined);
+  const [filesLocked, setFilesLocked] = useState(false);
   const t = useT();
   const tRef = useRef(t);
   tRef.current = t;
@@ -36,8 +40,33 @@ function LimiaraApp() {
     setModel(next);
   }, []);
 
+  const release = useCallback(() => {
+    window.clearTimeout(held.current?.timer);
+    held.current = undefined;
+    setFilesLocked(false);
+  }, []);
+  const revalidateLater = useRef<() => void>(() => undefined);
+  /** Whether the pages stay through this refusal. One deadline holds for all the reads until one succeeds. */
+  const hold = useCallback((reason: unknown): boolean => {
+    const refusal = refusalOf(reason);
+    const {status} = modelRef.current;
+    if (refusal === 'final' || (status !== 'ready' && status !== 'empty')) return false;
+    // Away from the screen the page's own code may stand still, so that time does not count.
+    if (document.visibilityState === 'visible') {
+      const holding = held.current ??= {since: Date.now(), tried: 0};
+      if (Date.now() - holding.since >= HOLD_MS) return false;
+      window.clearTimeout(holding.timer);
+      holding.timer = window.setTimeout(() => revalidateLater.current(), HOLD_RETRY_MS[holding.tried] ?? HOLD_RETRY_MS[HOLD_RETRY_MS.length - 1]);
+      holding.tried += 1;
+    }
+    // Only a read that succeeds says that the files are open again.
+    if (refusal === 'locked') setFilesLocked(true);
+    return true;
+  }, []);
+
   const loadNavigation = useCallback(async (workspaceId: string, baseModel: Pick<ShellViewModel, 'workspaces' | 'user'>, announce = false) => {
     const sequence = requestSequence.current.begin();
+    release();
     commitModel({status: 'loading', workspaces: baseModel.workspaces, activeWorkspaceId: workspaceId, navigation: [], permissions: [], activationRevision: '', user: baseModel.user});
     try {
       const {navigation, permissions, revision, routeContext, syncConflicts, drafts, apps, guidedCreates, themes} = await loadWorkspaceNavigation(workspaceId);
@@ -50,7 +79,7 @@ function LimiaraApp() {
       const status = (reason as {status?: number}).status === 403 ? 'denied' : 'error';
       commitModel({status, workspaces: baseModel.workspaces, activeWorkspaceId: workspaceId, navigation: [], permissions: [], activationRevision: '', user: baseModel.user, message: status === 'denied' ? 'denied' : 'load-failed'});
     }
-  }, [commitModel]);
+  }, [commitModel, release]);
 
   const revalidateActivation = useCallback(async () => {
     const current = modelRef.current;
@@ -63,6 +92,7 @@ function LimiaraApp() {
       if (!requestSequence.current.isCurrent(sequence)) return;
       const latest = modelRef.current;
       if (latest.activeWorkspaceId !== workspaceId) return;
+      release();
       const change = revalidated(latest, {revision, themes});
       if (change === 'same') return;
       // Only the default theme: the page stays, and so does what is in it.
@@ -73,13 +103,14 @@ function LimiaraApp() {
     } catch (reason) {
       if (!requestSequence.current.isCurrent(sequence)) return;
       const latest = modelRef.current;
-      if (latest.activeWorkspaceId !== workspaceId) return;
+      if (latest.activeWorkspaceId !== workspaceId || hold(reason)) return;
+      release();
       const status = (reason as {status?: number}).status === 403 ? 'denied' : 'error';
       commitModel({status, workspaces: latest.workspaces, activeWorkspaceId: workspaceId, navigation: [], permissions: [], activationRevision: '', user: latest.user, message: status === 'denied' ? 'denied' : 'revalidate-failed'});
     } finally {
       revalidationInFlight.current = false;
     }
-  }, [commitModel]);
+  }, [commitModel, hold, release]);
 
   useEffect(() => {
     if (debugStatus) return;
@@ -107,8 +138,13 @@ function LimiaraApp() {
   useEffect(() => {
     if (debugStatus) return;
     const refresh = () => { void revalidateActivation(); };
+    revalidateLater.current = refresh;
     const refreshWhenVisible = () => {
-      if (document.visibilityState === 'visible') refresh();
+      if (document.visibilityState !== 'visible') return;
+      // Back in front: whatever could not be read gets its whole time again.
+      window.clearTimeout(held.current?.timer);
+      held.current = undefined;
+      refresh();
     };
     window.addEventListener('focus', refresh);
     window.addEventListener(FEATURES_CHANGED_EVENT, refresh);
@@ -119,6 +155,8 @@ function LimiaraApp() {
       window.removeEventListener(FEATURES_CHANGED_EVENT, refresh);
       document.removeEventListener('visibilitychange', refreshWhenVisible);
       window.clearInterval(interval);
+      window.clearTimeout(held.current?.timer);
+      held.current = undefined;
     };
   }, [revalidateActivation]);
 
@@ -163,7 +201,7 @@ function LimiaraApp() {
   // Sign-out clears this member's drafts, then revokes the session and the browser's draft key (ADR 0036 §11).
   // The device app signs out through its own gate.
   const onSignOut = inDeviceShell() || debugStatus ? undefined : () => { void signOut(model.user.id); };
-  return <AppShell model={model} route={route} search={search} announcement={announcement} onNavigate={navigate} onWorkspaceChange={changeWorkspace} onRetry={() => setReloadKey(value => value + 1)} onSignOut={onSignOut} />;
+  return <>{filesLocked && <FilesLocked />}<AppShell model={model} route={route} search={search} announcement={announcement} onNavigate={navigate} onWorkspaceChange={changeWorkspace} onRetry={() => setReloadKey(value => value + 1)} onSignOut={onSignOut} /></>;
 }
 
 const showDevelopmentShowcase = import.meta.env.DEV && window.location.pathname === '/__ui';

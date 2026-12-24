@@ -419,6 +419,8 @@
   "shell.feature.enabled": "Feature enabled",
   "shell.feature.ready": "{feature} is ready",
   "shell.feature.ready_detail": "The application shell has loaded this destination from the feature's contribution. Lists and records will appear here without changing the surrounding workspace context.",
+  "shell.files_locked.body": "Your workspace shows again as soon as the phone lets Limiara read it.",
+  "shell.files_locked.title": "This phone’s files are locked",
   "shell.help": "Help",
   "shell.home.features_enabled": "{count, plural, one {# feature enabled} other {# features enabled}} in {workspace}.",
   "shell.home.features_enabled_here": "{count, plural, one {# feature enabled} other {# features enabled}} in this workspace.",

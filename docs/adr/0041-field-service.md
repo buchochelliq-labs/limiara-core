@@ -943,11 +943,23 @@ Android are not offered.
   change, a sync and the app coming back read it again; a read that fails, a
   locked lease included, draws nothing. While the workspace is locked the
   page shows no name or address either, until its records have been read
-  again. The page keeps the map while its card is read again after a failure
-  that may pass, for some 15 seconds, and without names while the phone's
-  files are locked; after an unlock the shell reads the map again at once. A
-  card that is refused or no longer there closes it. A drawing the plugin refuses is
-  handed to it again until it takes it.
+  again. A drawing the plugin refuses is handed to it again until it takes
+  it.
+- **A failure that may pass does not close it.** The card under the map is
+  read again after 1, 2, 4 and 8 seconds, for 15 seconds from its first
+  failure however often something else asks for it, and the map stays
+  meanwhile. While the phone's files are locked (`409
+  storage.workspace_locked`) the card and the map show no name; after the
+  last try they stay so until the member tries again, the app comes back to
+  the front or the shell, on an unlock, has read the map again. What the
+  member typed on a `next` card is kept for the same record. The page's own
+  features, read every 15 seconds and when the app comes back, are refused
+  with the same code, never answered as an empty list. The page then stays
+  mounted for up to 60 seconds with the app in front, under a cover that
+  hides all of it while the files are locked, and through a server or
+  connection failure without one. After that it gives way to an error. Any
+  other refusal of the card or the features, a card that is gone, a change
+  of access and another workspace take effect at once.
 - **The list and the pins change together.** After a change the shell reads
   the pins again and tells the page, also when no pin moved: the page reads
   its card again, so a new address, time, status or owner shows in the list,

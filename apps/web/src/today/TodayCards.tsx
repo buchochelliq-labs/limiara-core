@@ -1,5 +1,5 @@
 import {arrivalStartedEvent} from '../device/arrival';
-import React, {useCallback, useContext, useEffect, useId, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type RefObject} from 'react';
 import {ArrowDown, ArrowsOutCardinal, ArrowUp, CaretDown, CaretUp, ChatText, CheckCircle, Circle, Equals, LockSimple, MapPin, MapTrifold, Minus, NavigationArrow, PencilSimple, Plus, PushPin, SpinnerGap, SquaresFour, Trash, UsersThree} from '@phosphor-icons/react';
 import {Button, Modal, Select, Skeleton} from '../components/ui';
 import {quote, useLanguage, useT, type MessageId} from '../i18n';
@@ -779,6 +779,11 @@ type CardState = {status: 'loading'} | {status: 'missing'} | {status: 'error'} |
 
 /** How long a card on screen waits before each new try after a failure that may pass. */
 const REREAD_MS = [1_000, 2_000, 4_000, 8_000];
+/** How long it is tried again from the first failure on, whatever else asks for it meanwhile. */
+const REREAD_FOR_MS = 15_000;
+
+/** What the member has open and typed on the `next` card, kept while its content is off the screen. */
+type Typed = {record: string; open: string | null; values: Record<string, string>};
 
 function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}: {card: AppCardContribution; client: DashboardCardsClient; lookups: CardLookups; onNavigate: Navigate; onMissing: (id: string) => void; revision?: number}) {
   const t = useT();
@@ -793,6 +798,9 @@ function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}:
   const [refresh, setRefresh] = useState(0);
   const onScreen = useRef(false);
   onScreen.current = state.status === 'ready';
+  /** When the reads since the last good one began to fail. */
+  const failingSince = useRef<number | undefined>(undefined);
+  const typed = useRef<Typed | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -800,11 +808,17 @@ function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}:
     const read = (tried: number) => {
       client.card(card.id, card.presentation, controller.signal)
         .then(body => prepareCard(body, lookups))
-        .then(shown => { if (!controller.signal.aborted) setState({status: 'ready', shown, locked: false}); })
+        .then(shown => {
+          if (controller.signal.aborted) return;
+          failingSince.current = undefined;
+          setState({status: 'ready', shown, locked: false});
+        })
         .catch(failure => {
           if (controller.signal.aborted) return;
           const reason = failure instanceof DashboardCardsError ? failure.reason : 'invalid';
-          const wait = onScreen.current && (reason === 'unavailable' || reason === 'locked') ? REREAD_MS[tried] : undefined;
+          failingSince.current ??= Date.now();
+          const inTime = Date.now() - failingSince.current < REREAD_FOR_MS;
+          const wait = onScreen.current && inTime && (reason === 'unavailable' || reason === 'locked') ? REREAD_MS[tried] : undefined;
           if (wait !== undefined) timer = setTimeout(() => read(tried + 1), wait);
           // A card on screen stays through a failure that may pass, for as
           // long as it is tried again; on a locked phone it stays without
@@ -817,8 +831,19 @@ function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}:
     read(0);
     return () => { controller.abort(); clearTimeout(timer); };
   }, [client, card.id, card.presentation, lookups, attempt, revision, refresh]);
-  const retry = useCallback(() => setAttempt(value => value + 1), []);
+  const retry = useCallback(() => { failingSince.current = undefined; setAttempt(value => value + 1); }, []);
   const changed = useCallback(() => setRefresh(value => value + 1), []);
+  const locked = state.status === 'ready' && state.locked;
+  // Back in front, perhaps unlocked: a locked card is read again, with its whole time.
+  useEffect(() => {
+    const onShown = () => {
+      if (document.visibilityState !== 'visible') return;
+      failingSince.current = undefined;
+      if (locked) changed();
+    };
+    document.addEventListener('visibilitychange', onShown);
+    return () => document.removeEventListener('visibilitychange', onShown);
+  }, [locked, changed]);
   // A yes to the arrival prompt changed a record from outside the card.
   useEffect(() => {
     window.addEventListener(arrivalStartedEvent, changed);
@@ -832,7 +857,6 @@ function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}:
   const ornament = card.presentation === 'next' ? active.theme.ornament : 'none';
   // Its record's period sits on the label's row; with actions to take, the
   // card's description gives way to them (ADR 0041 §8).
-  const locked = state.status === 'ready' && state.locked;
   const next = state.status === 'ready' && !locked && state.shown.presentation === 'next' ? state.shown : undefined;
   const period = next?.record?.period;
   // The same records on the phone's map (ADR 0041 §10), where it has one.
@@ -867,12 +891,12 @@ function TodayCard({card, client, lookups, onNavigate, onMissing, revision = 0}:
       <p id={errorId} role="status">{t('today.card.failed')}</p>
       <Button size="small" variant="secondary" aria-describedby={errorId} onClick={retry}>{t('common.try_again')}</Button>
     </div>}
-    {state.status === 'ready' && !locked && <CardBodyView card={card} shown={state.shown} client={client} onNavigate={onNavigate} onChanged={changed} />}
+    {state.status === 'ready' && !locked && <CardBodyView card={card} shown={state.shown} client={client} typed={typed} onNavigate={onNavigate} onChanged={changed} />}
     {mapOpen && deviceMap && listed?.map && <TodayMap client={deviceMap} map={listed.map} records={listed.records} locked={locked} describe={lookups.describe} onNavigate={onNavigate} onChanged={changed} onClose={() => setMapOpen(false)} />}
   </section>;
 }
 
-function CardBodyView({card, shown, client, onNavigate, onChanged}: {card: AppCardContribution; shown: ShownCard; client: DashboardCardsClient; onNavigate: Navigate; onChanged: () => void}) {
+function CardBodyView({card, shown, client, typed, onNavigate, onChanged}: {card: AppCardContribution; shown: ShownCard; client: DashboardCardsClient; typed: RefObject<Typed | null>; onNavigate: Navigate; onChanged: () => void}) {
   const t = useT();
   switch (shown.presentation) {
     case 'count':
@@ -881,7 +905,7 @@ function CardBodyView({card, shown, client, onNavigate, onChanged}: {card: AppCa
         {shown.compare && <CountCompare count={shown.count} compare={shown.compare} />}
       </div>;
     case 'next':
-      return shown.record ? <NextRecord record={shown.record} actions={shown.actions} checklist={shown.checklist} client={client} onNavigate={onNavigate} onChanged={onChanged} /> : <p className="today-card__empty">{t('today.card.empty_next')}</p>;
+      return shown.record ? <NextRecord record={shown.record} actions={shown.actions} checklist={shown.checklist} client={client} typed={typed} onNavigate={onNavigate} onChanged={onChanged} /> : <p className="today-card__empty">{t('today.card.empty_next')}</p>;
     case 'list':
       return shown.records.length === 0
         ? <p className="today-card__empty">{t('today.card.empty_list')}</p>
@@ -961,15 +985,17 @@ function periodText(period: {start: string; end: string}, t: ReturnType<typeof u
  * ticks run as the member through the engine, which refuses what they may
  * not do; the card then reads its record again.
  */
-function NextRecord({record, actions, checklist, client, onNavigate, onChanged}: {record: ShownRecord; actions: CardAction[]; checklist?: CardChecklist; client: DashboardCardsClient; onNavigate: Navigate; onChanged: () => void}) {
+function NextRecord({record, actions, checklist, client, typed, onNavigate, onChanged}: {record: ShownRecord; actions: CardAction[]; checklist?: CardChecklist; client: DashboardCardsClient; typed: RefObject<Typed | null>; onNavigate: Navigate; onChanged: () => void}) {
   const t = useT();
   const newTabId = useId();
   const formId = useId();
   const failureId = useId();
   const checklistId = useId();
   const [busy, setBusy] = useState<string | null>(null);
-  const [open, setOpen] = useState<string | null>(null);
-  const [values, setValues] = useState<Record<string, string>>({});
+  const kept = typed.current?.record === record.id ? typed.current : null;
+  const [open, setOpen] = useState<string | null>(kept?.open ?? null);
+  const [values, setValues] = useState<Record<string, string>>(kept?.values ?? {});
+  useEffect(() => { typed.current = {record: record.id, open, values}; }, [typed, record.id, open, values]);
   const [failed, setFailed] = useState<Refusal | null>(null);
   const [said, setSaid] = useState('');
   // What became of the message the last action prepared (ADR 0041 §9).
@@ -1014,6 +1040,8 @@ function NextRecord({record, actions, checklist, client, onNavigate, onChanged}:
       await client.runAction(object, record.id, action.name, version, given);
       setOpen(null);
       setValues({});
+      // Also when the card was locked meanwhile, and this is off the screen.
+      typed.current = null;
       setSaid(t('today.next.ran', {action: action.label}));
       // The action is saved. One that prepares a message then has it
       // written and opened, in the iPhone app only.

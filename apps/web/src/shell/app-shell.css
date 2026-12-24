@@ -421,3 +421,11 @@
 .arrival-prompt__records { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
 .arrival-prompt__records li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); }
 .arrival-prompt__name { overflow-wrap: anywhere; font-weight: 600; }
+
+/* Over everything while the phone's files are locked, its pages' own
+   dialogs included: opaque, so nothing behind it can be read. */
+.files-locked { width: 100%; max-width: none; height: 100%; max-height: none; margin: 0; padding: var(--space-8) var(--space-6); border: 0; color: var(--text-primary); background: var(--surface-canvas); text-align: center; }
+.files-locked[open] { display: grid; align-content: center; justify-items: center; gap: var(--space-3); }
+.files-locked h2 { margin: 0; font-size: var(--text-xl); }
+.files-locked p { max-width: 24rem; margin: 0; color: var(--text-secondary); }
+.files-locked:focus-visible { box-shadow: none; }

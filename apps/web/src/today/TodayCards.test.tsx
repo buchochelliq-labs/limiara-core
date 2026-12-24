@@ -9,6 +9,7 @@ import {DashboardCardsError, WorkspaceCardError, type CardBody, type DashboardCa
 import {countTrend, formatCardValue, orderCards} from './format';
 import {cardLayoutKey, readCardLayout, type CardLayout, type CardLayoutScope} from './layout';
 import {DashboardLayoutError, type DashboardLayoutClient} from './layoutStore';
+import {arrivalStartedEvent} from '../device/arrival';
 import {messageHost} from '../objects/messageLink';
 import {LONG_PRESS_MS, TodayCards, type WorkspaceCardsManagement} from './TodayCards';
 
@@ -102,6 +103,52 @@ describe('the hero’s ornament (ADR 0047 §4)', () => {
     expect(next?.classList.contains('today-card--ornament')).toBe(true);
     expect(next?.querySelector('svg.hero-ornament--elephant')).not.toBeNull();
     expect(section('done_today')?.querySelector('svg.hero-ornament')).toBeNull();
+  });
+});
+
+describe('a card on screen that cannot be read again', () => {
+  const count = section.bind(null, 'done_today');
+  const value = () => count()?.querySelector('.today-count__value')?.textContent;
+  async function shown() {
+    const refusal: {now: DashboardCardsError | null} = {now: null};
+    const cards = {card: vi.fn(async (): Promise<CardBody> => { if (refusal.now) throw refusal.now; return {presentation: 'count', count: 2}; })};
+    await mount([card('done_today', 'count')], cards);
+    expect(value()).toBe('2');
+    vi.useFakeTimers();
+    return {refusal, cards};
+  }
+  afterEach(() => { vi.useRealTimers(); });
+  const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const again = async () => { await act(async () => { window.dispatchEvent(new Event(arrivalStartedEvent)); }); await pass(1); };
+  const returns = async () => { await act(async () => { document.dispatchEvent(new Event('visibilitychange')); }); await pass(1); };
+
+  it('is given up at one deadline, however often something asks for it', async () => {
+    const {refusal} = await shown();
+    refusal.now = new DashboardCardsError('unavailable');
+    for (let index = 0; index < 3; index += 1) { await again(); await pass(4_000); }
+    expect(value()).toBe('2');
+    for (let index = 0; index < 3; index += 1) { await again(); await pass(4_000); }
+    expect(value()).toBeUndefined();
+  });
+
+  it('is read again when the app comes back after a lock that outlasted its tries', async () => {
+    const {refusal, cards} = await shown();
+    refusal.now = new DashboardCardsError('locked');
+    await again();
+    await pass(60_000);
+    expect(value()).toBeUndefined();
+    const calls = cards.card.mock.calls.length;
+    await pass(60_000);
+    expect(cards.card.mock.calls.length).toBe(calls);
+    // Still locked: it tries again for as long as before.
+    await returns();
+    refusal.now = null;
+    await pass(1_100);
+    expect(value()).toBe('2');
+    // One that shows its content is not read again for that.
+    const settled = cards.card.mock.calls.length;
+    await returns();
+    expect(cards.card.mock.calls.length).toBe(settled);
   });
 });
 
@@ -1175,6 +1222,42 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
     expect(alert?.querySelector('p')?.textContent).toBe('Não foi guardado:');
     expect(alert?.querySelector('li')?.textContent).toBe('Tick every required checklist item before marking the visit done.');
     expect(done()?.getAttribute('aria-describedby')).toBe(alert?.id);
+  });
+
+  it('keeps what was typed for the same record while the phone was locked for a moment, out of sight', async () => {
+    const answers: {now: CardBody | DashboardCardsError} = {now: started()};
+    const client = {...host([started()]), card: vi.fn(async () => { if (answers.now instanceof Error) throw answers.now; return answers.now; })};
+    await mount([card('next_visit', 'next')], client);
+    const done = () => next()?.querySelector<HTMLButtonElement>('.today-next__quick button');
+    const notes = () => next()?.querySelector<HTMLTextAreaElement>('textarea');
+    await act(async () => { done()?.click(); });
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(notes(), 'Replaced the trap');
+      notes()?.dispatchEvent(new Event('input', {bubbles: true}));
+    });
+    const again = async (answer: CardBody | DashboardCardsError) => {
+      answers.now = answer;
+      await act(async () => { window.dispatchEvent(new Event(arrivalStartedEvent)); });
+      await settle();
+    };
+    await again(new DashboardCardsError('locked'));
+    expect(notes()).toBeNull();
+    expect(container?.innerHTML).not.toContain('Replaced the trap');
+    await again(started());
+    expect(notes()?.value).toBe('Replaced the trap');
+    // Another record starts with nothing.
+    await again(new DashboardCardsError('locked'));
+    const other = started();
+    if (other.presentation === 'next' && other.record) other.record = {...other.record, id: 'vis9'};
+    await again(other);
+    expect(notes()).toBeNull();
+    // Nor does what was sent come back.
+    await act(async () => { done()?.click(); });
+    await act(async () => { done()?.click(); });
+    await settle();
+    await again(new DashboardCardsError('locked'));
+    await again(other);
+    expect(notes()).toBeNull();
   });
 
   it('asks for a second press on an action that confirms, even with nothing to ask', async () => {

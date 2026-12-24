@@ -29,9 +29,13 @@ use uuid::Uuid;
 
 /// The `drafts` block of the bridge's UI contributions (ADR 0036 §3):
 /// drafts live in this host, with the expiry the replica last took.
-pub(crate) async fn contribution(host: &DeviceHost) -> Option<Value> {
-    let settings = host.engine().draft_settings().await.ok()?;
-    Some(json!({
+pub(crate) async fn contribution(host: &DeviceHost) -> Result<Value, Response> {
+    let settings = host
+        .engine()
+        .draft_settings()
+        .await
+        .map_err(platform_objects_http::error_response)?;
+    Ok(json!({
         "store": "host",
         "expiry_days": settings.expiry_days,
         "max_drafts": platform_objects::LOCAL_DRAFTS_MAX,

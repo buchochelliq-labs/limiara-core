@@ -712,7 +712,7 @@ async fn ui(
     Path(workspace_id): Path<Uuid>,
     Extension(principal): Extension<auth::WorkspacePrincipal>,
     Extension(caller): Extension<platform_objects_http::Caller>,
-) -> impl IntoResponse {
+) -> Result<impl IntoResponse, axum::response::Response> {
     debug_assert_eq!(principal.workspace.tenant_id, workspace_id);
     let mut navigation: Vec<Value> = principal
         .activation
@@ -728,26 +728,25 @@ async fn ui(
         contacts_pages::route_to_engine(&mut navigation);
     }
     let (objects, mut object_permissions) =
-        platform_objects_http::ui_contributions(&state, &caller).await;
+        platform_objects_http::ui_contributions(&state, &caller).await?;
     // Where record drafts are kept and for how long (ADR 0036 §3): in this
-    // browser, with the workspace's expiry. Without the setting the block
-    // is left out and the shell keeps no drafts.
+    // browser, with the workspace's expiry.
     let drafts =
-        drafts::contribution(platform_objects_http::draft_expiry_days(&state, &caller).await);
+        drafts::contribution(platform_objects_http::draft_expiry_days(&state, &caller).await?);
     // The apps the workspace's plugins declare (ADR 0041 §6), resolved for
     // this member by the engine: only items they can read, and no app
     // without one. The server serves reports, so report items stay.
     let manifests: Vec<&plugin_contract::Manifest> =
         principal.activation.active_manifests().collect();
-    let apps = platform_objects_http::app_contributions(&state, &caller, &manifests, true).await;
+    let apps = platform_objects_http::app_contributions(&state, &caller, &manifests, true).await?;
     // The guided creates they declare (ADR 0046 §8), offered only to members
     // who may create their objects, with only the steps they may use.
     let guided_creates =
-        platform_objects_http::guided_create_contributions(&state, &caller, &manifests).await;
+        platform_objects_http::guided_create_contributions(&state, &caller, &manifests).await?;
     // The themes it offers (ADR 0047 §8): the default and every theme the
     // enabled plugins declare. A theme grants nothing, so every member is
     // offered them all.
-    let default_theme = platform_objects_http::workspace_default_theme(&state, &caller).await;
+    let default_theme = platform_objects_http::workspace_default_theme(&state, &caller).await?;
     let themes = platform_objects_http::theme_contributions(&manifests, default_theme.as_deref());
     if caller
         .permissions
@@ -765,31 +764,21 @@ async fn ui(
     }
     // Object metadata changes navigation without changing plugin
     // activation, so it is part of the revision the shell revalidates.
-    let mut revision = if objects.is_empty()
-        && object_permissions.is_empty()
-        && drafts.is_none()
-        && apps.is_empty()
-        && guided_creates.is_empty()
-        && themes["offered"].as_array().is_none_or(Vec::is_empty)
-    {
-        principal.activation.revision().to_owned()
-    } else {
-        format!(
-            "{}.{:016x}",
-            principal.activation.revision(),
-            stable_hash(
-                &json!([
-                    objects,
-                    object_permissions,
-                    drafts,
-                    apps,
-                    guided_creates,
-                    platform_objects_http::themes_revision_part(&themes)
-                ])
-                .to_string()
-            )
+    let mut revision = format!(
+        "{}.{:016x}",
+        principal.activation.revision(),
+        stable_hash(
+            &json!([
+                objects,
+                object_permissions,
+                drafts,
+                apps,
+                guided_creates,
+                platform_objects_http::themes_revision_part(&themes)
+            ])
+            .to_string()
         )
-    };
+    );
     // So do the pages People and Organisations open.
     if engine_pages {
         revision.push_str(".engine-pages");
@@ -799,7 +788,7 @@ async fn ui(
     permissions.extend(object_permissions);
     permissions.sort();
     permissions.dedup();
-    (
+    Ok((
         [(header::CACHE_CONTROL, "private, no-store")],
         Json(json!({
             "navigation": navigation,
@@ -810,7 +799,7 @@ async fn ui(
             "guided_creates": guided_creates,
             "themes": themes,
         })),
-    )
+    ))
 }
 
 /// FNV-1a: identical on every API replica, unlike the standard hasher.
