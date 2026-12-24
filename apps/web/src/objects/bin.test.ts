@@ -1,6 +1,6 @@
 import {describe, expect, it, vi} from 'vitest';
 import {createObjectsApiClient, ObjectsApiError} from './api';
-import {binPageFromApi, readBin, restoreAll, restoreSteps, type BinMaster, type BinRow} from './bin';
+import {binPageFromApi, isInBin, readBin, restoreAll, restoreSteps, type BinMaster, type BinRow} from './bin';
 import {movedBinRoute, recycleBinRoute} from './binRoute';
 
 const row = (id: string, minutesAgo: number, more: Partial<BinRow> = {}): BinRow => ({id, object: 'custom:thing', label: 'Thing', name: id.toUpperCase(), version: 2, deletedAt: new Date(Date.UTC(2026, 11, 20, 12) - minutesAgo * 60_000).toISOString(), deletedBy: null, keptUntil: null, keptReason: null, canRestore: true, linked: 0, belongsTo: null, ...more});
@@ -79,6 +79,18 @@ describe('the order several are restored in (ADR 0056 §4)', () => {
     expect(restoreSteps([row('a', 1, {canRestore: false}), row('b', 2, {canRestore: false, belongsTo: 'unnamed'})])).toEqual([]);
   });
 
+  it('stops at a member signed out, and when told to, saying what was not tried', async () => {
+    const three = restoreSteps([row('a', 1), row('b', 2), row('c', 3)]);
+    const out = {undeleteRecord: vi.fn(async (_object: string, id: string) => { if (id === 'b') throw new ObjectsApiError('unavailable', 'auth.unauthenticated'); return {lookupsRestored: null}; })};
+    const ended = await restoreAll(out, three);
+    expect(out.undeleteRecord).toHaveBeenCalledTimes(2);
+    expect({restored: ids(ended.restored), left: ids(ended.left), failures: ended.failures, ended: ended.ended}).toEqual({restored: ['a'], left: ['b', 'c'], failures: [], ended: 'signed_out'});
+    const done: number[] = [];
+    const stopped = await restoreAll({undeleteRecord: async () => ({lookupsRestored: null})}, three, {stopped: () => done.length === 2, at: step => done.push(step)});
+    expect(done).toEqual([1, 2]);
+    expect({left: ids(stopped.left), ended: stopped.ended}).toEqual({left: ['c'], ended: 'stopped'});
+  });
+
   it('goes on after a failure', async () => {
     const client = {undeleteRecord: vi.fn(async (_object: string, id: string) => {
       if (id === 'b') throw new ObjectsApiError('conflict', 'records.duplicate_value');
@@ -96,7 +108,7 @@ describe('reading the bin', () => {
     const pages = [{rows: [], nextCursor: '1'}, {rows: [row('a', 1)], nextCursor: '2'}, {rows: [row('a', 1), row('b', 2)], nextCursor: null}];
     const listBin = vi.fn(async (query: {cursor?: string}) => pages[Number(query.cursor ?? 0)]!);
     const found: number[] = [];
-    const read = await readBin({listBin}, {search: 'boiler'}, 50, undefined, rows => found.push(rows.length));
+    const read = await readBin({listBin}, {search: 'boiler'}, 50, undefined, (rows, cursor) => { found.push(rows.length); expect(cursor).not.toBeNull(); });
     expect(ids(read.rows)).toEqual(['a', 'b']);
     expect(read.nextCursor).toBeNull();
     expect(found).toEqual([0, 1]);
@@ -108,6 +120,17 @@ describe('reading the bin', () => {
     const listBin = vi.fn(async () => ({rows: [], nextCursor: `c${asked += 1}`}));
     expect(await readBin({listBin}, {search: 'rare', limit: 50}, 50)).toEqual({rows: [], nextCursor: 'c21'});
     expect(listBin).toHaveBeenCalledTimes(21);
+  });
+
+  it('looks one record up by name, and claims nothing it did not see', async () => {
+    const step = {id: 'a', object: 'custom:thing', name: ` ${'n'.repeat(120)}`};
+    const answers = (rows: BinRow[], nextCursor: string | null) => ({listBin: vi.fn(async () => ({rows, nextCursor}))});
+    const found = answers([row('a', 1)], 'more');
+    expect(await isInBin(found, step)).toBe(true);
+    expect(found.listBin).toHaveBeenCalledWith({type: 'custom:thing', search: 'n'.repeat(100), limit: 200}, undefined);
+    expect(await isInBin(answers([row('b', 1)], null), step)).toBe(false);
+    expect(await isInBin(answers([row('b', 1)], 'more'), step)).toBeNull();
+    expect(await isInBin({listBin: async () => { throw new ObjectsApiError('unavailable'); }}, step)).toBeNull();
   });
 
   it('asks the workspace’s routes, with only the parameters it has', async () => {

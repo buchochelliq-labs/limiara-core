@@ -28,7 +28,8 @@ filter by type (`?type={object}`) or to their own deletions, and sort.
 **Restore** is on the records the member may bring back, and **Select**
 restores several, in the order that puts links between them back. A record
 whose master is also deleted offers **Restore both**. What could not be
-restored stays selected, with the reason. On a phone the page works from the
+restored stays selected, with the reason. A restore of several goes on while
+the member opens other pages, until they switch workspace or sign out. On a phone the page works from the
 device's own copy, offline too.
 
 ## Rows and swipe actions on a phone

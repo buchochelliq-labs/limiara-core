@@ -36,12 +36,12 @@ function model(extra: NavigationContribution[] = contributed): ShellViewModel {
   return {...base, apps: [], navigation: [...base.navigation, ...extra]};
 }
 
-async function mount(shell: ShellViewModel, route = '/', onNavigate = vi.fn()) {
+async function mount(shell: ShellViewModel, route = '/', onNavigate = vi.fn(), objectsClient = createFixtureObjectsClient()) {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
   await act(async () => {
-    root?.render(<AppShell model={shell} route={route} onNavigate={onNavigate} onWorkspaceChange={vi.fn()} onRetry={vi.fn()} objectsClient={createFixtureObjectsClient()} />);
+    root?.render(<AppShell model={shell} route={route} onNavigate={onNavigate} onWorkspaceChange={vi.fn()} onRetry={vi.fn()} objectsClient={objectsClient} />);
   });
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   return {onNavigate};
@@ -198,7 +198,7 @@ describe('the recycle bin in the menus (ADR 0056 §2)', () => {
   });
 
   it('is not offered to a member who can read no object', async () => {
-    await mount(none(), '/more');
+    await mount(none(), '/more', vi.fn(), {...createFixtureObjectsClient(), listObjects: async () => ({objects: [], canManage: false})});
     expect(row('Recycle bin')).toBeUndefined();
     expect(row('Settings')).toBeDefined();
   });

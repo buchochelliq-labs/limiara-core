@@ -110,7 +110,7 @@ const PATIENCE = 20;
  * with a cursor to carry on from. A read that finds little stops after a
  * bounded number of requests, with the cursor it reached.
  */
-export async function readBin(client: Pick<ObjectsClient, 'listBin'>, query: BinQuery, want: number, signal?: AbortSignal, found?: (rows: BinRow[]) => void): Promise<BinPage> {
+export async function readBin(client: Pick<ObjectsClient, 'listBin'>, query: BinQuery, want: number, signal?: AbortSignal, found?: (rows: BinRow[], nextCursor: string) => void): Promise<BinPage> {
   const rows: BinRow[] = [];
   let cursor = query.cursor;
   const most = PATIENCE + Math.ceil(want / (query.limit ?? want));
@@ -121,7 +121,7 @@ export async function readBin(client: Pick<ObjectsClient, 'listBin'>, query: Bin
     rows.push(...page.rows.filter(row => !known.has(row.id)));
     if (!page.nextCursor || page.nextCursor === cursor || rows.length >= want || asked >= most) return {rows, nextCursor: page.nextCursor === cursor ? null : page.nextCursor};
     cursor = page.nextCursor;
-    found?.([...rows]);
+    found?.([...rows], cursor);
   }
 }
 
@@ -182,21 +182,52 @@ export type RestoreFailure = {step: RestoreStep; reason: unknown};
 export type RestoreResult = {
   restored: RestoreStep[];
   failures: RestoreFailure[];
+  /** What was not tried, since the run ended before it. */
+  left: RestoreStep[];
+  /** Why the run ended early, if it did. */
+  ended: 'signed_out' | 'stopped' | null;
+  /** How many came back archived, as they were before they were deleted. */
+  archived: number;
   /** What became of links to the restored records; null when nobody said, as on a synced device. */
   links: LookupRestore | null;
 };
 
-/** Restores each record with a request of its own, one after another; one failure stops nothing else. */
-export async function restoreAll(client: {undeleteRecord(apiName: string, id: string, version: number): Promise<Pick<RestoredRecord, 'lookupsRestored'>>}, steps: readonly RestoreStep[]): Promise<RestoreResult> {
-  const result: RestoreResult = {restored: [], failures: [], links: null};
-  for (const step of steps) {
+/**
+ * Restores each record with a request of its own, one after another. A
+ * record's failure stops nothing else; a session that ended does, since
+ * every other request would fail alike. `at` is told which one starts.
+ */
+export async function restoreAll(client: {undeleteRecord(apiName: string, id: string, version: number): Promise<Pick<RestoredRecord, 'lookupsRestored'> & {archivedAt?: string | null}>}, steps: readonly RestoreStep[], {stopped, at}: {stopped?: () => boolean; at?: (step: number) => void} = {}): Promise<RestoreResult> {
+  const result: RestoreResult = {restored: [], failures: [], left: [], ended: null, archived: 0, links: null};
+  for (const [index, step] of steps.entries()) {
+    if (stopped?.()) return {...result, left: steps.slice(index), ended: 'stopped'};
+    at?.(index + 1);
     try {
-      const {lookupsRestored} = await client.undeleteRecord(step.object, step.id, step.version);
+      const {lookupsRestored, archivedAt} = await client.undeleteRecord(step.object, step.id, step.version);
       result.restored.push(step);
+      if (archivedAt) result.archived += 1;
       if (lookupsRestored) result.links = {restored: (result.links?.restored ?? 0) + lookupsRestored.restored, skipped: (result.links?.skipped ?? 0) + lookupsRestored.skipped};
     } catch (reason) {
+      if (reason instanceof ObjectsApiError && reason.code === 'auth.unauthenticated') return {...result, left: steps.slice(index), ended: 'signed_out'};
       result.failures.push({step, reason});
     }
   }
   return result;
 }
+
+/** Whether a failure leaves open that the record was restored: nobody answered, or not with a refusal. */
+export const isUnsure = (reason: unknown): boolean => !(reason instanceof ObjectsApiError) || reason.reason === 'unavailable';
+
+/** Whether a record is in the bin, looked up by its name; null when that cannot be told. */
+export async function isInBin(client: Pick<ObjectsClient, 'listBin'>, {id, object, name}: {id: string; object: string; name: string}, signal?: AbortSignal): Promise<boolean | null> {
+  try {
+    const page = await client.listBin({type: object, search: name.trim().slice(0, 100), limit: 200}, signal);
+    if (page.rows.some(row => row.id === id)) return true;
+    return page.nextCursor ? null : false;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a name has a character that can be seen; one of spaces and invisible marks has none. */
+export const isSeen = (name: string): boolean => /[^\p{Cc}\p{Cf}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/u.test(name);

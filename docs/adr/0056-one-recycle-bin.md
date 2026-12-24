@@ -297,10 +297,9 @@ the letter:
 ### Slice 2: the page
 
 - **The menu entry is the shell's own.** Slice 1 left it out of the
-  contribution endpoint, so the shell draws it, in the places §2 names, for a
-  member whose navigation or apps show an engine object. A member who can read
-  only objects that neither shows has no entry, and reaches the page from an
-  object's list.
+  contribution endpoint, so the shell draws it in the places §2 names. It is
+  offered as §2 says, to members who can read any object: where neither the
+  navigation nor an app shows one, the shell asks for the member's objects.
 - **Restoring several sends one undelete for each record,** in the order of §4,
   instead of one `POST .../recycle-bin/restore`, which is not built. The
   outcomes are the same: each record already had its own transaction.
@@ -314,9 +313,22 @@ the letter:
   "Cannot be restored now: something it belongs to is deleted or unavailable",
   and a refused restore says the same. Members told `feature_off` for the row
   also read that turning the feature on may help.
-- **The list is read again after each restore,** as far as it was shown, since
-  a restore can free other records and a refusal can mean that one changed.
-  The next try then has the record as it is now.
+- **The list is read again after a restore when something else in it can have
+  changed,** as far as it was shown: after a refusal, or where a record that
+  came back frees others. The next try then has the record as it is now.
+- **Leaving the page does not stop a restore.** The member asked for it, and
+  what fails is still in the bin, so the rest is finished while they are on
+  other pages of the workspace. Switching workspace or signing out stops it
+  before the next record, as does "Stop" on the page, and a session that ended
+  stops it at once. The page says how many are left, and keeps them selected.
+- **An answer that never came is not a failure.** The page looks whether the
+  record is still in the bin. If not, it says that the record may have been
+  restored; if that cannot be told either, it says so.
+- **A workspace kept only on a phone** promises no 15 days on the page, since
+  its records go from its own date (ADR 0055 §5): the page points to the day
+  on each record.
+- **A record archived before it was deleted** comes back archived, and the page
+  says so once it is back. The bin does not show it before.
 - **A search that finds little stops** after about 20 requests, says that there
   is more to look through, and offers to keep looking.
 - **The removal notice** counts each type and has one link, to the page.

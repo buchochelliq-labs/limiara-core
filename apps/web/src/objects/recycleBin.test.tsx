@@ -1,4 +1,7 @@
 // @vitest-environment happy-dom
+import {readFileSync} from 'node:fs';
+import {dirname, join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {act, useState} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
@@ -6,6 +9,7 @@ import {LanguageProvider} from '../i18n/LanguageProvider';
 import {createFixtureObjectsClient, ObjectsApiError, type ObjectsClient} from './api';
 import type {BinPage, BinQuery, BinRow} from './bin';
 import {RecycleBinPage} from './RecycleBin';
+import {createStay, type Stay} from './stay';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -40,7 +44,7 @@ afterEach(() => {
 });
 const again = () => { act(() => root.unmount()); root = createRoot(container); };
 
-type Outcome = ObjectsApiError | {restored: number; skipped: number} | null;
+type Outcome = Error | {restored: number; skipped: number} | null;
 
 /** A workspace with `rows` in its bin; an undelete takes one out, or fails as `outcomes` says. */
 function workspace(rows: BinRow[] = all, outcomes: Record<string, Outcome> = {}) {
@@ -56,7 +60,7 @@ function workspace(rows: BinRow[] = all, outcomes: Record<string, Outcome> = {})
     binTypes: vi.fn(async () => [...new Map(state.held.map(item => [item.object, {object: item.object, label: item.label, pluralLabel: `${item.label}s`}])).values()]),
     undeleteRecord: vi.fn(async (_object: string, id: string, version: number) => {
       const outcome = outcomes[id] ?? null;
-      if (outcome instanceof ObjectsApiError) throw outcome;
+      if (outcome instanceof Error) throw outcome;
       const found = state.held.find(item => item.id === id);
       if (!found) throw new ObjectsApiError('missing', 'resource.unavailable');
       if (found.version !== version) throw new ObjectsApiError('conflict', 'records.version_conflict');
@@ -68,7 +72,7 @@ function workspace(rows: BinRow[] = all, outcomes: Record<string, Outcome> = {})
 }
 
 const settle = () => act(async () => { for (let turn = 0; turn < 4; turn += 1) await new Promise(resolve => setTimeout(resolve, 0)); });
-type Options = {language?: string; type?: string; onDevice?: boolean; ownPages?: string[]};
+type Options = {language?: string; type?: string; onDevice?: boolean; deviceOnly?: boolean; ownPages?: string[]; stay?: Stay};
 function Page({client, type: first, ...options}: Options & {client: ObjectsClient}) {
   // The address holds the type, as in the shell.
   const [type, setType] = useState(first);
@@ -272,13 +276,16 @@ describe('restoring one', () => {
       [new ObjectsApiError('denied', 'auth.permission_denied'), 'You do not have permission to restore Boiler cover.'],
       [new ObjectsApiError('missing', 'resource.unavailable'), 'Boiler cover could not be restored: it is no longer in the recycle bin, or you can no longer see it.'],
       [new ObjectsApiError('unavailable'), 'Boiler cover could not be restored. Try again in a moment.'],
+      [new TypeError('no network'), 'Boiler cover could not be restored. Try again in a moment.'],
     ] as const) for (const compact of [true, false]) {
       narrow = compact;
       const client = workspace(all, {b1: reason});
       await show(client);
       await press('Restore Boiler cover');
       expect(spoken()).toEqual([text]);
-      expect(rowOf('Boiler cover')?.querySelector('[role="alert"]')?.textContent).toBe(text);
+      expect((compact ? rowOf('Boiler cover') : rowOf('Boiler cover')?.nextElementSibling)?.querySelector('[role="alert"]')?.textContent).toBe(text);
+      // Its reason is no part of the row's name.
+      if (!compact) expect(words(rowOf('Boiler cover')?.querySelector('th'))).toBe('Boiler coverand 3 linked records');
       expect(nameOf(document.activeElement!)).toBe('Restore Boiler cover');
       client.undeleteRecord.mockImplementationOnce(async () => { client.state.held = client.state.held.filter(item => item.id !== 'b1'); return {lookupsRestored: null} as Awaited<ReturnType<ObjectsClient['undeleteRecord']>>; });
       await press('Restore Boiler cover');
@@ -488,9 +495,481 @@ describe('the states, in both languages at 390 points', () => {
       await press('Selecionar todos os visíveis');
       expect(spoken()).toEqual(['3 selecionados']);
       await press('Restaurar 3');
-      expect(words(container.querySelector('.bin-page__notice'))).toBe('2 restaurados, 1 não foi possível restaurar. Foram repostas 2 ligações. 1 ligação não foi reposta porque o registo que a tinha mudou ou está na reciclagem.');
+      expect(words(container.querySelector('.bin-page__notice'))).toBe('2 restaurados, e não foi possível restaurar 1. Foram repostas 2 ligações. 1 ligação não foi reposta porque o registo que a tinha mudou ou está na reciclagem.');
       expect(words(rowOf('Boiler cover'))).toContain(text);
       again();
     }
+  });
+});
+
+/** A promise to open when the test says. */
+function gate() {
+  let open: () => void = () => undefined;
+  const wait = new Promise<void>(resolve => { open = resolve; });
+  return {wait, open: async () => { await act(async () => { open(); }); await settle(); }};
+}
+/** Holds each undelete until the gate opens. */
+function held(client: ReturnType<typeof workspace>, from = 1) {
+  const door = gate();
+  const real = client.undeleteRecord.getMockImplementation()!;
+  let calls = 0;
+  client.undeleteRecord.mockImplementation(async (...sent) => { calls += 1; if (calls >= from) await door.wait; return real(...sent); });
+  return door;
+}
+const typeInto = async (label: string, value: string) => act(async () => {
+  const control = field(label)!;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(control, value);
+  control.dispatchEvent(new Event('input', {bubbles: true}));
+});
+const rest = async (ms: number) => { await act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); }); await settle(); };
+const notice = () => words(container.querySelector('.bin-page__notice'));
+const many = (count: number) => Array.from({length: count}, (_, index) => row(`r${index}`, `Record ${index}`, 24));
+const lost = new ObjectsApiError('unavailable');
+
+describe('what overlaps a restore', () => {
+  it('never shows a restored record again when Show more answers afterwards', async () => {
+    const client = workspace(many(50));
+    const door = gate();
+    client.listBin.mockImplementation(async ({cursor}) => {
+      if (!cursor) return {rows: [...client.state.held], nextCursor: 'next'};
+      await door.wait;
+      return {rows: [joao], nextCursor: null};
+    });
+    await show(client);
+    await press('Show more');
+    await press('Restore Record 0');
+    await door.open();
+    expect(rowOf('Record 0')).toBeUndefined();
+    expect(rowsShown()).toHaveLength(49);
+    // The page is asked for again, and joins the list as it is now.
+    await press('Show more');
+    expect(rowOf('Record 0')).toBeUndefined();
+    expect(rowsShown()).toHaveLength(50);
+  });
+
+  it('never shows a restored record again when a running search answers afterwards, and finishes the search', async () => {
+    const extra = row('e1', 'Extra', 22);
+    const client = workspace([leak, extra, cover]);
+    const door = gate();
+    let first = true;
+    client.listBin.mockImplementation(async ({cursor}) => {
+      if (!cursor) return {rows: client.state.held.filter(item => item.id !== 'b1'), nextCursor: 'next'};
+      if (first) { first = false; await door.wait; }
+      return {rows: client.state.held.filter(item => item.id === 'b1'), nextCursor: null};
+    });
+    await show(client);
+    await press('Restore Leak under the sink');
+    expect(rowsShown().map(item => item.getAttribute('data-bin-row'))).toEqual(['e1', 'b1']);
+    await door.open();
+    expect(rowsShown().map(item => item.getAttribute('data-bin-row'))).toEqual(['e1', 'b1']);
+    expect(words()).not.toContain('Still searching');
+  });
+
+  it('reports the outcome and reads the current list again when the sort changed meanwhile', async () => {
+    for (const refused of [true, false]) {
+      const client = workspace([leak, {...cover, linked: 0}, joao], refused ? {b1: new ObjectsApiError('conflict', 'records.duplicate_value')} : {});
+      const door = held(client);
+      await show(client);
+      await press('Restore Boiler cover');
+      await press('Search and filters');
+      await set('Sort', 'name');
+      await door.open();
+      const reads = client.listBin.mock.calls.length;
+      expect(client.listBin.mock.calls[reads - 1]?.[0].sort).toBe('name');
+      expect(spoken()).toContain(refused ? 'Boiler cover could not be restored because another record now uses one of its unique values.' : 'Boiler cover was restored.');
+      expect(rowsShown().map(item => item.getAttribute('data-bin-row'))).toEqual(refused ? ['b1', 'c1', 'a1'] : ['c1', 'a1']);
+      again();
+    }
+  });
+
+  it('keeps the outcome when a filter no longer shows the record, or its list fails', async () => {
+    for (const fails of [true, false]) {
+      const client = workspace(all, {b1: new ObjectsApiError('conflict', 'records.duplicate_value')});
+      const door = held(client);
+      await show(client);
+      await press('Restore Boiler cover');
+      await press('Search and filters');
+      await set('Deleted by', 'me');
+      if (fails) client.listBin.mockRejectedValue(lost);
+      await door.open();
+      expect(rowOf('Boiler cover')).toBeUndefined();
+      expect(spoken()).toContain('Boiler cover could not be restored because another record now uses one of its unique values.');
+      expect(button('Try again') !== undefined).toBe(fails);
+      expect(container.querySelector('[role="status"].ui-skeleton, .ui-skeleton')).toBeNull();
+      again();
+    }
+  });
+
+  it('keeps the outcome when a search typed meanwhile starts after it', async () => {
+    narrow = false;
+    const client = workspace();
+    const door = held(client);
+    await show(client);
+    await press('Restore Leak under the sink');
+    await typeInto('Search by name', 'boiler');
+    await door.open();
+    await rest(350);
+    expect(rowsShown().map(item => item.getAttribute('data-bin-row'))).toEqual(['b1']);
+    expect(notice()).toBe('Leak under the sink was restored.');
+  });
+
+  it('leaves the focus where the member moved it', async () => {
+    narrow = false;
+    const client = workspace();
+    const door = held(client);
+    await show(client);
+    await press('Restore Leak under the sink');
+    field('Search by name')?.focus();
+    await door.open();
+    expect(rowOf('Leak')).toBeUndefined();
+    expect(document.activeElement).toBe(field('Search by name'));
+  });
+
+  it('leaves the focus where the member moved it while more rows load', async () => {
+    narrow = false;
+    const client = workspace(many(50));
+    const door = gate();
+    client.listBin.mockImplementation(async ({cursor}) => { if (cursor) await door.wait; return cursor ? {rows: [joao], nextCursor: null} : {rows: client.state.held, nextCursor: 'next'}; });
+    await show(client);
+    await press('Show more');
+    field('Search by name')?.focus();
+    await door.open();
+    expect(rowsShown()).toHaveLength(51);
+    expect(document.activeElement).toBe(field('Search by name'));
+  });
+
+  it('ignores ticks, and says which record it is at', async () => {
+    const client = workspace();
+    const door = held(client, 2);
+    await show(client);
+    await press('Select');
+    await tick('Leak');
+    await tick('João');
+    await press('Restore 2');
+    expect(words(container.querySelector('.page-header p'))).toBe('Restoring 2 of 2');
+    await tick('Boiler cover');
+    expect(box('Boiler cover')?.checked).toBe(false);
+    expect(button('Restore 2')?.getAttribute('aria-busy')).toBe('true');
+    await door.open();
+    expect(notice()).toBe('2 records were restored.');
+  });
+
+  it('stops when asked, and keeps the rest selected', async () => {
+    const client = workspace();
+    const door = held(client, 2);
+    await show(client);
+    await press('Select');
+    await press('Select all shown');
+    await press('Restore 3');
+    expect(button('Cancel')).toBeUndefined();
+    await press('Stop');
+    expect(button('Stopping…')).toBeDefined();
+    await door.open();
+    expect(client.undeleteRecord).toHaveBeenCalledTimes(2);
+    expect(notice()).toBe('2 records were restored. Stopped, with 1 record left to restore.');
+    expect(box('João')?.checked).toBe(true);
+    expect(button('Cancel')).toBeDefined();
+  });
+
+  it('stops at once when the member is signed out, and says so', async () => {
+    const client = workspace(many(50));
+    const real = client.undeleteRecord.getMockImplementation()!;
+    client.undeleteRecord.mockImplementation(async (object, id, version) => { if (id === 'r2') throw new ObjectsApiError('unavailable', 'auth.unauthenticated'); return real(object, id, version); });
+    await show(client);
+    await press('Select');
+    await press('Select all shown');
+    await press('Restore 50');
+    expect(client.undeleteRecord).toHaveBeenCalledTimes(3);
+    expect(notice()).toBe('2 records were restored. You are signed out, so 48 records were not restored. Sign in, then try again.');
+    expect(container.querySelector('.bin-row__problem')).toBeNull();
+    expect(rowsShown().filter(item => item.querySelector('input')?.checked)).toHaveLength(48);
+  });
+
+  it('finishes what was asked for after the page is left, and shows it done when the member is back', async () => {
+    const client = workspace();
+    const stay = createStay();
+    const door = held(client);
+    await show(client, {stay});
+    await press('Select');
+    await press('Select all shown');
+    await press('Restore 3');
+    again();
+    await show(client, {stay});
+    expect(rowsShown()).toHaveLength(3);
+    await door.open();
+    expect(client.undeleteRecord).toHaveBeenCalledTimes(3);
+    expect(words()).toContain('The recycle bin is empty');
+  });
+
+  it('stops once the workspace is left', async () => {
+    const client = workspace();
+    const stay = createStay();
+    const door = held(client);
+    await show(client, {stay});
+    await press('Select');
+    await press('Select all shown');
+    await press('Restore 3');
+    again();
+    stay.end();
+    await door.open();
+    expect(client.undeleteRecord).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('an answer that never came', () => {
+  it('says the record may have been restored once it is no longer in the bin', async () => {
+    const client = workspace();
+    client.undeleteRecord.mockImplementation(async (_object, id) => { client.state.held = client.state.held.filter(item => item.id !== id); throw lost; });
+    await show(client);
+    await press('Restore Boiler cover');
+    expect(rowOf('Boiler cover')).toBeUndefined();
+    expect(spoken()).toEqual(['Boiler cover is no longer in the recycle bin, and may have been restored.']);
+    await press('Select');
+    await press('Select all shown');
+    await press('Restore 2');
+    expect(notice()).toBe('2 records are no longer in the recycle bin, and may have been restored.');
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('looks for a record that the list read again does not reach', async () => {
+    for (const there of [true, false]) {
+      const client = workspace(many(51));
+      client.listBin.mockImplementation(async ({search}) => search ? {rows: there ? client.state.held.filter(item => item.name === search) : [], nextCursor: null} : {rows: client.state.held.filter(item => item.id !== 'r3' || client.undeleteRecord.mock.calls.length === 0).slice(0, 50), nextCursor: 'next'});
+      client.undeleteRecord.mockRejectedValue(lost);
+      await show(client);
+      await press('Restore Record 3');
+      expect(client.listBin).toHaveBeenLastCalledWith(expect.objectContaining({type: 'custom:job', search: 'Record 3'}), expect.anything());
+      expect(spoken()).toEqual([there ? 'Record 3 could not be restored. Try again in a moment.' : 'Record 3 is no longer in the recycle bin, and may have been restored.']);
+      again();
+    }
+  });
+
+  it('says it does not know when the list cannot be read either', async () => {
+    const client = workspace(all, {a1: lost});
+    await show(client);
+    client.listBin.mockRejectedValue(lost);
+    await press('Restore Leak under the sink');
+    expect(spoken()).toEqual(['No answer came for Leak under the sink, so it may have been restored. Check before you try again.']);
+    expect(rowsShown()).toHaveLength(3);
+    // With no answer for the list there is none for one record of it.
+    expect(client.listBin).toHaveBeenCalledTimes(2);
+    await press('Select');
+    await tick('Leak');
+    await press('Restore 1');
+    expect(notice()).toBe('No answer came for 1 record, so it may have been restored.');
+    expect(notice()).not.toContain('could not be');
+  });
+
+  it('keeps a restore that worked when only the list cannot be read again', async () => {
+    const client = workspace(all, {b1: new ObjectsApiError('denied')});
+    await show(client);
+    await press('Select');
+    await press('Select all shown');
+    client.listBin.mockRejectedValue(lost);
+    await press('Restore 3');
+    expect(rowsShown().map(item => item.getAttribute('data-bin-row'))).toEqual(['b1']);
+    expect(notice()).toBe('2 restored, 1 could not be.');
+  });
+});
+
+describe('reading no more than needed', () => {
+  it('does not read the list again after a restore that can change nothing else in it', async () => {
+    const client = workspace();
+    await show(client);
+    await press('Restore Leak under the sink');
+    expect(client.listBin).toHaveBeenCalledTimes(1);
+    // One with linked records, or a list with a record that waits for another, can change.
+    await press('Restore Boiler cover');
+    expect(client.listBin).toHaveBeenCalledTimes(2);
+  });
+
+  it('offers a record by itself once what it belongs to is back', async () => {
+    const visit = row('v1', 'January', 20, {canRestore: false, belongsTo: {id: 'b1', object: 'custom:plan', label: 'Plan', name: 'Boiler cover', version: 2}});
+    await show(workspace([{...cover, linked: 0}, visit]));
+    await press('Restore Boiler cover');
+    expect(button('Restore January')).toBeDefined();
+  });
+
+  it('reads again the types after a restore', async () => {
+    const client = workspace();
+    await show(client);
+    await press('Search and filters');
+    await press('Restore Boiler cover');
+    expect([...field('Record type')?.querySelectorAll('option') ?? []].map(words)).toEqual(['Every type', 'Job', 'Customer']);
+  });
+
+  it('reads on when every row shown was restored', async () => {
+    const client = workspace([leak]);
+    client.listBin.mockImplementation(async () => client.state.held.length > 0 ? {rows: many(49).concat(client.state.held), nextCursor: 'next'} : {rows: [joao], nextCursor: null});
+    client.undeleteRecord.mockImplementation(async () => { client.state.held = []; return {lookupsRestored: null} as Awaited<ReturnType<ObjectsClient['undeleteRecord']>>; });
+    await show(client);
+    await press('Select');
+    await press('Select all shown');
+    await press('Restore 50');
+    expect(rowsShown().map(item => item.getAttribute('data-bin-row'))).toEqual(['c1']);
+  });
+
+  it('waits for the typing to rest, and searches at once on Enter', async () => {
+    narrow = false;
+    const client = workspace();
+    await show(client);
+    await typeInto('Search by name', 'b');
+    await rest(60);
+    await typeInto('Search by name', 'bo');
+    await rest(60);
+    expect(client.listBin).toHaveBeenCalledTimes(1);
+    await rest(320);
+    expect(client.listBin.mock.calls.map(([query]) => query.search)).toEqual([undefined, 'bo']);
+    await typeInto('Search by name', 'jo');
+    await act(async () => { container.querySelector('form')?.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})); });
+    await settle();
+    expect(client.listBin.mock.calls.at(-1)?.[0].search).toBe('jo');
+  });
+
+  it('asks for more once for two taps, and says when it fails', async () => {
+    const client = workspace(many(50));
+    const door = gate();
+    let fail = true;
+    client.listBin.mockImplementation(async ({cursor}) => { if (!cursor) return {rows: client.state.held, nextCursor: 'next'}; await door.wait; if (fail) throw lost; return {rows: [joao], nextCursor: null}; });
+    await show(client);
+    await act(async () => { button('Show more')?.click(); button('Show more')?.click(); });
+    await press('Show more');
+    expect(client.listBin).toHaveBeenCalledTimes(2);
+    await door.open();
+    expect(spoken()).toEqual(['The recycle bin could not be loaded. Try again in a moment.']);
+    expect(rowsShown()).toHaveLength(50);
+    fail = false;
+    await press('Show more');
+    expect(rowsShown()).toHaveLength(51);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('gives up its reads when the page is left or the list changes, and takes no late answer', async () => {
+    const client = workspace();
+    const door = gate();
+    const signals: (AbortSignal | undefined)[] = [];
+    client.listBin.mockImplementation((async ({sort}: BinQuery, signal?: AbortSignal) => { signals.push(signal); if (sort === 'name') return {rows: [cover], nextCursor: null}; await door.wait; return {rows: all, nextCursor: 'next'}; }) as typeof client.listBin);
+    await show(client);
+    await press('Search and filters');
+    await set('Sort', 'name');
+    expect(signals.map(signal => signal?.aborted)).toEqual([true, false]);
+    await door.open();
+    expect(rowsShown()).toHaveLength(1);
+    again();
+    expect(signals.map(signal => signal?.aborted)).toEqual([true, true]);
+  });
+});
+
+describe('selecting and the search', () => {
+  it('searches first when a search was waiting, and keeps the selection made after', async () => {
+    narrow = false;
+    const client = workspace();
+    await show(client);
+    await typeInto('Search by name', 'e');
+    await press('Select');
+    expect(client.listBin.mock.calls.at(-1)?.[0].search).toBe('e');
+    await tick('Leak');
+    await rest(350);
+    expect(box('Leak')?.checked).toBe(true);
+    expect(button('Cancel')).toBeDefined();
+  });
+
+  it('drops the selection when the list becomes another', async () => {
+    const client = workspace();
+    let go: (route: string) => void = () => undefined;
+    function Address() { const [type, setType] = useState<string>(); go = route => setType(route); return <RecycleBinPage client={client} memberId={ME} type={type} onNavigate={() => undefined} />; }
+    await act(async () => { root.render(<LanguageProvider preferred={['en-GB']}><Address /></LanguageProvider>); });
+    await settle();
+    await press('Select');
+    await tick('Boiler cover');
+    await act(async () => { go('custom:plan'); });
+    await settle();
+    expect(container.querySelector('input[type="checkbox"]')).toBeNull();
+    expect(button('Restore Boiler cover')).toBeDefined();
+  });
+
+  it('gives a master shown its place by when it was deleted', async () => {
+    // The master was deleted after João, so it is restored before him.
+    const visit = row('v1', 'January', 20, {canRestore: false, belongsTo: {id: 'b1', object: 'custom:plan', label: 'Plan', name: 'Boiler cover', version: 2}});
+    const client = workspace([leak, cover, joao, visit]);
+    await show(client);
+    await press('Select');
+    await tick('Leak');
+    await tick('João');
+    await tick('January');
+    await press('Restore 4');
+    expect(client.undeleteRecord.mock.calls.map(call => call[1])).toEqual(['a1', 'b1', 'c1', 'v1']);
+  });
+
+  it('counts one record once when what it belongs to is refused', async () => {
+    const visit = row('v1', 'January', 20, {canRestore: false, belongsTo: {id: 'zz', object: 'custom:plan', label: 'Plan', name: 'Boiler cover', version: 2}});
+    await show(workspace([visit], {zz: new ObjectsApiError('denied'), v1: new ObjectsApiError('conflict', 'records.master_deleted')}));
+    await press('Select');
+    await tick('January');
+    await press('Restore 2');
+    expect(notice()).toBe('None restored, 1 could not be.');
+  });
+});
+
+describe('what a row and a message say', () => {
+  it('offers nothing on a record deleted with one the member cannot see', async () => {
+    await show(workspace([row('v1', 'January', 20, {object: 'custom:visit', label: 'Visit', canRestore: false, belongsTo: 'unnamed'}), leak]));
+    expect(lines('January')).toEqual(['January', 'Visit · deleted by you', 'Cannot be restored now: something it belongs to is deleted or unavailable.', 'Kept until 4 January']);
+    expect(rowOf('January')?.querySelector('button')).toBeNull();
+    await press('Select');
+    expect(box('January')).toBeNull();
+  });
+
+  it('gives a name nobody can see a name', async () => {
+    for (const name of ['\u200b', ' \u2060', '\u3164']) {
+      const client = workspace([row('z', name, 24)]);
+      await show(client);
+      expect(lines('Untitled record')[0]).toBe('Untitled record');
+      await press('Restore Untitled record');
+      expect(notice()).toBe('Untitled record was restored.');
+      again();
+    }
+  });
+
+  it('says that a record archived before comes back archived', async () => {
+    const client = workspace();
+    const real = client.undeleteRecord.getMockImplementation()!;
+    client.undeleteRecord.mockImplementation(async (object, id, version) => ({...await real(object, id, version), archivedAt: id === 'c1' ? null : '2026-12-01T09:00:00Z'}));
+    await show(client);
+    await press('Restore Leak under the sink');
+    expect(notice()).toBe('Leak under the sink was restored. It is still archived, so it shows only among archived records.');
+    await press('Select');
+    await press('Select all shown');
+    await press('Restore 2');
+    expect(notice()).toBe('2 records were restored. 1 of them is still archived, and shows only among archived records.');
+  });
+
+  it('promises no 15 days in a workspace kept only on this device', async () => {
+    for (const [language, intro, empty] of [
+      ['en-GB', 'Everything deleted in this workspace that you can see. Each record shows the day it is kept until, once it has one.', 'Deleted records stay here, and each shows the day it is kept until, once it has one.'],
+      ['pt-PT', 'Tudo o que foi eliminado neste espaço de trabalho e que pode ver. Cada registo indica até que dia é guardado, assim que o tiver.', 'Os registos eliminados ficam aqui, e cada um indica até que dia é guardado, assim que o tiver.'],
+    ] as const) {
+      await show(workspace([row('a', 'One', 24, {keptUntil: null, keptReason: 'no_removal_date'})]), {language, deviceOnly: true});
+      expect(words(container.querySelector('.page-header p'))).toBe(intro);
+      again();
+      await show(workspace([]), {language, deviceOnly: true});
+      expect(words()).toContain(empty);
+      expect(words()).not.toMatch(/15/);
+      again();
+    }
+  });
+
+  it('keeps the message region in place while it is empty, so its first message is heard', () => {
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'objects.css'), 'utf8');
+    const rules = [...css.matchAll(/([^{}]*bin-page__notice[^{}]*)\{([^}]*)\}/g)].map(match => match[2]);
+    expect(rules.length).toBeGreaterThan(0);
+    for (const rule of rules) expect(rule).not.toMatch(/display:\s*none|visibility:\s*hidden/);
+  });
+
+  it('leaves room for large text: the page is no wider than the screen, and the button goes under the words', () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    // A least width in rem doubles with the text, and pushes the end of every row off a phone's screen.
+    expect(readFileSync(join(here, '../styles/global.css'), 'utf8')).toMatch(/body \{[^}]*min-width: 320px/);
+    expect(readFileSync(join(here, 'objects.css'), 'utf8')).toMatch(/\.bin-row__body \{[^}]*flex-wrap: wrap/);
   });
 });

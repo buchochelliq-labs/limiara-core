@@ -414,12 +414,15 @@ textarea.ui-field__control.action-message__text { height: auto; min-height: 8rem
 
 /* The workspace's one recycle bin (ADR 0056). */
 .bin-page > .object-page__hint { font-size: var(--text-sm); }
-.bin-page__notice:empty { display: none; }
+/* Always there, so that a screen reader hears its first message; it takes no room while empty. */
+.bin-page__notice:empty { position: absolute; }
 /* The page header's own line is just above. */
 .bin-page .ui-empty-state { border-top: 0; }
 .bin-toolbar { gap: var(--space-2); align-items: center; }
 .bin-toolbar .ui-button { min-height: var(--target-min); }
-.bin-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.bin-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: var(--space-3); }
+/* Two side by side leave little room for the words. */
+.bin-filters .ui-field__select { padding-inline: var(--space-3) var(--space-1); }
 .bin-filters[hidden] { display: none; }
 .bin-filters > :first-child, .bin-filters > :last-child { grid-column: 1 / -1; }
 .bin-rows { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-raised); }
@@ -432,15 +435,19 @@ textarea.ui-field__control.action-message__text { height: auto; min-height: 8rem
 .bin-row:focus-visible, .bin-table tr:focus-visible { outline: 2px solid var(--border-selected); outline-offset: -2px; }
 .bin-row__content { display: flex; align-items: center; gap: var(--space-3); min-height: var(--target-min); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4); }
 label.bin-row__content { cursor: pointer; }
-.bin-row__text { display: grid; flex: 1; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+/* Where the text is large or long, the button goes under it. */
+.bin-page .ui-button { max-inline-size: 100%; white-space: normal; }
+.bin-row__body { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0; }
+.bin-row__text { display: grid; flex: 1 1 10rem; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .bin-row__name { color: var(--text-primary); font-weight: 650; }
 .bin-row__line { color: var(--text-muted); font-size: var(--text-sm); font-weight: 400; }
 .bin-row__button { flex: none; min-height: var(--target-min); }
 .bin-row__check { flex: none; inline-size: 1.625rem; block-size: 1.625rem; margin: 0; accent-color: var(--action-primary); }
 .bin-row__problem { margin: 0 var(--space-3) var(--space-3); }
 .bin-row__why { display: block; }
+.bin-table__check { display: grid; place-items: center; inline-size: var(--target-min); block-size: var(--target-min); cursor: pointer; }
 .bin-table__name { display: flex; align-items: center; gap: var(--space-3); }
-.bin-table .bin-row__problem { margin: var(--space-2) 0 0; font-weight: 400; }
+.bin-table .bin-row__problem { margin: 0; }
 .bin-page .ui-button[aria-disabled="true"] { cursor: progress; opacity: .6; }
 .bin-actions { position: sticky; z-index: 30; bottom: var(--shell-bottom-inset, 0px); display: flex; gap: var(--space-3); padding: var(--space-3) 0; border-top: 1px solid var(--border-subtle); background: var(--surface-raised); }
 @media (max-width: 48rem) {

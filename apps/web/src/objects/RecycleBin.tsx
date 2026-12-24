@@ -1,13 +1,14 @@
-import {useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject} from 'react';
+import {Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject} from 'react';
 import {Trash} from '@phosphor-icons/react';
 import {Alert, Button, EmptyState, Select, Skeleton, TextField} from '../components/ui';
 import {useResponsiveFormFactor} from '../hooks/useResponsiveFormFactor';
 import {quote, useT} from '../i18n';
 import {ObjectTile} from '../shell/ObjectIcon';
 import {ObjectsApiError, RECYCLE_BIN_RETENTION_DAYS, type ObjectsClient} from './api';
-import {isRestorable, readBin, restoreAll, restoreSteps, type BinQuery, type BinRow, type BinSort, type BinType, type RestoreResult} from './bin';
+import {isInBin, isRestorable, isSeen, isUnsure, readBin, restoreAll, restoreSteps, type BinQuery, type BinRow, type BinSort, type BinType, type RestoreFailure, type RestoreResult} from './bin';
 import {recycleBinRoute} from './binRoute';
 import {describeLookupRestore, failed, type Load} from './ObjectPages';
+import {createStay, type Stay} from './stay';
 
 type Navigate = (route: string, options?: {replace?: boolean}) => void;
 type Translate = ReturnType<typeof useT>;
@@ -21,9 +22,15 @@ type Shown = {rows: BinRow[]; nextCursor: string | null; /** A search still look
 type Filters = {search: string; mine: boolean; sort: BinSort};
 const noFilters: Filters = {search: '', mine: false, sort: '-deleted_at'};
 
+/** A failure whose answer never came is `unknown` until the bin says whether the record is still in it. */
+type Failure = RestoreFailure & {unknown: boolean};
+/** A run, once the bin was read again: `gone` had no answer, and are no longer in the bin. */
+type Outcome = Omit<RestoreResult, 'failures'> & {failures: Failure[]; gone: RestoreResult['restored']};
+
 /** Why a record was not restored, and what the member can do, as far as the answer says. */
-function restoreProblem(t: Translate, reason: unknown, record: string, featureOff: boolean): ReactNode {
-  const name = quote(record);
+function restoreProblem(t: Translate, {step, reason, unknown}: Failure, featureOff: boolean): ReactNode {
+  const name = quote(step.name);
+  if (unknown) return t.rich('recycle_bin.restore_unknown', {name});
   if (reason instanceof ObjectsApiError) {
     if (reason.code === 'records.duplicate_value') return t.rich('recycle_bin.restore_duplicate', {name});
     // The answer is the same whether what it belongs to is in the bin or
@@ -36,16 +43,31 @@ function restoreProblem(t: Translate, reason: unknown, record: string, featureOf
   return t.rich('recycle_bin.restore_failed', {name});
 }
 
-/** What a restore did, in one sentence or two: how many, and what became of links to them. */
-function restoreOutcome(t: Translate, result: RestoreResult): ReactNode {
-  const {restored, failures, links} = result;
-  const only = restored.length === 1 && failures.length === 0 ? restored[0] : undefined;
-  if (only) return <>{t.rich('recycle_bin.restored', {name: quote(only.name)})}{describeLookupRestore(t, links)}</>;
-  return <>
-    {failures.length > 0 ? t('recycle_bin.restored_some', {restored: restored.length, failed: failures.length}) : t('recycle_bin.restored_many', {count: restored.length})}
-    {links && links.restored > 0 && ` ${t('recycle_bin.links_restored_many', {count: links.restored})}`}
-    {links && links.skipped > 0 && ` ${t('recycle_bin.links_skipped', {count: links.skipped})}`}
-  </>;
+/**
+ * What a restore did: how many came back, how many did not, and what became
+ * of links to them. A record that only came along is not counted among the
+ * failures when the record chosen failed with it.
+ */
+function restoreOutcome(t: Translate, result: Outcome, picked: readonly BinRow[]): ReactNode {
+  const {restored, failures, gone, left, ended, archived, links} = result;
+  const only = restored.length === 1 && failures.length + gone.length + left.length === 0 ? restored[0] : undefined;
+  if (only) return <>{t.rich('recycle_bin.restored', {name: quote(only.name)})}{archived > 0 && ` ${t('recycle_bin.restored_archived')}`}{describeLookupRestore(t, links)}</>;
+  const ids = new Set(picked.map(row => row.id));
+  const own = [...failures.map(({step}) => step), ...left].some(step => ids.has(step.id));
+  const counted = <Item extends {id: string}>(steps: Item[]) => steps.filter(step => !own || ids.has(step.id)).length;
+  const refused = counted(failures.filter(failure => !failure.unknown).map(({step}) => step));
+  const unknown = counted(failures.filter(failure => failure.unknown).map(({step}) => step));
+  const [one] = gone;
+  const parts: ReactNode[] = [
+    refused > 0 ? t('recycle_bin.restored_some', {restored: restored.length, failed: refused}) : restored.length > 0 && t('recycle_bin.restored_many', {count: restored.length}),
+    one && gone.length === 1 ? t.rich('recycle_bin.restored_perhaps', {name: quote(one.name)}) : one && t('recycle_bin.restored_perhaps_many', {count: gone.length}),
+    unknown > 0 && t('recycle_bin.restore_unknown_many', {count: unknown}),
+    ended && counted(left) > 0 && t(ended === 'signed_out' ? 'recycle_bin.restore_signed_out' : 'recycle_bin.restore_stopped', {count: counted(left)}),
+    archived > 0 && t('recycle_bin.restored_archived_many', {count: archived}),
+    links && links.restored > 0 && t('recycle_bin.links_restored_many', {count: links.restored}),
+    links && links.skipped > 0 && t('recycle_bin.links_skipped', {count: links.skipped}),
+  ];
+  return <>{parts.filter(Boolean).map((part, index) => <Fragment key={index}>{index > 0 && ' '}{part}</Fragment>)}</>;
 }
 
 /** The day a record is kept until, or why there is none, where the member may know. */
@@ -121,7 +143,7 @@ function BinList({rows, memberId, iconOf, selecting, selected, busy, problems, a
     {rows.map(row => <li key={row.id} data-bin-row={row.id} tabIndex={-1} className="bin-row" data-selected={selecting && selected.has(row.id) ? '' : undefined}>
       {selecting && isRestorable(row)
         ? <label className="bin-row__content"><input type="checkbox" className="bin-row__check" checked={selected.has(row.id)} aria-disabled={busy || undefined} aria-describedby={problems.has(row.id) ? `${id}-problem-${row.id}` : undefined} onChange={event => onPick(row, event.target.checked)} />{text(row)}</label>
-        : <div className="bin-row__content">{selecting ? <span className="bin-row__check" aria-hidden="true" /> : <ObjectTile item={{icon: iconOf(row.object)}} />}{text(row)}{!selecting && <RowButton row={row} busy={busy} onRestore={onRestore} />}</div>}
+        : <div className="bin-row__content">{selecting ? <span className="bin-row__check" aria-hidden="true" /> : <ObjectTile item={{icon: iconOf(row.object)}} />}<span className="bin-row__body">{text(row)}{!selecting && <RowButton row={row} busy={busy} onRestore={onRestore} />}</span></div>}
       <Problem id={id} row={row} problems={problems} announce={announce} />
     </li>)}
   </ul>;
@@ -132,6 +154,8 @@ function BinTable({rows, memberId, iconOf, selecting, selected, busy, problems, 
   const t = useT();
   const id = useId();
   const deletedBy = useDeletedBy(memberId);
+  // Name, type, deleted by and kept until, with a box before them or a button after.
+  const columns = 5;
   return <div className="object-table-wrap">
     <table className="object-table bin-table">
       <caption className="sr-only">{t('recycle_bin.records')}</caption>
@@ -140,15 +164,16 @@ function BinTable({rows, memberId, iconOf, selecting, selected, busy, problems, 
         <th scope="col">{t('recycle_bin.column_name')}</th><th scope="col">{t('recycle_bin.type')}</th><th scope="col">{t('recycle_bin.deleted_by')}</th><th scope="col">{t('recycle_bin.column_kept')}</th>
         {!selecting && <th scope="col"><span className="sr-only">{t('common.actions')}</span></th>}
       </tr></thead>
-      <tbody>{rows.map(row => <tr key={row.id} data-bin-row={row.id} tabIndex={-1} data-selected={selecting && selected.has(row.id) ? '' : undefined}>
-        {selecting && <td>{isRestorable(row) && <input type="checkbox" className="bin-row__check" aria-label={t.accessibleName('recycle_bin.select_name', {name: row.name})} aria-describedby={problems.has(row.id) ? `${id}-problem-${row.id}` : undefined} checked={selected.has(row.id)} aria-disabled={busy || undefined} onChange={event => onPick(row, event.target.checked)} />}</td>}
-        <th scope="row"><span className="bin-table__name"><ObjectTile item={{icon: iconOf(row.object)}} size="small" /><span className="bin-row__text"><bdi>{row.name}</bdi><Linked row={row} /><Belongs row={row} /></span></span>
-          <Problem id={id} row={row} problems={problems} announce={announce} /></th>
+      <tbody>{rows.map(row => <Fragment key={row.id}><tr data-bin-row={row.id} tabIndex={-1} data-selected={selecting && selected.has(row.id) ? '' : undefined}>
+        {selecting && <td>{isRestorable(row) && <label className="bin-table__check"><input type="checkbox" className="bin-row__check" aria-label={t.accessibleName('recycle_bin.select_name', {name: row.name})} aria-describedby={problems.has(row.id) ? `${id}-problem-${row.id}` : undefined} checked={selected.has(row.id)} aria-disabled={busy || undefined} onChange={event => onPick(row, event.target.checked)} /></label>}</td>}
+        <th scope="row"><span className="bin-table__name"><ObjectTile item={{icon: iconOf(row.object)}} size="small" /><span className="bin-row__text"><bdi>{row.name}</bdi><Linked row={row} /><Belongs row={row} /></span></span></th>
         <td><bdi>{row.label}</bdi></td>
         <td><bdi>{deletedBy(row)}</bdi></td>
         <td>{keptText(t, row)}</td>
         {!selecting && <td><RowButton row={row} busy={busy} onRestore={onRestore} /></td>}
-      </tr>)}</tbody>
+      </tr>
+      {problems.has(row.id) && <tr data-selected={selecting && selected.has(row.id) ? '' : undefined}><td colSpan={columns}><Problem id={id} row={row} problems={problems} announce={announce} /></td></tr>}
+      </Fragment>)}</tbody>
     </table>
   </div>;
 }
@@ -158,13 +183,17 @@ function BinTable({rows, memberId, iconOf, selecting, selected, busy, problems, 
  * object that the member may see, to search, filter and restore. The type is
  * the address's (`?type={object}`), so each object's list links to its own.
  */
-export function RecycleBinPage({client, memberId, type, onDevice = false, iconOf = () => 'cube', ownPages = [], onNavigate, headingRef}: {
+export function RecycleBinPage({client, memberId, type, onDevice = false, deviceOnly = false, stay: given, iconOf = () => 'cube', ownPages = [], onNavigate, headingRef}: {
   client: ObjectsClient;
   memberId: string;
   /** The object to show, by API name; every object without one. */
   type?: string;
   /** A synced device: it shows what it holds, and its restores wait for a sync. */
   onDevice?: boolean;
+  /** A workspace kept only on this device: its records go from a date each row shows, not after a number of days. */
+  deviceOnly?: boolean;
+  /** How long the member stays in the workspace: a restore goes on until then, also on other pages. */
+  stay?: Stay;
   iconOf?: (object: string) => string | undefined;
   /** Features whose records are not on the object engine yet: they keep their deleted records themselves. */
   ownPages?: readonly string[];
@@ -176,6 +205,8 @@ export function RecycleBinPage({client, memberId, type, onDevice = false, iconOf
   const ownHeading = useRef<HTMLHeadingElement>(null);
   const heading = headingRef ?? ownHeading;
   const page = useRef<HTMLDivElement>(null);
+  const ownStay = useMemo(createStay, []);
+  const stay = given ?? ownStay;
   const filtersId = useId();
 
   const [filters, setFilters] = useState<Filters>(noFilters);
@@ -187,19 +218,50 @@ export function RecycleBinPage({client, memberId, type, onDevice = false, iconOf
   const [more, setMore] = useState<'idle' | 'loading' | 'failed'>('idle');
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
-  const [busy, setBusy] = useState(false);
+  /** The restore that runs: the record it is at, of how many. */
+  const [running, setRunning] = useState<{at: number; total: number; stopping: boolean} | null>(null);
+  const busy = running !== null;
   const [notice, setNotice] = useState<ReactNode>(null);
   const [problems, setProblems] = useState<{of: ReadonlyMap<string, ReactNode>; announce: boolean}>({of: new Map(), announce: false});
   /** What a list that loaded again after a filter says to a screen reader. */
   const [said, setSaid] = useState('');
   /** Where focus goes once the list is drawn: a row, the heading, or a button of the toolbar. */
   const [focus, setFocus] = useState<{on: 'row'; id: string} | {on: 'heading' | 'select' | 'all'} | null>(null);
+  /** What held the focus when that was asked for: it moves on only from there, or from nowhere. */
+  const focusFrom = useRef<Element | null>(null);
 
   const query = useMemo<BinQuery>(() => ({...(type !== undefined ? {type} : {}), ...(filters.search ? {search: filters.search} : {}), ...(filters.mine ? {mine: true} : {}), sort: filters.sort, limit: PAGE}), [type, filters]);
   const filtering = type !== undefined || filters.search !== '' || filters.mine;
   const changed = filtering || filters.sort !== noFilters.sort || typed !== '';
-  const reading = useRef<AbortController | null>(null);
   const asked = useRef(false);
+  /** The read whose answer the list takes. A new one ends it, so that no late answer brings back what has changed since. */
+  const reading = useRef<AbortController | null>(null);
+  const begin = () => {
+    reading.current?.abort();
+    const controller = new AbortController();
+    reading.current = controller;
+    setMore('idle');
+    return controller;
+  };
+  /** The page as last drawn, for work that began earlier. */
+  const latest = useRef({client, query, load});
+  useEffect(() => { latest.current = {client, query, load}; });
+  const run = useRef<AbortController | null>(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    // A restore the member left running changes this list when it ends.
+    void stay.run?.then(() => { if (mounted.current) setAttempt(value => value + 1); });
+    return () => { mounted.current = false; };
+  }, [stay]);
+  /** Select was chosen while a search waited: the list it brings is the one to choose from. */
+  const entering = useRef(false);
+
+  /** What the last restore said goes when the member turns to something else, never by itself. */
+  const forget = () => {
+    setNotice(null);
+    setProblems({of: new Map(), announce: false});
+  };
 
   useEffect(() => {
     if (typed.trim() === filters.search) return;
@@ -208,24 +270,22 @@ export function RecycleBinPage({client, memberId, type, onDevice = false, iconOf
   }, [typed, filters.search]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    reading.current = controller;
+    const controller = begin();
     setLoad({status: 'loading'});
-    setMore('idle');
-    setSelecting(false);
+    setSelecting(entering.current);
+    entering.current = false;
     setSelected(new Set());
-    setProblems({of: new Map(), announce: false});
     const announce = asked.current;
     asked.current = true;
-    if (announce) { setNotice(null); setSaid(''); }
-    readBin(client, query, PAGE, controller.signal, rows => {
-      if (!controller.signal.aborted) setLoad({status: 'ready', value: {rows, nextCursor: null, searching: true}});
+    setSaid('');
+    readBin(client, query, PAGE, controller.signal, (rows, nextCursor) => {
+      if (!controller.signal.aborted) setLoad({status: 'ready', value: {rows, nextCursor, searching: true}});
     }).then(value => {
       if (controller.signal.aborted) return;
       setLoad({status: 'ready', value: {...value, searching: false}});
       if (announce) setSaid(value.rows.length === 0 ? t(value.nextCursor ? 'recycle_bin.none_yet' : filtering ? 'recycle_bin.none_title' : 'recycle_bin.empty_title') : t('recycle_bin.shown', {count: value.rows.length}));
     }, reason => { if (!controller.signal.aborted) setLoad(failed(reason)); });
-    return () => controller.abort();
+    return () => reading.current?.abort();
     // What is announced follows the query; a new language alone reads nothing again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, query, attempt]);
@@ -248,84 +308,155 @@ export function RecycleBinPage({client, memberId, type, onDevice = false, iconOf
     return () => controller.abort();
   }, [client, type, listed]);
 
-  const rows = useMemo(() => load.status === 'ready' ? load.value.rows : [], [load]);
+  // A name nobody can see would leave a row, a button and a message with nothing to say.
+  const untitled = t('recycle_bin.untitled');
+  const rows = useMemo(() => {
+    const seen = (name: string) => isSeen(name) ? name : untitled;
+    return (load.status === 'ready' ? load.value.rows : []).map((row): BinRow => ({...row, name: seen(row.name), belongsTo: row.belongsTo === null || row.belongsTo === 'unnamed' ? row.belongsTo : {...row.belongsTo, name: seen(row.belongsTo.name)}}));
+  }, [load, untitled]);
   const chosen = useMemo(() => rows.filter(row => selected.has(row.id)), [rows, selected]);
   const steps = useMemo(() => restoreSteps(chosen, rows), [chosen, rows]);
 
   useEffect(() => {
     if (!focus) return;
+    setFocus(null);
+    const active = document.activeElement;
+    // Someone who went on elsewhere, typing perhaps, stays there.
+    if (active && active !== document.body && active !== focusFrom.current) return;
     const element = focus.on === 'row' ? [...page.current?.querySelectorAll<HTMLElement>('[data-bin-row]') ?? []].find(item => item.dataset.binRow === focus.id)
       : focus.on === 'heading' ? heading.current : page.current?.querySelector<HTMLElement>(`[data-bin-${focus.on}]`);
     const target = focus.on === 'row' ? element?.querySelector<HTMLElement>('button, input') ?? element : element;
     (target ?? heading.current)?.focus();
-    setFocus(null);
   }, [focus, heading]);
+  const moveFocus = (to: NonNullable<typeof focus>, from: Element | null = document.activeElement) => { focusFrom.current = from; setFocus(to); };
 
   const clear = () => {
+    forget();
     setTyped('');
     setFilters(noFilters);
     if (type !== undefined) onNavigate(recycleBinRoute(), {replace: true});
   };
 
+  const asking = useRef<AbortController | null>(null);
   const showMore = async () => {
-    if (load.status !== 'ready' || !load.value.nextCursor || more === 'loading') return;
     const controller = reading.current;
-    const before = load.value;
+    if (run.current || !controller || asking.current === controller || load.status !== 'ready' || !load.value.nextCursor) return;
+    const from = document.activeElement;
+    asking.current = controller;
     setMore('loading');
     try {
-      const next = await readBin(client, {...query, cursor: load.value.nextCursor}, PAGE, controller?.signal);
-      const known = new Set(before.rows.map(row => row.id));
+      const next = await readBin(client, {...query, cursor: load.value.nextCursor}, PAGE, controller.signal);
+      if (controller.signal.aborted) return;
+      const shown = latest.current.load;
+      const before = shown.status === 'ready' ? shown.value.rows : [];
+      const known = new Set(before.map(row => row.id));
       const added = next.rows.filter(row => !known.has(row.id));
-      const all = [...before.rows, ...added];
-      setLoad({status: 'ready', value: {rows: all, nextCursor: next.nextCursor, searching: false}});
+      setLoad({status: 'ready', value: {rows: [...before, ...added], nextCursor: next.nextCursor, searching: false}});
       setMore('idle');
-      setSaid(t('recycle_bin.shown', {count: all.length}));
-      if (added[0]) setFocus({on: 'row', id: added[0].id});
+      setSaid(t('recycle_bin.shown', {count: before.length + added.length}));
+      if (added[0]) moveFocus({on: 'row', id: added[0].id}, from);
     } catch {
-      if (!controller?.signal.aborted) setMore('failed');
+      if (!controller.signal.aborted) setMore('failed');
+    } finally {
+      if (asking.current === controller) asking.current = null;
     }
   };
 
-  const restore = useCallback(async (picked: readonly BinRow[], several: boolean) => {
-    if (busy || picked.length === 0) return;
-    const controller = reading.current;
-    const order = rows.map(row => row.id);
-    setBusy(true);
-    setNotice(null);
-    setProblems({of: new Map(), announce: false});
-    const result = await restoreAll(client, restoreSteps(picked, rows));
-    const gone = new Set(result.restored.map(step => step.id));
-    let left: Shown = {rows: rows.filter(row => !gone.has(row.id)), nextCursor: load.status === 'ready' ? load.value.nextCursor : null, searching: false};
-    // The list again, as far as it was shown: a restore can free other records, and a refusal can mean that one changed.
-    const cannot = Symbol('unread');
-    const read = controller?.signal.aborted ? cannot : await readBin(client, query, Math.max(rows.length, PAGE), controller?.signal).catch(() => cannot);
-    if (typeof read !== 'symbol') left = {...read, searching: false};
-    setBusy(false);
-    // Only what is still worth saying once the member asked for another list.
-    if (result.restored.length > 0 || several) setNotice(restoreOutcome(t, result));
-    if (controller?.signal.aborted) return;
+  /** Failures without an answer, told apart by whether the bin still holds the record. */
+  const settle = async (failures: RestoreFailure[], read: Shown | null, whole: boolean, silent: boolean, names: ReadonlyMap<string, string>, signal: AbortSignal): Promise<Pick<Outcome, 'failures' | 'gone'>> => {
+    const told: Pick<Outcome, 'failures' | 'gone'> = {failures: [], gone: []};
+    for (const failure of failures) {
+      const {step, reason} = failure;
+      const there = !isUnsure(reason) || read?.rows.some(row => row.id === step.id) ? true
+        : silent ? null
+        // The whole list, as it was asked for when the record was in it.
+        : whole && read?.nextCursor === null && names.has(step.id) && rows.some(row => row.id === step.id) ? false
+        : await isInBin(client, {...step, name: names.get(step.id) ?? step.name}, signal);
+      if (there === false) told.gone.push(step);
+      else told.failures.push({...failure, unknown: there === null});
+    }
+    return told;
+  };
+
+  const restore = async (picked: readonly BinRow[], several: boolean) => {
+    if (run.current || picked.length === 0 || load.status !== 'ready') return;
+    const from = document.activeElement;
+    const before = load.value;
+    const steps = restoreSteps(picked, rows);
+    // The names as the bin has them, to look a record up by.
+    const names = new Map(before.rows.flatMap(row => [[row.id, row.name] as const, ...(row.belongsTo !== null && row.belongsTo !== 'unnamed' ? [[row.belongsTo.id, row.belongsTo.name] as const] : [])]));
+    forget();
+    setSaid('');
+    const stop = new AbortController();
+    run.current = stop;
+    const staying = stay.signal();
+    setRunning({at: 1, total: steps.length, stopping: false});
+    // Whatever is being read now would show the records as deleted still.
+    begin();
+    if (before.searching) setLoad({status: 'ready', value: {...before, searching: false}});
+    const working = restoreAll(client, steps, {
+      stopped: () => stop.signal.aborted || staying.aborted,
+      at: at => { if (mounted.current) setRunning(value => value && {...value, at}); },
+    });
+    stay.run = working;
+    const result = await working;
+    if (stay.run === working) stay.run = null;
+    if (!mounted.current) return;
+
+    const restored = new Set(result.restored.map(step => step.id));
+    const rest = before.rows.filter(row => !restored.has(row.id));
+    const now = latest.current;
+    const same = now.query === query && now.client === client;
+    // Read again only what can have changed: another list was asked for, something was refused, or a record
+    // that came back frees others.
+    const again = !same || before.searching || result.failures.length > 0 || result.ended !== null
+      || rest.some(row => row.belongsTo !== null) || before.rows.some(row => restored.has(row.id) && row.linked > 0)
+      || (rest.length === 0 && before.nextCursor !== null);
+    let left: Shown | null = same ? {...before, rows: rest, searching: false} : null;
+    let read: Shown | null = null;
+    let silent = false;
+    const controller = again ? begin() : reading.current ?? begin();
+    if (again) {
+      try {
+        read = {...await readBin(now.client, now.query, same ? Math.max(before.rows.length, PAGE) : PAGE, controller.signal), searching: false};
+        left = read;
+      } catch (reason) {
+        silent = !controller.signal.aborted;
+        // A list nobody has seen yet has nothing older to show.
+        if (!controller.signal.aborted && !same && mounted.current) setLoad(failed(reason));
+      }
+    }
+    const outcome: Outcome = {...result, ...await settle(result.failures, read, same, silent, names, staying)};
+    if (!mounted.current) return;
+    run.current = null;
+    setRunning(null);
     setTypesAttempt(value => value + 1);
+    if (several || result.restored.length > 0 || outcome.gone.length > 0 || result.ended) setNotice(restoreOutcome(t, outcome, picked));
     const why = new Map<string, ReactNode[]>();
-    for (const {step, reason} of result.failures) {
+    for (const failure of outcome.failures) {
+      const {step} = failure;
       const featureOff = rows.some(row => row.id === step.id && row.keptReason === 'feature_off');
-      for (const row of step.rows) why.set(row, [...why.get(row) ?? [], <span key={step.id} className="bin-row__why">{restoreProblem(t, reason, step.name, featureOff)}</span>]);
+      for (const row of step.rows) why.set(row, [...why.get(row) ?? [], <span key={step.id} className="bin-row__why">{restoreProblem(t, failure, featureOff)}</span>]);
     }
     setProblems({of: why, announce: !several});
-    setLoad({status: 'ready', value: left});
-    const here = new Set(left.rows.map(row => row.id));
-    const still = picked.filter(row => why.has(row.id) && here.has(row.id));
+    // The member asked for yet another list meanwhile: that one is read after the restore, and is right.
+    if (controller.signal.aborted) return;
+    if (left) setLoad({status: 'ready', value: left});
+    const shown = left?.rows ?? [];
+    const here = new Set(shown.map(row => row.id));
+    const waiting = new Set(outcome.left.flatMap(step => step.rows));
+    const still = same ? picked.filter(row => (why.has(row.id) || waiting.has(row.id)) && here.has(row.id)) : [];
     setSelected(new Set(several ? still.map(row => row.id) : []));
     setSelecting(several && still.length > 0);
-    const [first] = still;
-    if (first) { setFocus({on: 'row', id: first.id}); return; }
+    const order = before.rows.map(row => row.id);
     // The next row that is still there, else the last one before; the heading when none is left.
     const at = Math.max(...picked.map(row => order.indexOf(row.id)));
-    const next = order.slice(at + 1).find(id => here.has(id)) ?? order.slice(0, at).reverse().find(id => here.has(id)) ?? left.rows[0]?.id;
-    setFocus(next === undefined ? {on: 'heading'} : {on: 'row', id: next});
-  }, [busy, rows, load, client, query, t]);
+    const next = still[0]?.id ?? order.slice(at + 1).find(id => here.has(id)) ?? order.slice(0, at).reverse().find(id => here.has(id)) ?? shown[0]?.id;
+    moveFocus(next === undefined ? {on: 'heading'} : {on: 'row', id: next}, from);
+  };
 
   const pick = (row: BinRow, picked: boolean) => {
-    if (busy) return;
+    if (run.current) return;
     setSelected(value => { const next = new Set(value); if (picked) next.add(row.id); else next.delete(row.id); return next; });
   };
 
@@ -334,42 +465,47 @@ export function RecycleBinPage({client, memberId, type, onDevice = false, iconOf
   const emptyBin = ready !== undefined && ready.rows.length === 0 && !ready.searching && !ready.nextCursor && !filtering;
   const extra = steps.length - chosen.length;
   const count = t(extra > 0 ? 'recycle_bin.selected_with' : 'recycle_bin.selected', {count: chosen.length, extra});
-  const lost = [...problems.of].filter(([id]) => !rows.some(row => row.id === id));
+  // A reason whose row is not in the list is said above it, once there is a list to know.
+  const lost = load.status === 'loading' || ready?.searching ? [] : [...problems.of].filter(([id]) => !rows.some(row => row.id === id));
+  const line = running ? t('recycle_bin.restoring', {at: running.at, total: running.total}) : count;
+  const search = () => setFilters(value => ({...value, search: typed.trim()}));
   const list: RowsProps = {rows, memberId, iconOf, selecting, selected, busy, problems: problems.of, announce: problems.announce, onPick: pick, onRestore: row => void restore([row], false)};
   const unavailable = load.status === 'missing' && type !== undefined;
 
   return <div ref={page} className="content-canvas object-page bin-page" data-selecting={selecting ? '' : undefined}>
     <header className="page-header"><div>
       <h1 ref={heading} tabIndex={-1}>{t('recycle_bin.open')}</h1>
-      {selecting ? <p>{count}</p> : !(compact && filtersOpen && !emptyBin) && <p>{t('recycle_bin.intro', {days: RECYCLE_BIN_RETENTION_DAYS})}</p>}
+      {selecting ? <p>{line}</p> : !(compact && filtersOpen && !emptyBin) && <p>{deviceOnly ? t('recycle_bin.intro_dates') : t('recycle_bin.intro', {days: RECYCLE_BIN_RETENTION_DAYS})}</p>}
     </div></header>
-    <div className="sr-only" role="status" aria-live="polite">{selecting ? count : said}</div>
+    <div className="sr-only" role="status" aria-live="polite">{selecting ? running ? t('recycle_bin.restoring', {at: 1, total: running.total}) : count : said}</div>
     {!selecting && onDevice && <p className="object-page__hint">{t('recycle_bin.on_device')}</p>}
     {!selecting && ownPages.length > 0 && <p className="object-page__hint">{t.rich('recycle_bin.own_pages', {features: quote(t.intl.formatList(ownPages))})}</p>}
     <div role="status" aria-live="polite" className="bin-page__notice">{notice && <Alert variant="info" role={undefined} title={notice} />}</div>
     {lost.map(([id, text]) => <Alert key={id} variant="danger" title={text} />)}
 
     {selecting ? <div className="object-toolbar bin-toolbar">
-      <Button type="button" variant="secondary" size="small" data-bin-all="" onClick={() => { if (!busy) setSelected(new Set(rows.filter(isRestorable).map(row => row.id))); }}>{t('recycle_bin.select_all')}</Button>
-      <Button type="button" variant="quiet" size="small" onClick={() => { if (busy) return; setSelecting(false); setSelected(new Set()); setProblems({of: new Map(), announce: false}); setFocus({on: 'select'}); }}>{t('common.cancel')}</Button>
+      <Button type="button" variant="secondary" size="small" data-bin-all="" aria-disabled={busy || undefined} onClick={() => { if (!busy) setSelected(new Set(rows.filter(isRestorable).map(row => row.id))); }}>{t('recycle_bin.select_all')}</Button>
+      {running
+        ? <Button key="cancel" type="button" variant="quiet" size="small" aria-disabled={running.stopping || undefined} onClick={() => { run.current?.abort(); setRunning(value => value && {...value, stopping: true}); }}>{t(running.stopping ? 'recycle_bin.stopping' : 'recycle_bin.stop')}</Button>
+        : <Button key="cancel" type="button" variant="quiet" size="small" onClick={() => { forget(); setSelecting(false); setSelected(new Set()); moveFocus({on: 'select'}); }}>{t('common.cancel')}</Button>}
     </div> : !emptyBin && load.status !== 'denied' && <>
       <div className="object-toolbar bin-toolbar">
         {compact && <Button type="button" variant="secondary" size="small" aria-expanded={filtersOpen} aria-controls={filtersId} onClick={() => setFiltersOpen(value => !value)}>{t(filtersOpen ? 'objects.list.filters_hide' : changed ? 'objects.list.filters_in_use' : 'objects.list.filters')}</Button>}
-        {(!compact || !filtersOpen) && rows.some(isRestorable) && <Button type="button" variant="secondary" size="small" data-bin-select="" aria-disabled={busy || undefined} onClick={() => { if (busy) return; setNotice(null); setProblems({of: new Map(), announce: false}); setSelecting(true); setFocus({on: 'all'}); }}>{t('recycle_bin.select')}</Button>}
+        {(!compact || !filtersOpen) && rows.some(isRestorable) && <Button type="button" variant="secondary" size="small" data-bin-select="" aria-disabled={busy || undefined} onClick={() => { if (busy) return; forget(); if (typed.trim() !== filters.search) { entering.current = true; search(); } setSelecting(true); moveFocus({on: 'all'}); }}>{t('recycle_bin.select')}</Button>}
         {(!compact || filtersOpen) && changed && <Button type="button" variant="quiet" size="small" onClick={clear}>{t('recycle_bin.clear')}</Button>}
       </div>
-      <form id={filtersId} hidden={!showFilters} role="search" className="bin-filters" onSubmit={event => { event.preventDefault(); setFilters(value => ({...value, search: typed.trim()})); }}>
-        <TextField type="search" label={t('recycle_bin.search')} value={typed} maxLength={100} autoComplete="off" onChange={event => setTyped(event.target.value)} />
-        <Select label={t('recycle_bin.type')} value={type ?? ''} onChange={event => onNavigate(recycleBinRoute(event.target.value || undefined), {replace: true})}>
+      <form id={filtersId} hidden={!showFilters} role="search" className="bin-filters" onSubmit={event => { event.preventDefault(); search(); }}>
+        <TextField type="search" label={t('recycle_bin.search')} value={typed} maxLength={100} autoComplete="off" onChange={event => { forget(); setTyped(event.target.value); }} />
+        <Select label={t('recycle_bin.type')} value={type ?? ''} onChange={event => { forget(); onNavigate(recycleBinRoute(event.target.value || undefined), {replace: true}); }}>
           <option value="">{t('recycle_bin.type_any')}</option>
           {!listed && <option value={type}>{typeLabel?.type === type ? typeLabel?.label : t('recycle_bin.type_chosen')}</option>}
           {types.map(item => <option key={item.object} value={item.object}>{item.label}</option>)}
         </Select>
-        <Select label={t('recycle_bin.deleted_by')} value={filters.mine ? 'me' : ''} onChange={event => { const mine = event.target.value === 'me'; setFilters(value => ({...value, mine})); }}>
+        <Select label={t('recycle_bin.deleted_by')} value={filters.mine ? 'me' : ''} onChange={event => { const mine = event.target.value === 'me'; forget(); setFilters(value => ({...value, mine})); }}>
           <option value="">{t('recycle_bin.by_anyone')}</option>
           <option value="me">{t('recycle_bin.by_you')}</option>
         </Select>
-        <Select label={t('recycle_bin.sort')} value={filters.sort} onChange={event => { const sort = event.target.value as BinSort; setFilters(value => ({...value, sort})); }}>
+        <Select label={t('recycle_bin.sort')} value={filters.sort} onChange={event => { const sort = event.target.value as BinSort; forget(); setFilters(value => ({...value, sort})); }}>
           <option value="-deleted_at">{t('recycle_bin.sort_latest')}</option>
           <option value="deleted_at">{t('recycle_bin.sort_next')}</option>
           <option value="name">{t('recycle_bin.sort_name')}</option>
@@ -384,10 +520,10 @@ export function RecycleBinPage({client, memberId, type, onDevice = false, iconOf
     {ready && ready.rows.length > 0 && (compact ? <BinList {...list} /> : <BinTable {...list} />)}
     {ready && ready.rows.length === 0 && !ready.searching && ready.nextCursor && <p className="object-page__hint">{t('recycle_bin.none_yet')}</p>}
     {ready?.searching && <p className="object-page__hint" role="status">{t('recycle_bin.searching')}</p>}
-    {emptyBin && <EmptyState icon={<Trash aria-hidden="true" />} title={t('recycle_bin.empty_title')} description={t('recycle_bin.empty', {days: RECYCLE_BIN_RETENTION_DAYS})} />}
+    {emptyBin && <EmptyState icon={<Trash aria-hidden="true" />} title={t('recycle_bin.empty_title')} description={deviceOnly ? t('recycle_bin.empty_dates') : t('recycle_bin.empty', {days: RECYCLE_BIN_RETENTION_DAYS})} />}
     {ready && ready.rows.length === 0 && !ready.searching && !ready.nextCursor && filtering && <EmptyState icon={<Trash aria-hidden="true" />} title={t('recycle_bin.none_title')} description={t('recycle_bin.none')} action={<Button variant="secondary" size="small" onClick={clear}>{t('recycle_bin.clear_all')}</Button>} />}
     {more === 'failed' && <Alert variant="danger" title={t('recycle_bin.failed')} />}
-    {ready?.nextCursor && <div className="object-pager"><Button variant="secondary" aria-disabled={more === 'loading' || busy || undefined} onClick={() => { if (!busy) void showMore(); }}>{t(ready.rows.length === 0 ? 'recycle_bin.keep_looking' : 'recycle_bin.more')}</Button></div>}
+    {ready?.nextCursor && !ready.searching && <div className="object-pager"><Button variant="secondary" aria-disabled={more === 'loading' || busy || undefined} onClick={() => void showMore()}>{t(ready.rows.length === 0 ? 'recycle_bin.keep_looking' : 'recycle_bin.more')}</Button></div>}
     {selecting && <div className="bin-actions"><Button variant="primary" disabled={chosen.length === 0} aria-disabled={busy || undefined} aria-busy={busy || undefined} onClick={() => void restore(chosen, true)}>{t('recycle_bin.restore_count', {count: steps.length})}</Button></div>}
   </div>;
 }

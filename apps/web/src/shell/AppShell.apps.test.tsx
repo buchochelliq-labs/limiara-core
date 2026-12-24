@@ -73,7 +73,7 @@ describe('apps in the shell (ADR 0041 §6)', () => {
   it('keeps the shell as it was when no app is contributed', async () => {
     await mount({...shellFixture('ready'), apps: []});
     expect(switcher()).toBeNull();
-    expect(rail()).toEqual(['Features', 'Home', 'People', 'Organisations', 'Settings']);
+    expect(rail()).toEqual(['Features', 'Home', 'People', 'Organisations', 'Recycle bin', 'Settings']);
   });
 
   it('shows only the current app in the rail, its name in the top bar and on its home', async () => {
