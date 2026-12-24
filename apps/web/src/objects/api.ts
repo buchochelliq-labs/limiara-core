@@ -658,7 +658,7 @@ type ApiObject = {api_name: string; label: string; plural_label: string; descrip
 type ApiShare = {grantee_kind: 'user' | 'role'; grantee_id: string; grantee_name: string | null; access: 'read' | 'edit'; created_at: string};
 type ApiRecord = Record<string, unknown> & {id: string; name: string; owner: UserReference; created_at: string; created_by: UserReference; updated_at: string; updated_by: UserReference; version: number; is_deleted: boolean; related?: Record<string, string>; access?: RecordRights};
 
-const standardKeys = new Set(['id', 'object', 'name', 'notes', 'owner', 'created_at', 'created_by', 'updated_at', 'updated_by', 'touched_at', 'version', 'archived_at', 'is_deleted', 'deleted_at', 'related', 'related_objects', 'access', 'lookups_restored']);
+const standardKeys = new Set(['id', 'object', 'name', 'notes', 'owner', 'created_at', 'created_by', 'updated_at', 'updated_by', 'touched_at', 'version', 'archived_at', 'is_deleted', 'deleted_at', 'deleted_by', 'related', 'related_objects', 'access', 'lookups_restored']);
 
 type ApiRule = {name: string; description: string | null; condition: string; message: string; error_field: string | null; active: boolean; version: number; plugin?: unknown};
 export function ruleFromApi(rule: ApiRule): ValidationRule {
