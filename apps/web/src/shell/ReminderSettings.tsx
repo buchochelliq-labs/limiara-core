@@ -3,6 +3,7 @@ import {Alert, Button, Select, Skeleton} from '../components/ui';
 import {ReminderError, remindersChangedEvent, type ReminderChange, type ReminderFailure, type ReminderOffer, type ReminderState} from '../device/reminders';
 import {RemindersContext} from '../device/remindersContext';
 import {useLanguage, useT} from '../i18n';
+import {useExplanationFocus} from './useExplanationFocus';
 
 export const reminderSettingsRoute = '/settings/reminders';
 
@@ -36,6 +37,9 @@ export function ReminderSettingsPage({onNavigate, headingRef}: {onNavigate: (rou
   const [state, setState] = useState<ReminderState>();
   /** The one the member is turning on, while the page explains the phone's question. */
   const [explaining, setExplaining] = useState<string | null>(null);
+  /** The one last explained: its switch takes the focus back. */
+  const [explained, setExplained] = useState<string | null>(null);
+  const explanation = useExplanationFocus(explaining !== null);
   const [busy, setBusy] = useState<string | null>(null);
   const [failed, setFailed] = useState<ReminderFailure | null>(null);
   // The read failed: said as that, with a way to try again, never as "this device cannot".
@@ -74,9 +78,13 @@ export function ReminderSettingsPage({onNavigate, headingRef}: {onNavigate: (rou
       setBusy(null);
     }
   }, [client, language]);
-  const press = (offer: ReminderOffer) => {
+  const explain = (offer: ReminderOffer) => {
     setFailed(null);
-    if (!offer.enabled && state?.system === 'not_asked') setExplaining(offer.id);
+    setExplained(offer.id);
+    setExplaining(offer.id);
+  };
+  const press = (offer: ReminderOffer) => {
+    if (!offer.enabled && state?.system === 'not_asked') explain(offer);
     else void change(offer.id, {reminder: offer.id, enabled: !offer.enabled});
   };
   const header = <header className="page-header"><div>
@@ -92,10 +100,16 @@ export function ReminderSettingsPage({onNavigate, headingRef}: {onNavigate: (rou
   if (!state) return <div className="content-canvas">{header}<Skeleton label={t('settings.reminders.loading')} lines={3} /></div>;
   if (state.reminders.length === 0) return <div className="content-canvas">{header}<p className="reminder-settings__note">{t('settings.reminders.not_offered')}</p></div>;
   const offInSystem = failed === 'off_in_system' || state.system === 'off_in_system';
+  // On, but the phone never asked the member: nothing can be shown until it does.
+  const unasked = state.system === 'not_asked' && !offInSystem ? state.reminders.find(offer => offer.enabled) : undefined;
   return <div className="content-canvas">
     {header}
     <section className="reminder-settings" aria-busy={busy !== null || undefined}>
       {offInSystem && <Alert variant="warning" title={t('settings.reminders.off_in_system_title')}>{t('settings.reminders.off_in_system')}</Alert>}
+      {unasked && <Alert variant="warning" title={t('settings.reminders.not_asked_title')}>
+        <p>{t('settings.reminders.not_asked')}</p>
+        {explaining === null && <Button variant="secondary" disabled={busy !== null} onClick={() => explain(unasked)}>{t('settings.reminders.allow')}</Button>}
+      </Alert>}
       {failed === 'unavailable' && <Alert variant="warning" title={t('settings.reminders.failed_title')}>{t('settings.reminders.unavailable')}</Alert>}
       {failed === 'failed' && <Alert variant="danger" title={t('settings.reminders.failed_title')}>{t('settings.reminders.failed')}</Alert>}
       <ul className="reminder-settings__list">
@@ -107,14 +121,14 @@ export function ReminderSettingsPage({onNavigate, headingRef}: {onNavigate: (rou
           </div>
           {explaining === offer.id
             ? <section className="reminder-settings__explain" aria-labelledby={explainId}>
-              <h3 id={explainId}>{t('settings.reminders.explain.title')}</h3>
+              <h3 id={explainId} ref={explanation.headingRef} tabIndex={-1}>{t('settings.reminders.explain.title')}</h3>
               <p>{t('settings.reminders.explain.permission')}</p>
               <div className="reminder-settings__actions">
                 <Button loading={busy === offer.id} onClick={() => void change(offer.id, {reminder: offer.id, enabled: true})}>{t('settings.reminders.explain.continue')}</Button>
                 <Button variant="secondary" disabled={busy !== null} onClick={() => setExplaining(null)}>{t('common.cancel')}</Button>
               </div>
             </section>
-            : <Button variant={offer.enabled ? 'secondary' : 'primary'} loading={busy === offer.id} disabled={busy !== null && busy !== offer.id} aria-label={t.accessibleName(offer.enabled ? 'settings.reminders.turn_off_named' : 'settings.reminders.turn_on_named', {setting: offer.setting})} onClick={() => press(offer)}>{offer.enabled ? t('settings.reminders.turn_off') : t('settings.reminders.turn_on')}</Button>}
+            : <Button ref={explained === offer.id ? explanation.switchRef : undefined} variant={offer.enabled ? 'secondary' : 'primary'} loading={busy === offer.id} disabled={busy !== null && busy !== offer.id} aria-label={t.accessibleName(offer.enabled ? 'settings.reminders.turn_off_named' : 'settings.reminders.turn_on_named', {setting: offer.setting})} onClick={() => press(offer)}>{offer.enabled ? t('settings.reminders.turn_off') : t('settings.reminders.turn_on')}</Button>}
         </li>)}
       </ul>
       {state.reminders.some(offer => offer.enabled) && <form onSubmit={event => event.preventDefault()}>

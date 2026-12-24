@@ -104,6 +104,54 @@ describe('Settings → Reminders (ADR 0054 §7)', () => {
     expect(status()).toBe('On');
   });
 
+  it('says when one is on and the phone was never asked, and asks through the explanation', async () => {
+    const client = phone({...on, system: 'not_asked'});
+    await open(client);
+    // On, but nothing can be shown: the page never says only "On".
+    expect(status()).toBe('On');
+    const warning = container.querySelector('.ui-alert');
+    expect(warning?.textContent).toContain('Nothing is shown yet');
+    expect(warning?.textContent).toContain('This phone has not been asked whether the app may notify you.');
+    await press('Allow notifications');
+    expect(said()).toContain('the phone asks whether you allow it');
+    expect(client.change).not.toHaveBeenCalled();
+    await press('Cancel');
+    expect(client.change).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(button('Turn off'));
+    // It can still be turned off without the phone asking anything.
+    expect(button('Turn off')).toBeDefined();
+    await press('Allow notifications');
+    await press('Continue');
+    expect(client.change).toHaveBeenCalledWith({reminder: 'example.plugin:next_task', enabled: true, language: 'en'});
+    expect(said()).not.toContain('Nothing is shown yet');
+    // The warning went with its action: focus is on the switch.
+    expect(document.activeElement).toBe(button('Turn off'));
+    // Off, there is nothing to warn of.
+    act(() => root.unmount());
+    root = createRoot(container);
+    await open(phone({...off, system: 'not_asked'}));
+    expect(button('Allow notifications')).toBeUndefined();
+  });
+
+  it('moves focus to the explanation, and back to the switch when it closes', async () => {
+    const client = phone({...off, system: 'not_asked'});
+    await open(client);
+    const heading = () => container.querySelector('.reminder-settings__explain h3');
+    await press('Turn on');
+    expect(heading()?.getAttribute('tabindex')).toBe('-1');
+    expect(document.activeElement).toBe(heading());
+    await press('Cancel');
+    expect(document.activeElement).toBe(button('Turn on'));
+    // The member says no to the phone.
+    vi.mocked(client.change).mockRejectedValueOnce(new ReminderError('off_in_system'));
+    await press('Turn on');
+    await press('Continue');
+    expect(document.activeElement).toBe(button('Turn on'));
+    await press('Turn on');
+    await press('Continue');
+    expect(document.activeElement).toBe(button('Turn off'));
+  });
+
   it('lets the member pick how long before, 30 minutes until they do', async () => {
     const client = phone(on);
     await open(client);

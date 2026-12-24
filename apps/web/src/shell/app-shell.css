@@ -412,6 +412,8 @@
 .reminder-settings__item p { margin: 0; }
 .reminder-settings__item > div > p:last-child, .reminder-settings__note { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
 .reminder-settings__explain { display: grid; flex: 1 1 100%; gap: var(--space-3); padding-block-start: var(--space-3); border-block-start: 1px solid var(--border-subtle); }
+.reminder-settings .ui-alert__body { display: grid; justify-items: start; gap: var(--space-3); }
+.reminder-settings .ui-alert__body p { margin: 0; }
 .reminder-settings__actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
 .arrival-prompt { display: grid; gap: var(--space-4); }
 .arrival-prompt p { margin: 0; }
