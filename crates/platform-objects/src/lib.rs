@@ -56,6 +56,7 @@ pub mod progress_activities;
 pub mod push;
 pub mod query;
 pub mod quick_actions;
+pub mod record_files;
 pub mod record_places;
 pub mod recycle_bin;
 pub mod related;

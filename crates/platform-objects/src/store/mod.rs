@@ -5,6 +5,7 @@
 //! conformance suite.
 
 use crate::query::plan::{AggregatePlan, Cell, RecordPlan};
+use crate::record_files::{RecordFile, FILES_UNAVAILABLE};
 use crate::{
     AccessFlags, FieldDefinition, GranteeKind, HistoryEntry, ObjectDefinition, ObjectError, Record,
     RecordActivity, RecordChange, RecordIndex, RecordQuery, RecordShare, RolePermission,
@@ -780,8 +781,9 @@ pub trait ObjectTx: Send {
     async fn referencing_all(&mut self, target_id: Uuid) -> Result<Vec<(Uuid, Uuid)>, ObjectError>;
     /// Removes claimed recycle-bin records for good, with their pivots,
     /// search terms, shares, history, change-log rows and cleared-lookup
-    /// rows, and the pivot rows of other records pointing to them. Returns
-    /// how many records went.
+    /// rows, and the pivot rows of other records pointing to them, and
+    /// erases their files (ADR 0055 §5) as [`ObjectTx::erase_files`] does.
+    /// Returns how many records went.
     async fn purge_records(&mut self, ids: &[Uuid]) -> Result<u64, ObjectError>;
     /// Appends an outbox event whose audit evidence is a batch entry
     /// written separately (the purge's).
@@ -1089,6 +1091,58 @@ pub trait ObjectTx: Send {
     /// Forgets what every change of a record wrote, so its changes push as
     /// one update with its current values (ADR 0041 §8).
     async fn drop_change_values(&mut self, record_id: Uuid) -> Result<(), ObjectError>;
+
+    // --- Files (ADR 0055) ---------------------------------------------------
+    //
+    // Only a workspace whose database is on this device keeps files so far.
+    // The defaults are a store without them: it takes none and has none.
+
+    /// Ties a sealed file to its record and field, with its key.
+    async fn add_record_file(&mut self, _file: &RecordFile) -> Result<(), ObjectError> {
+        Err(ObjectError::Conflict(FILES_UNAVAILABLE))
+    }
+    /// A file's row, an erased file's marker included.
+    async fn record_file(&mut self, _id: Uuid) -> Result<Option<RecordFile>, ObjectError> {
+        Ok(None)
+    }
+    /// Notes when the record stopped holding a file, or with `None` that it
+    /// holds it again. False when the file is erased or unknown.
+    async fn set_file_removed(
+        &mut self,
+        _id: Uuid,
+        _at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<bool, ObjectError> {
+        Ok(false)
+    }
+    /// Which of `ids` still hold a key, so may be read.
+    async fn keyed_files(&mut self, _ids: &[Uuid]) -> Result<Vec<Uuid>, ObjectError> {
+        Ok(Vec::new())
+    }
+    /// Erases files: their keys go in this transaction, leaving a marker of
+    /// each, and the sealed files are deleted once it has committed. What
+    /// that misses, the sweep deletes. Returns how many were erased.
+    async fn erase_files(&mut self, _ids: &[Uuid]) -> Result<u64, ObjectError> {
+        Ok(0)
+    }
+    /// Erases up to `limit` files whose record stopped holding them, or
+    /// whose field or object was deleted, before `before`. Those of an
+    /// object or a field out of service, as while its plugin is turned off,
+    /// are passed over. Returns how many were erased.
+    async fn erase_removed_files(
+        &mut self,
+        _before: chrono::DateTime<chrono::Utc>,
+        _limit: u32,
+    ) -> Result<u64, ObjectError> {
+        Ok(0)
+    }
+    /// Erases the files whose record is gone. Returns how many.
+    async fn erase_files_without_record(&mut self) -> Result<u64, ObjectError> {
+        Ok(0)
+    }
+    /// Forgets the markers of erased files. Returns how many.
+    async fn forget_erased_files(&mut self) -> Result<u64, ObjectError> {
+        Ok(0)
+    }
 
     /// Marks a point the transaction can return to (`SAVEPOINT`), so one
     /// failed step can be undone without losing the rest: an import check
