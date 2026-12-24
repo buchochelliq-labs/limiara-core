@@ -31,9 +31,10 @@
 	     only that the phone entered a circle around an address of today;
 	     the position is never read, stored or sent. The map of today's
 	     addresses (§10) asks for the same permission the first time the
-	     member taps "Show where I am": the position stays in the map. -->
+	     member taps "Show where I am": iOS draws the position itself, and
+	     the app never reads it. -->
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Limiara shows where you are on the map when you ask it to, and asks you a question you turned on when you reach an address on today's schedule. Your position stays on this iPhone: it is never stored or sent anywhere.</string>
+	<string>Limiara shows where you are on the map when you ask it to, and asks you a question you turned on when you reach an address on today's schedule. Limiara never receives your position from the map, compares it with those addresses only on this iPhone, and never stores or sends it.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>Allow "Always" so Limiara can ask the question you turned on when you reach an address on today's schedule, even with the app closed. Your position stays on this iPhone: it is never stored or sent anywhere.</string>
 	<!-- The activity in progress on the lock screen and in the Dynamic

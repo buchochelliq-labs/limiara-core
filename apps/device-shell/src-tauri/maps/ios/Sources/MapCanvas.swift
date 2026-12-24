@@ -89,9 +89,8 @@ private enum PinPicture {
 
 /// The map above the web view, in the rectangle the page leaves for it,
 /// and nothing outside it. It holds only what it draws, and nothing of it
-/// once cleared. The member's own position is MapKit's to show: it is read
-/// here only to widen the map once so it can be seen, and is never kept,
-/// logged or handed on. Main thread only.
+/// once cleared. The member's own position is MapKit's to show: it is never
+/// read here, and the map does not move to it. Main thread only.
 final class MapCanvas: NSObject {
     /// Told the map and the number of a tapped pin.
     var tapped: ((Int, Int) -> Void)?
@@ -103,29 +102,33 @@ final class MapCanvas: NSObject {
     /// Whether the map already shows all its pins: it does so once, and
     /// then the member moves it.
     private var fitted = false
-    /// Whether it was already widened to hold the member's position.
-    private var widened = false
+    /// Whether the member may be shown on it, while it is on screen.
+    private var showsPosition = false
 
     /// The map drawn now.
     var map: Int? {
         return drawn?.map
     }
 
-    /// Shows the member's own position on the map, or stops.
+    /// Shows the member's own position on the map, or stops. While the map
+    /// is hidden iOS is not asked for it.
     func showPosition(_ shows: Bool) {
-        guard let map = surface, map.showsUserLocation != shows else { return }
-        map.showsUserLocation = shows
+        showsPosition = shows
+        applyPosition()
     }
 
-    /// The member asked to see where they are: the map widens once more.
-    func widenAgain() {
-        widened = false
+    private func applyPosition() {
+        guard let map = surface else { return }
+        let shows = showsPosition && !map.isHidden
+        if map.showsUserLocation != shows {
+            map.showsUserLocation = shows
+        }
     }
 
     func clear() {
         drawn = nil
         fitted = false
-        widened = false
+        showsPosition = false
         guard let map = surface else { return }
         surface = nil
         map.delegate = nil
@@ -155,19 +158,23 @@ final class MapCanvas: NSObject {
         drawn = drawing
         if before?.map != drawing.map {
             fitted = false
-            widened = false
+            showsPosition = false
         }
 
         // The page measures from its own top left, which iOS may have
         // moved in from the web view's.
         let inset = page.scrollView.adjustedContentInset
-        map.frame = CGRect(
+        let asked = CGRect(
             x: page.frame.minX + inset.left + CGFloat(drawing.frame.x),
             y: page.frame.minY + inset.top + CGFloat(drawing.frame.y),
             width: CGFloat(drawing.frame.width),
             height: CGFloat(drawing.frame.height))
-        let empty = drawing.frame.width < 1 || drawing.frame.height < 1
+        // Never outside the page, whatever it asks for.
+        let within = asked.intersection(page.frame)
+        let empty = within.isNull || within.width < 1 || within.height < 1
+        map.frame = empty ? .zero : within
         map.isHidden = drawing.covered || empty
+        applyPosition()
 
         if before?.map != drawing.map || before?.pins != drawing.pins {
             map.removeAnnotations(map.annotations.filter { $0 is PinAnnotation })
@@ -274,21 +281,5 @@ extension MapCanvas: MKMapViewDelegate {
     private func report(_ mapView: MKMapView, missing: Bool) {
         guard mapView === surface, let map = drawn?.map else { return }
         picture?(map, missing)
-    }
-
-    func mapView(_ mapView: MKMapView, didUpdate userLocation: MKUserLocation) {
-        guard mapView === surface, mapView.showsUserLocation, !widened,
-            let place = userLocation.location?.coordinate,
-            CLLocationCoordinate2DIsValid(place)
-        else { return }
-        // Once, so the dot can be seen; from then on the map stays where
-        // the member puts it.
-        widened = true
-        let here = MKMapPoint(place)
-        let shown = mapView.visibleMapRect
-        guard !shown.contains(here) else { return }
-        mapView.setVisibleMapRect(
-            shown.union(MKMapRect(x: here.x, y: here.y, width: 1, height: 1)),
-            edgePadding: margins(mapView), animated: !UIAccessibility.isReduceMotionEnabled)
     }
 }

@@ -31,9 +31,8 @@
 use platform_objects::record_places::RecordPlace;
 use platform_objects::{ObjectError, ObjectService};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -54,6 +53,17 @@ const LEASE_EXPIRED: &str = "sync.lease_expired";
 const SETTLE: Duration = Duration::from_millis(300);
 /// How long after a read that failed it is tried again.
 const RETRY: Duration = Duration::from_secs(5);
+
+/// How many ticks in a row a page may leave without asking what changed
+/// ([`MapService::next`]) before its map ends.
+pub const SILENT_TICKS: u32 = 15;
+
+/// How long one such tick is. Ticks are counted, not time, so a page does
+/// not lose its map because iOS stopped the whole app for a while.
+const TICK: Duration = Duration::from_secs(1);
+/// How many of the last pages that left are remembered, so a request of
+/// theirs that arrives late draws nothing.
+const LEFT: usize = 32;
 
 /// How a pin looks. What it stands for is the page's to say in words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,10 +97,12 @@ pub struct AskedPin {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MapRequest {
-    /// The map these records replace those of, if it is still shown: it
-    /// keeps its place and what part of the world it shows.
-    #[serde(default)]
-    pub map: Option<u64>,
+    /// A word the page made up for this showing of a map. Records asked for
+    /// with the word of the map still shown take the place of that map's: it
+    /// keeps its place and what part of the world it shows. It ends with
+    /// [`MapService::hide`], also before the page knows the map's number,
+    /// and is never drawn again after it.
+    pub page: String,
     pub object: String,
     /// The object's address field, by API name.
     pub address: String,
@@ -189,13 +201,33 @@ pub struct Drawing {
     pub view: MapView,
 }
 
+/// Why it is not known which records have a pin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unread {
+    /// They are being read again.
+    Loading,
+    /// The workspace is locked until it next syncs.
+    Locked,
+    /// The member can no longer see them, or their object is gone.
+    NotAvailable,
+    /// The read failed; it is tried again.
+    Failed,
+}
+
 /// What the page is told of its map.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Answer {
     pub map: u64,
     /// Counts the changes; the page asks for those after it.
     pub change: u64,
-    /// The records with a pin now, by public id.
+    /// Counts the times the records may have changed since the map was first
+    /// shown: with a higher one, the page reads its own list again.
+    pub read: u64,
+    /// Why it is not known which records have a pin; `None` when it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unread: Option<Unread>,
+    /// The records with a pin now, by public id; empty while not known.
     pub placed: Vec<String>,
     /// Whether the phone could not load the picture under the pins.
     pub picture_missing: bool,
@@ -209,10 +241,21 @@ struct Open {
     id: u64,
     request: MapRequest,
     view: MapView,
+    /// The page's number of that view.
+    turn: u64,
     /// Its pins, with the record each is for.
     pins: Vec<(String, Pin)>,
-    /// Whether the pins are what the member may see now.
-    known: bool,
+    /// Why the pins are not what the member may see now; `None` when they
+    /// are.
+    unread: Option<Unread>,
+    /// Counts what the page is told to read its own list again for.
+    read: u64,
+    /// The last of [`State::asks`] it was told of.
+    told: u64,
+    /// How many requests for the next change wait now, and for how many
+    /// ticks in a row there was none.
+    waiting: u32,
+    silent: u32,
     picture_missing: bool,
     tapped: Option<String>,
     change: u64,
@@ -223,7 +266,9 @@ impl Open {
         Answer {
             map: self.id,
             change: self.change,
-            placed: if self.known {
+            read: self.read,
+            unread: self.unread,
+            placed: if self.unread.is_none() {
                 self.pins.iter().map(|(record, _)| record.clone()).collect()
             } else {
                 Vec::new()
@@ -242,6 +287,14 @@ struct State {
     /// The id the last map was given. Never reused, so a late word about
     /// one map is never taken for another's.
     last: u64,
+    /// Counts what may have changed a record, with or without a map.
+    asks: u64,
+    /// When what is drawn is next read again, and the number of that wait:
+    /// a sooner one takes its place.
+    pending: Option<(tokio::time::Instant, u64)>,
+    waits: u64,
+    /// The words of the last pages that left.
+    left: VecDeque<String>,
     /// Counts the changes a read must not outlive: of the workspace and of
     /// what is asked. A read begun before one publishes nothing.
     round: u64,
@@ -260,7 +313,7 @@ struct Inner {
     gate: tokio::sync::RwLock<()>,
     /// One read at a time, from its start to what it publishes.
     order: tokio::sync::Mutex<()>,
-    asked: AtomicBool,
+    tick: Duration,
     hook: Option<ReadHook>,
 }
 
@@ -276,7 +329,7 @@ impl fmt::Debug for MapService {
 
 impl Default for MapService {
     fn default() -> Self {
-        Self::build(None)
+        Self::build(None, TICK)
     }
 }
 
@@ -287,14 +340,14 @@ fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl MapService {
-    fn build(hook: Option<ReadHook>) -> Self {
+    fn build(hook: Option<ReadHook>, tick: Duration) -> Self {
         Self(Arc::new(Inner {
             state: Mutex::new(State::default()),
             drawing: tokio::sync::watch::channel(None).0,
             changes: tokio::sync::Notify::new(),
             gate: tokio::sync::RwLock::new(()),
             order: tokio::sync::Mutex::new(()),
-            asked: AtomicBool::new(false),
+            tick,
             hook,
         }))
     }
@@ -302,7 +355,13 @@ impl MapService {
     /// A service whose reads call `hook` once they have read and before
     /// they publish, for tests of slow ones.
     pub fn with_read_hook(hook: impl Fn() + Send + Sync + 'static) -> Self {
-        Self::build(Some(Arc::new(hook)))
+        Self::build(Some(Arc::new(hook)), TICK)
+    }
+
+    /// A service that gives up on a page [`SILENT_TICKS`] times `tick` after
+    /// it stopped asking, for tests.
+    pub fn with_tick(tick: Duration) -> Self {
+        Self::build(None, tick)
     }
 
     /// Whether a workspace is open whose records a map could show.
@@ -322,7 +381,7 @@ impl MapService {
         let drawing = state
             .open
             .as_ref()
-            .filter(|open| open.known && !open.pins.is_empty())
+            .filter(|open| open.unread.is_none() && !open.pins.is_empty())
             .map(|open| Drawing {
                 map: open.id,
                 pins: open.pins.iter().map(|(_, pin)| pin.clone()).collect(),
@@ -350,7 +409,7 @@ impl MapService {
             state.engine = Some(engine);
             if same {
                 if let Some(open) = &mut state.open {
-                    open.known = false;
+                    open.unread = Some(Unread::Loading);
                     open.change += 1;
                 }
             } else {
@@ -390,7 +449,7 @@ impl MapService {
             let Some(open) = &mut state.open else {
                 return;
             };
-            open.known = false;
+            open.unread = Some(Unread::Loading);
             open.change += 1;
             self.publish(&state);
         }
@@ -398,24 +457,53 @@ impl MapService {
         self.ask();
     }
 
-    /// Asks for what is drawn to be read again soon, once for a burst of
-    /// changes. Without a map there is nothing to read, and outside a
-    /// runtime it does nothing.
+    /// A record may have changed: asks for what is drawn to be read again
+    /// soon, once for a burst of changes, and the page to be told. A map
+    /// whose first read is under way is read again after it. Outside a
+    /// runtime nothing is read.
     pub fn ask(&self) {
+        locked(&self.0.state).asks += 1;
         self.ask_after(SETTLE);
     }
 
+    /// As [`Self::ask`], when nothing says that a record changed: only the
+    /// lease may have. The page is told if what is drawn did.
+    pub fn check(&self) {
+        self.ask_after(SETTLE);
+    }
+
+    /// Asks as a read that failed does, much later than a change; for tests.
+    #[doc(hidden)]
+    pub fn retry_later(&self) {
+        self.ask_after(RETRY);
+    }
+
+    /// Reads again after `wait`, or at the wait already begun if that one
+    /// ends sooner.
     fn ask_after(&self, wait: Duration) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        if locked(&self.0.state).open.is_none() || self.0.asked.swap(true, Ordering::SeqCst) {
-            return;
-        }
+        let at = tokio::time::Instant::now() + wait;
+        let number = {
+            let mut state = locked(&self.0.state);
+            if state.open.is_none() || state.pending.is_some_and(|(sooner, _)| sooner <= at) {
+                return;
+            }
+            state.waits += 1;
+            state.pending = Some((at, state.waits));
+            state.waits
+        };
         let service = self.clone();
         runtime.spawn(async move {
-            tokio::time::sleep(wait).await;
-            service.0.asked.store(false, Ordering::SeqCst);
+            tokio::time::sleep_until(at).await;
+            {
+                let mut state = locked(&service.0.state);
+                if state.pending.map(|(_, number)| number) != Some(number) {
+                    return;
+                }
+                state.pending = None;
+            }
             service.refresh().await;
         });
     }
@@ -425,32 +513,44 @@ impl MapService {
     pub async fn refresh(&self) {
         let _reading = self.0.gate.read().await;
         let _ordered = self.0.order.lock().await;
-        let (engine, request, round) = {
+        let (engine, id, request, round, asks) = {
             let state = locked(&self.0.state);
             let (Some(engine), Some(open)) = (&state.engine, &state.open) else {
                 return;
             };
-            (engine.clone(), open.request.clone(), state.round)
+            let request = open.request.clone();
+            (engine.clone(), open.id, request, state.round, state.asks)
         };
         let read = self.read(&engine, &request).await;
         let retry = matches!(read, Err(MapError::Unread));
         {
             let mut state = locked(&self.0.state);
-            // The workspace or what is asked changed while this read: what
-            // changed it reads again.
+            // The workspace changed while this read: what changed it reads
+            // again.
             if state.round != round {
                 return;
             }
-            let Some(open) = &mut state.open else {
+            let Some(open) = state.open.as_mut().filter(|open| open.id == id) else {
                 return;
             };
-            let (pins, known) = match read {
-                Ok(pins) => (pins, true),
-                Err(_) => (Vec::new(), false),
+            let (pins, unread) = match read {
+                Ok(pins) => (pins, None),
+                Err(MapError::Locked) => (Vec::new(), Some(Unread::Locked)),
+                Err(MapError::NotAvailable) => (Vec::new(), Some(Unread::NotAvailable)),
+                Err(_) => (Vec::new(), Some(Unread::Failed)),
             };
-            if open.pins != pins || open.known != known {
-                open.pins = pins;
-                open.known = known;
+            let differs = open.pins != pins || open.unread != unread;
+            // What the pins do not show, such as another time or client,
+            // is on the page's own list: it is told of every change once
+            // this settled. A read that failed settles nothing.
+            let tells = !retry && (differs || open.told != asks);
+            if tells {
+                open.told = asks;
+                open.read += 1;
+            }
+            open.pins = pins;
+            open.unread = unread;
+            if differs || tells {
                 open.change += 1;
             }
             self.publish(&state);
@@ -487,26 +587,29 @@ impl MapService {
     /// Draws what the page asks for, in place of any map before it, once
     /// it says where ([`Self::view`]). Answers which records have a pin.
     pub async fn show(&self, request: MapRequest) -> Result<Answer, MapError> {
-        check(&request)?;
+        sound(&request)?;
         let _reading = self.0.gate.read().await;
         let _ordered = self.0.order.lock().await;
-        let (engine, round) = {
+        let (engine, round, asks) = {
             let state = locked(&self.0.state);
             let engine = state.engine.clone().ok_or(MapError::NoWorkspace)?;
-            (engine, state.round)
-        };
-        let read = self.read(&engine, &request).await;
-        let answer = {
-            let mut state = locked(&self.0.state);
-            // Closed, hidden or changed while this read.
-            if state.round != round {
+            if state.left.contains(&request.page) {
                 return Err(MapError::Gone);
             }
-            state.round += 1;
+            (engine, state.round, state.asks)
+        };
+        let read = self.read(&engine, &request).await;
+        let (mut fresh, mut missed) = (false, false);
+        let answer = {
+            let mut state = locked(&self.0.state);
+            // Closed or changed while this read, or its page left.
+            if state.round != round || state.left.contains(&request.page) {
+                return Err(MapError::Gone);
+            }
             let before = state.open.take();
             match read {
                 Ok(pins) => {
-                    let mut open = match before.filter(|open| Some(open.id) == request.map) {
+                    let mut open = match before.filter(|open| open.request.page == request.page) {
                         Some(mut open) => {
                             open.change += 1;
                             open
@@ -517,8 +620,13 @@ impl MapService {
                                 id: state.last,
                                 request: request.clone(),
                                 view: MapView::default(),
+                                turn: 0,
                                 pins: Vec::new(),
-                                known: true,
+                                unread: None,
+                                read: 0,
+                                told: asks,
+                                waiting: 0,
+                                silent: 0,
                                 picture_missing: false,
                                 tapped: None,
                                 change: 1,
@@ -527,8 +635,12 @@ impl MapService {
                     };
                     open.request = request;
                     open.pins = pins;
-                    open.known = true;
+                    open.unread = None;
+                    // Of a pin of the records before these.
+                    open.tapped = None;
                     let answer = open.answer();
+                    fresh = open.change == 1;
+                    missed = fresh && state.asks != asks;
                     state.open = Some(open);
                     self.publish(&state);
                     Ok(answer)
@@ -540,12 +652,42 @@ impl MapService {
             }
         };
         self.0.changes.notify_waiters();
+        if let Some(answer) = answer.as_ref().ok().filter(|_| fresh) {
+            self.listen_for_page(answer.map);
+        }
+        if missed {
+            // Something changed while no map was open to be read again.
+            self.ask_after(SETTLE);
+        }
         answer
     }
 
+    /// Ends the map `map` once its page stops asking what changed: a page
+    /// that is gone may never have said so.
+    fn listen_for_page(&self, map: u64) {
+        let service = self.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(service.0.tick).await;
+                {
+                    let mut state = locked(&service.0.state);
+                    let Some(open) = state.open.as_mut().filter(|open| open.id == map) else {
+                        return;
+                    };
+                    open.silent = if open.waiting > 0 { 0 } else { open.silent + 1 };
+                    if open.silent < SILENT_TICKS {
+                        continue;
+                    }
+                }
+                service.end(|open| open.id == map && open.waiting == 0);
+            }
+        });
+    }
+
     /// Where the page leaves room for the map `map`, whether anything is
-    /// over it, and which pin it shows the details of.
-    pub fn view(&self, map: u64, view: MapView) -> Result<(), MapError> {
+    /// over it, and which pin it shows the details of. Of two that crossed
+    /// on the way, the one with the higher `turn` stays.
+    pub fn view(&self, map: u64, turn: u64, view: MapView) -> Result<(), MapError> {
         let Frame {
             x,
             y,
@@ -562,14 +704,28 @@ impl MapService {
             .as_mut()
             .filter(|open| open.id == map)
             .ok_or(MapError::Gone)?;
+        if turn < open.turn {
+            return Ok(());
+        }
+        open.turn = turn;
         open.view = view;
         self.publish(&state);
         Ok(())
     }
 
-    /// The page no longer shows the map `map`.
-    pub fn hide(&self, map: u64) {
-        self.end(|open| open.id == map);
+    /// The page no longer shows the map it asked for with the word `page`,
+    /// drawn or still being read. It waits for no read.
+    pub fn hide(&self, page: &str) {
+        if page.chars().count() <= MAX_ID {
+            let mut state = locked(&self.0.state);
+            if !state.left.iter().any(|left| left == page) {
+                if state.left.len() >= LEFT {
+                    state.left.pop_front();
+                }
+                state.left.push_back(page.to_owned());
+            }
+        }
+        self.end(|open| open.request.page == page);
     }
 
     /// The page itself was loaded again, or is gone: whatever it showed.
@@ -585,7 +741,6 @@ impl MapService {
             if !state.open.as_ref().is_some_and(which) {
                 return;
             }
-            state.round += 1;
             state.open = None;
             self.publish(&state);
         }
@@ -609,6 +764,7 @@ impl MapService {
         wait: Duration,
     ) -> Result<Option<Answer>, MapError> {
         let deadline = tokio::time::Instant::now() + wait;
+        let _waiting = Waiting::on(self, map)?;
         loop {
             let notified = self.0.changes.notified();
             tokio::pin!(notified);
@@ -650,6 +806,35 @@ impl MapService {
     }
 }
 
+/// A page waiting for the next change of a map, until it is dropped.
+struct Waiting<'a> {
+    service: &'a MapService,
+    map: u64,
+}
+
+impl<'a> Waiting<'a> {
+    fn on(service: &'a MapService, map: u64) -> Result<Self, MapError> {
+        let mut state = locked(&service.0.state);
+        let open = state
+            .open
+            .as_mut()
+            .filter(|open| open.id == map)
+            .ok_or(MapError::Gone)?;
+        open.waiting += 1;
+        open.silent = 0;
+        Ok(Self { service, map })
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        let mut state = locked(&self.service.0.state);
+        if let Some(open) = state.open.as_mut().filter(|open| open.id == self.map) {
+            open.waiting = open.waiting.saturating_sub(1);
+        }
+    }
+}
+
 /// The workspace and the member `engine` reads as.
 fn whose(engine: &ObjectService) -> (uuid::Uuid, uuid::Uuid) {
     let caller = engine.caller();
@@ -668,10 +853,11 @@ fn refused(error: &ObjectError) -> MapError {
 
 /// Whether a map can draw `request`: some records, each once, not too
 /// many, with short plain words.
-fn check(request: &MapRequest) -> Result<(), MapError> {
+fn sound(request: &MapRequest) -> Result<(), MapError> {
     let id = |text: &str| !text.is_empty() && text.chars().count() <= MAX_ID;
     let mut records = BTreeSet::new();
-    let sound = id(&request.object)
+    let good = id(&request.page)
+        && id(&request.object)
         && id(&request.address)
         && !request.pins.is_empty()
         && request.pins.len() <= MAX_PINS
@@ -681,7 +867,7 @@ fn check(request: &MapRequest) -> Result<(), MapError> {
                 && pin.detail.chars().count() <= MAX_DETAIL
                 && !pin.detail.chars().any(char::is_control)
         });
-    sound.then_some(()).ok_or(MapError::Invalid)
+    good.then_some(()).ok_or(MapError::Invalid)
 }
 
 /// The pins of `request`'s records that `places` places, numbered by their
@@ -792,7 +978,7 @@ mod tests {
 
     fn request(pins: Vec<AskedPin>) -> MapRequest {
         MapRequest {
-            map: None,
+            page: "page".to_owned(),
             object: "example.work:task".to_owned(),
             address: "example.work:place".to_owned(),
             pins,
@@ -843,16 +1029,16 @@ mod tests {
                     .collect(),
             )
         };
-        assert_eq!(check(&many(MAX_PINS)), Ok(()));
-        assert_eq!(check(&many(MAX_PINS + 1)), Err(MapError::Invalid));
-        assert_eq!(check(&many(0)), Err(MapError::Invalid));
+        assert_eq!(sound(&many(MAX_PINS)), Ok(()));
+        assert_eq!(sound(&many(MAX_PINS + 1)), Err(MapError::Invalid));
+        assert_eq!(sound(&many(0)), Err(MapError::Invalid));
         for pins in [
             vec![asked("a", ""), asked("a", "")],
             vec![asked("", "")],
             vec![asked("a", "one\ntwo")],
             vec![asked("a", &"x".repeat(MAX_DETAIL + 1))],
         ] {
-            assert_eq!(check(&request(pins)), Err(MapError::Invalid));
+            assert_eq!(sound(&request(pins)), Err(MapError::Invalid));
         }
     }
 }

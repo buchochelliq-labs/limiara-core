@@ -6,11 +6,13 @@
 //! - `POST /api/device/map` draws records on it, by object, address field
 //!   and id, each with how it looks and the words said beside its name.
 //!   It answers the map's number, which every later request names, and
-//!   the records that have a pin (`placed`). With `map`, the records take
-//!   the place of that map's.
+//!   the records that have a pin (`placed`), or why that is not known
+//!   (`unread`). Records asked for with the same `page`, a word the page
+//!   makes up, take the place of that map's.
 //! - `PUT /api/device/map/view` says which rectangle the page leaves free
 //!   for the map, whether something covers it, and which pin the page
-//!   shows the details of.
+//!   shows the details of. Of two that cross on the way, the one with the
+//!   higher `turn` stays.
 //! - `GET /api/device/map/next?map=&after=` waits up to 25 seconds for
 //!   something to change after the change `after`: `200` with the same
 //!   answer, and the record whose pin was tapped; or `204`.
@@ -18,10 +20,11 @@
 //!   member where they are, or hides it, and answers `shown`, `off` or
 //!   `denied`. The position itself is never answered: it does not leave
 //!   the phone's map.
-//! - `DELETE /api/device/map?map=` ends it.
+//! - `DELETE /api/device/map?page=` ends it, also before its number is
+//!   known, and voids a request to draw it that is still being read.
 //!
 //! The map ends by itself when the workspace closes or locks, and when the
-//! page is loaded again. A request that names a map that ended answers
+//! page is loaded again or stops asking what changed. A request that names a map that ended answers
 //! `410 device.map_gone`.
 //!
 //! The names and places are read in the shell, as the member
@@ -137,6 +140,7 @@ pub async fn follow(mut handle: MapHandle, surface: Arc<dyn Surface>) {
 #[derive(Debug, Deserialize)]
 struct PlacedView {
     map: u64,
+    turn: u64,
     #[serde(flatten)]
     view: MapView,
 }
@@ -173,12 +177,17 @@ fn unavailable() -> Response<Vec<u8>> {
     )
 }
 
-/// The number `name` in `query`.
-fn number(query: Option<&str>, name: &str) -> Option<u64> {
+/// The word `name` in `query`, which needs no decoding.
+fn word<'a>(query: Option<&'a str>, name: &str) -> Option<&'a str> {
     query?.split('&').find_map(|part| {
         let (key, value) = part.split_once('=')?;
-        (key == name).then(|| value.parse().ok()).flatten()
+        (key == name && !value.is_empty()).then_some(value)
     })
+}
+
+/// The number `name` in `query`.
+fn number(query: Option<&str>, name: &str) -> Option<u64> {
+    word(query, name)?.parse().ok()
 }
 
 impl Maps {
@@ -231,16 +240,16 @@ impl Maps {
                     Err(error) => refused(error),
                 }
             }
-            (&Method::DELETE, MAP_PATH) => match number(query, "map") {
-                Some(map) => {
-                    maps.hide(map);
+            (&Method::DELETE, MAP_PATH) => match word(query, "page") {
+                Some(page) => {
+                    maps.hide(page);
                     crate::plain(StatusCode::NO_CONTENT)
                 }
                 None => refused(MapError::Invalid),
             },
             (&Method::PUT, MAP_VIEW_PATH) => {
                 done(match serde_json::from_slice::<PlacedView>(body) {
-                    Ok(PlacedView { map, view }) => maps.view(map, view),
+                    Ok(PlacedView { map, turn, view }) => maps.view(map, turn, view),
                     Err(_) => Err(MapError::Invalid),
                 })
             }

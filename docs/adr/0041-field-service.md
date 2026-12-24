@@ -908,8 +908,8 @@ Android are not offered.
 - **The manifest says what is mapped.** A `list` card may declare `map`:
   the object's address field, its start, an optional end, and the status
   field ([objects](../plugins/objects.md#dashboard-cards)). The engine
-  answers it only to a member who can read the address, the start and the
-  status. The shell and the native code learn nothing of visits: "Next",
+  answers it only on a device, and only to a member who can read the
+  address, the start and the status. The shell and the native code learn nothing of visits: "Next",
   finished and stopped follow the outcomes the status field already
   declares (ADR 0037 §1), and every other word is the object's own label or
   the app's catalogue.
@@ -937,15 +937,32 @@ Android are not offered.
   app coming back read it again; a read that fails, a locked lease
   included, draws nothing, and one begun before a close publishes nothing.
   A drawing the plugin refuses is handed to it again until it takes it.
+- **The list and the pins change together.** After a change the shell reads
+  the pins again and tells the page, also when no pin moved: the page reads
+  its card again, so a new address, time, status or owner shows in the list,
+  the numbers and Directions. Reading the card, a tap and the lease looked
+  at again are not changes, so nothing goes round in a circle. While it is
+  not known which records have a position, the page says it is loading,
+  locked or failed, never that they have none.
+- **Hiding waits for nothing.** The map lies above the page, so the page
+  says that something covers it, or that it is over, beside any read under
+  way and again until the shell hears it, also after the page has left. The
+  page names each showing with a word of its own, so it can end a map it
+  does not know the number of yet, and a request of a page that left draws
+  nothing. Of two views that cross, the later stays. The shell ends a map
+  whose page has not asked what changed for 15 seconds.
 - **The member's position.** The plugin has a location manager of its own,
   made at the first tap on "Show where I am", and asks for when-in-use
-  permission then. MapKit draws the dot. The answer to the shell is
-  `shown`, `off` or `denied`, never a place. The map widens once so the dot
-  can be seen, then never follows it. The dot stops while the app is in
-  the background and ends with the map. The arrival prompt (§13) keeps its
-  own manager; iOS holds one location permission for the app, so an answer
-  given here is also what the prompt finds. Widening means Apple serves map
-  data for the area round the member too.
+  permission then. MapKit draws the dot, and the app never receives, stores
+  or sends the position. The answer to the shell is `shown`, `off` or
+  `denied`, never a place. The map does not move or widen to the member:
+  that would make Apple serve the area round them, and so tell it about
+  where they are. A member outside the area shown sees no dot, and nothing
+  more is offered for now. The dot stops while the map is covered or the
+  app is in the background, and ends with the map. The page says the member
+  is hidden only once the phone has said so. The arrival prompt (§13) keeps
+  its own manager; iOS holds one location permission for the app, so an
+  answer given here is also what the prompt finds.
 - **Offline.** Pins, list, details and Directions work from the device's
   copy. The picture comes from Apple and may be blank, and the page says so.
 - **The app switcher.** The app has no snapshot guard. A snapshot of the

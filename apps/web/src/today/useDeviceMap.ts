@@ -1,16 +1,40 @@
 import {useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject} from 'react';
-import {DeviceMapError, type DeviceMapClient, type MapAnswer, type MapFailure, type MapFrame, type MapPin, type MapView} from '../device/map';
+import {DeviceMapError, type DeviceMapClient, type MapAnswer, type MapFailure, type MapFrame, type MapPin, type MapPosition, type MapView} from '../device/map';
 
 /** How long the page waits before it asks again for what changed, after a request that failed. */
 const RETRY_MS = 3000;
+/** How long before the phone is told again what it did not hear: the map lies over the page meanwhile. */
+const TELL_AGAIN_MS = 250;
+const TELL_AGAIN_MOST_MS = 3000;
+
+const pause = (milliseconds: number) => new Promise<void>(resolve => { setTimeout(resolve, milliseconds); });
+
+/** Says `what` to the phone until it hears it, says the map is over, or it need not be said any more. */
+async function tell(what: () => Promise<void>, needed: () => boolean = () => true): Promise<'heard' | 'gone' | 'over'> {
+  for (let wait = TELL_AGAIN_MS; needed(); wait = Math.min(wait * 2, TELL_AGAIN_MOST_MS)) {
+    try {
+      await what();
+      return 'heard';
+    } catch (error) {
+      if (error instanceof DeviceMapError && error.reason === 'gone') return 'gone';
+    }
+    await pause(wait);
+  }
+  return 'over';
+}
+
+let showings = 0;
+/** A word for one showing of a map, never made twice. */
+const newWord = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${showings += 1}`;
 
 export type DeviceMapState =
   | {status: 'loading'}
   | {status: 'ready'; placed: ReadonlySet<string>; pictureMissing: boolean}
   | {status: 'error'; reason: MapFailure};
 
-/** Whether the member is on the map: `asking` while the phone asks them. */
-export type OwnPosition = 'off' | 'asking' | 'shown' | 'denied' | 'failed';
+/** Whether the phone shows the member on its map, as it last said; and what is going on or went wrong. */
+export type OwnPosition = {shown: boolean; note: 'asking' | 'hiding' | 'denied' | 'failed' | 'still_shown' | null};
+const nowhere: OwnPosition = {shown: false, note: null};
 
 /** The part of the screen `slot` takes, in the web view's own points, zoomed or not. */
 export function frameOf(slot: Element): MapFrame {
@@ -43,8 +67,10 @@ const sameView = (a: MapView | undefined, b: MapView) => a !== undefined && a.co
 /**
  * Keeps the phone's map in step with the page while it is mounted: the
  * records it draws, the rectangle of `slot`, the chosen pin, and what the
- * phone says back. Requests go out one after another, so the last one is
- * what stays; the map ends with the page.
+ * phone says back. The records it draws are asked for one time after
+ * another, so the last ones stay. What covers the map, and that it is over,
+ * wait for nothing and are said until the phone hears them: it lies above
+ * the page. The map ends with the page.
  */
 export function useDeviceMap(client: DeviceMapClient, {object, address, pins, selected, slot, onTapped, onChanged}: {
   object: string;
@@ -54,85 +80,102 @@ export function useDeviceMap(client: DeviceMapClient, {object, address, pins, se
   selected: number | null;
   slot: RefObject<HTMLElement | null>;
   onTapped: (record: string) => void;
-  /** Which records have a pin changed by itself: the page's own list may be old. */
+  /** The records may have changed: the page's own list is old. */
   onChanged: () => void;
 }) {
   const [state, setState] = useState<DeviceMapState>({status: 'loading'});
   const [map, setMap] = useState<number | undefined>();
-  const [position, setPosition] = useState<OwnPosition>('off');
+  const [position, setPosition] = useState<OwnPosition>(nowhere);
   const [attempt, setAttempt] = useState(0);
   const latest = useRef({selected, onTapped, onChanged});
   latest.current = {selected, onTapped, onChanged};
   const mapRef = useRef<number | undefined>(undefined);
   const changeRef = useRef(0);
-  const placedRef = useRef('');
+  const readRef = useRef(0);
+  const turn = useRef(0);
   const alive = useRef(false);
+  /** The word of the map shown or asked for now; none between two. */
+  const word = useRef<string | undefined>(undefined);
   const queue = useRef<Promise<void>>(Promise.resolve());
   const enqueue = useCallback((work: () => Promise<void>) => {
     queue.current = queue.current.then(work).catch(() => undefined);
   }, []);
 
+  /** Ends the map, drawn or still being read, whatever else is under way. */
+  const end = useCallback(() => {
+    const over = word.current;
+    word.current = undefined;
+    mapRef.current = undefined;
+    if (over !== undefined) void tell(() => client.hide(over));
+  }, [client]);
   /** The map is over, for whatever reason: nothing about it is shown as if it were still there. */
   const lost = useCallback((error: unknown) => {
-    mapRef.current = undefined;
+    end();
     if (!alive.current) return;
     setMap(undefined);
-    setPosition('off');
+    setPosition(nowhere);
     setState({status: 'error', reason: error instanceof DeviceMapError ? error.reason : 'failed'});
-  }, []);
+  }, [end]);
   const take = useCallback((answer: MapAnswer) => {
+    // One that was overtaken on the way says nothing new.
+    if (answer.change < changeRef.current) return;
     changeRef.current = answer.change;
-    placedRef.current = answer.placed.join('\n');
-    setState({status: 'ready', placed: new Set(answer.placed), pictureMissing: answer.pictureMissing});
+    setState(answer.unread === null ? {status: 'ready', placed: new Set(answer.placed), pictureMissing: answer.pictureMissing}
+      : answer.unread === 'loading' ? {status: 'loading'} : {status: 'error', reason: answer.unread});
+    if (answer.read > readRef.current) {
+      readRef.current = answer.read;
+      latest.current.onChanged();
+    }
   }, []);
 
-  // Ends the map with the page, whatever is still out before it.
+  // Ends the map with the page.
   useEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
-      enqueue(async () => {
-        const open = mapRef.current;
-        mapRef.current = undefined;
-        if (open !== undefined) await client.hide(open);
-      });
+      end();
     };
-  }, [client, enqueue]);
+  }, [end]);
 
   const asked = pins === null ? null : JSON.stringify(pins);
   useEffect(() => {
     if (asked === null) return;
     let current = true;
+    const wanted = JSON.parse(asked) as MapPin[];
+    if (wanted.length === 0) {
+      // Nothing to draw is no map at all.
+      end();
+      setMap(undefined);
+      setPosition(nowhere);
+      setState({status: 'ready', placed: new Set(), pictureMissing: false});
+      return;
+    }
     enqueue(async () => {
       if (!current) return;
+      const showing = word.current ??= newWord();
       const before = mapRef.current;
-      const wanted = JSON.parse(asked) as MapPin[];
-      if (wanted.length === 0) {
-        // Nothing to draw is no map at all.
-        mapRef.current = undefined;
-        if (alive.current) {
-          setMap(undefined);
-          setPosition('off');
-          setState({status: 'ready', placed: new Set(), pictureMissing: false});
-        }
-        if (before !== undefined) await client.hide(before);
-        return;
-      }
       try {
-        const answer = await client.show(object, address, wanted, before);
+        const answer = await client.show(showing, object, address, wanted);
+        // Ended meanwhile, which the phone was told at once.
+        if (word.current !== showing) return;
         mapRef.current = answer.map;
-        if (!alive.current) return;
+        if (before !== answer.map) {
+          changeRef.current = 0;
+          readRef.current = answer.read;
+          setPosition(nowhere);
+        }
         take(answer);
         setMap(answer.map);
-        if (before !== undefined && before !== answer.map) setPosition('off');
+        // The page's list was read before the phone began to look for
+        // changes of it: it is read once more, which asks for no new map.
+        if (before !== answer.map) latest.current.onChanged();
       } catch (error) {
-        lost(error);
         // What the shell last drew is no longer what the page lists.
-        if (before !== undefined) await client.hide(before);
+        if (word.current === showing) lost(error);
       }
     });
     return () => { current = false; };
-  }, [client, object, address, asked, attempt, enqueue, take, lost]);
+  }, [client, object, address, asked, attempt, enqueue, take, lost, end]);
 
   // Where the page leaves room, measured again whenever the page may have moved or covered it.
   const measure = useRef<() => void>(() => undefined);
@@ -148,15 +191,11 @@ export function useDeviceMap(client: DeviceMapClient, {object, address, pins, se
       const view: MapView = {frame: frameOf(element), covered: isCovered(element), selected: latest.current.selected};
       if (sameView(sent, view)) return;
       sent = view;
-      enqueue(async () => {
-        // A newer one follows: only the last is worth sending.
-        if (ended || sent !== view || mapRef.current !== map) return;
-        try {
-          await client.view(map, view);
-        } catch (error) {
-          if (sent === view) sent = undefined;
-          if (error instanceof DeviceMapError && error.reason === 'gone') lost(error);
-        }
+      const number = turn.current += 1;
+      // Beside whatever is being drawn. Only the last is worth repeating.
+      const needed = () => !ended && sent === view && mapRef.current === map;
+      void tell(() => client.view(map, number, view), needed).then(heard => {
+        if (heard === 'gone' && needed()) lost(new DeviceMapError('gone'));
       });
     };
     const later = () => { if (frame === 0) frame = requestAnimationFrame(send); };
@@ -187,7 +226,7 @@ export function useDeviceMap(client: DeviceMapClient, {object, address, pins, se
       visualViewport?.removeEventListener('resize', later);
       visualViewport?.removeEventListener('scroll', later);
     };
-  }, [client, map, slot, enqueue, lost]);
+  }, [client, map, slot, lost]);
   useLayoutEffect(() => { measure.current(); });
 
   // What the phone says back, for as long as the map is shown.
@@ -201,30 +240,50 @@ export function useDeviceMap(client: DeviceMapClient, {object, address, pins, se
           const answer = await client.next(map, changeRef.current, signal);
           if (signal.aborted) return;
           if (!answer) continue;
-          const before = placedRef.current;
           take(answer);
-          if (placedRef.current !== before) latest.current.onChanged();
           if (answer.tapped !== null) latest.current.onTapped(answer.tapped);
         } catch (error) {
           if (signal.aborted) return;
           if (error instanceof DeviceMapError && error.reason === 'gone') { lost(error); return; }
-          await new Promise(resolve => setTimeout(resolve, RETRY_MS));
+          await pause(RETRY_MS);
         }
       }
     })();
     return () => controller.abort();
   }, [client, map, take, lost]);
 
+  // One request at a time, in the order of the taps: the last one stays.
+  const wantedPosition = useRef<{map: number; shown: boolean} | undefined>(undefined);
+  const positioning = useRef(false);
   const showPosition = useCallback((shown: boolean) => {
     const open = mapRef.current;
     if (open === undefined) return;
-    setPosition(shown ? 'asking' : 'off');
-    // Not in the queue: the phone's question can stay on screen for long.
-    client.position(open, shown).then(answer => {
-      if (alive.current && mapRef.current === open) setPosition(answer);
-    }).catch(() => {
-      if (alive.current && mapRef.current === open) setPosition('failed');
-    });
+    wantedPosition.current = {map: open, shown};
+    // Until the phone says otherwise, the member is where they were: on the map or not.
+    setPosition(before => ({...before, note: shown ? 'asking' : 'hiding'}));
+    if (positioning.current) return;
+    positioning.current = true;
+    void (async () => {
+      for (let wanted = wantedPosition.current; wanted; wanted = wantedPosition.current) {
+        const {map: on, shown: show} = wanted;
+        let answer: MapPosition | 'failed';
+        try {
+          answer = await client.position(on, show);
+        } catch {
+          answer = 'failed';
+        }
+        const last = wantedPosition.current;
+        // The same thing asked for again meanwhile is answered too.
+        const over = last === wanted || (last?.map === on && last.shown === show);
+        if (over) wantedPosition.current = undefined;
+        if (!alive.current || mapRef.current !== on) continue;
+        setPosition(before => ({
+          shown: answer === 'failed' ? before.shown : answer === 'shown',
+          note: !over ? before.note : answer === 'denied' ? 'denied' : answer !== 'failed' ? null : before.shown ? 'still_shown' : 'failed',
+        }));
+      }
+      positioning.current = false;
+    })();
   }, [client]);
   const retry = useCallback(() => { setState({status: 'loading'}); setAttempt(value => value + 1); }, []);
   return {state, position, showPosition, retry};

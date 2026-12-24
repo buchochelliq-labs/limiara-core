@@ -205,6 +205,7 @@ async fn visit(shell: &Shell, workspace: uuid::Uuid) -> String {
 
 fn asking(visit: &str) -> Value {
     json!({
+        "page": "p1",
         "object": VISIT,
         "address": ADDRESS,
         "pins": [{"record": visit, "look": "next", "detail": "10:30, Next"}],
@@ -253,6 +254,7 @@ async fn the_page_draws_moves_and_ends_a_map() {
 
     let view = json!({
         "map": map,
+        "turn": 1,
         "frame": {"x": 0, "y": 100.5, "width": 390, "height": 300},
         "covered": true,
         "selected": 1,
@@ -300,7 +302,9 @@ async fn the_page_draws_moves_and_ends_a_map() {
         (
             "PUT",
             MAP_VIEW_PATH.to_owned(),
-            Some(json!({"map": map, "frame": {"x": 0, "y": 0, "width": -1, "height": 1}})),
+            Some(
+                json!({"map": map, "turn": 2, "frame": {"x": 0, "y": 0, "width": -1, "height": 1}}),
+            ),
         ),
         ("GET", format!("{MAP_NEXT_PATH}?map={map}"), None),
         ("DELETE", MAP_PATH.to_owned(), None),
@@ -321,15 +325,21 @@ async fn the_page_draws_moves_and_ends_a_map() {
         let shell = shell.clone();
         tokio::spawn(async move { call(&shell, "GET", &path, None).await })
     };
-    let (status, _) = call(&shell, "DELETE", &format!("{MAP_PATH}?map={map}"), None).await;
+    let (status, _) = call(&shell, "DELETE", &format!("{MAP_PATH}?page=p1"), None).await;
     assert_eq!(status, 204);
     drawn(&phone, "nothing", |draw| draw.drawing.is_none()).await;
     let (status, gone) = waiting.await.expect("ran");
     assert_eq!((status, &gone["code"]), (410, &json!("device.map_gone")));
     assert_eq!(*phone.failing.lock().expect("failing"), 0);
 
+    // The word of a map that ended draws nothing again.
+    let (status, gone) = call(&shell, "POST", MAP_PATH, Some(asking(&visit))).await;
+    assert_eq!((status, &gone["code"]), (410, &json!("device.map_gone")));
+
     // A file of the page leaves the map; the page loaded again ends it.
-    call(&shell, "POST", MAP_PATH, Some(asking(&visit))).await;
+    let mut again = asking(&visit);
+    again["page"] = json!("p2");
+    call(&shell, "POST", MAP_PATH, Some(again)).await;
     drawn(&phone, "a map", |draw| draw.drawing.is_some()).await;
     call(&shell, "GET", "/app.js", None).await;
     assert!(shell

@@ -288,6 +288,7 @@ This page is the roadmap's index: each bullet links the GitHub issues that track
   - Built (#362): today's visits on the iPhone's own map, from the Today card, through a plugin with the `device.map` local capability ([ADR 0041](../adr/0041-field-service.md) §10).
   - Follow-ups:
     - checking on an iPhone: the map exactly over its rectangle, upright, sideways and with large text; a dialog and a drawer over it; VoiceOver and a keyboard between the list and the pins; the position permission first asked, refused and allowed, with the arrival prompt on and off; a blank picture with no signal; and sign-out, wipe and lock with the map open;
+    - a way to find oneself when outside the area the map shows, which would tell Apple about that area and so needs a decision first;
     - a simulator test of the plugin; CI compiles the Swift only;
     - pins for visits whose address is only on their job, as the arrival prompt already falls back to;
     - days with more visits than the card's ten, other days, other lists and an object's own list;

@@ -412,14 +412,19 @@ position.
 
 - `GET /api/device/map` answers `available`: this device draws maps and a
   workspace is open.
-- `POST /api/device/map` takes `object`, `address` (the address field) and
+- `POST /api/device/map` takes `page` (a word the page makes up for this
+  showing of a map), `object`, `address` (the address field) and
   `pins`, 1 to 50 of `{"record", "look", "detail"}` in the order they are
   numbered: `look` is `next`, `finished`, `stopped` or `other`, and `detail`
-  up to 120 characters VoiceOver says after the record's name. With `map`,
-  the pins take the place of that map's. It answers `map` (its number),
-  `change` (which counts its changes), `placed` (the ids that have a pin)
-  and `picture_missing`.
-- `PUT /api/device/map/view` takes `map`, `frame` (`x`, `y`, `width` and
+  up to 120 characters VoiceOver says after the record's name. With the
+  `page` of the map still shown, the pins take the place of that map's. It
+  answers `map` (its number), `change` (which counts its changes), `read`
+  (which counts the times the records may have changed: with a higher one
+  the page reads its own list again), `placed` (the ids that have a pin) and
+  `picture_missing`; and, while it is not known which have one, `unread`:
+  `loading`, `locked`, `not_available` or `failed`.
+- `PUT /api/device/map/view` takes `map`, `turn` (a number that grows with
+  each view: a lower one that arrives late changes nothing), `frame` (`x`, `y`, `width` and
   `height` in the page's points), `covered` and `selected` (a pin's number,
   or null).
 - `GET /api/device/map/next?map=&after=` waits up to 25 seconds for a
@@ -428,10 +433,12 @@ position.
 - `POST /api/device/map/position` with `{"map", "shown"}` shows the member
   where they are, or hides it. The first time, the phone asks them. It
   answers `position`: `shown`, `off` or `denied`.
-- `DELETE /api/device/map?map=` ends it.
+- `DELETE /api/device/map?page=` ends the map shown with that word. It
+  waits for no read, voids a `POST` with the word that is still being
+  answered, and that word draws nothing again.
 
-The map ends by itself when the workspace closes and when the page is
-loaded again; a call that names a map that ended answers `410
+The map ends by itself when the workspace closes, when the page is loaded
+again and when no `next` has waited for 15 seconds; a call that names a map that ended answers `410
 device.map_gone`. The other refusals are `400 device.map_invalid`, `404
 device.map_not_available` (the member cannot read the object or the
 field), `409 device.map_no_workspace`, `409 device.map_locked` (until the

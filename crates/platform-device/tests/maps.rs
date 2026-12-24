@@ -138,10 +138,15 @@ fn unplaced() -> Value {
     json!({"line1": "Rua sem ponto", "locality": "Lisboa", "country": "PT"})
 }
 
+/// A page's word for a map it shows anew.
+fn fresh() -> String {
+    Uuid::now_v7().to_string()
+}
+
 /// The page's request for the visits `ids`, the first of them next.
-fn asking(map: Option<u64>, ids: &[&str]) -> MapRequest {
+fn asking(page: &str, ids: &[&str]) -> MapRequest {
     MapRequest {
-        map,
+        page: page.to_owned(),
         object: VISIT.to_owned(),
         address: ADDRESS.to_owned(),
         pins: ids
@@ -363,7 +368,7 @@ async fn a_workspace_on_the_phone_only_draws_the_members_records() {
     // No workspace: no map, and a page that asks is told so.
     assert!(!maps.is_open());
     assert_eq!(
-        maps.show(asking(None, &["vis_1"])).await,
+        maps.show(asking(&fresh(), &["vis_1"])).await,
         Err(MapError::NoWorkspace)
     );
     let local = controller
@@ -378,7 +383,8 @@ async fn a_workspace_on_the_phone_only_draws_the_members_records() {
 
     // The numbers are those of the page's list, and the visit without a
     // position is said to have none.
-    let shown = maps.show(asking(None, &ids)).await.expect("shown");
+    let page = fresh();
+    let shown = maps.show(asking(&page, &ids)).await.expect("shown");
     assert_eq!(shown.placed, [id(&boiler), id(&survey)]);
     let first = drawn(&mut handle, |_| true).await;
     assert_eq!(first.map, shown.map);
@@ -416,12 +422,12 @@ async fn a_workspace_on_the_phone_only_draws_the_members_records() {
         covered: false,
         selected: Some(3),
     };
-    maps.view(shown.map, view.clone()).expect("placed");
+    maps.view(shown.map, 1, view.clone()).expect("placed");
     assert_eq!(drawn(&mut handle, |_| true).await.view, view);
     for bad in [f64::NAN, f64::INFINITY, -1.0, 1e9] {
         let mut view = view.clone();
         view.frame.width = bad;
-        assert_eq!(maps.view(shown.map, view), Err(MapError::Invalid));
+        assert_eq!(maps.view(shown.map, 1, view), Err(MapError::Invalid));
     }
 
     // A tap is told once, by record; one on a pin that is not there, or of
@@ -464,10 +470,18 @@ async fn a_workspace_on_the_phone_only_draws_the_members_records() {
         .expect("one left");
     assert_eq!(told.placed, [id(&boiler)]);
 
+    // A tap before the page asks for other records is not told after it.
+    handle.tapped(shown.map, 1);
+    let again = maps
+        .show(asking(&page, &[id(&boiler)]))
+        .await
+        .expect("shown");
+    assert_eq!(again.tapped, None);
+
     // Asked again for the same map, it stays that map, and stays where the
     // page left room for it.
     let again = maps
-        .show(asking(Some(shown.map), &[id(&quote), id(&boiler)]))
+        .show(asking(&page, &[id(&quote), id(&boiler)]))
         .await
         .expect("shown");
     assert_eq!(again.map, shown.map);
@@ -475,14 +489,14 @@ async fn a_workspace_on_the_phone_only_draws_the_members_records() {
     assert_eq!(renumbered.view, view);
     // None with a position: nothing is drawn, and the page still has it.
     let bare = maps
-        .show(asking(Some(shown.map), &[id(&quote)]))
+        .show(asking(&page, &[id(&quote)]))
         .await
         .expect("shown");
     assert!(bare.placed.is_empty());
     nothing(&mut handle).await;
 
     // The plugin disabled: gone at once, and back once it is enabled.
-    maps.show(asking(Some(shown.map), &[id(&boiler)]))
+    maps.show(asking(&page, &[id(&boiler)]))
         .await
         .expect("shown");
     drawn(&mut handle, |_| true).await;
@@ -494,7 +508,7 @@ async fn a_workspace_on_the_phone_only_draws_the_members_records() {
     maps.refresh().await;
     assert_eq!(maps.drawing(), None);
     assert_eq!(
-        maps.show(asking(None, &[id(&boiler)])).await,
+        maps.show(asking(&fresh(), &[id(&boiler)])).await,
         Err(MapError::NotAvailable)
     );
     controller
@@ -503,20 +517,21 @@ async fn a_workspace_on_the_phone_only_draws_the_members_records() {
         .expect("enabled");
 
     // The page leaves, or is loaded again.
+    let page = fresh();
     let shown = maps
-        .show(asking(None, &[id(&boiler)]))
+        .show(asking(&page, &[id(&boiler)]))
         .await
         .expect("shown");
-    maps.hide(shown.map - 1);
+    maps.hide("another page");
     assert!(maps.is_shown(shown.map));
-    maps.hide(shown.map);
+    maps.hide(&page);
     assert_eq!(maps.drawing(), None);
     assert_eq!(
         maps.next(shown.map, 0, SOON).await,
         Err(MapError::Gone),
         "the page is told its map is over"
     );
-    maps.show(asking(None, &[id(&boiler)]))
+    maps.show(asking(&fresh(), &[id(&boiler)]))
         .await
         .expect("shown");
     maps.page_loaded();
@@ -524,7 +539,7 @@ async fn a_workspace_on_the_phone_only_draws_the_members_records() {
 
     // The workspace closed, another opened, then the first deleted.
     let shown = maps
-        .show(asking(None, &[id(&boiler)]))
+        .show(asking(&fresh(), &[id(&boiler)]))
         .await
         .expect("shown");
     let waiting = tokio::spawn({
@@ -544,14 +559,14 @@ async fn a_workspace_on_the_phone_only_draws_the_members_records() {
     maps.refresh().await;
     assert_eq!(maps.drawing(), None);
     assert!(maps
-        .show(asking(None, &[id(&boiler)]))
+        .show(asking(&fresh(), &[id(&boiler)]))
         .await
         .expect("asked")
         .placed
         .is_empty());
     controller.close_local().await;
     controller.open_local(local.id).await.expect("reopened");
-    maps.show(asking(None, &[id(&boiler)]))
+    maps.show(asking(&fresh(), &[id(&boiler)]))
         .await
         .expect("shown");
     assert!(maps.drawing().is_some());
@@ -569,7 +584,7 @@ async fn sign_out_and_quitting_clear_the_map() {
         let mut handle = native(&controller);
         controller.resume().await;
         let maps = service(&controller);
-        maps.show(asking(None, &[&replica.visit]))
+        maps.show(asking(&fresh(), &[&replica.visit]))
             .await
             .expect("shown");
         assert_eq!(drawn(&mut handle, |_| true).await.pins.len(), 1);
@@ -614,7 +629,7 @@ async fn a_wipe_clears_the_map() {
     let mut handle = native(&controller);
     controller.resume().await;
     let maps = service(&controller);
-    maps.show(asking(None, &[&replica.visit]))
+    maps.show(asking(&fresh(), &[&replica.visit]))
         .await
         .expect("shown");
     drawn(&mut handle, |_| true).await;
@@ -642,7 +657,7 @@ async fn a_locked_lease_clears_the_map_and_refuses_another() {
     controller.resume().await;
     let maps = service(&controller);
     let shown = maps
-        .show(asking(None, &[&replica.visit]))
+        .show(asking(&fresh(), &[&replica.visit]))
         .await
         .expect("shown");
     assert!(maps.drawing().is_some());
@@ -659,12 +674,12 @@ async fn a_locked_lease_clears_the_map_and_refuses_another() {
         .expect("changed");
     assert!(told.placed.is_empty());
     assert_eq!(
-        maps.show(asking(None, &[&replica.visit])).await,
+        maps.show(asking(&fresh(), &[&replica.visit])).await,
         Err(MapError::Locked)
     );
     // A sync later it is read again.
     engine.record_contact_at(Utc::now()).await.expect("contact");
-    maps.show(asking(None, &[&replica.visit]))
+    maps.show(asking(&fresh(), &[&replica.visit]))
         .await
         .expect("shown");
     files.close_all().await;
@@ -707,7 +722,7 @@ async fn a_slow_read_draws_nothing_after_a_close() {
             }
         });
         maps.opened(engine.clone());
-        maps.show(asking(None, &[&replica.visit]))
+        maps.show(asking(&fresh(), &[&replica.visit]))
             .await
             .expect("shown");
         held.on.store(true, Ordering::SeqCst);
@@ -715,7 +730,7 @@ async fn a_slow_read_draws_nothing_after_a_close() {
             let (maps, visit) = (maps.clone(), replica.visit.clone());
             async move {
                 if asks {
-                    maps.show(asking(None, &[&visit])).await.err()
+                    maps.show(asking(&fresh(), &[&visit])).await.err()
                 } else {
                     maps.refresh().await;
                     None
@@ -766,7 +781,7 @@ async fn a_changed_profile_draws_again_only_what_was_read_since() {
     let maps = MapService::default();
     maps.opened(engine.clone());
     let shown = maps
-        .show(asking(None, &[&replica.visit]))
+        .show(asking(&fresh(), &[&replica.visit]))
         .await
         .expect("shown");
     maps.opened(engine);
@@ -788,4 +803,268 @@ async fn a_changed_profile_draws_again_only_what_was_read_since() {
     maps.drained().await;
     files.close_all().await;
     more_files.close_all().await;
+}
+
+/// What the page is told since `after`, waiting for the settled re-read.
+async fn told(maps: &MapService, map: u64, after: u64) -> platform_device::maps::Answer {
+    maps.next(map, after, Duration::from_secs(5))
+        .await
+        .expect("still shown")
+        .expect("the page was told nothing")
+}
+
+/// A record changed without its pin changing: the page's own list is old
+/// all the same, and it is told to read it again, once.
+#[tokio::test]
+async fn a_change_that_moves_no_pin_still_tells_the_page() {
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (engine, files) = replica.engine(&phone, replica.member());
+    let maps = MapService::default();
+    maps.opened(engine);
+    let page = fresh();
+    let shown = maps
+        .show(asking(&page, &[&replica.visit]))
+        .await
+        .expect("shown");
+    maps.ask();
+    let first = told(&maps, shown.map, shown.change).await;
+    assert_eq!((first.read, &first.placed), (shown.read + 1, &shown.placed));
+    // The page asks for the same records again: nothing more is told, so
+    // reading its list never causes another change.
+    let again = maps
+        .show(asking(&page, &[&replica.visit]))
+        .await
+        .expect("shown");
+    assert_eq!(again.read, first.read);
+    assert_eq!(
+        maps.next(shown.map, again.change, Duration::from_millis(800))
+            .await,
+        Ok(None)
+    );
+    // The lease looked at again says nothing of the records.
+    maps.check();
+    assert_eq!(
+        maps.next(shown.map, again.change, Duration::from_millis(800))
+            .await,
+        Ok(None)
+    );
+    // A change just before the page asks for other records is still told.
+    maps.ask();
+    let crossed = maps
+        .show(asking(&page, &[&replica.visit]))
+        .await
+        .expect("shown");
+    let after = told(&maps, shown.map, crossed.change).await;
+    assert_eq!(after.read, again.read + 1);
+    maps.closed();
+    maps.drained().await;
+    files.close_all().await;
+}
+
+/// What the page is told once it is `unread`: a read asked for before may
+/// settle first.
+async fn said(
+    maps: &MapService,
+    map: u64,
+    mut after: u64,
+    unread: Option<platform_device::maps::Unread>,
+) -> platform_device::maps::Answer {
+    loop {
+        let answer = told(maps, map, after).await;
+        if answer.unread == unread {
+            return answer;
+        }
+        after = answer.change;
+    }
+}
+
+/// A map whose records cannot be read says why, never that none has a
+/// position.
+#[tokio::test]
+async fn what_is_not_known_is_said_to_be_so() {
+    use platform_device::maps::Unread;
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (engine, files) = replica.engine(&phone, replica.member());
+    let engine = engine.with_replica();
+    engine.set_offline_limit(3_600).await.expect("limit");
+    engine.record_contact_at(Utc::now()).await.expect("contact");
+    let maps = MapService::default();
+    maps.opened(engine.clone());
+    let shown = maps
+        .show(asking(&fresh(), &[&replica.visit]))
+        .await
+        .expect("shown");
+    assert_eq!(shown.unread, None);
+    maps.opened(engine.clone());
+    let loading = told(&maps, shown.map, shown.change).await;
+    assert_eq!(loading.unread, Some(Unread::Loading));
+    engine
+        .record_contact_at(Utc::now() - chrono::Duration::hours(2))
+        .await
+        .expect("contact two hours ago");
+    maps.refresh().await;
+    let locked = said(&maps, shown.map, loading.change, Some(Unread::Locked)).await;
+    assert_eq!(locked.unread, Some(Unread::Locked));
+    assert!(locked.placed.is_empty());
+    engine.record_contact_at(Utc::now()).await.expect("contact");
+    maps.refresh().await;
+    let back = said(&maps, shown.map, locked.change, None).await;
+    assert_eq!((back.unread, back.placed.len()), (None, 1));
+    let nobody = ObjectCaller::new(
+        replica.session.profile.workspace.id,
+        replica.session.profile.member.id,
+        BTreeSet::new(),
+        Vec::new(),
+    );
+    let (less, more_files) = replica.engine(&phone, nobody);
+    maps.opened(less);
+    maps.refresh().await;
+    let refused = said(&maps, shown.map, back.change, Some(Unread::NotAvailable)).await;
+    assert_eq!(refused.unread, Some(Unread::NotAvailable));
+    maps.closed();
+    maps.drained().await;
+    files.close_all().await;
+    more_files.close_all().await;
+}
+
+/// A service whose reads wait while `held.on`.
+fn holding(held: &Arc<Held>) -> MapService {
+    let held = held.clone();
+    MapService::with_read_hook(move || {
+        while held.on.load(Ordering::SeqCst) {
+            held.waits.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    })
+}
+
+/// While the records are read for the page: a page that leaves is never
+/// drawn, not even one whose request arrives after it left; what covers
+/// the map stays; and a change is read again afterwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_happens_while_a_map_is_read_is_not_lost() {
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (engine, files) = replica.engine(&phone, replica.member());
+    let held = Arc::new(Held::default());
+    let maps = holding(&held);
+    maps.opened(engine);
+    let ask = |page: &str| {
+        held.waits.store(false, Ordering::SeqCst);
+        held.on.store(true, Ordering::SeqCst);
+        let (maps, request) = (maps.clone(), asking(page, &[&replica.visit]));
+        tokio::spawn(async move { maps.show(request).await })
+    };
+    let reading = || {
+        until("the map is being read", || {
+            held.waits.load(Ordering::SeqCst)
+        })
+    };
+
+    let slow = ask("left");
+    reading().await;
+    maps.hide("left");
+    held.on.store(false, Ordering::SeqCst);
+    let left = slow.await.expect("ran");
+    let left_drawing = maps.drawing();
+    let late = maps.show(asking("left", &[&replica.visit])).await;
+
+    // Leaving one map does not void the next one's request.
+    maps.show(asking("before", &[&replica.visit]))
+        .await
+        .expect("shown");
+    let slow = ask("first");
+    reading().await;
+    maps.hide("before");
+    // A change while the first map is read, with none open to ask for.
+    maps.ask();
+    held.on.store(false, Ordering::SeqCst);
+    let shown = slow.await.expect("ran");
+    let changed = match &shown {
+        Ok(shown) => {
+            maps.next(shown.map, shown.change, Duration::from_secs(3))
+                .await
+        }
+        Err(error) => Err(*error),
+    };
+
+    // Covered while the same map's records are read again.
+    let map = shown.as_ref().map(|shown| shown.map).unwrap_or_default();
+    let slow = ask("first");
+    reading().await;
+    let covered = MapView {
+        covered: true,
+        ..MapView::default()
+    };
+    maps.view(map, 7, covered.clone()).ok();
+    // An older word that arrives late does not uncover it.
+    maps.view(map, 6, MapView::default()).ok();
+    held.on.store(false, Ordering::SeqCst);
+    slow.await.expect("ran").ok();
+    let view = maps.drawing().map(|drawing| drawing.view);
+    maps.closed();
+    maps.drained().await;
+    files.close_all().await;
+    assert_eq!(left, Err(MapError::Gone), "the page left while it was read");
+    assert_eq!(left_drawing, None);
+    assert_eq!(late, Err(MapError::Gone), "asked for after the page left");
+    assert!(shown.is_ok(), "another page's end: {shown:?}");
+    assert!(
+        matches!(&changed, Ok(Some(answer)) if answer.read == 1),
+        "a change during the first read: {changed:?}"
+    );
+    assert_eq!(view, Some(covered));
+}
+
+/// A change is read soon even while a failed read waits to be tried again.
+#[tokio::test]
+async fn a_change_does_not_wait_for_the_retry() {
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (engine, files) = replica.engine(&phone, replica.member());
+    let maps = MapService::default();
+    maps.opened(engine);
+    let page = fresh();
+    let shown = maps
+        .show(asking(&page, &[&replica.visit]))
+        .await
+        .expect("shown");
+    maps.retry_later();
+    maps.ask();
+    let soon = maps
+        .next(shown.map, shown.change, Duration::from_secs(3))
+        .await
+        .expect("shown");
+    maps.closed();
+    maps.drained().await;
+    files.close_all().await;
+    assert!(soon.is_some(), "the change waited for the retry");
+}
+
+/// A page that stops asking what changed is gone, whatever it did not say;
+/// one that is waiting is not.
+#[tokio::test]
+async fn a_map_ends_when_its_page_falls_silent() {
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (engine, files) = replica.engine(&phone, replica.member());
+    let maps = MapService::with_tick(Duration::from_millis(20));
+    maps.opened(engine);
+    let shown = maps
+        .show(asking(&fresh(), &[&replica.visit]))
+        .await
+        .expect("shown");
+    let waited = maps
+        .next(shown.map, shown.change, Duration::from_millis(1_200))
+        .await;
+    let still = maps.is_shown(shown.map);
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let after = maps.drawing();
+    maps.closed();
+    maps.drained().await;
+    files.close_all().await;
+    assert_eq!((waited, still), (Ok(None), true));
+    assert_eq!(after, None);
 }

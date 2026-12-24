@@ -189,16 +189,17 @@ export function TodayMap({client, map, records, describe, onNavigate, onChanged,
     <header className="today-map__header">
       <Button size="small" variant="quiet" className="today-map__back" onClick={onClose}><CaretLeft aria-hidden="true" />{t('today.map.back')}</Button>
       <h2 id={titleId} className="today-map__title">{t('today.map.title')}</h2>
-      {ready && placed > 0 && <Button size="small" variant="secondary" className="today-map__me" aria-busy={position === 'asking' || undefined} disabled={position === 'asking'} onClick={() => showPosition(position !== 'shown')}>
-        {t(position === 'asking' ? 'today.map.asking_me' : position === 'shown' ? 'today.map.hide_me' : 'today.map.show_me')}
+      {ready && placed > 0 && <Button size="small" variant="secondary" className="today-map__me" aria-busy={position.note === 'asking' || position.note === 'hiding' || undefined} disabled={position.note === 'asking'} onClick={() => showPosition(!position.shown)}>
+        {t(position.note === 'asking' ? 'today.map.asking_me' : position.shown ? 'today.map.hide_me' : 'today.map.show_me')}
       </Button>}
     </header>
     <div className="today-map__notices" role="status">
       {!online ? <p className="today-map__notice">{t('today.map.offline')}</p>
         : ready?.pictureMissing && placed > 0 ? <p className="today-map__notice">{t('today.map.picture_missing')}</p> : null}
-      {position === 'denied' && <p className="today-map__notice">{t('today.map.position_denied')}</p>}
-      {position === 'failed' && <p className="today-map__notice">{t('today.map.position_failed')}</p>}
-      {position === 'shown' && <span className="sr-only">{t('today.map.position_shown')}</span>}
+      {position.note === 'denied' && <p className="today-map__notice">{t('today.map.position_denied')}</p>}
+      {position.note === 'failed' && <p className="today-map__notice">{t('today.map.position_failed')}</p>}
+      {position.note === 'still_shown' && <p className="today-map__notice">{t('today.map.position_hide_failed')}</p>}
+      {position.shown && position.note === null && <span className="sr-only">{t('today.map.position_shown')}</span>}
     </div>
     <div ref={slotRef} className="today-map__slot">
       {state.status === 'loading' && <Skeleton label={t('today.map.loading')} lines={1} />}

@@ -261,10 +261,7 @@ class MapsPlugin: Plugin, CLLocationManagerDelegate {
         for wait in waits {
             // The map they asked on may be gone by now.
             if state == .allowed && canvas?.map == wait.map {
-                if positionOn != wait.map {
-                    positionOn = wait.map
-                    canvas?.widenAgain()
-                }
+                positionOn = wait.map
                 answer(wait.invoke, "shown")
             } else {
                 answer(wait.invoke, state == .denied ? "denied" : "off")

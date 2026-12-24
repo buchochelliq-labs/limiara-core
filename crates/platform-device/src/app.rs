@@ -4164,7 +4164,7 @@ async fn watch_lease(
         arrival.ask();
         activity.ask();
         reminders.ask();
-        maps.ask();
+        maps.check();
         let wait = match tap.check_lease(&engine).await {
             Ok(lease) => lease
                 .expires_at

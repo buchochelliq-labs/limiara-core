@@ -761,10 +761,11 @@ fn phone_notices(
                     // Inside the runtime, where a read can be asked for.
                     let controller = controller.clone();
                     tauri::async_runtime::block_on(async {
+                        // First what is on screen: the lease may have run
+                        // out while the app slept.
+                        controller.local_services().maps().refresh().await;
                         controller.activity_foreground().await;
                         controller.reminders_foreground().await;
-                        // The lease may have run out while the app slept.
-                        controller.local_services().maps().refresh().await;
                     });
                 }
                 // Waits for the page: it names no record.

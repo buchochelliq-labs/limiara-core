@@ -23,12 +23,19 @@ export type MapPin = {record: string; look: PinLook; detail: string};
 export type MapFrame = {x: number; y: number; width: number; height: number};
 export type MapView = {frame: MapFrame; covered: boolean; selected: number | null};
 
+/** Why the shell does not know which records have a pin. */
+export type MapUnread = 'loading' | 'locked' | 'not_available' | 'failed';
+
 /** The map as the shell answers it. */
 export type MapAnswer = {
   map: number;
   /** Counts what changed; the next change is asked for after it. */
   change: number;
-  /** The records with a pin, by id. */
+  /** Counts the times the records may have changed since the map was first shown: with a higher one, the page's own list is old. */
+  read: number;
+  /** Why it is not known which records have a pin; `null` when it is. */
+  unread: MapUnread | null;
+  /** The records with a pin, by id; none while that is not known. */
   placed: string[];
   /** The phone could not load the picture under the pins. */
   pictureMissing: boolean;
@@ -51,18 +58,25 @@ export class DeviceMapError extends Error {
 export type DeviceMapClient = {
   /** Whether this device draws maps; `false` whenever it does not say so. */
   available(signal?: AbortSignal): Promise<boolean>;
-  /** Draws `pins` in their order, in the place of `map`'s when it is still shown. */
-  show(object: string, address: string, pins: readonly MapPin[], map?: number): Promise<MapAnswer>;
-  view(map: number, view: MapView): Promise<void>;
+  /**
+   * Draws `pins` in their order. `page` is a word the page makes up for one
+   * showing of a map: with it again, they take the place of that map's.
+   */
+  show(page: string, object: string, address: string, pins: readonly MapPin[]): Promise<MapAnswer>;
+  /** Of two that cross on the way, the one with the higher `turn` stays. */
+  view(map: number, turn: number, view: MapView): Promise<void>;
   /** Waits a while for a change after `after`; `null` when there was none. */
   next(map: number, after: number, signal?: AbortSignal): Promise<MapAnswer | null>;
   /** Shows the member where they are, or hides it. The phone asks them first, once. */
   position(map: number, shown: boolean): Promise<MapPosition>;
-  hide(map: number): Promise<void>;
+  /** Ends the map shown with the word `page`, also one still being drawn. */
+  hide(page: string): Promise<void>;
 };
 
 const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
+const unreads: readonly MapUnread[] = ['loading', 'locked', 'not_available', 'failed'];
 
 function answerFrom(value: unknown): MapAnswer {
   const body = record(value);
@@ -70,6 +84,8 @@ function answerFrom(value: unknown): MapAnswer {
   return {
     map: body.map,
     change: body.change,
+    read: count(body.read) ? body.read : 0,
+    unread: body.unread === undefined || body.unread === null ? null : unreads.find(reason => reason === body.unread) ?? 'failed',
     placed: Array.isArray(body.placed) ? body.placed.filter((id): id is string => typeof id === 'string') : [],
     pictureMissing: body.picture_missing === true,
     tapped: typeof body.tapped === 'string' ? body.tapped : null,
@@ -107,11 +123,11 @@ export function createDeviceMapClient(fetcher: typeof fetch = (...args) => fetch
         return false;
       }
     },
-    async show(object, address, pins, map) {
-      return answerFrom(await read(await send(mapPath, {method: 'POST'}, {...(map === undefined ? {} : {map}), object, address, pins: pins.slice(0, MAX_MAP_PINS)})));
+    async show(page, object, address, pins) {
+      return answerFrom(await read(await send(mapPath, {method: 'POST'}, {page, object, address, pins: pins.slice(0, MAX_MAP_PINS)})));
     },
-    async view(map, {frame, covered, selected}) {
-      await send(mapViewPath, {method: 'PUT'}, {map, frame, covered, selected});
+    async view(map, turn, {frame, covered, selected}) {
+      await send(mapViewPath, {method: 'PUT'}, {map, turn, frame, covered, selected});
     },
     async next(map, after, signal) {
       const response = await send(`${mapNextPath}?map=${map}&after=${after}`, {signal});
@@ -122,8 +138,8 @@ export function createDeviceMapClient(fetcher: typeof fetch = (...args) => fetch
       if (position !== 'shown' && position !== 'off' && position !== 'denied') throw new DeviceMapError('failed');
       return position;
     },
-    async hide(map) {
-      await send(`${mapPath}?map=${map}`, {method: 'DELETE'});
+    async hide(page) {
+      await send(`${mapPath}?page=${encodeURIComponent(page)}`, {method: 'DELETE'});
     },
   };
 }
