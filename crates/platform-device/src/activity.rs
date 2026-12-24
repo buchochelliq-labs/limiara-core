@@ -45,6 +45,9 @@ use std::time::Duration;
 pub const TAP_WAIT: Duration = Duration::from_secs(60);
 /// How long a burst of changes waits before one refresh answers it.
 const SETTLE: Duration = Duration::from_millis(300);
+/// How long a page waits to read again what a tap was for, when it could
+/// not be read.
+const TAP_RETRY: Duration = Duration::from_millis(300);
 /// Declarations a member may have on: far more than plugins declare.
 const MAX_ON: usize = 16;
 
@@ -438,14 +441,16 @@ impl ActivityService {
     /// [`Self::settle`] make it "nothing". A locked lease makes it
     /// nothing; any other failure (the phone locked the workspace's file)
     /// leaves it.
-    pub async fn refresh(&self) {
+    /// Answers whether what was read counted: `false` when it failed, or
+    /// the workspace closed meanwhile.
+    pub async fn refresh(&self) -> bool {
         let _reading = self.0.gate.read().await;
         // Held until this refresh has published: see `Inner::order`.
         let _ordered = self.0.order.lock().await;
         let engine = {
             let mut state = locked(&self.0.state);
             let Some(engine) = state.engine.clone() else {
-                return;
+                return false;
             };
             // Off, or the declaration of what is shown was turned off:
             // nothing is shown, whatever can or cannot be read. The read
@@ -461,7 +466,7 @@ impl ActivityService {
         let mut state = locked(&self.0.state);
         // The workspace closed while this read: its answer is nobody's.
         if state.engine.is_none() {
-            return;
+            return false;
         }
         let (candidate, stale_at) = match read {
             Ok((answer, stale_at)) => {
@@ -475,7 +480,7 @@ impl ActivityService {
             Err(ObjectError::Conflict(LEASE_EXPIRED)) => (None, None),
             Err(error) => {
                 tracing::debug!(%error, "the activity in progress was not refreshed");
-                return;
+                return false;
             }
         };
         let showing =
@@ -484,6 +489,7 @@ impl ActivityService {
             state.shown = None;
         }
         self.publish(showing);
+        true
     }
 
     /// What the OS is handed for `candidate`: the same token while the
@@ -603,7 +609,9 @@ impl ActivityService {
     /// The object whose list the web shell opens after a tap, waiting up
     /// to `wait` for one: the object of the record shown, by API name. A
     /// tap with no workspace open waits for one; a tap older than
-    /// [`TAP_WAIT`], or with nothing shown, opens nothing.
+    /// [`TAP_WAIT`], or with nothing shown, opens nothing. When what is
+    /// shown cannot be read yet, it is read again until `wait` is over, and
+    /// the tap is kept for the next request.
     ///
     /// One page asks at a time: the newest request is the one answered, and
     /// an older one, left behind by a reload, answers `None` at once and
@@ -633,22 +641,37 @@ impl ActivityService {
             };
             let waited = (self.now() - at).to_std().unwrap_or_default();
             let fresh = waited <= TAP_WAIT;
-            if fresh {
-                // What is shown now, not when it was tapped.
-                self.refresh().await;
-            }
+            // What is shown now, not when it was tapped.
+            let read = fresh && self.refresh().await;
             // Taken only now: a page that replaced this one meanwhile
             // finds the tap still there.
-            let mut state = locked(&self.0.state);
-            if replaced() {
-                return None;
-            }
-            if state.tapped == Some(at) {
-                state.tapped = None;
-                let object = state.shown.as_ref().map(|shown| shown.object.clone());
-                if fresh && object.is_some() {
-                    return object;
+            {
+                let mut state = locked(&self.0.state);
+                if replaced() {
+                    return None;
                 }
+                if state.tapped != Some(at) {
+                    continue;
+                }
+                let object = state.shown.as_ref().map(|shown| shown.object.clone());
+                let object = object.filter(|_| fresh);
+                // Nothing is shown, as read or with everything off:
+                // otherwise that is not yet known.
+                let known =
+                    !fresh || state.settings.on.is_empty() || (read && state.engine.is_some());
+                if object.is_some() || known {
+                    state.tapped = None;
+                    if object.is_some() {
+                        return object;
+                    }
+                    continue;
+                }
+            }
+            let again = deadline.min(tokio::time::Instant::now() + TAP_RETRY);
+            if tokio::time::timeout_at(again, notified).await.is_err()
+                && tokio::time::Instant::now() >= deadline
+            {
+                return None;
             }
         }
     }

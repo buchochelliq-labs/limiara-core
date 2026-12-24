@@ -1214,6 +1214,115 @@ async fn a_page_replaced_while_it_reads_leaves_the_tap_to_the_newer_one() {
     assert_eq!(answers, (None, Some(VISIT.to_owned())));
 }
 
+/// The app reads the member's profile again as it starts, while the tap that
+/// started it is being read: the tap is read again, not lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tap_outlives_a_profile_read_again_while_it_is_read() {
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (engine, files) = replica.engine(&phone, replica.member());
+    let clock = Arc::new(SlowClock::default());
+    let reads = clock.clone();
+    let service =
+        ReminderService::with_plugins(Arc::new(move || reads.now()), vec![field_service()]);
+    service.set_settings(replica.session.reminders.clone());
+    service.opened(engine.clone());
+    until("a notice is pending", || {
+        service
+            .notices()
+            .is_some_and(|notices| !notices.pending.is_empty())
+    })
+    .await;
+    let held = service.notices().expect("known").pending.remove(0);
+    service.tapped(&held.id);
+    // Its third look at the clock comes once the records are read.
+    clock.hold.store(3, Ordering::SeqCst);
+    let page = tokio::spawn({
+        let service = service.clone();
+        async move { service.next_open(Duration::from_secs(5)).await }
+    });
+    until("the page's read is slow", || {
+        clock.held.load(Ordering::SeqCst)
+    })
+    .await;
+    service.opened(engine);
+    clock.release();
+    let answer = page.await.expect("ran");
+    service.closed();
+    service.drained().await;
+    files.close_all().await;
+    assert_eq!(answer.as_deref(), Some(VISIT));
+}
+
+/// A read that fails right after a cold open is tried again until the page's
+/// request ends, and the tap is still there for its next one. A tap on a
+/// notice that is not this session's is dropped all the same.
+#[tokio::test]
+async fn a_tap_outlives_a_read_that_failed_and_a_strangers_does_not() {
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (engine, files) = replica.engine(&phone, replica.member());
+    let settings = replica.session.reminders.clone();
+    let looks = Arc::new(AtomicUsize::new(0));
+    let counted = looks.clone();
+    let start = || {
+        let counted = counted.clone();
+        ReminderService::with_plugins(
+            Arc::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Utc::now()
+            }),
+            vec![field_service()],
+        )
+    };
+    let before = start();
+    before.set_settings(settings.clone());
+    before.opened(engine.clone());
+    before.refresh().await;
+    let held = before.notices().expect("known").pending.remove(0);
+    before.detached();
+    before.drained().await;
+
+    let service = start();
+    service.set_settings(settings.clone());
+    files.suspend().await;
+    service.opened(engine);
+    service.tapped(&held.id);
+    // Nothing can be read for the whole of the first request.
+    assert_eq!(service.next_open(Duration::from_millis(700)).await, None);
+    let page = tokio::spawn({
+        let service = service.clone();
+        async move { service.next_open(Duration::from_secs(5)).await }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    files.resume().await;
+    let answer = page.await.expect("ran");
+
+    // Another session's notice, with nothing to be read: gone at once.
+    files.suspend().await;
+    service.set_settings(ReminderSettings::default().turned(REMINDER, true));
+    service.tapped(&held.id);
+    let stranger = service.next_open(Duration::from_millis(300)).await;
+    files.resume().await;
+    service.set_settings(settings);
+    let afterwards = service.next_open(Duration::from_millis(300)).await;
+    // This session's, of words nobody declares: read once and gone.
+    let (token, rest) = held.id.split_once('.').expect("token");
+    let (_, at) = rest.split_once('.').expect("words");
+    service.refresh().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    service.tapped(&format!("{token}.0000000000000000.{at}"));
+    looks.store(0, Ordering::SeqCst);
+    let unknown = service.next_open(Duration::from_millis(1500)).await;
+    let looked = looks.load(Ordering::SeqCst);
+    service.closed();
+    service.drained().await;
+    files.close_all().await;
+    assert_eq!(answer.as_deref(), Some(VISIT));
+    assert_eq!((stranger, afterwards, unknown), (None, None, None));
+    assert!(looked <= 4, "read {looked} looks at the clock");
+}
+
 /// Signing in again is another session, even as the same member in the same
 /// workspace; a new engine for the member who stays signed in is not.
 #[tokio::test]

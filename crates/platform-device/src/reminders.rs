@@ -14,8 +14,8 @@
 //!   server can set it.
 //! - **What is handed over** ([`Notice`]): the declaring plugin's fixed
 //!   text in the member's language, the time it is shown, and an id made
-//!   of a random token, a digest of which text it is and that same time. No record id, no name, no
-//!   address and no status.
+//!   of a random token, a digest of which text it is and that same time.
+//!   No record id, no name, no address and no status.
 //! - **Which** ([`schedule`]): for the member's own records in the next seven
 //!   days, the lead time before each; never one whose time to be shown has
 //!   passed, since its text would be false; one for records that share a
@@ -60,6 +60,9 @@ pub const LEAD_DEFAULT: u16 = 30;
 pub const TAP_WAIT: Duration = Duration::from_secs(60);
 /// How long a burst of changes waits before one refresh answers it.
 const SETTLE: Duration = Duration::from_millis(300);
+/// How long a page waits to read again what a tap was for, when it could
+/// not be read.
+const TAP_RETRY: Duration = Duration::from_millis(300);
 /// Declarations a member may have on: far more than plugins declare.
 const MAX_ON: usize = 16;
 
@@ -337,6 +340,32 @@ struct State {
     tapped: Option<(DateTime<Utc>, String)>,
 }
 
+impl State {
+    /// Whether the notice `id` was made under the settings open now: one of
+    /// another workspace, member or time they were on is not.
+    fn holds(&self, id: &str) -> bool {
+        let token = id.split_once('.').map(|(token, _)| token);
+        token.is_some() && self.settings.reminds() == token
+    }
+
+    /// The object the notice `id` was for: that of the declaration its
+    /// words are of, while the member has it on. `None` for any other
+    /// notice, and for one that is not this workspace's.
+    fn object_of(&self, id: &str) -> Option<String> {
+        if !self.holds(id) {
+            return None;
+        }
+        let mut parts = id.splitn(3, '.');
+        let (token, words, _at) = (parts.next()?, parts.next()?, parts.next()?);
+        self.offers
+            .iter()
+            .find(|offer| {
+                self.settings.is_on(&offer.reminder) && words_mark(token, &offer.reminder) == words
+            })
+            .map(|offer| offer.object.clone())
+    }
+}
+
 /// The clock the service reads, so tests can set the time.
 pub type ReminderClock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
@@ -604,15 +633,16 @@ impl ReminderService {
     /// workspace open the answer is left as it is: [`Self::closed`] and
     /// [`Self::settle`] make it "nothing". A locked lease makes it
     /// nothing; any other failure (the phone locked the workspace's file)
-    /// leaves it.
-    pub async fn refresh(&self) {
+    /// leaves it. Answers whether what was read counted: `false` when it
+    /// failed, or was overtaken by a change.
+    pub async fn refresh(&self) -> bool {
         let _reading = self.0.gate.read().await;
         // Held until this refresh has published: see `Inner::order`.
         let _ordered = self.0.order.lock().await;
         let (engine, round) = {
             let state = locked(&self.0.state);
             let Some(engine) = state.engine.clone() else {
-                return;
+                return false;
             };
             // Off: nothing is held, whatever can or cannot be read. The
             // read below then only says what there is to turn on.
@@ -627,7 +657,7 @@ impl ReminderService {
         // The workspace, its member's access or the setting changed while
         // this read: the refresh after that change answers.
         if state.round != round {
-            return;
+            return false;
         }
         match read {
             Ok((answer, lease_expires)) => {
@@ -637,13 +667,16 @@ impl ReminderService {
                     lease_expires,
                 });
                 self.publish_plan(&state, now);
+                true
             }
             Err(ObjectError::Conflict(LEASE_EXPIRED)) => {
                 state.read = None;
                 self.publish(Notices::default());
+                true
             }
             Err(error) => {
                 tracing::debug!(%error, "the reminders were not refreshed");
+                false
             }
         }
     }
@@ -723,28 +756,11 @@ impl ReminderService {
         self.0.taps.notify_waiters();
     }
 
-    /// The object the notice `id` was for: that of the declaration its
-    /// words are of, while the member has it on. `None` for any other
-    /// notice, and for one that is not this workspace's.
-    fn object_of(&self, id: &str) -> Option<String> {
-        let state = locked(&self.0.state);
-        let mut parts = id.splitn(3, '.');
-        let (token, words, _at) = (parts.next()?, parts.next()?, parts.next()?);
-        if state.settings.reminds() != Some(token) {
-            return None;
-        }
-        state
-            .offers
-            .iter()
-            .find(|offer| {
-                state.settings.is_on(&offer.reminder) && words_mark(token, &offer.reminder) == words
-            })
-            .map(|offer| offer.object.clone())
-    }
-
     /// The object whose list the web shell opens after a tap, waiting up
     /// to `wait` for one, by API name. A tap with no workspace open waits
-    /// for one; a tap older than [`TAP_WAIT`] opens nothing.
+    /// for one; a tap older than [`TAP_WAIT`] opens nothing. When what it
+    /// was for cannot be read yet, it is read again until `wait` is over,
+    /// and the tap is kept for the next request.
     ///
     /// One page asks at a time. A reload leaves the page's request waiting
     /// with nobody to hear its answer, so the newest request is the one
@@ -759,12 +775,13 @@ impl ReminderService {
             tokio::pin!(notified);
             // Listening before looking: a tap between the two is heard.
             notified.as_mut().enable();
-            let tapped = {
+            let (tapped, round) = {
                 let state = locked(&self.0.state);
                 if replaced() {
                     return None;
                 }
-                state.engine.as_ref().and(state.tapped.clone())
+                let tapped = state.engine.as_ref().and(state.tapped.clone());
+                (tapped, state.round)
             };
             let Some(tap) = tapped else {
                 if tokio::time::timeout_at(deadline, notified).await.is_err() {
@@ -773,23 +790,35 @@ impl ReminderService {
                 continue;
             };
             let waited = (self.now() - tap.0).to_std().unwrap_or_default();
-            let object = if waited <= TAP_WAIT {
-                self.refresh().await;
-                self.object_of(&tap.1)
-            } else {
-                None
-            };
+            let fresh = waited <= TAP_WAIT;
+            let read = fresh && self.refresh().await;
             // Taken only now: a page that replaced this one meanwhile
             // finds the tap still there.
-            let mut state = locked(&self.0.state);
-            if replaced() {
-                return None;
-            }
-            if state.tapped.as_ref() == Some(&tap) {
-                state.tapped = None;
-                if object.is_some() {
-                    return object;
+            {
+                let mut state = locked(&self.0.state);
+                if replaced() {
+                    return None;
                 }
+                if state.tapped.as_ref() != Some(&tap) {
+                    continue;
+                }
+                let object = fresh.then(|| state.object_of(&tap.1)).flatten();
+                // Not found among what was read since the last change: it
+                // is nobody's. Otherwise that is not yet known.
+                let known = !fresh || !state.holds(&tap.1) || (read && state.round == round);
+                if object.is_some() || known {
+                    state.tapped = None;
+                    if object.is_some() {
+                        return object;
+                    }
+                    continue;
+                }
+            }
+            let again = deadline.min(tokio::time::Instant::now() + TAP_RETRY);
+            if tokio::time::timeout_at(again, notified).await.is_err()
+                && tokio::time::Instant::now() >= deadline
+            {
+                return None;
             }
         }
     }

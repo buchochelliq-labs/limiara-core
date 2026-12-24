@@ -72,7 +72,10 @@ export function ReminderSettingsPage({onNavigate, headingRef}: {onNavigate: (rou
       setState(await client.change({...next, language}));
       window.dispatchEvent(new Event(remindersChangedEvent));
     } catch (error) {
-      setFailed(error instanceof ReminderError ? error.reason : 'failed');
+      const reason = error instanceof ReminderError ? error.reason : 'failed';
+      setFailed(reason);
+      // The phone was asked and said no: kept once the message is cleared, until it is read again.
+      if (reason === 'off_in_system') setState(before => before && {...before, system: 'off_in_system'});
     } finally {
       setExplaining(null);
       setBusy(null);

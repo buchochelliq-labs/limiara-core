@@ -147,9 +147,6 @@ describe('Settings → Reminders (ADR 0054 §7)', () => {
     await press('Turn on');
     await press('Continue');
     expect(document.activeElement).toBe(button('Turn on'));
-    await press('Turn on');
-    await press('Continue');
-    expect(document.activeElement).toBe(button('Turn off'));
   });
 
   it('lets the member pick how long before, 30 minutes until they do', async () => {
@@ -183,6 +180,20 @@ describe('Settings → Reminders (ADR 0054 §7)', () => {
     expect(said()).toContain('Notifications are turned off for this app.');
     expect(button('Continue')).toBeUndefined();
     expect(status()).toBe('Off');
+  });
+
+  it('remembers a refusal when another one is turned on', async () => {
+    const other: ReminderOffer = {...offer, id: 'example.plugin:next_call', setting: 'Remind me before my next call'};
+    const client = phone({...on, system: 'not_asked', reminders: [{...offer, enabled: true}, other]}, async () => { throw new ReminderError('off_in_system'); });
+    await open(client);
+    await press('Allow notifications');
+    await press('Continue');
+    expect(said()).toContain('Notifications are turned off for this app.');
+    await press('Turn on');
+    // The phone was asked: nothing says it never was, or explains its question again.
+    expect(said()).not.toContain('Nothing is shown yet');
+    expect(button('Continue')).toBeUndefined();
+    expect(said()).toContain('Notifications are turned off for this app.');
   });
 
   it('reads what the phone allows again when the member comes back to the app', async () => {
@@ -286,5 +297,21 @@ describe('a tap on a reminder (ADR 0054 §6)', () => {
     await until(() => opened.mock.calls.length > 0);
     expect(opened).toHaveBeenCalledTimes(1);
     expect(opened).toHaveBeenCalledWith('example.plugin:task');
+  });
+
+  it('pauses after an empty answer that came at once, and still hears the next tap soon', async () => {
+    let tap: string | null = null;
+    const client = phone({...on, language: 'en'});
+    client.nextOpened = vi.fn(() => new Promise<string | null>(resolve => setTimeout(() => { resolve(tap); tap = null; }, 1)));
+    const opened = vi.fn();
+    await act(async () => root.render(<LanguageProvider preferred={['en-GB']}>
+      <RemindersContext.Provider value={client}><ReminderWatcher onOpen={opened} /></RemindersContext.Provider>
+    </LanguageProvider>));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
+    expect(vi.mocked(client.nextOpened).mock.calls.length).toBeGreaterThan(0);
+    expect(vi.mocked(client.nextOpened).mock.calls.length).toBeLessThanOrEqual(2);
+    tap = 'example.plugin:task';
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 700)); });
+    expect(opened).toHaveBeenCalledTimes(1);
   });
 });

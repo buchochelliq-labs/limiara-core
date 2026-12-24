@@ -382,6 +382,8 @@ The build PRs give the steps and update `docs/operations/testflight.md`.
 - **A tap** gives the shell the identifier only. The page opens the home
   of the app that lists the object, as for the activity; a notice of
   another workspace, or of a reminder since turned off, opens nothing.
+  While the records cannot be read, as just after a cold start, the tap is
+  kept and read again for up to a minute, for the activity too.
   One page at a time waits for taps: a newer request takes over from one a
   reload left behind, for the activity too. A tap in the moment between
   the reload and the new request can still be lost; the app opens all the
