@@ -2,7 +2,8 @@
 
 ## Status
 
-Proposed (2026-12-24). Nothing here is built.
+Accepted (2026-12-24), not built. The product owner approved the screens and the
+points under [As decided](#as-decided).
 
 Asked for by the product owner: a generic recycle bin like Salesforce's, "across the
 entire workspace". Builds on ADR 0014 §5, 0025 §4, 0035 (G2, G3) and 0055 §5, whose
@@ -60,7 +61,6 @@ to custom objects, fields, files and list views.
 
 `/recycle-bin` lists every deleted record of every object in service, the workspace's
 own objects and every feature's, whoever deleted it. "Deleted by me" is a filter.
-Salesforce's two bins become one.
 
 - **A member sees a deleted record if they could read it were it live:** object
   permission, then ownership, reporting line and shares. Members with
@@ -112,29 +112,27 @@ afterwards.
 
 - **The work follows what the member can see,** never the size of the bin: rows are
   found from their owner, shares and masters, through a partial index on the bin by
-  owner, for the list, the name search and the types. A search reads at most 5,000
-  visible rows a request, then answers what it found and a cursor, and the page
-  carries on. A cursor never holds a hidden row's place.
+  owner, for the list, the types and the search, which finds text in the name. A
+  search reads at most 5,000 visible rows a request, then answers what it found and a
+  cursor, and the page carries on. A cursor never holds a hidden row's place.
 - **Sorts:** deleted last first (the default), next to be removed, and name, each with
-  a keyset cursor ending in the record's id. **Search** finds text in the name, as an
-  object's list does.
+  a keyset cursor ending in the record's id.
 - **New in both stores:** a `deleted_by` column, set by a delete and its cascade and
   cleared by a restore. Existing rows are filled only from the entry of their latest
   deletion, in history or else in the audit log; without one the row leaves the name
-  out. Partial indexes on the bin by name and by deleter. Query-plan tests hold both
-  stores to them.
+  out. Partial indexes on the bin by name and by deleter.
 - **The wire** carries `deleted_by` to synced phones; an older server sends none.
 
 ### 4. Linked records and restoring
 
 - **Deleted with its master:** no row of its own while the record in `deleted_with` is
-  itself in the bin. Once that record is back, a detail left behind has a row. This
-  matters when the detail's feature was off as its master was restored:
-  `restore_details` passes over it and leaves `deleted_with` set, so without this rule
-  it would be purged unseen. The master's row says "and 3 linked records", and
-  restoring it brings them back, as ADR 0025 does. A record waiting for another
-  deleted master stays, as today. Only master-detail cascades: Field Service refuses
-  to delete a job that has visits, so those are rows of their own.
+  itself in the bin. Once that record is back, a detail left behind has a row.
+  Otherwise a detail whose feature was off when its master was restored would be
+  purged unseen: `restore_details` passes over it and leaves `deleted_with` set. The
+  master's row says "and 3 linked records", and restoring it brings them back, as ADR
+  0025 does. A record waiting for another deleted master stays, as today. Only
+  master-detail cascades: Field Service refuses to delete a job that has visits, so
+  those are rows of their own.
 - **A detail deleted by itself, whose master was deleted later,** has a row saying
   "Belongs to Boiler cover, also deleted", with "Restore both". The master is named
   only if the member may read both it and the master-detail field, which can have a
@@ -176,8 +174,8 @@ afterwards.
 - **Synced phones** drop the records at their next sync, through the revocation set,
   as after a purge. A restore still queued on one is noted before the record is
   forgotten, and the member is told that a restore could not be done. The notice names
-  no record, since the phone cannot tell a purge from access taken away. This also
-  mends today's fault.
+  no record, since the phone cannot tell a purge from access taken away.  This also
+  mends the fault in Context.
 - **Backups are not rewritten.** Restoring an older one brings the records back, until
   that backup is rotated out.
 
@@ -247,7 +245,7 @@ Each is mergeable alone, on PostgreSQL and SQLite.
 
 ## Alternatives considered
 
-- **Two bins, as Salesforce has:** a filter does the same in one place.
+- **Two bins, as Salesforce has:** a filter does the same.
 - **Merging each object's list:** many queries for each page.
 - **A separate bin table:** a second copy of the truth to keep right.
 - **Members deleting their own for good:** a record and its history could be gone
@@ -255,17 +253,16 @@ Each is mergeable alone, on PostgreSQL and SQLite.
 
 ## Consequences
 
-- Members see what colleagues deleted, among records they could already read.
 - Each object's bin loses its extra columns; the name must be enough.
 - An administrator can remove records sooner than 15 days; the audit entry is then the
   trace.
 
-## Questions for the product owner
+## As decided
 
-Open. The text above follows the recommendation, yes to each.
+By the product owner, 2026-12-24, with the screens:
 
-1. May members see what colleagues deleted, if they could already read it?
-2. Do only administrators delete for good and empty the bin?
-3. Do deleted reports come later, not in the first version?
-4. Do synced phones only restore at first, with no deleting for good?
-5. Does the page sit beside Settings, and never become a tab by itself?
+1. **Members see what colleagues deleted,** if they could already read it.
+2. **Only administrators delete for good and empty the bin.**
+3. **Deleted reports come later,** not in the first version.
+4. **Synced phones only restore at first,** with no deleting for good.
+5. **The page sits beside Settings,** and never becomes a tab by itself.
