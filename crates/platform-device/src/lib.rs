@@ -53,6 +53,7 @@ mod conflicts;
 mod drafts;
 pub mod energy_share;
 pub mod feed;
+pub mod maps;
 pub mod marks;
 pub mod plugins;
 pub mod reminders;
