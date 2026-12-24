@@ -591,18 +591,33 @@ does not know the migration.
 Where the file port and storage differ from the text above, or settle what
 it left open:
 
-- **Waiting has a limit.** A wipe and the closing on a lock wait up to 10
-  seconds for whoever is inside a workspace's gate, then go on: a wipe must
+- **A lock refuses first, then waits, but not for long.** From its start
+  nobody new gets a database or a file. A save or a read that already has
+  its connection or its file may finish, for 2 seconds in all, however many
+  gates and connections are held; the lock then goes on. A save that needed
+  the database later is kept and tried again.
+- **A lock and an unlock take effect in the order they were asked for.** An
+  unlock during a lock waits for it to end.
+- **A wipe waits up to 10 seconds in all,** then goes on, since it must
   happen. A straggler then has no key or no database, and what it leaves is
   swept, or deleted at the next launch.
-- **Closing files takes the gates too,** not only a lock and a wipe.
+- **Closing files takes the gates too,** not only a lock and a wipe, with
+  the lock's limit.
+- **One save at a time asks for a folder's protection,** and a folder made
+  again is protected again. At launch the shell protects the folder itself
+  but does not list the files in it, which can be thousands; it does before
+  the first file of each launch goes there.
 - **A marker forgets the content's hash** with the key, since the hash
   could show which picture it was. The row keeps its ids, sizes and dates.
 - **Markers are forgotten by the sweep,** and only when the workspace
   certainly has no backup key. A key that cannot be read keeps them.
-- **A version conflict keeps the image,** as a failure does: the same save
-  can pass when it is tried again. Only a rule, a permission or a missing
-  record deletes it.
+- **Only a refusal known to be final deletes the image:** a rule, a
+  permission, a missing record, a unique value another record holds, or a
+  record or its master in the recycle bin. Any other answer keeps it, codes
+  added later too, since it may be the only copy: a version conflict, a
+  time-out or an expired lease can pass when the save is tried again.
+- **A save given up half way keeps the image,** its key and its place in the
+  sweep's notes, with whoever asked for it.
 - **Links are never followed.** A link in the place of the directory or of
   a file is refused, and deleting one leaves what it points to.
 - **On iOS, no protection means no file.** If the shell gave no way to
