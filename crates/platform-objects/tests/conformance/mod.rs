@@ -13,6 +13,7 @@ pub mod arrival_prompts;
 pub mod assistant_policy;
 pub mod assistant_policy_replicas;
 pub mod automations;
+pub mod big_bin;
 pub mod bulk;
 pub mod calendar_fields;
 pub mod catch_up;

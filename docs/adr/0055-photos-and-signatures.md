@@ -213,28 +213,47 @@ gives no number of days. So nothing goes at the update:
   holds something, the page says: "Deleted records are now removed after a
   time. 12 in your recycle bins will be removed from 15 January. Restore
   any you want to keep." It names each object with a link to its bin and
-  stays until dismissed. The page reports that it was shown, in front, and
-  that sets the date. With empty bins, the first time the page is in front
+  stays until dismissed. A deleted object cannot be brought back, nor can
+  its records, so they go with the rest: the notice counts them, and says
+  they can no longer be restored where the link would be. The page reports
+  that it was shown once the text and every bin named have been in front
+  for a second and a half, together or one after another, and that sets the
+  date. It is accepted that this shows the notice was on the screen, not
+  that it was read: with VoiceOver, a member may have it on the screen and
+  not hear it yet. It is announced, stays until dismissed, and leaves 22
+  days. With empty bins, the first time the page is in front
   sets it.
 - **It is always 22 days ahead:** the 15 days and 7 more, the largest jump
   of the clock that goes unnoticed.
 - **A jump of the clock sets it again,** 22 days from the clock's new time.
-  A jump is a clock earlier than the latest time the workspace has seen,
-  or more than 7 days later. That time is checked at each opening, each
+  A jump is a clock more than an hour earlier than the latest time the
+  workspace has seen, or more than 7 days later. A step back of an hour or
+  less is a phone correcting its clock, which happens often, and would
+  otherwise put the date off for ever: it changes nothing, and the latest
+  time seen stays where it was, so such steps do not add up unnoticed. The
+  date is set from that latest time, so the 7 spare days still cover the
+  whole notice; a record deleted during such a step can lose that hour of
+  its 15 days, and no more. That time is checked at each opening, each
   hour while open, before a purge, and in the transaction of each delete
   and removal, since a delete takes its time from the clock. So a record
   deleted while the clock was behind is not purged when it is corrected. Two
   limits are accepted: a phone opened less than once a week may keep
   deleted records for as long as that goes on, and a clock moved ahead by
-  less than 7 days can shorten the 15 days by as much.
+  7 days or less at a time is not noticed. Such moves add up: each takes as
+  much as it moved off the 15 days of every record then in a bin and off
+  the wait for the date, so several in a row, each seen by the app before
+  the next, can use up all of both.
 - **A restored backup has no date** and tells the member again. The storage
   layer empties a list of tables as it finishes a restored file, as it
   empties one in copies today, before the workspace is first opened.
 - **A plugin that is turned off** hides its objects and their bins. Today
   the engine's purge would take their records all the same. It must pass
-  over them, over a master whose details they are, and over removed files
-  in fields the plugin adds elsewhere; the notice must not count them. Turning the plugin on clears the date, so the member is
-  told, with bins they can open, before any time starts.
+  over them, over their masters and their details in other objects, and
+  over every deleted record tied to one of those in turn, as a junction
+  record ties its two masters, since they come back only together; and over
+  removed files in fields the plugin adds elsewhere. The notice must not
+  count them. Turning the plugin on clears the date, so the member is told,
+  with bins they can open, before any time starts.
 - **The delete question says it too:** "It moves to the recycle bin, where
   it can be restored for 15 days."
 

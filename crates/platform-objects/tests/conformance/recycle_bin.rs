@@ -135,11 +135,11 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> RecycleBinReport 
     let survivor = delete(create("Survivor".into()).await).await;
     let mut tx = store.begin(tenant).await.expect("tx");
     let due = tx
-        .purge_candidates(after_days(16) - RECYCLE_BIN_RETENTION, 1000)
+        .purge_candidates(after_days(16) - RECYCLE_BIN_RETENTION, None, 1000)
         .await
         .expect("candidates");
     tx.commit().await.expect("commit");
-    assert!(due.contains(&survivor.id));
+    assert!(due.iter().any(|(id, _)| *id == survivor.id));
     let survivor = admin
         .undelete_record(
             "custom:note",
@@ -771,4 +771,206 @@ async fn cascaded_links(admin: &ObjectService) {
         ),
         None
     );
+}
+
+/// What a turned-off plugin hides stays (ADR 0055 §5): its own records, and
+/// a master whose details they are, on a server as on a phone. Once it is on
+/// again they go as any other.
+pub async fn turned_off_plugins(store: Arc<dyn ObjectStore>, tenant: Uuid) {
+    const PLUGIN: &str = "example.tracker";
+    const TICKET: &str = "example.tracker:ticket";
+    let admin = service(
+        &store,
+        caller(tenant, Uuid::now_v7(), &ADMIN_PERMISSIONS, &[]),
+    );
+    let installer = service(
+        &store,
+        ObjectCaller::plugin_installer(tenant, Uuid::now_v7(), PLUGIN),
+    );
+    installer
+        .install_plugin_objects(&super::plugin_objects::fixture(), context())
+        .await
+        .expect("install");
+    installer
+        .resume_plugin_objects(PLUGIN, context())
+        .await
+        .expect("on");
+    admin
+        .create_object(object("project", "Project"), context())
+        .await
+        .expect("project");
+    let mut master = field("project", FieldType::MasterDetail);
+    master.reference_object = Some("custom:project".into());
+    admin
+        .create_field(TICKET, master, context())
+        .await
+        .expect("master-detail");
+    let mut deleted = Vec::new();
+    for name in ["With a ticket", "Without"] {
+        let project = admin
+            .create_record("custom:project", &body(json!({"name": name})), context())
+            .await
+            .expect("project record");
+        if name == "With a ticket" {
+            let ticket = admin
+                .create_record(
+                    TICKET,
+                    &body(json!({"name": "Slates", "custom:project": project.public_id})),
+                    context(),
+                )
+                .await
+                .expect("ticket record");
+            deleted.push((TICKET, ticket.public_id));
+        }
+        admin
+            .delete_record(
+                "custom:project",
+                &project.public_id,
+                project.version,
+                context(),
+            )
+            .await
+            .expect("delete");
+        deleted.push(("custom:project", project.public_id));
+    }
+    installer
+        .suspend_plugin_objects(PLUGIN, context())
+        .await
+        .expect("off");
+    let pass = purge(&store, tenant, 16).await;
+    assert_eq!(pass.purged, 1, "only the project without a ticket");
+    assert!(pass.complete, "{pass:?}");
+    installer
+        .resume_plugin_objects(PLUGIN, context())
+        .await
+        .expect("on");
+    for (object, id) in &deleted[..2] {
+        assert!(
+            admin.get_record(object, id, true).await.is_ok(),
+            "{object} is still in the bin"
+        );
+    }
+    let pass = purge(&store, tenant, 16).await;
+    assert_eq!(pass.purged, 2, "the ticket and its project");
+}
+
+/// Records whose master a turned-off plugin hides stay too, with everything
+/// tied to them in the bin: they come back only with that master. Through a
+/// junction record, that takes in its other master and that one's details.
+pub async fn details_of_turned_off_plugins(store: Arc<dyn ObjectStore>, tenant: Uuid) {
+    const PLUGIN: &str = "example.tracker";
+    const TICKET: &str = "example.tracker:ticket";
+    const PROJECT: &str = "custom:project";
+    let admin = service(
+        &store,
+        caller(tenant, Uuid::now_v7(), &ADMIN_PERMISSIONS, &[]),
+    );
+    let installer = service(
+        &store,
+        ObjectCaller::plugin_installer(tenant, Uuid::now_v7(), PLUGIN),
+    );
+    installer
+        .install_plugin_objects(&super::plugin_objects::fixture(), context())
+        .await
+        .expect("install");
+    installer
+        .resume_plugin_objects(PLUGIN, context())
+        .await
+        .expect("on");
+    for (name, label) in [
+        ("project", "Project"),
+        ("worklog", "Worklog"),
+        ("booking", "Booking"),
+        ("task", "Task"),
+    ] {
+        admin
+            .create_object(object(name, label), context())
+            .await
+            .expect(name);
+    }
+    for (detail, name, target) in [
+        ("custom:worklog", "ticket", TICKET),
+        ("custom:booking", "ticket", TICKET),
+        ("custom:booking", "project", PROJECT),
+        ("custom:task", "project", PROJECT),
+    ] {
+        let mut master = field(name, FieldType::MasterDetail);
+        master.reference_object = Some(target.into());
+        admin
+            .create_field(detail, master, context())
+            .await
+            .expect(detail);
+    }
+    let add = |object: &'static str, values: Value| {
+        let admin = admin.clone();
+        async move {
+            admin
+                .create_record(object, &body(values), context())
+                .await
+                .expect(object)
+        }
+    };
+    let ticket = add(TICKET, json!({"name": "Slates"})).await;
+    let project = add(PROJECT, json!({"name": "Roof"})).await;
+    let other = add(PROJECT, json!({"name": "Unrelated"})).await;
+    let worklog = add(
+        "custom:worklog",
+        json!({"name": "Monday", "custom:ticket": ticket.public_id}),
+    )
+    .await;
+    let booking = add(
+        "custom:booking",
+        json!({"name": "Van", "custom:ticket": ticket.public_id,
+               "custom:project": project.public_id}),
+    )
+    .await;
+    let task = add(
+        "custom:task",
+        json!({"name": "Measure", "custom:project": project.public_id}),
+    )
+    .await;
+    for (object, record) in [(TICKET, &ticket), (PROJECT, &project), (PROJECT, &other)] {
+        let record = admin
+            .get_record(object, &record.public_id, false)
+            .await
+            .expect("record");
+        admin
+            .delete_record(object, &record.public_id, record.version, context())
+            .await
+            .expect("delete");
+    }
+    installer
+        .suspend_plugin_objects(PLUGIN, context())
+        .await
+        .expect("off");
+    let pass = purge(&store, tenant, 16).await;
+    assert_eq!(pass.purged, 1, "only the unrelated project");
+    assert!(pass.complete, "{pass:?}");
+    installer
+        .resume_plugin_objects(PLUGIN, context())
+        .await
+        .expect("on");
+    for (object, record) in [(TICKET, &ticket), (PROJECT, &project)] {
+        let held = admin
+            .get_record(object, &record.public_id, true)
+            .await
+            .expect("still in the bin");
+        admin
+            .undelete_record(object, &held.public_id, held.version, context())
+            .await
+            .expect("undelete");
+    }
+    for (object, record) in [
+        ("custom:worklog", &worklog),
+        ("custom:booking", &booking),
+        ("custom:task", &task),
+    ] {
+        assert!(
+            admin
+                .get_record(object, &record.public_id, false)
+                .await
+                .is_ok(),
+            "{object} came back with its master"
+        );
+    }
 }

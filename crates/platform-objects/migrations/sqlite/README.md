@@ -25,7 +25,12 @@ migration is adding one file. Nothing else is edited.
 - **Comments are `--` lines placed before the statement they explain.**
   The file starts with a `-- ` comment saying what the migration is for.
   Nothing follows the last semicolon, and block comments are not used.
-- Every table carries `tenant_id`, and indexes start with it.
+- Every table carries `tenant_id`, and indexes start with it. The exception
+  is `record_references_record_idx` (`0078`), which starts with `record_id`:
+  a file holds one workspace and SQLite keeps no statistics here, so an index
+  on `(tenant_id, record_id, ...)` was chosen to walk every reference in the
+  order of `record_id` for reads that should look up a target and sort. Its
+  second column is `tenant_id`, and every read still names the workspace.
 
 ## What checks the rules
 

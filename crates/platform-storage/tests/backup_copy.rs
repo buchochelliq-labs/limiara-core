@@ -397,6 +397,56 @@ async fn tables_cleared_in_copies_are_empty_in_the_copy_and_kept_in_the_file() {
 }
 
 #[tokio::test]
+async fn tables_cleared_in_restored_files_are_empty_before_the_first_opening() {
+    let key = DatabaseKey::generate();
+    let directory = tempfile::tempdir().expect("dir");
+    let (source, _) = databases(&directory.path().join("live"), &[NOTES, TAGS]);
+    let tenant = Uuid::now_v7();
+    write_note(&source, tenant).await;
+    let mut tx = source.begin(tenant).await.expect("transaction");
+    sqlx::query("INSERT INTO tags (tenant_id, name) VALUES (?1, 'told on this device')")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("tag");
+    tx.commit().await.expect("commit");
+    let backup = directory.path().join("backup.sqlite");
+    source
+        .export_copy(tenant, &backup, &key, MANIFEST)
+        .await
+        .expect("export");
+    source.close_all().await;
+
+    // `missing` is a table the copy lacks, as an older app's copy would.
+    let restored = SqliteTenantDatabases::new(directory.path().join("restored"), &[NOTES, TAGS])
+        .with_keys(Arc::new(MemoryKeys::new()))
+        .clearing_in_restored(&["tags", "missing"]);
+    restored
+        .import_copy(tenant, &backup, &key)
+        .await
+        .expect("import");
+    let pool = restored.pool(tenant).await.expect("pool");
+    for (table, rows) in [("tags", 0), ("notes", 1)] {
+        let found: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+            .fetch_one(&pool)
+            .await
+            .expect("count");
+        assert_eq!(found, rows, "{table}");
+    }
+    restored.close_all().await;
+
+    // A name that is not a table's refuses the restore and leaves nothing.
+    let refused = SqliteTenantDatabases::new(directory.path().join("refused"), &[NOTES, TAGS])
+        .with_keys(Arc::new(MemoryKeys::new()))
+        .clearing_in_restored(&["tags; DROP TABLE notes"]);
+    assert!(matches!(
+        refused.import_copy(tenant, &backup, &key).await,
+        Err(SqliteStoreError::NotATableName(_))
+    ));
+    assert!(!refused.path_for(tenant).exists());
+}
+
+#[tokio::test]
 async fn a_cleared_table_that_is_not_a_plain_name_refuses_the_copy() {
     let key = DatabaseKey::generate();
     let directory = tempfile::tempdir().expect("dir");

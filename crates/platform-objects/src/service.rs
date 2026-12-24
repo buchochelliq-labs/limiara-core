@@ -175,6 +175,9 @@ pub struct ObjectService {
     replica: bool,
     client_ids: bool,
     trusted_clock: Option<Arc<dyn crate::TrustedClock>>,
+    /// Set for a workspace kept only on this device, which purges its own
+    /// recycle bins (ADR 0055 §5): the wall clock it reads.
+    pub(crate) own_bin: Option<Arc<dyn crate::WallClock>>,
     observer: Option<Arc<dyn crate::ReplicaObserver>>,
     /// Set on the engine a device's assistant bridge writes through (ADR
     /// 0034 §6): every record change it makes is marked as the assistant's
@@ -194,6 +197,7 @@ impl ObjectService {
             replica: false,
             client_ids: false,
             trusted_clock: None,
+            own_bin: None,
             observer: None,
             assistant_marker: None,
             device_clock: None,
@@ -304,6 +308,11 @@ impl ObjectService {
             self.note_clock().await?;
         }
         self.store.begin(self.caller.tenant_id()).await
+    }
+
+    /// A transaction that only reads the store as it is.
+    pub(crate) async fn begin_read(&self) -> Result<Box<dyn ObjectTx>, ObjectError> {
+        self.store.begin_read(self.caller.tenant_id()).await
     }
 
     /// A replica writes down the latest device time it has seen, in a
@@ -3014,7 +3023,7 @@ impl ObjectService {
 
     /// A member's edit: the next version and every stamp (ADR 0014).
     pub(crate) fn stamp(&self, record: &mut Record) {
-        let now = Utc::now();
+        let now = self.stamp_time();
         record.version += 1;
         record.updated_at = now;
         record.updated_by = self.caller.actor();
@@ -3113,6 +3122,7 @@ impl ObjectService {
         let before_delete = record.clone();
         self.stamp(&mut record);
         record.deleted_at = Some(record.updated_at);
+        self.note_removal_clock(tx, record.updated_at).await?;
         if !tx.update_record(&record, current_version).await? {
             return Err(ObjectError::VersionConflict);
         }
@@ -3446,6 +3456,7 @@ impl ObjectService {
         let version = record.version;
         self.stamp(&mut record);
         record.deleted_at = Some(record.updated_at);
+        self.note_removal_clock(tx, record.updated_at).await?;
         if !tx.update_record(&record, version).await? {
             return Err(ObjectError::VersionConflict);
         }

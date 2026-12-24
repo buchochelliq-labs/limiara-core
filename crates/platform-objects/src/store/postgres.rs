@@ -24,8 +24,25 @@ use platform_events::EventEnvelope;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Postgres, QueryBuilder, Row, Transaction};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
+
+/// [`ObjectTx::held_in_bin`] for workspace `$1`, by the function
+/// `platform_due_recycle_bin_purges` leaves records out with (migration
+/// 0081). Every step from a record to those it is tied to looks up one end
+/// in an index: `record_references_record_idx` or
+/// `record_references_target_idx`.
+const HELD_IN_BIN: &str = "SELECT held FROM platform_records_held_in_bin($1) AS held";
+
+/// [`ObjectTx::bin_ties`] for the ids `$2` (migration 0081).
+const BIN_TIES: &str = "SELECT record_id, other_id, hidden FROM platform_recycle_bin_ties($1, $2)";
+
+/// The recycle bin's reads that follow ties between records, for the tests
+/// of how PostgreSQL runs them.
+#[doc(hidden)]
+pub fn recycle_bin_reads() -> [&'static str; 2] {
+    [HELD_IN_BIN, BIN_TIES]
+}
 
 #[derive(Clone)]
 pub struct PostgresObjectStore {
@@ -3890,17 +3907,56 @@ impl ObjectTx for PostgresObjectTx {
     async fn purge_candidates(
         &mut self,
         before: DateTime<Utc>,
+        after: Option<(DateTime<Utc>, Uuid)>,
         limit: u32,
-    ) -> Result<Vec<Uuid>, ObjectError> {
-        Ok(sqlx::query_scalar(
-            "SELECT id FROM records WHERE tenant_id = $1 AND deleted_at IS NOT NULL \
-             AND deleted_at < $2 ORDER BY deleted_at, id LIMIT $3",
+    ) -> Result<Vec<(Uuid, DateTime<Utc>)>, ObjectError> {
+        let (deleted_at, id) = after.unzip();
+        Ok(sqlx::query_as(
+            "SELECT id, deleted_at FROM records WHERE tenant_id = $1 AND deleted_at IS NOT NULL \
+             AND deleted_at < $2 AND (deleted_at, id) > (coalesce($3, '-infinity'::timestamptz), \
+               coalesce($4, '00000000-0000-0000-0000-000000000000'::uuid)) \
+             ORDER BY deleted_at, id LIMIT $5",
         )
         .bind(self.tenant_id)
         .bind(before)
+        .bind(deleted_at)
+        .bind(id)
         .bind(i64::from(limit))
         .fetch_all(&mut *self.tx)
         .await?)
+    }
+
+    async fn hides_objects(&mut self) -> Result<bool, ObjectError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM object_definitions WHERE tenant_id = $1 AND suspended)",
+        )
+        .bind(self.tenant_id)
+        .fetch_one(&mut *self.tx)
+        .await?)
+    }
+
+    async fn held_in_bin(&mut self) -> Result<BTreeSet<Uuid>, ObjectError> {
+        let ids: Vec<Uuid> = sqlx::query_scalar(HELD_IN_BIN)
+            .bind(self.tenant_id)
+            .fetch_all(&mut *self.tx)
+            .await?;
+        Ok(ids.into_iter().collect())
+    }
+
+    async fn bin_ties(&mut self, ids: &[Uuid]) -> Result<Vec<super::BinTie>, ObjectError> {
+        let rows: Vec<(Uuid, Option<Uuid>, bool)> = sqlx::query_as(BIN_TIES)
+            .bind(self.tenant_id)
+            .bind(ids)
+            .fetch_all(&mut *self.tx)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(record, other, hidden)| super::BinTie {
+                record,
+                other,
+                hidden,
+            })
+            .collect())
     }
 
     async fn claim_purge(
@@ -3986,6 +4042,22 @@ impl ObjectTx for PostgresObjectTx {
                 .fetch_optional(&mut *self.tx)
                 .await?;
         Ok(count.unwrap_or(0))
+    }
+
+    // A server's workspaces are purged by the worker, with no removal date.
+    async fn removal_state(&mut self) -> Result<Option<crate::RemovalState>, ObjectError> {
+        Ok(None)
+    }
+
+    async fn put_removal_state(&mut self, _: &crate::RemovalState) -> Result<(), ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
+    }
+
+    async fn removal_bins(
+        &mut self,
+        _: Option<DateTime<Utc>>,
+    ) -> Result<Vec<crate::RemovalBin>, ObjectError> {
+        Err(ObjectError::Conflict("replica.unsupported"))
     }
 
     async fn put_cleared_lookup(

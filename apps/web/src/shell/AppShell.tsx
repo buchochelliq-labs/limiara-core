@@ -77,6 +77,8 @@ import {useDraftList} from '../drafts/lists';
 import {DraftsPage, draftsRoute} from '../drafts/DraftsPage';
 import {createConflictsApiClient, type ConflictsClient} from '../conflicts/api';
 import {ConflictsProvider, conflictsRoute} from '../conflicts/context';
+import {RecycleBinRemovalNotice} from '../objects/RecycleBinRemovalNotice';
+import {createRemovalClient} from '../objects/removal';
 import {ConflictsNotice, ConflictsPage} from '../conflicts/ConflictsPage';
 import {DraftSettingsPage, draftSettingsRoute} from '../drafts/DraftSettingsPage';
 import {TimeZoneSettingsPage, timeZoneSettingsRoute} from '../workspace/TimeZoneSettingsPage';
@@ -251,10 +253,14 @@ function WorkspaceHome({model, app, onNavigate, headingRef, today}: Pick<AppShel
   const appItems = useAppNavigation(app, model.navigation);
   const workspace = model.workspaces.find(item => item.id === model.activeWorkspaceId);
   const now = new Date();
+  // Only a workspace kept on this device removes its own deleted records (ADR 0055 §5).
+  const removal = useMemo(() => workspace?.mode === 'local' ? createRemovalClient(workspace.id) : null, [workspace?.id, workspace?.mode]);
+  const removalNotice = removal && <RecycleBinRemovalNotice key={workspace?.id} client={removal} onNavigate={onNavigate} onDismissed={() => headingRef.current?.focus()} />;
   // A workspace with nothing in navigation yet (a new local workspace, say)
   // still opens its pages; its home points at where features come from.
   if (model.navigation.length === 0) return <div className="content-canvas">
     <header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 ref={headingRef} tabIndex={-1}>{workspace?.name ?? t('shell.breadcrumb.workspace')}</h1></div></header>
+    {removalNotice}
     {model.permissions.includes('objects.manage')
       ? <EmptyState title={t('shell.home.no_features.title')} description={t('shell.home.no_features.create_object')} action={<Button size="small" variant="secondary" onClick={() => onNavigate(objectManagerRoute)}>{t('shell.home.no_features.open_object_manager')}</Button>} />
       : <EmptyState title={t('shell.home.no_features.title')} description={model.message ? t(shellMessageIds[model.message]) : t('shell.home.no_features.ask_admin')} />}
@@ -271,6 +277,7 @@ function WorkspaceHome({model, app, onNavigate, headingRef, today}: Pick<AppShel
       </div>
     </header>
     <ConflictsNotice onNavigate={onNavigate} />
+    {removalNotice}
     {((app.cards && app.cards.length > 0) || today.manage || today.widgets) && <TodayCards cards={app.cards ?? noCards} client={today.cards} describe={today.describe} userName={today.userName} onNavigate={onNavigate} layoutScope={{workspaceId: model.activeWorkspaceId, memberId: model.user.id, appId: app.id}} manage={today.manage && {...today.manage, appId: app.id}} widgets={today.widgets && {...today.widgets, appId: app.id}} />}
     <section className={app.cards && app.cards.length > 0 ? 'home-apps today-items' : 'home-apps'} aria-labelledby="home-apps-heading">
       <h2 id="home-apps-heading">{t.rich('shell.apps.home_items', {app: quote(text.label(app))})}</h2>
@@ -294,6 +301,7 @@ function WorkspaceHome({model, app, onNavigate, headingRef, today}: Pick<AppShel
       </div>
     </header>
     <ConflictsNotice onNavigate={onNavigate} />
+    {removalNotice}
     <section className="home-apps" aria-labelledby="home-apps-heading">
       <h2 id="home-apps-heading">{t('shell.home.your_features')}</h2>
       <ul>
@@ -490,7 +498,7 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
   if (managedObject) return <ObjectManagerDetail key={managedObject} client={resolvedObjects} apiName={decodeRouteSegment(managedObject)} onNavigate={onNavigate} headingRef={headingRef} />;
   if (objectApiName && objectRecordId === 'new') return <NewRecordPage key={`${objectApiName}/${draftId ?? ''}`} client={resolvedObjects} apiName={objectApiName} onNavigate={onNavigate} headingRef={headingRef} draftId={draftId} />;
   if (objectApiName && objectRecordId) return <ObjectRecordPage key={`${objectApiName}/${objectRecordId}/${draftId ?? ''}`} client={resolvedObjects} apiName={objectApiName} recordId={objectRecordId} onNavigate={onNavigate} headingRef={headingRef} draftId={draftId} memberName={model.user.displayName} />;
-  if (objectApiName) return <ObjectHome key={objectApiName} client={resolvedObjects} apiName={objectApiName} onNavigate={onNavigate} headingRef={headingRef} preferenceScope={{workspaceId: model.activeWorkspaceId, memberId: model.user.id}} requestedView={requestedView(search)} />;
+  if (objectApiName) return <ObjectHome key={objectApiName} client={resolvedObjects} apiName={objectApiName} onNavigate={onNavigate} headingRef={headingRef} preferenceScope={{workspaceId: model.activeWorkspaceId, memberId: model.user.id}} requestedView={requestedView(search)} requestedBin={new URLSearchParams(search).get('view') === 'recycle-bin'} />;
   if (userId) return <UserRecordPage key={userId} userId={decodeRouteSegment(userId)} client={resolvedUsers} headingRef={headingRef} onNavigate={onNavigate} onTitle={name => { document.title = t('shell.document_title', {page: name}); }} />;
   if (route === '/contacts/people/new' && contactsActive) return <PersonForm client={resolvedClient} onNavigate={onNavigate} permissions={callerPermissions} />;
   if (editPersonId && contactsActive) return <PersonForm key={editPersonId} client={resolvedClient} personId={editPersonId} onNavigate={onNavigate} permissions={callerPermissions} />;

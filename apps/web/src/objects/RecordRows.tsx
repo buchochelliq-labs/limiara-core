@@ -1,9 +1,9 @@
 import {useEffect, useRef, useState, type PointerEvent as ReactPointerEvent} from 'react';
 import {CalendarBlank, CheckCircle, DotsThree, NavigationArrow, Phone, Trash} from '@phosphor-icons/react';
 import {Alert, Badge, Button, Modal, TextField} from '../components/ui';
-import {useT} from '../i18n';
+import {quote, useT} from '../i18n';
 import {isMaskedValue} from './address';
-import {formatValue, ObjectsApiError, optionOutcome, readableFields, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient} from './api';
+import {RECYCLE_BIN_RETENTION_DAYS, formatValue, ObjectsApiError, optionOutcome, readableFields, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient} from './api';
 import {inputValue, parseDayKey, parseInstant, valueFromInput} from './calendarRange';
 import {pathFieldOf} from './RecordPath';
 import {movedEnd} from './calendarRange';
@@ -137,7 +137,7 @@ export function RecordRows({client, object, records, routeOf, onNavigate, onChan
           onMenuChange={value => { setOpen(null); setMenu(value ? record.id : null); }}
           onRun={action => run(record, action)}>
           {confirming?.id === record.id && <div className="object-confirm record-row__confirm" role="alertdialog" aria-labelledby={`record-row-confirm-${record.id}`} aria-describedby={`record-row-confirm-help-${record.id}`}>
-            <p><strong id={`record-row-confirm-${record.id}`}>{t('objects.rows.delete_confirm', {name: record.name})}</strong> <span id={`record-row-confirm-help-${record.id}`}>{t('objects.rows.delete_help')}</span></p>
+            <p><strong id={`record-row-confirm-${record.id}`}>{t.rich('objects.rows.delete_confirm', {name: quote(record.name)})}</strong> <span id={`record-row-confirm-help-${record.id}`}>{t('objects.rows.delete_help', {days: RECYCLE_BIN_RETENTION_DAYS})}</span></p>
             <div className="object-page__actions">
               <Button variant="danger" loading={busy === record.id} onClick={() => void remove(record)} autoFocus>{t('common.delete')}</Button>
               <Button variant="secondary" disabled={busy === record.id} onClick={() => setConfirming(null)}>{t('common.cancel')}</Button>
@@ -162,14 +162,38 @@ export function RecordRows({client, object, records, routeOf, onNavigate, onChan
   </>;
 }
 
+/** Puts a deleted record back. */
+export function RestoreButton({record, busy, onRestore}: {record: ObjectRecord; busy: boolean; onRestore: (record: ObjectRecord) => void}) {
+  const t = useT();
+  return <Button size="small" variant="secondary" disabled={busy} aria-label={t.accessibleName('recycle_bin.restore_name', {name: record.name})} onClick={() => onRestore(record)}>{t('recycle_bin.restore')}</Button>;
+}
+
+/** A recycle bin on a phone: the same rows, each with the day it was deleted and Restore in sight. A deleted record opens no page. */
+export function DeletedRows({object, records, deletedOn, failure, busy, onRestore}: {object: ObjectDescription; records: ObjectRecord[]; deletedOn: (record: ObjectRecord) => string; failure: {id: string; text: React.ReactNode} | null; busy: boolean; onRestore: (record: ObjectRecord) => void}) {
+  const t = useT();
+  const none = () => undefined;
+  return <ul className="record-rows" aria-label={t.accessibleName('recycle_bin.title', {objects: object.pluralLabel})}>
+    {records.map(record => <SwipeRow key={record.id} record={record} actions={[]} open={null} menuOpen={false} busy={busy} summary={summaryOf(object, record, undefined)}
+      detail={t('recycle_bin.deleted_on', {date: deletedOn(record)})} badge={record.archivedAt && <Badge variant="warning">{t('objects.archived')}</Badge>}
+      button={<RestoreButton record={record} busy={busy} onRestore={onRestore} />} onOpenRecord={none} onOpenChange={none} onMenuChange={none} onRun={none}>
+      {failure?.id === record.id && <Alert variant="danger" className="record-row__confirm" title={failure.text} />}
+    </SwipeRow>)}
+  </ul>;
+}
+
 type SwipeRowProps = {
   record: ObjectRecord;
   actions: RowAction[];
   open: RowSide | null;
   menuOpen: boolean;
   busy: boolean;
-  href: string;
+  /** The record's page; none for a deleted record. */
+  href?: string;
   summary: string;
+  /** A third line. */
+  detail?: string;
+  /** A button always in sight, in place of the ••• menu. */
+  button?: React.ReactNode;
   badge: React.ReactNode;
   children?: React.ReactNode;
   onOpenRecord: () => void;
@@ -217,7 +241,7 @@ function linkProps(action: RowAction): React.AnchorHTMLAttributes<HTMLAnchorElem
   return undefined;
 }
 
-function SwipeRow({record, actions, open, menuOpen, busy, href, summary, badge, children, onOpenRecord, onOpenChange, onMenuChange, onRun}: SwipeRowProps) {
+function SwipeRow({record, actions, open, menuOpen, busy, href, summary, detail, button, badge, children, onOpenRecord, onOpenChange, onMenuChange, onRun}: SwipeRowProps) {
   const t = useT();
   const leading = actions.filter(action => action.side === 'leading');
   const trailing = actions.filter(action => action.side === 'trailing');
@@ -314,10 +338,14 @@ function SwipeRow({record, actions, open, menuOpen, busy, href, summary, badge, 
       <div ref={contentRef} className="record-row__content" data-dragging={drag !== null || undefined} style={{transform: offset ? `translateX(${offset}px)` : undefined}}
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel} onClickCapture={onClickCapture}>
         <div className="record-row__text">
-          <a className="record-row__name" href={href} draggable={false} onClick={event => { event.preventDefault(); onOpenRecord(); }}>{record.name}</a>
+          {href === undefined
+            ? <span className="record-row__name record-row__name--plain">{record.name}</span>
+            : <a className="record-row__name" href={href} draggable={false} onClick={event => { event.preventDefault(); onOpenRecord(); }}>{record.name}</a>}
           {summary && <span className="record-row__summary">{summary}</span>}
+          {detail && <span className="record-row__summary">{detail}</span>}
         </div>
         {badge && <span className="record-row__badge">{badge}</span>}
+        {button && <div className="record-row__more">{button}</div>}
         {actions.length > 0 && <div className="record-row__more">
           <button ref={moreRef} type="button" className="ui-icon-button ui-icon-button--quiet record-row__more-button" aria-label={t('objects.rows.actions_for', {name: record.name})}
             aria-haspopup="menu" aria-expanded={menuOpen} aria-controls={menuOpen ? menuId : undefined}

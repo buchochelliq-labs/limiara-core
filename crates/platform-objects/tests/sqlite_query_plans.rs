@@ -4,15 +4,20 @@
 //! that a selective condition or a search term drives the query, rather
 //! than every record of the object being read and probed.
 
+mod conformance;
+
 use platform_objects::query::plan::{
     Column, Keyset, Op, Param, PivotKind, Predicate, RecordPlan, Scope, Semi, SortKey, Source, Test,
 };
 use platform_objects::query::sql::{self, Dialect, Rendered};
 use platform_objects::search::SearchPlan;
-use platform_objects::store::sqlite::SQLITE_MIGRATIONS;
-use platform_objects::RecordStatus;
+use platform_objects::store::sqlite::{recycle_bin_reads, SqliteObjectStore, SQLITE_MIGRATIONS};
+use platform_objects::{ObjectStore, RecordStatus};
+use platform_storage::sqlite::SqliteTenantDatabases;
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use sqlx::Row;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use uuid::Uuid;
 
 const TENANT: Uuid = Uuid::from_u128(1);
@@ -276,4 +281,132 @@ async fn the_details_deleted_with_a_record_are_found_by_index() {
         steps,
         ["SEARCH records USING INDEX records_deleted_with_idx (tenant_id=? AND deleted_with=?)"]
     );
+}
+
+/// The recycle bin's reads follow ties between records through both ends of
+/// `record_references`, never reading it, or every record, from end to end:
+/// it holds a row for each reference of the whole workspace (ADR 0055 §5).
+#[tokio::test]
+async fn ties_in_the_recycle_bin_are_found_by_index() {
+    let pool = database().await;
+    for read in recycle_bin_reads() {
+        let steps: Vec<String> = sqlx::query(&format!("EXPLAIN QUERY PLAN {read}"))
+            .bind(TENANT.to_string())
+            .bind("[]")
+            .fetch_all(&pool)
+            .await
+            .expect("plan")
+            .iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect();
+        let text = steps.join("\n");
+        let ties: Vec<&String> = steps
+            .iter()
+            .filter(|step| step.contains("record_references") || step.starts_with("SCAN l"))
+            .collect();
+        assert!(ties.len() >= 2, "{text}");
+        for step in ties {
+            assert!(
+                step.contains("record_references_record_idx (record_id=? AND tenant_id=?")
+                    || step.contains("record_references_target_idx (tenant_id=? AND target_id=?"),
+                "{step} in\n{text}"
+            );
+        }
+        assert!(
+            !steps.iter().any(|step| {
+                let named = ["records", "r", "n", "f"].map(|name| format!("SCAN {name}"));
+                named
+                    .iter()
+                    .any(|scan| step == scan || step.starts_with(&format!("{scan} ")))
+            }),
+            "{text}"
+        );
+    }
+}
+
+/// The index by record does not draw a read of what points to a record, in
+/// the order of the records, into walking every reference in that order.
+#[tokio::test]
+async fn what_points_to_a_record_is_still_found_by_the_record() {
+    let pool = database().await;
+    // As `SqliteObjectStore::referencing_all` reads it at each purge.
+    let steps: Vec<String> = sqlx::query(
+        "EXPLAIN QUERY PLAN SELECT field_id, record_id FROM record_references \
+         WHERE tenant_id = ?1 AND target_id = ?2 ORDER BY record_id, field_id",
+    )
+    .bind(TENANT.to_string())
+    .bind(VALUE.to_string())
+    .fetch_all(&pool)
+    .await
+    .expect("plan")
+    .iter()
+    .map(|row| row.get::<String, _>("detail"))
+    .collect();
+    assert!(
+        steps[0].ends_with("record_references_target_idx (tenant_id=? AND target_id=?)"),
+        "{steps:?}"
+    );
+}
+
+/// Twice the workspace takes about twice the work, counted in steps of
+/// SQLite's own machine, so a slow computer changes nothing.
+#[test]
+fn the_recycle_bins_reads_grow_with_the_workspace_and_not_with_its_square() {
+    conformance::on_large_stack(|| async {
+        for tied in [true, false] {
+            let small = steps_of_a_big_bin(300, 2_500, tied).await;
+            let large = steps_of_a_big_bin(600, 5_000, tied).await;
+            for (small, large) in small.iter().zip(&large) {
+                assert!(*large < small * 3, "tied {tied}: {small} then {large}");
+                assert!(*large < 1_000_000, "tied {tied}: {large}");
+            }
+        }
+    });
+}
+
+async fn steps_of_a_big_bin(binned: usize, live: usize, tied: bool) -> Vec<u64> {
+    let directory = tempfile::tempdir().expect("dir");
+    let files = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(files.clone()));
+    let mut big = conformance::big_bin::BigBin::new(&store, TENANT).await;
+    let pool = files.pool(TENANT).await.expect("pool");
+    let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('records')")
+        .fetch_all(&pool)
+        .await
+        .expect("columns");
+    for statement in big.copies(&columns, "", live, binned, tied) {
+        sqlx::query(&statement)
+            .execute(&pool)
+            .await
+            .expect("copies");
+    }
+    let mut connection = pool.acquire().await.expect("connection");
+    let steps = Arc::new(AtomicU64::new(0));
+    let count = steps.clone();
+    connection
+        .lock_handle()
+        .await
+        .expect("handle")
+        .set_progress_handler(100, move || {
+            count.fetch_add(100, Ordering::Relaxed);
+            true
+        });
+    let ids = serde_json::to_string(&big.binned_ids()).expect("ids");
+    let mut taken = Vec::new();
+    for (read, second) in recycle_bin_reads()
+        .iter()
+        .zip([None, None, Some(ids.as_str())])
+    {
+        steps.store(0, Ordering::Relaxed);
+        let mut query = sqlx::query(read).bind(TENANT.to_string());
+        if read.contains("?2") {
+            query = query.bind(second);
+        }
+        query.fetch_all(&mut *connection).await.expect("read");
+        taken.push(steps.load(Ordering::Relaxed));
+    }
+    taken
 }

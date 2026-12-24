@@ -1,5 +1,5 @@
 import {Phone} from '@phosphor-icons/react';
-import React, {useEffect, useMemo, useRef, useState, type RefObject} from 'react';
+import React, {Fragment, useEffect, useMemo, useRef, useState, type RefObject} from 'react';
 import {Alert, Badge, Button, EmptyState, Modal, Select, Skeleton, TagInput, TextField} from '../components/ui';
 import {formatRecordTimestamp} from '../plugin-ui/standard-fields/model';
 import {engineNamed, formatValue, holdsReference, isReference, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient, optionOutcome, type PicklistOption, type QuickAction, type RecordLink, type RecordListStatus, type RecordPage, type RelatedList, type ValidationIssue, type LookupRestore, RECYCLE_BIN_RETENTION_DAYS, canCompleteAction, offeredOn, runsAsAction, canEditField, canReadField, canSetField, isShown, readableFields} from './api';
@@ -28,8 +28,8 @@ import {useGuidedCreate} from './guidedContext';
 import {issueMessage} from './issues';
 import {PhoneInput} from './PhoneInput';
 import {RecordNotes} from './RecordNotes';
-import {RecordRows} from './RecordRows';
-import {useT} from '../i18n';
+import {DeletedRows, RecordRows, RestoreButton} from './RecordRows';
+import {quote, useT} from '../i18n';
 import {telHref, useCallTarget} from './callTarget';
 import {AddToContactsButton} from './contactExport';
 import './objects.css';
@@ -51,6 +51,8 @@ export function failed(error: unknown): Load<never> {
 }
 
 export const objectRoute = (apiName: string) => `/o/${encodeURIComponent(apiName)}`;
+/** An object's recycle bin. */
+export const recycleBinRoute = (apiName: string) => `${objectRoute(apiName)}?view=recycle-bin`;
 export const recordRoute = (apiName: string, id: string) => `${objectRoute(apiName)}/${encodeURIComponent(id)}`;
 
 /** Describes an object once per page; every engine page starts here. */
@@ -68,19 +70,20 @@ export function useObject(client: ObjectsClient, apiName: string): [Load<ObjectD
   return [load, () => setAttempt(value => value + 1)];
 }
 
-function PageHeader({breadcrumb, title, headingRef, badge, children}: {breadcrumb: string; title: string; headingRef?: RefObject<HTMLHeadingElement | null>; badge?: React.ReactNode; children?: React.ReactNode}) {
+function PageHeader({breadcrumb, title, headingRef, badge, children}: {breadcrumb: React.ReactNode; title: React.ReactNode; headingRef?: RefObject<HTMLHeadingElement | null>; badge?: React.ReactNode; children?: React.ReactNode}) {
   return <header className="page-header">
     <div><p className="page-header__breadcrumb">{breadcrumb}</p><h1 ref={headingRef} tabIndex={-1}>{title}</h1>{badge}</div>
     {children && <div className="object-page__actions">{children}</div>}
   </header>;
 }
 
-function LoadState({load, noun, onRetry}: {load: Load<unknown>; noun: string; onRetry: () => void}) {
-  if (load.status === 'loading') return <Skeleton label={`Loading ${noun}`} lines={4} />;
-  if (load.status === 'missing') return <Alert variant="warning" title={`${noun[0]?.toUpperCase() ?? ''}${noun.slice(1)} not available`}>It may have been deleted, or you may not have access to it.</Alert>;
-  if (load.status === 'denied') return <Alert variant="warning" title="Permission needed">You do not have permission to open this {noun}. Ask a workspace administrator to review your access.</Alert>;
+function LoadState({load, what, onRetry}: {load: Load<unknown>; what: 'object' | 'list' | 'record'; onRetry: () => void}) {
+  const t = useT();
+  if (load.status === 'loading') return <Skeleton label={t('objects.load.loading', {what})} lines={4} />;
+  if (load.status === 'missing') return <Alert variant="warning" title={t('objects.load.missing_title', {what})}>{t('objects.load.missing')}</Alert>;
+  if (load.status === 'denied') return <Alert variant="warning" title={t('objects.load.denied_title')}>{t('objects.load.denied', {what})}</Alert>;
   if (load.status === 'local') return <LocalUnavailable />;
-  if (load.status === 'unavailable') return <div className="object-page__state"><Alert variant="danger" title="Something went wrong">The {noun} could not be loaded. Try again in a moment.</Alert><Button variant="secondary" onClick={onRetry}>Try again</Button></div>;
+  if (load.status === 'unavailable') return <div className="object-page__state"><Alert variant="danger" title={t('objects.load.failed_title')}>{t('objects.load.failed', {what})}</Alert><Button variant="secondary" onClick={onRetry}>{t('common.try_again')}</Button></div>;
   return null;
 }
 
@@ -91,33 +94,47 @@ export function LocalUnavailable() {
 
 /** The recycle bin's retention, stated where its records are listed (ADR 0035 G2). */
 export function RecycleBinNotice() {
-  return <p className="object-page__hint">Deleted records are permanently removed after {RECYCLE_BIN_RETENTION_DAYS} days.</p>;
+  const t = useT();
+  return <p className="object-page__hint">{t('recycle_bin.retention', {days: RECYCLE_BIN_RETENTION_DAYS})}</p>;
 }
 
 /** Tells the member what an undelete did with the links its deletion cleared on other records (ADR 0035 G3). */
-export function describeLookupRestore(lookups: LookupRestore | null): string {
-  if (!lookups || (lookups.restored === 0 && lookups.skipped === 0)) return '';
-  const links = (count: number) => `${count} ${count === 1 ? 'link' : 'links'}`;
-  const restored = lookups.restored > 0 ? ` ${links(lookups.restored)} to it ${lookups.restored === 1 ? 'was' : 'were'} restored.` : '';
-  const skipped = lookups.skipped > 0 ? ` ${links(lookups.skipped)} ${lookups.skipped === 1 ? 'was' : 'were'} not restored because the linking record changed or is in the recycle bin.` : '';
+export function describeLookupRestore(t: ReturnType<typeof useT>, lookups: LookupRestore | null): string {
+  if (!lookups) return '';
+  const restored = lookups.restored > 0 ? ` ${t('recycle_bin.links_restored', {count: lookups.restored})}` : '';
+  const skipped = lookups.skipped > 0 ? ` ${t('recycle_bin.links_skipped', {count: lookups.skipped})}` : '';
   return `${restored}${skipped}`;
 }
 
+/** Why a record could not be restored, and what to do. */
+function restoreProblem(t: ReturnType<typeof useT>, reason: unknown, record: string): React.ReactNode {
+  const name = quote(record);
+  if (reason instanceof ObjectsApiError) {
+    if (reason.code === 'records.duplicate_value') return t.rich('recycle_bin.restore_duplicate', {name});
+    if (reason.code === 'records.master_deleted') return t.rich('recycle_bin.restore_master', {name});
+    if (reason.reason === 'conflict' || reason.reason === 'missing') return t.rich('objects.rows.conflict', {name});
+    if (reason.reason === 'denied') return t.rich('objects.rows.denied', {name});
+  }
+  return t.rich('recycle_bin.restore_failed', {name});
+}
+
 /** Object home: the record list for one engine object. */
-export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceScope, requestedView}: {client: ObjectsClient; apiName: string; onNavigate: Navigate; headingRef?: RefObject<HTMLHeadingElement | null>; preferenceScope?: PreferenceScope; requestedView?: ObjectView}) {
+export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceScope, requestedView, requestedBin = false}: {client: ObjectsClient; apiName: string; onNavigate: Navigate; headingRef?: RefObject<HTMLHeadingElement | null>; preferenceScope?: PreferenceScope; requestedView?: ObjectView; requestedBin?: boolean}) {
   const [objectLoad, retryObject] = useObject(client, apiName);
   // New opens the object's guided create when the member is served one (ADR 0046 §1).
   const guided = useGuidedCreate(apiName);
   const [guiding, setGuiding] = useState(false);
   const [search, setSearch] = useState('');
   const [submitted, setSubmitted] = useState('');
-  const [bin, setBin] = useState(false);
+  // An address may ask for the recycle bin (ADR 0055 §5).
+  const [bin, setBin] = useState(requestedBin);
+  useEffect(() => { setCursor(undefined); setBin(requestedBin); }, [requestedBin]);
   // Which live records the list shows; the recycle bin is its own view.
   const [shown, setShown] = useState<Exclude<RecordListStatus, 'deleted'>>('active');
   const [cursor, setCursor] = useState<string | undefined>();
   const [page, setPage] = useState<Load<RecordPage>>({status: 'loading'});
   const [attempt, setAttempt] = useState(0);
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState<React.ReactNode>('');
   // The New form, with the values a calendar slot starts it with.
   const [creating, setCreating] = useState<false | {presets?: Presets}>(false);
   // A completion from a list row that needs more values: the record form, with the closing value set.
@@ -144,7 +161,7 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
   // On a phone, search and filters fold into one row with the view switch, so records start near the top;
   // the folded row says when a search or filter is in use.
   const compact = useResponsiveFormFactor() === 'compact';
-  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(requestedBin);
   const filtering = submitted !== '' || shown !== 'active' || bin;
   const showFilters = !compact || filtersOpen;
 
@@ -162,21 +179,29 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
 
   // Fields the member cannot read are never listed (G5).
   const columns = useMemo(() => object ? readableFields(object.fields).slice(0, 4) : [], [object]);
+  const [restoring, setRestoring] = useState<string | null>(null);
+  /** Why a record was not restored, said at its row: the top of the page may be out of sight. */
+  const [restoreFailure, setRestoreFailure] = useState<{id: string; text: React.ReactNode} | null>(null);
+  const deletedOn = (record: ObjectRecord) => t.intl.formatDate(new Date(record.deletedAt ?? record.updatedAt), {dateStyle: 'medium'});
   const restore = async (record: ObjectRecord) => {
     if (!object) return;
+    setRestoring(record.id);
+    setRestoreFailure(null);
+    setNotice('');
     try {
       const restored = await client.undeleteRecord(object.apiName, record.id, record.version);
-      setNotice(`${record.name} was restored.${describeLookupRestore(restored.lookupsRestored)}`);
+      setNotice(<>{t.rich('recycle_bin.restored', {name: quote(record.name)})}{describeLookupRestore(t, restored.lookupsRestored)}</>);
       setAttempt(value => value + 1);
     } catch (error) {
-      setNotice(error instanceof ObjectsApiError && error.code === 'records.duplicate_value'
-        ? `${record.name} could not be restored because another record now uses one of its unique values.`
-        : `${record.name} could not be restored. ${error instanceof Error ? error.message : ''}`);
+      setRestoreFailure({id: record.id, text: restoreProblem(t, error, record.name)});
+    } finally {
+      setRestoring(null);
     }
   };
 
-  if (!object) return <div className="content-canvas object-page"><PageHeader breadcrumb="Objects" title="Records" headingRef={headingRef} /><LoadState load={objectLoad} noun="object" onRetry={retryObject} /></div>;
+  if (!object) return <div className="content-canvas object-page"><PageHeader breadcrumb="Objects" title="Records" headingRef={headingRef} /><LoadState load={objectLoad} what="object" onRetry={retryObject} /></div>;
 
+  const searchLabel = t('objects.list.search_label', {objects: object.pluralLabel.toLowerCase()});
   const viewSwitch = (boardField || calendarFields.length > 0) && !bin && <div className="object-view-switch" role="group" aria-label="View">
         <Button type="button" size="small" variant={showTable ? 'secondary' : 'quiet'} aria-pressed={showTable} onClick={() => chooseView('table')}>Table</Button>
         {boardField && <Button type="button" size="small" variant={showBoard ? 'secondary' : 'quiet'} aria-pressed={showBoard} onClick={() => chooseView('board')}>Board</Button>}
@@ -184,7 +209,7 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
       </div>;
 
   return <div className="content-canvas object-page">
-    <PageHeader breadcrumb={`Objects / ${object.label}`} title={bin ? `${object.pluralLabel} recycle bin` : object.pluralLabel} headingRef={headingRef}>
+    <PageHeader breadcrumb={t.rich('objects.breadcrumb', {object: quote(object.label)})} title={bin ? t.rich('recycle_bin.title', {objects: quote(object.pluralLabel)}) : object.pluralLabel} headingRef={headingRef}>
       {object.access.create && !bin && <Button aria-haspopup="dialog" onClick={() => guided ? setGuiding(true) : setCreating({})}>{guided ? guided.label : `New ${object.label.toLowerCase()}`}</Button>}
     </PageHeader>
     {guiding && guided && <GuidedCreateModal client={client} guided={guided} onNavigate={onNavigate} onClose={() => setGuiding(false)} onFullForm={() => { setGuiding(false); setCreating({}); }} />}
@@ -195,46 +220,49 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
     <div className="sr-only" aria-live="polite">{notice}</div>
     {notice && <Alert variant="info" title={notice} />}
     {compact && <div className="object-toolbar object-toolbar--compact">
-      <Button type="button" variant="secondary" size="small" aria-expanded={showFilters} aria-controls={`object-filters-${object.keyPrefix}`} onClick={() => setFiltersOpen(value => !value)}>{showFilters ? 'Hide search and filters' : filtering ? 'Search and filters (in use)' : 'Search and filters'}</Button>
+      <Button type="button" variant="secondary" size="small" aria-expanded={showFilters} aria-controls={`object-filters-${object.keyPrefix}`} onClick={() => setFiltersOpen(value => !value)}>{t(showFilters ? 'objects.list.filters_hide' : filtering ? 'objects.list.filters_in_use' : 'objects.list.filters')}</Button>
       {viewSwitch}
     </div>}
     <form id={`object-filters-${object.keyPrefix}`} hidden={!showFilters} className="object-toolbar" role="search" onSubmit={event => { event.preventDefault(); setCursor(undefined); setSubmitted(search.trim()); }}>
-      <TextField label={`Search ${object.pluralLabel.toLowerCase()}`} hideLabel placeholder={`Search ${object.pluralLabel.toLowerCase()}`} value={search} maxLength={100} onChange={event => setSearch(event.target.value)} />
-      <Button type="submit" variant="secondary">Search</Button>
+      <TextField label={t.accessibleName('objects.list.search_label', {objects: object.pluralLabel.toLowerCase()})} hideLabel placeholder={searchLabel} value={search} maxLength={100} onChange={event => setSearch(event.target.value)} />
+      <Button type="submit" variant="secondary">{t('objects.list.search')}</Button>
       {!bin && <Select label="Show" value={shown} onChange={event => { setCursor(undefined); setShown(event.target.value as typeof shown); }}>
         <option value="active">Active records</option>
         <option value="archived">Archived records</option>
         <option value="all">All records</option>
       </Select>}
-      {object.access.delete && <Button type="button" variant="quiet" aria-pressed={bin} onClick={() => { setCursor(undefined); setBin(value => !value); }}>{bin ? 'Back to records' : 'Recycle bin'}</Button>}
+      {object.access.delete && <Button type="button" variant="quiet" aria-pressed={bin} onClick={() => { setCursor(undefined); setBin(value => !value); if (bin && requestedBin) onNavigate(objectRoute(apiName)); }}>{t(bin ? 'recycle_bin.back' : 'recycle_bin.open')}</Button>}
       {!compact && viewSwitch}
     </form>
     {showBoard && boardField && <RecordBoard key={`${submitted}|${shown}|${attempt}`} client={client} object={object} field={boardField} search={submitted} status={shown} onOpen={record => onNavigate(recordRoute(object.apiName, record.id))}
       renderMoveForm={request => <BoardMoveForm client={client} object={object} field={boardField} request={request} onNavigate={onNavigate} />} />}
     {showCalendar && <RecordCalendar key={`${submitted}|${shown}|${attempt}`} client={client} object={object} fields={calendarFields} search={submitted} status={shown} onOpen={id => onNavigate(recordRoute(object.apiName, id))} onNew={presets => setCreating({presets})} preferenceScope={preferenceScope} />}
     {showTable && <>
-    {page.status !== 'ready' && <LoadState load={page} noun="record list" onRetry={() => setAttempt(value => value + 1)} />}
+    {page.status !== 'ready' && <LoadState load={page} what="list" onRetry={() => setAttempt(value => value + 1)} />}
     {bin && <RecycleBinNotice />}
-    {page.status === 'ready' && page.value.records.length === 0 && <EmptyState title={bin ? 'The recycle bin is empty' : submitted ? 'No matching records' : shown === 'archived' ? `No archived ${object.pluralLabel.toLowerCase()}` : `No ${object.pluralLabel.toLowerCase()} yet`} description={bin ? 'Deleted records appear here until they are restored or purged.' : submitted ? 'Try a different search.' : shown === 'archived' ? 'Archived records appear here. They stay readable but leave lists and search.' : object.access.create ? `Create the first ${object.label.toLowerCase()} to get started.` : 'Records you can see will appear here.'} />}
+    {page.status === 'ready' && page.value.records.length === 0 && <EmptyState title={bin ? t('recycle_bin.empty_title') : submitted ? 'No matching records' : shown === 'archived' ? `No archived ${object.pluralLabel.toLowerCase()}` : `No ${object.pluralLabel.toLowerCase()} yet`} description={bin ? t('recycle_bin.empty') : submitted ? 'Try a different search.' : shown === 'archived' ? 'Archived records appear here. They stay readable but leave lists and search.' : object.access.create ? `Create the first ${object.label.toLowerCase()} to get started.` : 'Records you can see will appear here.'} />}
     {/* On a phone, rows that swipe to their actions (and offer them in a ••• menu) stand in for the table. */}
     {page.status === 'ready' && page.value.records.length > 0 && compact && !bin && <RecordRows client={client} object={object} records={page.value.records} routeOf={record => recordRoute(object.apiName, record.id)} onNavigate={onNavigate}
       onChanged={saved => { setNotice(saved); setAttempt(value => value + 1); }} onCloseWithForm={(record, field, value) => setClosingRow({record, field, value})} />}
+    {page.status === 'ready' && page.value.records.length > 0 && compact && bin && <DeletedRows object={object} records={page.value.records} deletedOn={deletedOn} failure={restoreFailure} busy={restoring !== null} onRestore={record => void restore(record)} />}
     {closingRow && <RecordModal client={client} object={object} record={closingRow.record} title={t('objects.rows.close_as', {value: closingRow.field.options.find(option => option.value === closingRow.value)?.label ?? closingRow.value})} changes={{[closingRow.field.apiName]: closingRow.value}} offerNew={false} onNavigate={onNavigate} onClose={() => setClosingRow(null)} onSaved={saved => { setClosingRow(null); setNotice(t('objects.rows.saved', {name: saved.name})); setAttempt(value => value + 1); }} />}
-    {page.status === 'ready' && page.value.records.length > 0 && !(compact && !bin) && <div className="object-table-wrap">
+    {page.status === 'ready' && page.value.records.length > 0 && !compact && <div className="object-table-wrap">
       <table className="object-table">
         <caption className="sr-only">{object.pluralLabel}</caption>
-        <thead><tr><th scope="col">{object.nameLabel}</th>{columns.map(field => <th scope="col" key={field.apiName}>{field.label}</th>)}<th scope="col">{bin ? 'Deleted' : 'Last modified'}</th>{bin && <th scope="col"><span className="sr-only">Actions</span></th>}</tr></thead>
-        <tbody>{page.value.records.map(record => <tr key={record.id}>
-          <th scope="row">{bin ? record.name : <a href={recordRoute(object.apiName, record.id)} onClick={event => { event.preventDefault(); onNavigate(recordRoute(object.apiName, record.id)); }}>{record.name}</a>}{record.archivedAt && <> <Badge variant="warning">Archived</Badge></>}</th>
+        <thead><tr><th scope="col">{object.nameLabel}</th>{columns.map(field => <th scope="col" key={field.apiName}>{field.label}</th>)}<th scope="col">{bin ? t('recycle_bin.deleted') : 'Last modified'}</th>{bin && <th scope="col"><span className="sr-only">{t('common.actions')}</span></th>}</tr></thead>
+        <tbody>{page.value.records.map(record => <Fragment key={record.id}><tr>
+          <th scope="row">{bin ? record.name : <a href={recordRoute(object.apiName, record.id)} onClick={event => { event.preventDefault(); onNavigate(recordRoute(object.apiName, record.id)); }}>{record.name}</a>}{record.archivedAt && <> <Badge variant="warning">{t('objects.archived')}</Badge></>}</th>
           {columns.map(field => <td key={field.apiName}>{formatValue(field, record.values[field.apiName], record.related)}</td>)}
-          <td>{formatRecordTimestamp(record.updatedAt)}</td>
-          {bin && <td><Button size="small" variant="secondary" onClick={() => void restore(record)}>Restore</Button></td>}
-        </tr>)}</tbody>
+          <td>{bin ? deletedOn(record) : formatRecordTimestamp(record.updatedAt)}</td>
+          {bin && <td><RestoreButton record={record} busy={restoring !== null} onRestore={record => void restore(record)} /></td>}
+        </tr>
+        {bin && restoreFailure?.id === record.id && <tr><td colSpan={columns.length + 3}><Alert variant="danger" title={restoreFailure.text} /></td></tr>}
+        </Fragment>)}</tbody>
       </table>
     </div>}
     {page.status === 'ready' && (cursor || page.value.nextCursor) && <div className="object-pager">
-      {cursor && <Button variant="secondary" onClick={() => setCursor(undefined)}>First page</Button>}
-      {page.value.nextCursor && <Button variant="secondary" onClick={() => setCursor(page.value.nextCursor ?? undefined)}>Next page</Button>}
+      {cursor && <Button variant="secondary" onClick={() => setCursor(undefined)}>{t('objects.list.first_page')}</Button>}
+      {page.value.nextCursor && <Button variant="secondary" onClick={() => setCursor(page.value.nextCursor ?? undefined)}>{t('objects.list.next_page')}</Button>}
     </div>}
     </>}
   </div>;
@@ -388,7 +416,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
 
   if (!object || !record) {
     const pending = !object ? objectLoad : load;
-    return <div className="content-canvas object-page"><PageHeader breadcrumb={object ? `Objects / ${object.label}` : 'Objects'} title={object?.label ?? 'Record'} headingRef={headingRef} /><LoadState load={pending} noun={!object ? 'object' : 'record'} onRetry={!object ? retryObject : () => setAttempt(value => value + 1)} /></div>;
+    return <div className="content-canvas object-page"><PageHeader breadcrumb={object ? `Objects / ${object.label}` : 'Objects'} title={object?.label ?? 'Record'} headingRef={headingRef} /><LoadState load={pending} what={!object ? 'object' : 'record'} onRetry={!object ? retryObject : () => setAttempt(value => value + 1)} /></div>;
   }
 
   const remove = async () => {
@@ -518,9 +546,9 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
     <RecordConflictNotice apiName={object.apiName} recordId={record.id} onNavigate={onNavigate} />
     <ReturnedEditsNotice draft={returnedDraft} onNavigate={onNavigate} />
     {editDraft && !editing && canEdit && <p className="draft-notice">Unsaved draft from {formatDraftTime(editDraft.meta.changedAt)} <Button type="button" size="small" variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setEditing(true); }}>Continue editing</Button></p>}
-    {confirmDelete && <div className="object-confirm" role="alertdialog" aria-labelledby="object-confirm-title">
-      <p id="object-confirm-title"><strong>Delete {record.name}?</strong> It moves to the recycle bin, where it can be restored.</p>
-      <div className="object-page__actions"><Button variant="danger" onClick={() => void remove()} autoFocus>Delete</Button><Button variant="secondary" onClick={() => setConfirmDelete(false)}>Cancel</Button></div>
+    {confirmDelete && <div className="object-confirm" role="alertdialog" aria-labelledby="object-confirm-title" aria-describedby="object-confirm-help">
+      <p><strong id="object-confirm-title">{t.rich('objects.rows.delete_confirm', {name: quote(record.name)})}</strong> <span id="object-confirm-help">{t('objects.rows.delete_help', {days: RECYCLE_BIN_RETENTION_DAYS})}</span></p>
+      <div className="object-page__actions"><Button variant="danger" onClick={() => void remove()} autoFocus>{t('common.delete')}</Button><Button variant="secondary" onClick={() => setConfirmDelete(false)}>{t('common.cancel')}</Button></div>
     </div>}
     {editing && <RecordModal client={client} object={object} record={record} resume={resume} onNavigate={onNavigate} onClose={() => { setEditing(false); closeForm(); }} onSaved={(saved, next) => {
       // The first save is this record's edit; after Save & New, saves create others.
@@ -781,7 +809,7 @@ export function NewRecordPage({client, apiName, onNavigate, headingRef, draftId}
   const openedKey = opened.status === 'ready' ? opened.draft.document.key : undefined;
   const guidedDraft = !fullForm && guided && openedKey?.kind === 'create' && openedKey.guided === guided.id && opened.status === 'ready' ? opened.draft : undefined;
   useEffect(() => { if (object) document.title = `New ${object.label.toLowerCase()} - Limiara`; }, [object]);
-  if (!object || opened.status === 'loading') return <div className="content-canvas object-page"><PageHeader breadcrumb="Objects" title="New record" headingRef={headingRef} /><LoadState load={object ? {status: 'loading'} : objectLoad} noun="object" onRetry={retryObject} /></div>;
+  if (!object || opened.status === 'loading') return <div className="content-canvas object-page"><PageHeader breadcrumb="Objects" title="New record" headingRef={headingRef} /><LoadState load={object ? {status: 'loading'} : objectLoad} what="object" onRetry={retryObject} /></div>;
   return <div className="content-canvas object-page">
     <PageHeader breadcrumb={`Objects / ${object.label}`} title={`New ${object.label.toLowerCase()}`} headingRef={headingRef} />
     {sequence.created && <Created object={object} record={sequence.created} onNavigate={onNavigate} />}
