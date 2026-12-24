@@ -496,7 +496,7 @@ describe('the states, in both languages at 390 points', () => {
       await press('Selecionar todos os visíveis');
       expect(spoken()).toEqual(['3 selecionados']);
       await press('Restaurar 3');
-      expect(words(container.querySelector('.bin-page__notice'))).toBe('2 restaurados, e não foi possível restaurar 1. Foram repostas 2 ligações. 1 ligação não foi reposta porque o registo que a tinha mudou ou está na reciclagem.');
+      expect(words(container.querySelector('.bin-page__notice'))).toBe(`${reason.reason === 'unavailable' ? '1 restaurado, e não foi possível restaurar 1. Interrompido, com 1 registo por restaurar.' : '2 restaurados, e não foi possível restaurar 1.'} Foram repostas 2 ligações. 1 ligação não foi reposta porque o registo que a tinha mudou ou está na reciclagem.`);
       expect(words(rowOf('Boiler cover'))).toContain(text);
       again();
     }
