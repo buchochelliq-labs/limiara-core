@@ -651,9 +651,20 @@ it left open:
   before §11, and where a server keeps files' keys needs its own decision.
   Its store refuses a file with `files.unavailable`, and erases none.
 - **The purge erases a record's files itself,** in its own transaction.
-  Removed files and those of deleted fields and objects have a step of
-  their own, which nothing calls until the purge on the phone does, under
-  the same date.
+  Removed files, and those of deleted fields and objects, go in the same
+  transaction on the phone, at most 100 at a time, and only once the date
+  has come. A purge that fails or is cut short keeps the records and the
+  files, or leaves files without a key for the sweep.
+- **Deleting a field or an object notes the clock,** as deleting a record
+  does, and takes its time from the same clock, since its files wait from
+  then.
+- **The purge gives way to a lock, a close and a delete of the workspace:**
+  the batch under way is undone rather than waited for, and the next pass
+  does it again. The sweep stops at the lock, and is stopped before the
+  files close.
+- **A backup copy is asked itself whether it holds a file's key,** before it
+  is committed, since the purge and the sweep can erase the last one while
+  the copy is made. A file saved meanwhile refuses the copy too.
 
 ## Alternatives considered
 

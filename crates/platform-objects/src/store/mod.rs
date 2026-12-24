@@ -1153,7 +1153,9 @@ pub trait ObjectTx: Send {
         Ok(None)
     }
     /// Notes when the record stopped holding a file, or with `None` that it
-    /// holds it again. False when the file is erased or unknown.
+    /// holds it again. False when the file is erased or unknown. `at` is the
+    /// engine's own time (`stamp_time`), and the caller notes it in this
+    /// transaction (`note_removal_clock`), as for each delete.
     async fn set_file_removed(
         &mut self,
         _id: Uuid,

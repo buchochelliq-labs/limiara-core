@@ -788,6 +788,9 @@ pub struct Controller {
     /// The local workspaces' ids, read at [`Controller::resume`] and kept
     /// with the list, so a sign-in can refuse one at once.
     local_ids: Mutex<Vec<Uuid>>,
+    /// How many wait for `local_open` to close or lock the workspace
+    /// ([`Controller::local_open_to_close`]). A purge batch stops for them.
+    local_closing: tokio::sync::watch::Sender<usize>,
     /// The open local workspace's id and files.
     local_open: tokio::sync::Mutex<Option<(Uuid, Arc<SqliteTenantDatabases>)>>,
     /// Whether syncing may use the network now: false while the member's
@@ -957,6 +960,22 @@ fn backup_scratch(directory: &std::path::Path) -> PathBuf {
     std::env::temp_dir().join("workspace-backups").join(name)
 }
 
+/// One who waits to close the open local workspace, counted while it does.
+struct LocalClosing<'a>(&'a tokio::sync::watch::Sender<usize>);
+
+impl<'a> LocalClosing<'a> {
+    fn new(waiting: &'a tokio::sync::watch::Sender<usize>) -> Self {
+        waiting.send_modify(|waiting| *waiting += 1);
+        Self(waiting)
+    }
+}
+
+impl Drop for LocalClosing<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|waiting| *waiting -= 1);
+    }
+}
+
 /// What a background wake did ([`Controller::wake`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -1028,6 +1047,7 @@ impl Controller {
             prepared: Mutex::new(None),
             push: Mutex::new(None),
             local_ids: Mutex::new(Vec::new()),
+            local_closing: Default::default(),
             local_open: tokio::sync::Mutex::new(None),
             local_files,
             file_sweep: Default::default(),
@@ -3172,6 +3192,16 @@ impl Controller {
         Ok(Some(recent.id))
     }
 
+    /// `local_open`, to lock, close or delete the open local workspace. A
+    /// batch that empties its recycle bins and holds it gives up at once:
+    /// it can be waiting for the file longer than the phone allows.
+    async fn local_open_to_close(
+        &self,
+    ) -> tokio::sync::MutexGuard<'_, Option<(Uuid, Arc<SqliteTenantDatabases>)>> {
+        let _waiting = LocalClosing::new(&self.local_closing);
+        self.local_open.lock().await
+    }
+
     /// Closes the open local workspace's file without closing the
     /// workspace, as when the phone locks and iOS makes files under
     /// complete protection unreadable. Until [`resume_local`]
@@ -3180,7 +3210,7 @@ impl Controller {
     /// `409 storage.workspace_locked` instead of holding a file the phone
     /// is about to lock.
     pub async fn suspend_local(&self) {
-        let _open = self.local_open.lock().await;
+        let _open = self.local_open_to_close().await;
         let _mark = self.mark(crate::marks::Action::Lock);
         self.local_files.suspend().await;
     }
@@ -3204,8 +3234,8 @@ impl Controller {
     ///
     /// Each batch holds `local_open`, which every open, close, lock and
     /// delete holds too, so none runs while the workspace is half open or
-    /// its files are closed, and a phone being locked waits for one batch
-    /// at most.
+    /// its files are closed. A batch gives way to a lock, a close or a
+    /// delete that waits for it, and is undone; the pass then ends early.
     pub async fn empty_recycle_bins(
         &self,
     ) -> Result<Option<platform_objects::PurgeOutcome>, platform_objects::ObjectError> {
@@ -3228,14 +3258,30 @@ impl Controller {
                 ObjectCaller::system(*id),
             )
             .with_own_recycle_bin(self.wall_clock());
-            let done = engine.purge_own_batch(&mut run).await?;
-            let platform_objects::OwnPurge::Ran { purged, more } = done else {
+            let mut closing = self.local_closing.subscribe();
+            // Dropped at any moment, a batch is rolled back, or committed
+            // with its files left for the sweep.
+            let done = tokio::select! {
+                biased;
+                () = async { let _ = closing.wait_for(|waiting| *waiting > 0).await; } => {
+                    return Ok(Some(outcome));
+                }
+                done = engine.purge_own_batch(&mut run) => done?,
+            };
+            let platform_objects::OwnPurge::Ran {
+                purged,
+                files: erased,
+                more,
+            } = done
+            else {
                 outcome.complete = true;
                 return Ok(Some(outcome));
             };
             if purged > 0 {
                 outcome.purged += purged;
                 outcome.batches += 1;
+            }
+            if purged > 0 || erased > 0 {
                 // A change for the next automatic backup, as a write is.
                 self.changed_since_backup.store(true, Ordering::SeqCst);
             }
@@ -3280,7 +3326,7 @@ impl Controller {
     }
 
     /// Stops the passes. The caller holds `local_open`, as each batch does,
-    /// so none is cut off.
+    /// so none is running.
     fn stop_emptying_recycle_bins(&self) {
         if let Some(task) = self
             .removal_task
@@ -3396,7 +3442,7 @@ impl Controller {
     /// Closes the open local workspace, and answers the backup copied as
     /// it closed, still to be written to its folder.
     async fn close_local_copying(&self) -> Option<PreparedBackup> {
-        let mut open = self.local_open.lock().await;
+        let mut open = self.local_open_to_close().await;
         let prepared = match open.as_ref() {
             Some(_) => self
                 .prepare_auto_backup(&open, crate::auto_backup::BackupTrigger::Closing)
@@ -3477,7 +3523,7 @@ impl Controller {
                 let _ = delivery.await;
             }
         }
-        let mut open = self.local_open.lock().await;
+        let mut open = self.local_open_to_close().await;
         // A change not yet backed up is kept for the next launch.
         if let Some((id, _)) = open.as_ref() {
             if self.changed_since_backup.swap(false, Ordering::SeqCst) {
@@ -3531,7 +3577,7 @@ impl Controller {
     /// list. It cannot be undone. The shell confirms with the member and
     /// asks for the phone's own owner check before it calls this.
     pub async fn delete_local(&self, id: Uuid) -> Result<(), LocalError> {
-        let mut open = self.local_open.lock().await;
+        let mut open = self.local_open_to_close().await;
         let _mark = self.mark(crate::marks::Action::LocalDelete);
         let workspaces = self.read_local_list().await?;
         if !workspaces.iter().any(|local| local.id == id) {
