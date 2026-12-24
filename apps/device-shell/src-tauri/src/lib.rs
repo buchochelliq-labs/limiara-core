@@ -21,6 +21,9 @@
 //! - `/api/device/activity` keeps the member's setting for the activity in
 //!   progress on the lock screen, says what the workspace declares, and
 //!   answers a tap on it (`activity`);
+//! - `/api/device/reminders` keeps the member's setting for the notices
+//!   some minutes before their own records, and answers a tap on one, on
+//!   the iPhone app only (`reminders`);
 //! - `/api/device/energy` answers the phone's battery reports, exports
 //!   them, and turns sharing their daily summaries with the signed-in
 //!   workspace on and off (`energy`);
@@ -60,6 +63,7 @@ pub mod message_open;
 #[cfg(any(mobile, test))]
 pub mod phone;
 pub mod probe;
+pub mod reminders;
 pub mod speech;
 
 /// The app's own sign-in route, answered by the shell rather than the
@@ -127,6 +131,9 @@ pub struct Shell {
     /// The activity in progress on the lock screen, where the device has
     /// it (ADR 0054): only the iPhone app.
     activity: Arc<activity::Activities>,
+    /// The notices before the member's own records, where the device has
+    /// them.
+    reminders: Arc<reminders::Reminders>,
     /// The platform's file sheets, for manual exports and restore.
     files: backup::FileState,
     /// An automatic backup after a change is on its way: later changes
@@ -239,6 +246,7 @@ impl Shell {
             speech: Arc::new(speech::Listening::none()),
             arrival: Arc::new(arrival::Arrivals::none()),
             activity: Arc::new(activity::Activities::none()),
+            reminders: Arc::new(reminders::Reminders::none()),
             files: backup::FileState::none(),
             backup_asked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             appearance: appearance::AppearanceState::default(),
@@ -346,6 +354,12 @@ impl Shell {
     /// Where `/api/device/arrival` reaches the phone's circles.
     pub fn with_arrival(mut self, arrivals: arrival::Arrivals) -> Self {
         self.arrival = Arc::new(arrivals);
+        self
+    }
+
+    /// Where `/api/device/reminders` reaches the phone's notices.
+    pub fn with_reminders(mut self, reminders: reminders::Reminders) -> Self {
+        self.reminders = Arc::new(reminders);
         self
     }
 
@@ -477,6 +491,10 @@ impl Shell {
         }
         if path == activity::ACTIVITY_PATH || path == activity::ACTIVITY_OPENED_PATH {
             let response = self.activity.respond(&self.controller, &request).await;
+            return secure(no_store(response));
+        }
+        if path == reminders::REMINDERS_PATH || path == reminders::REMINDERS_OPENED_PATH {
+            let response = self.reminders.respond(&self.controller, &request).await;
             return secure(no_store(response));
         }
         if path == message_open::MESSAGE_PATH {

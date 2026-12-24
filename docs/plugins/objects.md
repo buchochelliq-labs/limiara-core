@@ -773,6 +773,41 @@ has no merge field, so it cannot name a record. A workspace cannot
 relabel it: the words on a lock screen are only ever the plugin's, in the
 member's language where the plugin has it and in English otherwise.
 
+## Reminders
+
+A plugin may declare, at the top level of its manifest, before which of
+its records a phone may remind its member
+([ADR 0054](../adr/0054-notifications-the-phone-writes.md) §2):
+
+```toml
+[[reminders]]
+name = "next_visit"
+object = "visit"
+before = "scheduled_start"       # an indexed date-and-time field
+when = { field = "status", values = ["scheduled", "on_the_way"] }
+[reminders.text]                 # the whole notice: names nothing
+en = "{minutes, plural, one {Your next job starts in # minute} other {Your next job starts in # minutes}}"
+[reminders.setting]              # the member's switch
+en = "Remind me before my next job"
+```
+
+The declaration is inert, as an activity's is. Once a member turned it
+on, on their own phone, the phone shows the text a number of minutes
+before the time in `before`, for the member's own records whose `when`
+field holds one of the values. The member picks 10, 15, 30, 45 or 60
+minutes; 30 until they do.
+
+Reading a manifest checks the object, `when` and the number of
+declarations as for an activity, and that `before` is a date-and-time
+field with `indexed = true`, since the phone reads the records soonest
+first (`ManifestError::InvalidReminder`). `setting` is a text of the same
+kind as an activity's. `text` is one plural message over `minutes` and
+nothing around it: each form is a whole sentence of at most 120 plain
+characters with `#`, the number, once, and `other` is always given. The
+forms are CLDR's (`one`, `few`, `many` and so on), chosen by the language
+the text is in. There is no other argument and no merge field, and a
+workspace cannot relabel it. An apostrophe is an ordinary character.
+
 ## Dashboard cards
 
 A plugin may declare dashboard cards (ADR 0041 §5) at the top level of its

@@ -3,6 +3,7 @@ import {Alert, Button, Select, Skeleton} from '../components/ui';
 import {ArrivalError, arrivalChangedEvent, type ArrivalFailure, type ArrivalState} from '../device/arrival';
 import {ArrivalContext} from '../device/arrivalContext';
 import {useLanguage, useT} from '../i18n';
+import {useExplanationFocus} from './useExplanationFocus';
 
 export const arrivalSettingsRoute = '/settings/arrival';
 
@@ -37,6 +38,7 @@ export function ArrivalSettingsPage({onNavigate, headingRef}: {onNavigate: (rout
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<ArrivalFailure | null>(null);
   const explainId = useId();
+  const explanation = useExplanationFocus(explaining);
   useEffect(() => { document.title = t('shell.document_title', {page: t('settings.arrival.title')}); }, [t]);
   useEffect(() => {
     if (!client) return;
@@ -77,10 +79,10 @@ export function ArrivalSettingsPage({onNavigate, headingRef}: {onNavigate: (rout
       {failed === 'denied' && <Alert variant="warning" title={t('settings.arrival.denied_title')}>{t('settings.arrival.denied')}</Alert>}
       {failed !== null && failed !== 'denied' && <Alert variant="danger" title={t('settings.arrival.failed_title')}>{t('settings.arrival.failed')}</Alert>}
       {!state.enabled && !explaining && <div className="arrival-settings__actions">
-        <Button onClick={() => { setFailed(null); setExplaining(true); }}>{t('settings.arrival.turn_on')}</Button>
+        <Button ref={explanation.switchRef} onClick={() => { setFailed(null); setExplaining(true); }}>{t('settings.arrival.turn_on')}</Button>
       </div>}
       {!state.enabled && explaining && <section className="arrival-settings__explain" aria-labelledby={explainId}>
-        <h2 id={explainId}>{t('settings.arrival.explain.title')}</h2>
+        <h2 id={explainId} ref={explanation.headingRef} tabIndex={-1}>{t('settings.arrival.explain.title')}</h2>
         <ul>
           <li>{t('settings.arrival.explain.position')}</li>
           <li>{t('settings.arrival.explain.circles')}</li>
@@ -102,7 +104,7 @@ export function ArrivalSettingsPage({onNavigate, headingRef}: {onNavigate: (rout
           </Select>
         </form>
         <div className="arrival-settings__actions">
-          <Button variant="secondary" loading={busy} onClick={() => void change({enabled: false})}>{t('settings.arrival.turn_off')}</Button>
+          <Button ref={explanation.switchRef} variant="secondary" loading={busy} onClick={() => void change({enabled: false})}>{t('settings.arrival.turn_off')}</Button>
         </div>
       </>}
       <p className="arrival-settings__note">{t('settings.arrival.yours')}</p>

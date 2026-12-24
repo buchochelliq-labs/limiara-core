@@ -1,5 +1,6 @@
 import Tauri
 import UIKit
+import UserNotifications
 import WebKit
 
 #if canImport(ActivityKit)
@@ -15,6 +16,40 @@ class ShownArgs: Decodable {
 
 class ShowArgs: Decodable {
     let activity: ShownArgs?
+}
+
+class NoticeArgs: Decodable {
+    let id: String
+    let text: String
+    let at: Int64
+}
+
+class SetNoticesArgs: Decodable {
+    let notices: [NoticeArgs]
+    let keep: [String]
+}
+
+/// What every notice's identifier starts with. Another plugin's
+/// notifications start with something else, and are never read, changed or
+/// removed here.
+private let noticePrefix = "device.notices."
+
+/// Whether every one of several calls iOS answers in its own time worked.
+private final class Tally {
+    private let lock = NSLock()
+    private var failed = false
+
+    func fail() {
+        lock.lock()
+        failed = true
+        lock.unlock()
+    }
+
+    var whole: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !failed
+    }
 }
 
 /// Says which step ran, never a label, a time or a token.
@@ -50,15 +85,28 @@ private func say(_ message: String) {
 /// Live Activities need iOS 16.1; on anything older, and on an iPad for
 /// now (ADR 0054 §2), every call answers "unavailable" and shows nothing.
 ///
+/// The plugin also holds the app's notices: local notifications iOS shows
+/// at a time of their own, with the app closed too. The app hands it the
+/// whole list each time (`setNotices`): a text, a time and an opaque id
+/// each. Whatever else this plugin wrote is cleared, pending or shown. A
+/// notice carries its text and its id, and nothing more: no title, no
+/// badge, no buttons. Tapping one opens the app and tells it the id.
+///
 /// Untested until a device has it; see docs/plugins/device-plugins.md.
-class NoticesPlugin: Plugin {
+class NoticesPlugin: Plugin, UNUserNotificationCenterDelegate {
     private let lock = NSLock()
     private var events: [JsonObject] = []
     private var waiting: Invoke?
     private var observers: [NSObjectProtocol] = []
+    /// A notification delegate set before this one: asked about everything
+    /// that is not this plugin's.
+    private weak var earlier: UNUserNotificationCenterDelegate?
 
     override init() {
         super.init()
+        let center = UNUserNotificationCenter.current()
+        earlier = center.delegate
+        center.delegate = self
         observers.append(
             NotificationCenter.default.addObserver(
                 forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
@@ -96,12 +144,234 @@ class NoticesPlugin: Plugin {
             lock.unlock()
             invoke.resolve(event)
         } else {
-            // One is enough for a reader that is not there yet: every
-            // event says the same thing.
-            if events.isEmpty {
-                events.append(event)
-            }
+            // One of each kind is enough for a reader that is not there
+            // yet: coming in front twice says the same thing, and only the
+            // last notice tapped is opened.
+            let kind = event["kind"] as? String
+            events.removeAll { ($0["kind"] as? String) == kind }
+            events.append(event)
             lock.unlock()
+        }
+    }
+
+    // MARK: - Notices
+
+    /// Whether the member lets the app notify them, without asking.
+    @objc public func noticesState(_ invoke: Invoke) {
+        answerAllowed(invoke)
+    }
+
+    /// Has iOS ask the member, if it never did. Once they answered, iOS
+    /// asks nothing and answers the same.
+    @objc public func askNotices(_ invoke: Invoke) {
+        DispatchQueue.main.async { [weak self] in
+            guard UIDevice.current.userInterfaceIdiom == .phone else {
+                invoke.resolve(["notices": "unavailable"])
+                return
+            }
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) {
+                _, _ in
+                guard let self = self else {
+                    invoke.reject("the plugin is gone")
+                    return
+                }
+                self.answerAllowed(invoke)
+            }
+        }
+    }
+
+    private func answerAllowed(_ invoke: Invoke) {
+        DispatchQueue.main.async {
+            guard UIDevice.current.userInterfaceIdiom == .phone else {
+                invoke.resolve(["notices": "unavailable"])
+                return
+            }
+            UNUserNotificationCenter.current().getNotificationSettings { settings in
+                switch settings.authorizationStatus {
+                case .notDetermined: invoke.resolve(["notices": "not_asked"])
+                case .denied: invoke.resolve(["notices": "off_in_system"])
+                default: invoke.resolve(["notices": "ready"])
+                }
+            }
+        }
+    }
+
+    /// Makes iOS hold exactly the notices given, and answers once it does.
+    /// What must go goes first, even when a new one cannot be added.
+    /// Rejects when something could not be made so: the app then hands the
+    /// list again. The app makes one call at a time.
+    @objc public func setNotices(_ invoke: Invoke) throws {
+        let args = try invoke.parseArgs(SetNoticesArgs.self)
+        let center = UNUserNotificationCenter.current()
+        let wanted = Set((args.notices.map { $0.id } + args.keep).map { noticePrefix + $0 })
+        NoticesPlugin.clear(center, keeping: wanted) { cleared, pending in
+            center.getNotificationSettings { settings in
+                let status = settings.authorizationStatus
+                // Without the member's leave nothing can be shown. The app
+                // hands the list again when it next comes in front.
+                if status == .notDetermined || status == .denied {
+                    NoticesPlugin.settle(invoke, cleared: cleared, added: true)
+                    return
+                }
+                NoticesPlugin.add(center, args.notices, pending: pending) { added in
+                    NoticesPlugin.settle(invoke, cleared: cleared, added: added)
+                }
+            }
+        }
+    }
+
+    private static func settle(_ invoke: Invoke, cleared: Bool, added: Bool) {
+        guard cleared else {
+            say("a notice could not be cleared")
+            invoke.reject("a notice could not be cleared")
+            return
+        }
+        guard added else {
+            say("a notice could not be written")
+            invoke.reject("a notice could not be written")
+            return
+        }
+        say("the notices are as the app said")
+        invoke.resolve()
+    }
+
+    /// This plugin's notifications that iOS holds: the ones still to show,
+    /// and the identifiers of all, shown ones too. Pending ones are read
+    /// first, so one shown between the two reads is found by the second.
+    private static func held(
+        _ center: UNUserNotificationCenter,
+        _ done: @escaping (_ pending: [UNNotificationRequest], _ all: Set<String>) -> Void
+    ) {
+        center.getPendingNotificationRequests { requests in
+            let pending = requests.filter { $0.identifier.hasPrefix(noticePrefix) }
+            center.getDeliveredNotifications { delivered in
+                let shown = delivered.map { $0.request.identifier }
+                    .filter { $0.hasPrefix(noticePrefix) }
+                done(pending, Set(pending.map { $0.identifier } + shown))
+            }
+        }
+    }
+
+    /// Clears every notice not in `wanted`, pending or shown, then looks
+    /// again. Answers whether none is left, and what is still to show.
+    private static func clear(
+        _ center: UNUserNotificationCenter, keeping wanted: Set<String>,
+        _ done: @escaping (_ cleared: Bool, _ pending: [UNNotificationRequest]) -> Void
+    ) {
+        held(center) { pending, all in
+            let gone = Array(all.subtracting(wanted))
+            guard !gone.isEmpty else {
+                done(true, pending)
+                return
+            }
+            // Pending first: one shown meanwhile is then removed as shown.
+            center.removePendingNotificationRequests(withIdentifiers: gone)
+            center.removeDeliveredNotifications(withIdentifiers: gone)
+            NoticesPlugin.held(center) { left, all in
+                done(all.isSubset(of: wanted), left)
+            }
+        }
+    }
+
+    /// Adds the notices iOS does not hold already with the same words. One
+    /// whose time has passed meanwhile is not written: it would be untrue.
+    private static func add(
+        _ center: UNUserNotificationCenter, _ notices: [NoticeArgs],
+        pending: [UNNotificationRequest], _ done: @escaping (Bool) -> Void
+    ) {
+        var words: [String: String] = [:]
+        for request in pending {
+            words[request.identifier] = request.content.body
+        }
+        let now = Int64(Date().timeIntervalSince1970)
+        let missing = notices.filter { $0.at > now && words[noticePrefix + $0.id] != $0.text }
+        let group = DispatchGroup()
+        let tally = Tally()
+        for notice in missing {
+            guard let time = NoticesPlugin.moment(at: notice.at) else {
+                tally.fail()
+                continue
+            }
+            let content = UNMutableNotificationContent()
+            content.body = notice.text
+            content.sound = .default
+            if #available(iOS 15.0, *) {
+                // Without the Time Sensitive entitlement iOS shows it as
+                // an ordinary notification.
+                content.interruptionLevel = .timeSensitive
+            }
+            group.enter()
+            // The same identifier replaces the one iOS holds.
+            center.add(
+                UNNotificationRequest(
+                    identifier: noticePrefix + notice.id, content: content, trigger: time)
+            ) { error in
+                if error != nil {
+                    tally.fail()
+                }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) {
+            done(tally.whole)
+        }
+    }
+
+    /// A moment in time, not a clock reading: the date is spelt out in UTC,
+    /// so neither summer time nor another time zone moves it, and a clock
+    /// that is corrected moves it with the clock.
+    private static func moment(at seconds: Int64) -> UNNotificationTrigger? {
+        guard let utc = TimeZone(secondsFromGMT: 0) else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = utc
+        var date = calendar.dateComponents(
+            [.year, .month, .day, .hour, .minute, .second],
+            from: Date(timeIntervalSince1970: TimeInterval(seconds)))
+        date.calendar = calendar
+        date.timeZone = utc
+        return UNCalendarNotificationTrigger(dateMatching: date, repeats: false)
+    }
+
+    /// The member tapped a notification, or put it away.
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let identifier = response.notification.request.identifier
+        guard identifier.hasPrefix(noticePrefix) else {
+            let handled: Void? = earlier?.userNotificationCenter?(
+                center, didReceive: response, withCompletionHandler: completionHandler)
+            if handled == nil {
+                completionHandler()
+            }
+            return
+        }
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            say("a notice was tapped")
+            emit(["kind": "tapped", "id": String(identifier.dropFirst(noticePrefix.count))])
+        }
+        completionHandler()
+    }
+
+    /// A notice whose time comes with the app in front is shown all the
+    /// same: the app says nothing of it itself.
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) ->
+            Void
+    ) {
+        guard notification.request.identifier.hasPrefix(noticePrefix) else {
+            let handled: Void? = earlier?.userNotificationCenter?(
+                center, willPresent: notification, withCompletionHandler: completionHandler)
+            if handled == nil {
+                completionHandler([])
+            }
+            return
+        }
+        if #available(iOS 14.0, *) {
+            completionHandler([.banner, .list, .sound])
+        } else {
+            completionHandler([.alert, .sound])
         }
     }
 

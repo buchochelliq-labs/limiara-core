@@ -18,6 +18,7 @@ so sharing, permissions and the offline lease still decide.
 | `device.route_context` | The current-route context: which object or record the web shell shows, by id. |
 | `device.assistant` | The assistant bridge: the `assistant.v1` operations and the index stream, for a system assistant. |
 | `device.activity` | What the phone shows as in progress on its lock screen ([ADR 0054](../adr/0054-notifications-the-phone-writes.md) §2): a label, a start time, the time from which that is no longer known to be true and an opaque token, or nothing; and reporting that it was tapped. It reads no record, but what it shows comes from the member's records and a tap is taken as the member's, so it is the shell's own: no plugin an app adds may declare it. |
+| `device.notices` | The notices the phone shows at a time of their own ([ADR 0054](../adr/0054-notifications-the-phone-writes.md) §2): a text, a time and an opaque id each; and reporting that one was tapped. It reads no record, but which there are comes from the member's records, so it is the shell's own: no plugin an app adds may declare it. |
 | `device.arrival` | The arrival prompt's circles (ADR 0041 §13): an opaque token, a centre, a radius and a window each, with the question's words; and reporting that one was entered, left or answered. It reads no record, but the centres come from the member's records, so it is the shell's own: no plugin an app adds may declare it. |
 
 Declare them with `platform_device::capabilities::PluginDeclaration`, and
@@ -31,13 +32,15 @@ let refused = grant.replica_changes();    // not declared: device.capability_not
 ```
 
 An unknown capability name refuses the whole declaration
-(`device.capability_unknown`). Only `device.arrival` needs an OS
-permission (location, asked when the member turns the prompt on), and
-the web view reaches none of them: no route of the local command bridge
+(`device.capability_unknown`). Two need an OS
+permission, asked when the member turns the feature on: `device.arrival`
+(location and notifications) and `device.notices` (notifications). The
+web view reaches none of them: no route of the local command bridge
 serves the feed, and the route context only takes messages from the web
 shell, never hands them back.
 
-A local workspace grants only `device.arrival` and `device.activity`
+A local workspace grants only `device.arrival`, `device.activity` and
+`device.notices`
 ([ADR 0054](../adr/0054-notifications-the-phone-writes.md) §2); the feed,
 the route context and the assistant stay closed there.
 
@@ -94,6 +97,50 @@ the activity's type.
   an iPhone: the lock screen and the Dynamic Island, a start from the
   Start tap, the end on Done, the eight-hour end and the restart on
   coming forward, the tap, and what a force-quit does are unchecked.
+
+## Notices
+
+`grant.notices()` gives a `ReminderHandle`. `changed()` answers every
+notice the OS should hold, once the app knows it, then each time that
+changes and each time the app comes in front: the pending ones, each with
+an id, a text and a time (seconds since the Unix epoch), and the ids of
+those already shown whose record is still ahead. Make the OS hold exactly
+those: write the pending ones, leave the shown ones, and clear everything
+else this plugin wrote, pending or shown. Then call `holds(change)`: an
+app woken in the background waits for it before it tells the OS that it
+is done. When the OS could not be made to hold them, say nothing and try
+again: an empty list is what clears them after a sign-out or a wipe.
+Until the first answer, touch nothing. `tapped(id)` reports a tap.
+
+What there is to hold is decided in `platform-device`, reading as the
+member: their own records that a plugin's
+[`[[reminders]]`](objects.md#reminders) declares, in the next seven days,
+the member's lead time before each; at most eight pending, one for
+records at the same time, none after the lease and none whose time has
+passed.
+
+The shell's own `device-notices` plugin (iOS) is the only holder
+(`device.capability_shell_only`). Its Swift half writes local
+notifications:
+
+- **Identifiers** start with `device.notices.`; the arrival prompt's start
+  with `device.arrival.`. Each plugin reads, changes and removes only its
+  own, and hands on what the notification centre's one delegate hears
+  about the other's.
+- **Content** is the text and the default sound: no title, subtitle,
+  badge, category, thread or attachment.
+- **Time.** The trigger is a date and time spelt out in UTC, so summer
+  time and another time zone move nothing. A clock the member sets by
+  hand moves it with the clock.
+- **iOS versions.** Time-sensitive is behind `#available(iOS 15.0, *)`,
+  the banner and list options behind iOS 14. An iPad answers
+  `unavailable`.
+- **Not yet run.** CI compiles the Swift. Everything else needs an
+  iPhone: a notice shown with the app closed, force-quit and in a Focus;
+  the tap, from a cold launch too; a clear after a sign-out, a wipe in the
+  background, and a turn-off; how soon iOS says a removed notice is gone
+  (until it does, the clear counts as refused and is tried again after ten
+  seconds); and both plugins' notifications side by side.
 
 ## Arrival circles
 

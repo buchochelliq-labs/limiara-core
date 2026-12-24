@@ -55,6 +55,7 @@ pub mod energy_share;
 pub mod feed;
 pub mod marks;
 pub mod plugins;
+pub mod reminders;
 pub mod route;
 
 use async_trait::async_trait;

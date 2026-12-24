@@ -1253,7 +1253,7 @@ written but not yet run on an iPhone).
 - **iOS versions.** Region monitoring and the notification need iOS 13;
   the authorization status is read through the iOS 14 API where it
   exists; time-sensitive delivery is set on iOS 15 and later and takes
-  effect only once the app carries that entitlement (ADR 0054).
+  effect with the entitlement the app carries since ADR 0054's reminder.
 
 ### 14. Quotes, invoices and payments
 

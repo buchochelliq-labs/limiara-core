@@ -7,5 +7,12 @@
 	     a release build signed for distribution uses production. -->
 	<key>aps-environment</key>
 	<string>development</string>
+	<!-- The notices written on the phone and the question on arriving may
+	     be shown through a Focus and the notification summary, when the
+	     member lets them (ADR 0054 §9). The App ID needs the Time Sensitive
+	     Notifications capability, and the profile must be made after it was
+	     turned on: see docs/operations/testflight.md. -->
+	<key>com.apple.developer.usernotifications.time-sensitive</key>
+	<true/>
 </dict>
 </plist>

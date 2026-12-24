@@ -33,6 +33,7 @@ use crate::assistant::DeviceAssistantSettings;
 use crate::capabilities::{LocalServices, PluginDeclaration, PluginGrant};
 use crate::energy_share::{EnergyDays, EnergySharing, EnergySharingError, EnergySharingStatus};
 use crate::feed::{ClearReason, FeedTap};
+use crate::reminders::{ReminderService, ReminderSettings, ReminderSettingsError};
 use crate::{
     device_databases, Bridge, DatabaseKey, DatabaseKeys, DeviceHost, KeyError, Member, Workspace,
 };
@@ -125,6 +126,11 @@ pub struct StoredSession {
     /// with the session, so whoever signs in next starts with none.
     #[serde(default, skip_serializing_if = "ActivitySettings::is_default")]
     pub activity: ActivitySettings,
+    /// The reminders the member turned on for this device (ADR 0054 §7):
+    /// none until they turn one on. They go with the session, so whoever
+    /// signs in next starts with none.
+    #[serde(default, skip_serializing_if = "ReminderSettings::is_default")]
+    pub reminders: ReminderSettings,
 }
 
 impl fmt::Debug for StoredSession {
@@ -211,6 +217,10 @@ pub struct LocalWorkspace {
     /// backup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<ActivitySettings>,
+    /// The reminders its owner turned on for this device (ADR 0054 §7):
+    /// none until they turn one on. Not in a backup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminders: Option<ReminderSettings>,
 }
 
 /// The keychain entry that lists the device's local workspaces, apart
@@ -1095,11 +1105,15 @@ impl Controller {
                 // The activity in progress reads the same workspaces, as
                 // the same member (ADR 0054 §2).
                 self.local.activity().opened(bridge.host().engine().clone());
+                self.local
+                    .reminders()
+                    .opened(bridge.host().engine().clone());
             }
             _ => {
                 self.local.arrival().detached();
                 // What the phone shows stays until the app knows better.
                 self.local.activity().detached();
+                self.local.reminders().detached();
             }
         }
         if let Ok(mut slot) = self.bridge.write() {
@@ -1300,6 +1314,96 @@ impl Controller {
         self.local.activity().forward().await;
     }
 
+    /// The reminders the member turned on for this device.
+    pub fn reminder_settings(&self) -> ReminderSettings {
+        self.local.reminders().settings()
+    }
+
+    /// Changes the member's reminders on this device and keeps them with
+    /// the stored session or the local workspace's entry, never in the
+    /// workspace. What is turned off is cleared from the phone at once,
+    /// whatever can be read.
+    ///
+    /// `change` is given the settings as they are kept, and what it answers
+    /// is saved and put in force under the same lock: two changes at once
+    /// both count, so one of the language never brings back a reminder the
+    /// member is turning off. An error it answers changes nothing.
+    pub async fn change_reminder_settings(
+        &self,
+        change: impl FnOnce(&ReminderSettings) -> Result<ReminderSettings, ReminderSettingsError> + Send,
+    ) -> Result<(), ReminderSettingsError> {
+        let not_saved = |error: &dyn std::fmt::Display| {
+            tracing::warn!(%error, "the reminder setting was not kept");
+            ReminderSettingsError::NotSaved
+        };
+        let sink = self
+            .active
+            .lock()
+            .await
+            .as_ref()
+            .map(|active| active.sink.clone());
+        if let Some(sink) = sink {
+            let mut stored = sink.stored.lock().await;
+            if sink.closed.load(Ordering::SeqCst) {
+                return Err(ReminderSettingsError::NoWorkspace);
+            }
+            let settings = change(&stored.reminders)?;
+            let before = std::mem::replace(&mut stored.reminders, settings.clone());
+            if let Err(error) = self.services.vault.save(&stored).await {
+                stored.reminders = before;
+                return Err(not_saved(&error));
+            }
+            self.local.reminders().set_settings(settings);
+        } else {
+            let open = self.local_open.lock().await;
+            let Some((id, _)) = open.as_ref() else {
+                return Err(ReminderSettingsError::NoWorkspace);
+            };
+            let mut workspaces = self
+                .read_local_list()
+                .await
+                .map_err(|error| not_saved(&error))?;
+            let entry = workspaces
+                .iter_mut()
+                .find(|local| local.id == *id)
+                .ok_or(ReminderSettingsError::NoWorkspace)?;
+            let settings = change(&entry.reminders.clone().unwrap_or_default())?;
+            entry.reminders = (!settings.is_default()).then(|| settings.clone());
+            self.save_local_list(&workspaces)
+                .await
+                .map_err(|error| not_saved(&error))?;
+            self.local.reminders().set_settings(settings);
+        }
+        self.local.reminders().forward().await;
+        Ok(())
+    }
+
+    /// The app came in front of the member on an unlocked phone, for the
+    /// reminders: what a launch behind a locked phone could not open is
+    /// tried again ([`Self::arrival_foreground`]); then, with no workspace
+    /// open the phone holds no notice, and with one, what it holds is read
+    /// again and handed to it again.
+    pub async fn reminders_foreground(self: &Arc<Self>) {
+        self.arrival_foreground().await;
+        if self.phase() == Phase::SignedOut {
+            self.local.reminders().settle();
+        }
+        self.local.reminders().forward().await;
+    }
+
+    /// Waits until the phone holds the notices a background wake left,
+    /// read again now, up to `within`. The app is stopped once it tells
+    /// the platform the wake is done, and what it had not handed over by
+    /// then would be shown untrue (ADR 0054 §3).
+    pub async fn reminders_handed(&self, within: Duration) {
+        let reminders = self.local.reminders();
+        let _ = tokio::time::timeout(within, async {
+            reminders.refresh().await;
+            reminders.handed(within).await;
+        })
+        .await;
+    }
+
     /// The member's assistant settings on this device (ADR 0034 §4).
     pub fn assistant_settings(&self) -> DeviceAssistantSettings {
         self.local.assistant().device_settings()
@@ -1457,6 +1561,8 @@ impl Controller {
         self.local.arrival().ask();
         // A record started or done changes what the lock screen shows.
         self.local.activity().ask();
+        // One made, moved or cancelled changes what is reminded of.
+        self.local.reminders().ask();
         if let Some(sync) = self.sync.read().ok().and_then(|sync| sync.clone()) {
             sync.local_change();
         }
@@ -1642,6 +1748,7 @@ impl Controller {
             energy: EnergySharing::default(),
             arrival: ArrivalSettings::default(),
             activity: ActivitySettings::default(),
+            reminders: ReminderSettings::default(),
         };
         if let Err(error) = self.services.vault.save(&stored).await {
             // A device the app cannot keep a token for is signed out again.
@@ -1671,6 +1778,9 @@ impl Controller {
         self.local.assistant().set_device_settings(stored.assistant);
         self.local.arrival().set_settings(stored.arrival.clone());
         self.local.activity().set_settings(stored.activity.clone());
+        self.local
+            .reminders()
+            .set_settings(stored.reminders.clone());
         self.energy_reset(stored.energy.on || stored.energy.deletion_pending);
         let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(files.clone()));
         // Reports nothing until the workspace opens below.
@@ -1777,6 +1887,7 @@ impl Controller {
             engine.clone(),
             self.local.arrival().clone(),
             self.local.activity().clone(),
+            self.local.reminders().clone(),
             stopped,
         ));
         *active = Some(Active {
@@ -1906,6 +2017,9 @@ impl Controller {
         // What a sync brought may have started or ended what the lock
         // screen shows (ADR 0054 §4).
         self.local.activity().ask();
+        // Nor is what is reminded of the same (ADR 0054 §5), and the lease
+        // lasts longer.
+        self.local.reminders().ask();
         let mut open = false;
         self.update(|status| {
             status.last_synced_at = Some(Utc::now());
@@ -2584,9 +2698,10 @@ impl Controller {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.closing();
         // Nothing is watched from now on (ADR 0041 §13), and nothing is
-        // shown on the lock screen (ADR 0054 §3).
+        // shown on the lock screen or reminded of (ADR 0054 §3).
         self.local.arrival().closed();
         self.local.activity().closed();
+        self.local.reminders().closed();
         // Plugins hear it before the replica goes, so they can clear what
         // they derived from it; nothing the workspace reports after it is
         // published.
@@ -2595,6 +2710,7 @@ impl Controller {
         self.local.assistant().drained().await;
         self.local.arrival().drained().await;
         self.local.activity().drained().await;
+        self.local.reminders().drained().await;
         stop_worker(&mut active).await;
         self.forget(&active).await;
         // Only now can another sign-in start: nothing of this workspace is
@@ -2644,13 +2760,15 @@ impl Controller {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.closing();
         // Nothing is watched from now on (ADR 0041 §13), and nothing is
-        // shown on the lock screen (ADR 0054 §3).
+        // shown on the lock screen or reminded of (ADR 0054 §3).
         self.local.arrival().closed();
         self.local.activity().closed();
+        self.local.reminders().closed();
         self.local.feed().clear(&active.tap, ClearReason::SignedOut);
         self.local.assistant().drained().await;
         self.local.arrival().drained().await;
         self.local.activity().drained().await;
+        self.local.reminders().drained().await;
         stop_worker(&mut active).await;
         let shared = {
             let stored = active.sink.stored.lock().await;
@@ -2826,6 +2944,7 @@ impl Controller {
             enabled_plugins: Vec::new(),
             arrival: None,
             activity: None,
+            reminders: None,
         };
         // The key first: a workspace in the list always had one made.
         self.services
@@ -2914,8 +3033,10 @@ impl Controller {
         }
         // A change for the next automatic backup, as a write is.
         self.changed_since_backup.store(true, Ordering::SeqCst);
-        // A plugin taken out of service has nothing in progress to show.
+        // A plugin taken out of service has nothing in progress to show,
+        // and nothing to remind of.
         self.local.activity().ask();
+        self.local.reminders().ask();
         Ok(())
     }
 
@@ -3063,6 +3184,9 @@ impl Controller {
         self.local
             .activity()
             .set_settings(workspace.activity.clone().unwrap_or_default());
+        self.local
+            .reminders()
+            .set_settings(workspace.reminders.clone().unwrap_or_default());
         // Not `Ready`, so the assistant stays signed out.
         self.set_bridge(Some(Bridge::new(host)));
         Ok(())
@@ -3141,7 +3265,10 @@ impl Controller {
             // Nor does quitting end what the lock screen shows: the next
             // launch ends it if it is no longer true (ADR 0054 §3).
             self.local.activity().detached();
+            // The reminders already written are shown with the app closed.
+            self.local.reminders().detached();
             self.local.activity().drained().await;
+            self.local.reminders().drained().await;
             self.local.assistant().drained().await;
             stop_worker(&mut active).await;
             // Suspended, not just closed: a request still holding the old
@@ -3200,12 +3327,15 @@ impl Controller {
             // The member closed or deleted it: nothing is watched from
             // now on (ADR 0041 §13).
             self.local.arrival().closed();
-            // Nor is anything of it shown on the lock screen.
+            // Nor is anything of it shown on the lock screen or reminded
+            // of.
             self.local.activity().closed();
+            self.local.reminders().closed();
         }
         // No read of it is left when its files close.
         self.local.arrival().drained().await;
         self.local.activity().drained().await;
+        self.local.reminders().drained().await;
         files.close_all().await;
         self.signed_out(None);
     }
@@ -3494,6 +3624,7 @@ impl Controller {
                 enabled_plugins: Vec::new(),
                 arrival: None,
                 activity: None,
+                reminders: None,
                 ..workspace.clone()
             },
         };
@@ -4001,6 +4132,7 @@ async fn watch_lease(
     engine: ObjectService,
     arrival: ArrivalService,
     activity: ActivityService,
+    reminders: ReminderService,
     mut stopped: watch::Receiver<bool>,
 ) {
     loop {
@@ -4011,6 +4143,7 @@ async fn watch_lease(
         // ends what its lock screen shows.
         arrival.ask();
         activity.ask();
+        reminders.ask();
         let wait = match tap.check_lease(&engine).await {
             Ok(lease) => lease
                 .expires_at
@@ -4280,6 +4413,7 @@ mod tests {
                 energy: Default::default(),
                 arrival: Default::default(),
                 activity: Default::default(),
+                reminders: Default::default(),
             })
             .await
             .expect("saved");

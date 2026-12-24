@@ -1,8 +1,9 @@
-//! What the phone shows on its lock screen for the app (ADR 0054). The
-//! plugin knows nothing of what is in progress: it is handed a label, the
-//! time it started and an opaque token, and makes the OS show exactly
-//! that, or nothing. It reads no record, keeps nothing between launches
-//! and sends nothing anywhere.
+//! What the phone shows on its lock screen for the app (ADR 0054): the
+//! activity in progress, and notices at a time of their own. The plugin
+//! knows nothing of either: it is handed a label, the time it started and
+//! an opaque token, or texts with a time and an opaque id each, and makes
+//! the OS hold exactly that, or nothing. It reads no record, keeps nothing
+//! between launches and sends nothing anywhere.
 //!
 //! On iOS 16.1 and later the Swift half shows it as a Live Activity
 //! (ActivityKit), which the app's widget extension draws on the lock
@@ -17,14 +18,17 @@
 //!   the app is in front.
 //! - [`Notices::state`] says whether the OS can show an activity and
 //!   whether the member lets this app.
-//! - [`Notices::next`] waits for the app coming in front of the member.
+//! - [`Notices::set`] makes the OS hold exactly the notices it is handed:
+//!   they are shown at their time with the app closed, and any other the
+//!   app wrote is cleared, pending or shown.
+//! - [`Notices::allowed`] says whether the member lets the app notify
+//!   them, and [`Notices::ask`] has the OS ask them once.
+//! - [`Notices::next`] waits for the app coming in front of the member, or
+//!   for a tap on a notice.
 //!
 //! Until the app has called `show` once since launch, the Swift half
-//! touches nothing the OS holds: a launch that does not yet know what is
-//! true ends nothing.
-//!
-//! The plugin is named for both kinds of thing ADR 0054 lets the phone
-//! show; only the activity in progress is here today.
+//! touches no activity the OS holds, and until `set`, no notice: a launch
+//! that does not yet know what is true ends nothing.
 //!
 //! Elsewhere the plugin registers nothing, and `Notices` does not exist:
 //! the shell answers "not available".
@@ -69,6 +73,58 @@ impl std::error::Error for NoticesError {}
 pub enum Event {
     /// The app came in front of the member, on an unlocked phone.
     Active,
+    /// The member tapped a notice, which opened the app.
+    Tapped {
+        /// The notice's own id.
+        id: String,
+    },
+}
+
+/// One notice, and everything the OS is given of it.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct Notice {
+    /// An opaque id: the same one handed again replaces the notice.
+    pub id: String,
+    /// The words, already in the member's language.
+    pub text: String,
+    /// When the OS shows it, in seconds since the Unix epoch.
+    pub at: i64,
+}
+
+/// The words and the time stay out of every log.
+impl std::fmt::Debug for Notice {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Notice")
+    }
+}
+
+/// The notices the OS is made to hold: exactly these.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct NoticeList {
+    /// Those to show at their time.
+    pub notices: Vec<Notice>,
+    /// The ids of those whose time has passed and which stay if the OS
+    /// shows them. None of them is written again.
+    pub keep: Vec<String>,
+}
+
+/// Whether the member lets the app notify them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Allowed {
+    Ready,
+    /// The OS has not asked them yet.
+    NotAsked,
+    /// They said no, or turned it off in the phone's own settings.
+    OffInSystem,
+    /// This device shows none: it is not a phone.
+    Unavailable,
+}
+
+/// What the phone allows of notices, as the OS reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct NoticeState {
+    pub notices: Allowed,
 }
 
 /// Everything the OS is given to show: these four and nothing else.
@@ -126,7 +182,7 @@ pub struct Outcome {
 
 #[cfg(target_os = "ios")]
 mod ios {
-    use super::{Event, NoticesError, Outcome, Show, State};
+    use super::{Event, NoticeList, NoticeState, NoticesError, Outcome, Show, State};
     use tauri::Runtime;
 
     /// The plugin's handle. Calls block until the platform answers, so the
@@ -168,6 +224,30 @@ mod ios {
         pub fn state(&self) -> Result<State, NoticesError> {
             self.0
                 .run_mobile_plugin::<State>("state", ())
+                .map_err(failed)
+        }
+
+        /// Makes the OS hold exactly `list`. An error means it may hold
+        /// something else: hand it again.
+        pub fn set(&self, list: &NoticeList) -> Result<(), NoticesError> {
+            self.0
+                .run_mobile_plugin::<serde::de::IgnoredAny>("setNotices", list)
+                .map(|_| ())
+                .map_err(failed)
+        }
+
+        /// Whether the member lets the app notify them, without asking.
+        pub fn allowed(&self) -> Result<NoticeState, NoticesError> {
+            self.0
+                .run_mobile_plugin::<NoticeState>("noticesState", ())
+                .map_err(failed)
+        }
+
+        /// Has the OS ask the member, if it never did, and answers what
+        /// they allow. It waits for them.
+        pub fn ask(&self) -> Result<NoticeState, NoticesError> {
+            self.0
+                .run_mobile_plugin::<NoticeState>("askNotices", ())
                 .map_err(failed)
         }
     }
@@ -233,9 +313,51 @@ mod tests {
     }
 
     #[test]
+    fn a_notice_is_an_id_a_text_and_a_time_and_nothing_else() {
+        let list = NoticeList {
+            notices: vec![Notice {
+                id: "ab12.1800000000".into(),
+                text: "Soon".into(),
+                at: 1_800_000_000,
+            }],
+            keep: vec!["ab12.1799990000".into()],
+        };
+        assert_eq!(
+            serde_json::to_value(&list).expect("json"),
+            serde_json::json!({
+                "notices": [{"id": "ab12.1800000000", "text": "Soon", "at": 1_800_000_000_i64}],
+                "keep": ["ab12.1799990000"],
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(NoticeList::default()).expect("json"),
+            serde_json::json!({"notices": [], "keep": []})
+        );
+        assert!(!format!("{list:?}").contains("Soon"));
+    }
+
+    #[test]
     fn events_states_and_outcomes_read_as_the_native_half_writes_them() {
         let active: Event = serde_json::from_str(r#"{"kind":"active"}"#).expect("active");
         assert_eq!(active, Event::Active);
+        let tapped: Event =
+            serde_json::from_str(r#"{"kind":"tapped","id":"ab12.1800000000"}"#).expect("tapped");
+        assert_eq!(
+            tapped,
+            Event::Tapped {
+                id: "ab12.1800000000".into()
+            }
+        );
+        for (written, read) in [
+            ("ready", Allowed::Ready),
+            ("not_asked", Allowed::NotAsked),
+            ("off_in_system", Allowed::OffInSystem),
+            ("unavailable", Allowed::Unavailable),
+        ] {
+            let state: NoticeState =
+                serde_json::from_str(&format!(r#"{{"notices":"{written}"}}"#)).expect("state");
+            assert_eq!(state, NoticeState { notices: read });
+        }
         for (written, read) in [
             ("ready", Activities::Ready),
             ("off_in_system", Activities::OffInSystem),

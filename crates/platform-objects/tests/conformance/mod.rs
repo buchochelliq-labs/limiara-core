@@ -64,6 +64,7 @@ pub mod related;
 pub mod related_actions;
 pub mod related_to;
 pub mod relationships;
+pub mod reminders;
 pub mod replica;
 pub mod reports;
 pub mod rollups;

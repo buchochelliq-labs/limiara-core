@@ -137,7 +137,7 @@ check_extension() {
   value=$(plist_value "$entitlements" get-task-allow)
   [[ "$value" != true ]] || fail "the extension's get-task-allow is true: it is signed for development"
   local key
-  for key in aps-environment com.apple.security.application-groups; do
+  for key in aps-environment com.apple.security.application-groups com.apple.developer.usernotifications.time-sensitive; do
     value=$(plist_value "$entitlements" "$key")
     [[ -z "$value" ]] || fail "the extension has the entitlement $key, expected none"
   done
@@ -182,6 +182,9 @@ check_ipa() {
     { fail "could not read the app's code signature"; return; }
   value=$(plist_value "$entitlements" aps-environment)
   [[ "$value" == production ]] || fail "aps-environment is '$value', expected production"
+  value=$(plist_value "$entitlements" com.apple.developer.usernotifications.time-sensitive)
+  [[ "$value" == true ]] ||
+    fail "the app has no time-sensitive entitlement (docs/operations/testflight.md, Register the App IDs)"
   value=$(plist_value "$entitlements" get-task-allow)
   [[ "$value" != true ]] || fail "get-task-allow is true: the app is signed for development, not distribution"
   [[ -f "$app/embedded.mobileprovision" ]] || fail "the app has no embedded provisioning profile"

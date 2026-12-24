@@ -354,6 +354,27 @@ lives only on the phone.
 - If Live Activities are off for the app in the iPhone's Settings, the
   switch says so; turn them on there first.
 
+## A reminder before the next visit
+
+In the iPhone app, Settings → Reminders lets you have the phone remind
+you before each of your own visits: "Your next job starts in 30 minutes".
+You pick 10, 15, 30, 45 or 60 minutes. It is off until you turn it on, for
+that workspace on that phone only; nobody can turn it on for you, and it
+works the same in a workspace that lives only on the phone.
+
+- It says those words and nothing else: no client, no address and no name
+  of the visit. Tapping it opens the app, not the visit.
+- It comes for visits that are Scheduled or On the way. One you started,
+  finished, cancelled or moved is not reminded of at the old time.
+- A visit made or moved too close to its start gets no reminder. Two
+  visits at the same time get one.
+- The phone keeps the next eight, up to seven days ahead, from what the
+  app last saw. If the office moves a visit while the app is closed and
+  the phone cannot be woken, the reminder comes at the old time.
+- Turning it off, signing out or closing the workspace clears them all.
+- It can come through a Focus, if you let the app send time-sensitive
+  notifications in the phone's settings (iOS 15 or later).
+
 ## Not yet
 
 These parts of ADR 0041 §7 follow in later slices, as the engine learns to

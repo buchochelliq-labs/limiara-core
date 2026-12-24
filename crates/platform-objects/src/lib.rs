@@ -59,6 +59,7 @@ pub mod quick_actions;
 pub mod recycle_bin;
 pub mod related;
 pub mod related_actions;
+pub mod reminders;
 pub mod replica;
 pub mod replica_definitions;
 pub mod replica_observer;

@@ -748,8 +748,9 @@ engine and host are built, and cannot change afterwards:
   workspace grants the capabilities that read no record and reach no
   network. `device.arrival` is the first, built with the arrival prompt
   (ADR 0041 §13), and `device.activity` the second, built with the
-  activity in progress (#364); the three named above stay withheld, and
-  the test checks both.)*
+  activity in progress (#364), and `device.notices` the third, built with
+  the reminder; the three named above stay withheld, and
+  the test checks them.)*
 - `/api/v1/workspaces` reports the workspace's mode, and the UI
   contributions leave out what a local workspace does not serve, so the
   shell hides those actions instead of failing on them. The shell keeps

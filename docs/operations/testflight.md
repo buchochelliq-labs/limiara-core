@@ -17,7 +17,7 @@ The API key, the certificate and their passwords are credentials for the Apple D
 - **Xcode:** the workflow runs on GitHub's `macos-26` image and builds with the newest Xcode 27 or later installed there (`scripts/select-xcode.sh`), because from April 2027 App Store Connect accepts only builds made with the iOS 27 SDK (warning 90725, #452). Until 1 April 2027, an image without Xcode 27 builds with its newest release Xcode and the run shows a warning; from that date the run stops at **Select Xcode** before anything is built. The `ios` simulator workflow uses the same image and Xcode.
 - **Languages:** a manual run also offers the languages `apps/web/src/locales/catalogues.json` lists as previews, before their translation review, marked "(preview)" in Settings → Language (ADR 0042 §10). A pushed `ios-v*` tag offers reviewed languages only. Submit only a tag's build to the App Store, never a manual run's.
 - **Privacy manifest:** the app carries `PrivacyInfo.xcprivacy` (`apps/device-shell/src-tauri/PrivacyInfo.xcprivacy`), which the same script copies into the Xcode project as a resource of the app. See [The privacy manifest](#the-privacy-manifest).
-- **Release checks:** before uploading, the workflow checks that the web build and the app contain no debug-only code (the `/__ui` showcase, the forced-state probes, the Contacts fixture client and the debug simulator's push hook), that the app is signed for distribution with production push notifications, that its versions and export compliance key are as expected, and that the widget extension is inside it with the identifier `app.limiara.shell.activity`, the app's versions, a distribution signature and neither a push nor an App Group entitlement, and that the app carries its privacy manifest, declaring no tracking. The script is `scripts/check-ios-release-build.sh`.
+- **Release checks:** before uploading, the workflow checks that the web build and the app contain no debug-only code (the `/__ui` showcase, the forced-state probes, the Contacts fixture client and the debug simulator's push hook), that the app is signed for distribution with production push notifications and the time-sensitive entitlement, that its versions and export compliance key are as expected, and that the widget extension is inside it with the identifier `app.limiara.shell.activity`, the app's versions, a distribution signature and neither a push nor an App Group entitlement, and that the app carries its privacy manifest, declaring no tracking. The script is `scripts/check-ios-release-build.sh`.
 - **Clean-up:** the key file and any decoded certificate sit in the runner's temporary directory with owner-only permissions. With manual signing, the Tauri CLI imports the certificate into a temporary keychain and deletes it when it exits. The last step deletes the files, any keychain left behind and the installed provisioning profiles, even when the build fails.
 
 ## 1. Register the App IDs
@@ -26,8 +26,8 @@ In the [Apple Developer portal](https://developer.apple.com/account/resources/id
 
 1. Add an identifier of type **App IDs**, then **App**.
 2. Description: `Limiara`. Bundle ID: **Explicit**, `app.limiara.shell`.
-3. Under **Capabilities**, enable **Push Notifications**. This matches the app's only entitlement, `aps-environment` (`apps/device-shell/src-tauri/Entitlements.ios.plist`); the workflow sets it to `production` for distribution builds.
-4. **Time Sensitive Notifications** may be enabled too. Nothing uses it yet: it is for the reminder ADR 0054 builds next, and the app does not carry its entitlement until then.
+3. Under **Capabilities**, enable **Push Notifications**. This matches the entitlement `aps-environment` (`apps/device-shell/src-tauri/Entitlements.ios.plist`); the workflow sets it to `production` for distribution builds.
+4. Enable **Time Sensitive Notifications** too. It is required: the app carries the entitlement `com.apple.developer.usernotifications.time-sensitive` for the reminder and the arrival prompt ([ADR 0054](../adr/0054-notifications-the-phone-writes.md) §5), and a signed build fails while the App ID, or the profile, does not allow it. On an App ID registered before this was needed, open it, turn the capability on and save. With automatic signing nothing else should be needed: Xcode makes the profile again. With [manual signing](#manual-signing), Apple marks the existing `app.limiara.shell` profile invalid: make it again, download it and replace the `IOS_APP_STORE_PROFILE_BASE64` secret. The extension's App ID and profile do not change.
 5. Leave every other capability off. Background pushes (`remote-notification`) are declared in the app's `Info.plist` and need no App ID capability, the app's keychain items use the app's default access group, and Live Activities need no capability: the app declares them in its `Info.plist` (`NSSupportsLiveActivities`) and takes no push token for them.
 
 Then add a second identifier for the widget extension, in the same way:
@@ -113,7 +113,7 @@ To create them:
 
 1. In the Developer portal, **Certificates → +**, choose **Apple Distribution**, upload a certificate signing request made with Keychain Access (**Certificate Assistant → Request a Certificate From a Certificate Authority**), download the certificate and open it to add it to the login keychain.
 2. In Keychain Access, expand the certificate, select it with its private key, choose **File → Export Items**, save it as a `.p12` and set a strong password.
-3. In the Developer portal, **Profiles → +**, choose **App Store Connect**, select the App ID `app.limiara.shell` and the certificate from step 1, and download the `.mobileprovision` file.
+3. In the Developer portal, **Profiles → +**, choose **App Store Connect**, select the App ID `app.limiara.shell` and the certificate from step 1, and download the `.mobileprovision` file. Make it after the App ID has both capabilities of [step 1](#1-register-the-app-ids): a profile carries only what was enabled when it was made.
 4. Do the same again for the App ID `app.limiara.shell.activity`, with the same certificate.
 5. Encode the three files in the same way as the key:
 
@@ -192,7 +192,8 @@ The workflow cannot be exercised without the Apple account, so the first run con
 - that the build signs the app with the extension inside it. Tauri builds without signing when it has an API key and signs the app itself before the export; the extension is signed ad hoc by a build phase of its own so that step does not stop at unsigned code inside the app, and the export then signs both for distribution. None of this has run yet;
 - that the privacy manifest lands at the top of the app (CI's simulator build checks this first) and that App Store Connect asks for no further API declaration;
 - that App Store Connect accepts an app whose extension needs a newer iOS (16.1) than the app itself;
-- that the exported app carries `aps-environment` set to `production` and the expected versions, which `scripts/check-ios-release-build.sh` checks before the upload;
+- that automatic signing makes a profile with Time Sensitive Notifications once the App ID has it, and that Apple asks for no approval of its own;
+- that the exported app carries `aps-environment` set to `production`, the time-sensitive entitlement and the expected versions, which `scripts/check-ios-release-build.sh` checks before the upload;
 - that `altool` accepts the upload and App Store Connect processes the build.
 
 If a run fails, its log shows the failing step; no secret value appears in it.

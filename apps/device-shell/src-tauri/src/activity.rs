@@ -64,9 +64,10 @@ pub trait LockScreen: Send + Sync {
     fn state(&self) -> Result<device_notices::State, NoticesError>;
 }
 
-/// What the plugin declares: the activity capability and nothing else.
+/// What the plugin declares: the two things it shows, the activity here
+/// and the notices of [`crate::reminders`], and nothing else.
 pub fn declaration() -> Result<PluginDeclaration, CapabilityError> {
-    PluginDeclaration::new(device_notices::NAME, &["device.activity"])
+    PluginDeclaration::new(device_notices::NAME, &["device.activity", "device.notices"])
 }
 
 /// What the native half is handed: a label, a start time, the time it
@@ -124,6 +125,11 @@ pub async fn follow(mut handle: ActivityHandle, screen: Arc<dyn LockScreen>) {
 /// What is logged when the phone's call fails: its code, and the
 /// platform's reason when it is plain words, never a label or a time.
 pub fn failure_line(error: &NoticesError) -> String {
+    failed_line("the lock screen could not be changed", error)
+}
+
+/// `what` failed, with the error's code and plain reason.
+pub(crate) fn failed_line(what: &str, error: &NoticesError) -> String {
     let code = error.code();
     let reason = error.to_string();
     let plain = reason.len() <= 80
@@ -131,9 +137,9 @@ pub fn failure_line(error: &NoticesError) -> String {
             .chars()
             .all(|c| c.is_ascii_alphabetic() || matches!(c, '_' | '-' | '.' | ' '));
     if plain {
-        format!("the lock screen could not be changed ({code}): {reason}")
+        format!("{what} ({code}): {reason}")
     } else {
-        format!("the lock screen could not be changed ({code})")
+        format!("{what} ({code})")
     }
 }
 
@@ -416,6 +422,44 @@ mod tests {
             "",
         ] {
             assert!(!is_tap(other), "{other}");
+        }
+    }
+
+    /// The notices' Swift half is compiled only by Xcode, so what must
+    /// hold of it is checked from its source: a notice is a text and an id
+    /// and nothing more, and no other plugin's notifications are touched.
+    #[test]
+    fn the_native_half_writes_a_text_and_touches_only_its_own_notices() {
+        let plugin = include_str!("../notices/ios/Sources/NoticesPlugin.swift");
+        let arrival = include_str!("../arrival/ios/Sources/ArrivalPlugin.swift");
+        assert!(plugin.contains("private let noticePrefix = \"device.notices.\""));
+        assert!(arrival.contains("private let prefix = \"device.arrival.\""));
+        for source in [plugin, arrival] {
+            assert!(!source.contains("removeAllPending"));
+            assert!(!source.contains("removeAllDelivered"));
+        }
+        for extra in [
+            "content.title",
+            "content.subtitle",
+            "content.badge",
+            "content.categoryIdentifier",
+            "content.threadIdentifier",
+            "content.attachments",
+            "setNotificationCategories",
+        ] {
+            assert!(!plugin.contains(extra), "{extra}");
+        }
+        // Everything read from the OS is narrowed to this plugin's own.
+        assert_eq!(
+            plugin.matches("getPendingNotificationRequests {").count(),
+            1
+        );
+        assert_eq!(plugin.matches("getDeliveredNotifications {").count(), 1);
+        assert_eq!(plugin.matches("hasPrefix(noticePrefix)").count(), 4);
+        // Both halves read the same words for the commands.
+        for command in ["setNotices", "noticesState", "askNotices"] {
+            assert!(plugin.contains(&format!("@objc public func {command}(_ invoke: Invoke)")));
+            assert!(include_str!("../notices/src/lib.rs").contains(&format!("\"{command}\"")));
         }
     }
 

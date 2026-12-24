@@ -70,21 +70,21 @@ pub struct ProgressAnswer {
 
 /// Errors that mean the declaration is not for this member, rather than a
 /// fault.
-fn not_for_member(error: &ObjectError) -> bool {
+pub(crate) fn not_for_member(error: &ObjectError) -> bool {
     matches!(
         error,
         ObjectError::Validation(_) | ObjectError::NotFound | ObjectError::PermissionDenied
     )
 }
 
-fn instant(value: Option<&Value>) -> Option<DateTime<Utc>> {
+pub(crate) fn instant(value: Option<&Value>) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(value?.as_str()?)
         .ok()
         .map(|at| at.with_timezone(&Utc))
 }
 
 /// A value as a query literal, when it is one a picklist can hold.
-fn literal(value: &str) -> Option<String> {
+pub(crate) fn literal(value: &str) -> Option<String> {
     (!value.is_empty()
         && value
             .chars()
