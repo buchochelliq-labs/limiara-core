@@ -348,7 +348,7 @@ impl Arrivals {
         // Changed from what is kept when it is saved, not from what it was
         // before the phone asked: another change may have come meanwhile.
         // The phone's question can wait on screen for long: its answer
-        // counts only in the same workspace, and not once the member turned
+        // counts only in the same session, and not once the member turned
         // the prompt off after it was asked.
         let apply = |kept: &ArrivalSettings| {
             let late = change.enabled == Some(true)

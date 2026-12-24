@@ -11,7 +11,7 @@ use chrono::{DateTime, Utc};
 use platform_device::app::{
     AppSettings, Browser, Controller, DeviceProfile, LoopbackRedirects, MemoryLocalKeys,
     MemoryLocalWorkspaces, MemoryVault, Phase, ProfileMember, ProfileWorkspace, Services,
-    SessionVault, StoredSession,
+    SessionVault, StoredSession, WakeOutcome,
 };
 use platform_device::capabilities::PluginDeclaration;
 use platform_device::reminders::{
@@ -456,7 +456,7 @@ async fn a_workspace_on_the_phone_only_is_reminded_of_the_members_visits_ahead()
     );
 
     // Turned on: exactly what the OS is handed is the plugin's text, the
-    // time, and an id of a token and that time.
+    // time, and an id of a token, a mark of the words and that time.
     turn(&controller, true).await;
     let first = pending(&mut handle, 1).await.remove(0);
     let at = start.timestamp() - 30 * 60;
@@ -464,8 +464,12 @@ async fn a_workspace_on_the_phone_only_is_reminded_of_the_members_visits_ahead()
         (first.text.as_str(), first.at),
         ("Your next job starts in 30 minutes", at)
     );
-    let (token, time) = first.id.rsplit_once('.').expect("an id");
+    let parts: Vec<&str> = first.id.split('.').collect();
+    let [token, words, time] = parts[..] else {
+        panic!("not an id: {}", first.id);
+    };
     assert_eq!(time, at.to_string());
+    assert!(words.len() == 16 && words.chars().all(|c| c.is_ascii_hexdigit()));
     assert!(token.len() == 32 && token.chars().all(|c| c.is_ascii_hexdigit()));
     let said = format!("{} {}", first.id, first.text);
     for private in [
@@ -587,7 +591,7 @@ async fn a_workspace_on_the_phone_only_is_reminded_of_the_members_visits_ahead()
 }
 
 #[tokio::test]
-async fn sign_out_clears_the_notices_and_the_next_member_starts_with_them_off() {
+async fn sign_out_clears_the_notices_and_keeps_no_setting() {
     let phone = Phone::new();
     let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
     let controller = phone.launch();
@@ -602,17 +606,26 @@ async fn sign_out_clears_the_notices_and_the_next_member_starts_with_them_off() 
     controller.shut_down().await;
 }
 
-/// A wake in the background that wipes the device: the phone has cleared
-/// the notices by the time the wake says it is done.
-#[tokio::test]
-async fn a_wipe_clears_the_notices() {
+/// A server that is down until `revoked` is set, and then refuses the
+/// device and asks for its copy to be wiped.
+async fn revoking_server(revoked: Arc<AtomicBool>) -> String {
     let app = axum::Router::new().route(
         "/oauth/token",
-        post(|| async {
-            (
-                axum::http::StatusCode::BAD_REQUEST,
-                axum::Json(json!({"error": "invalid_grant", "wipe": true})),
-            )
+        post(move || {
+            let revoked = revoked.clone();
+            async move {
+                if revoked.load(Ordering::SeqCst) {
+                    (
+                        axum::http::StatusCode::BAD_REQUEST,
+                        axum::Json(json!({"error": "invalid_grant", "wipe": true})),
+                    )
+                } else {
+                    (
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                        axum::Json(json!({"error": "temporarily_unavailable"})),
+                    )
+                }
+            }
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -620,15 +633,25 @@ async fn a_wipe_clears_the_notices() {
         .expect("port");
     let address = listener.local_addr().expect("address");
     tokio::spawn(async move { axum::serve(listener, app).await });
+    format!("http://{address}")
+}
 
+#[tokio::test]
+async fn a_wipe_met_by_the_sync_loop_clears_the_notices_the_phone_holds() {
+    let revoked = Arc::new(AtomicBool::new(false));
+    let server = revoking_server(revoked.clone()).await;
     let phone = Phone::new();
-    replica(&phone, format!("http://{address}")).await;
+    replica(&phone, server).await;
     let controller = phone.launch();
     let mut handle = notices(&controller);
     controller.resume().await;
+    pending(&mut handle, 1).await;
+    revoked.store(true, Ordering::SeqCst);
+    // The loop's next step meets the refusal.
+    controller.local_change();
     // The workspace closes first; signed out comes once its files and the
     // stored session are deleted.
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         while controller.status().await.phase != Phase::SignedOut {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -638,6 +661,48 @@ async fn a_wipe_clears_the_notices() {
     nothing(&mut handle).await;
     assert_eq!(service(&controller).notices(), Some(Notices::default()));
     assert!(phone.vault.load().await.expect("vault").is_none());
+    controller.shut_down().await;
+}
+
+/// A wake in the background that wipes the device, as the shell runs one:
+/// the phone has cleared the notices by the time the wake says it is done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_background_wake_that_wipes_ends_with_the_notices_cleared() {
+    let revoked = Arc::new(AtomicBool::new(false));
+    let server = revoking_server(revoked.clone()).await;
+    let phone = Phone::new();
+    replica(&phone, server).await;
+    let controller = phone.launch();
+    // Syncing waits, so the wake is what meets the refusal.
+    controller.set_sync_on_mobile_data(false);
+    controller.set_network(true);
+    let mut handle = notices(&controller);
+    // The native half: slow to clear, and it says what it holds only once
+    // it does.
+    let holds = Arc::new(std::sync::Mutex::new(Notices::default()));
+    tokio::spawn({
+        let holds = holds.clone();
+        async move {
+            while let Ok(next) = handle.changed().await {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                *holds.lock().expect("holds") = next.notices;
+                handle.holds(next.change);
+            }
+        }
+    });
+    controller.resume().await;
+    until("the phone holds a notice", || {
+        holds.lock().expect("holds").pending.len() == 1
+    })
+    .await;
+    revoked.store(true, Ordering::SeqCst);
+    assert_eq!(
+        controller.wake(Duration::from_secs(20)).await,
+        Ok(WakeOutcome::Wiped)
+    );
+    controller.reminders_handed(Duration::from_secs(10)).await;
+    assert_eq!(*holds.lock().expect("holds"), Notices::default());
+    assert_eq!(controller.status().await.phase, Phase::SignedOut);
     controller.shut_down().await;
 }
 
@@ -768,15 +833,19 @@ async fn a_tap_opens_a_list_only_for_this_workspaces_notices() {
             reminders.next_open(Duration::from_millis(300)).await
         }
     };
-    let stranger = format!("{}.{}", "0".repeat(32), held.at);
+    let (token, rest) = held.id.split_once('.').expect("id");
+    let words = rest.split_once('.').expect("id").0;
+    let stranger = format!("{}.{rest}", "0".repeat(32));
     assert_eq!(opens(stranger).await, None);
     assert_eq!(opens("nonsense".into()).await, None);
     // Its record has started since: the notice still says what it is for.
-    let token = held.id.rsplit_once('.').expect("id").0;
     assert_eq!(
-        opens(format!("{token}.{}", replica.start.timestamp() - 7_200))
-            .await
-            .as_deref(),
+        opens(format!(
+            "{token}.{words}.{}",
+            replica.start.timestamp() - 7_200
+        ))
+        .await
+        .as_deref(),
         Some(VISIT)
     );
     turn(&controller, false).await;
@@ -1073,4 +1142,176 @@ async fn a_slow_read_of_one_workspace_writes_nothing_in_the_next() {
     files.close_all().await;
     more_files.close_all().await;
     assert_eq!(after, Some(Notices::default()));
+}
+
+/// A page that was reloaded leaves its request for the next tap behind: the
+/// next page's request takes over, and the tap is told to that page only.
+#[tokio::test]
+async fn a_newer_page_hears_the_tap_and_not_the_one_it_replaced() {
+    let phone = Phone::new();
+    replica(&phone, "http://127.0.0.1:1".into()).await;
+    let controller = phone.launch();
+    let mut handle = notices(&controller);
+    controller.resume().await;
+    let held = pending(&mut handle, 1).await.remove(0);
+    let ask = || {
+        let reminders = service(&controller);
+        tokio::spawn(async move { reminders.next_open(Duration::from_secs(20)).await })
+    };
+    let abandoned = ask();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let current = ask();
+    // Told at once, with nothing tapped.
+    let replaced = tokio::time::timeout(Duration::from_secs(5), abandoned).await;
+    assert!(matches!(replaced, Ok(Ok(None))), "{replaced:?}");
+    handle.tapped(&held.id);
+    assert_eq!(current.await.expect("ran").as_deref(), Some(VISIT));
+    controller.sign_out().await;
+    controller.shut_down().await;
+}
+
+/// Replaced while it was still reading what the tap was for: the tap is the
+/// newer page's all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_replaced_while_it_reads_leaves_the_tap_to_the_newer_one() {
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (engine, files) = replica.engine(&phone, replica.member());
+    let clock = Arc::new(SlowClock::default());
+    let reads = clock.clone();
+    let service =
+        ReminderService::with_plugins(Arc::new(move || reads.now()), vec![field_service()]);
+    service.set_settings(replica.session.reminders.clone());
+    service.opened(engine);
+    until("a notice is pending", || {
+        service
+            .notices()
+            .is_some_and(|notices| !notices.pending.is_empty())
+    })
+    .await;
+    let held = service.notices().expect("known").pending.remove(0);
+    service.tapped(&held.id);
+    // Its third look at the clock comes once the records are read.
+    clock.hold.store(3, Ordering::SeqCst);
+    let first = tokio::spawn({
+        let service = service.clone();
+        async move { service.next_open(Duration::from_secs(20)).await }
+    });
+    until("the first page's read is slow", || {
+        clock.held.load(Ordering::SeqCst)
+    })
+    .await;
+    let second = tokio::spawn({
+        let service = service.clone();
+        async move { service.next_open(Duration::from_secs(20)).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    clock.release();
+    let answers = (first.await.expect("first"), second.await.expect("second"));
+    service.closed();
+    service.drained().await;
+    files.close_all().await;
+    assert_eq!(answers, (None, Some(VISIT.to_owned())));
+}
+
+/// Signing in again is another session, even as the same member in the same
+/// workspace; a new engine for the member who stays signed in is not.
+#[tokio::test]
+async fn the_same_member_signed_in_again_is_another_session() {
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (engine, files) = replica.engine(&phone, replica.member());
+    let service = ReminderService::with_plugins(Arc::new(Utc::now), vec![field_service()]);
+    service.opened(engine.clone());
+    let first = service.whose();
+    assert!(first.is_some());
+    service.opened(engine.clone());
+    assert_eq!(service.whose(), first, "a profile read again");
+    service.closed();
+    assert_eq!(service.whose(), None);
+    service.opened(engine);
+    assert_ne!(service.whose(), first);
+    service.closed();
+    service.drained().await;
+    files.close_all().await;
+}
+
+/// Two declarations remind of records at one time with one notice. Once the
+/// record whose words it carries goes, the phone is told to clear it: what
+/// it shows would not be true of the other.
+#[tokio::test]
+async fn a_shared_notice_goes_with_the_record_whose_words_it_carries() {
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (engine, files) = replica.engine(&phone, replica.member());
+    // A second declaration, for those on the way.
+    let mut manifest = field_service();
+    let mut travelling = manifest.reminders[0].clone();
+    travelling.name = "on_the_way".into();
+    travelling.when.values = vec!["on_the_way".into()];
+    manifest.reminders[0].when.values = vec!["scheduled".into()];
+    manifest.reminders.push(travelling);
+    let other = format!("{PLUGIN}:on_the_way");
+    let job = engine
+        .create_record(
+            JOB,
+            &body(json!({"name": "Other job"})),
+            MutationContext::new(Uuid::now_v7()),
+        )
+        .await
+        .expect("job");
+    engine
+        .create_record(
+            VISIT,
+            &body(json!({
+                "name": "Other",
+                "platform.fieldservice:job": job.public_id,
+                "platform.fieldservice:status": "on_the_way",
+                START: replica.start.to_rfc3339(),
+            })),
+            MutationContext::new(Uuid::now_v7()),
+        )
+        .await
+        .expect("visit");
+    let clock = Arc::new(std::sync::Mutex::new(Utc::now()));
+    let reads = clock.clone();
+    let service = ReminderService::with_plugins(
+        Arc::new(move || *reads.lock().expect("clock")),
+        vec![manifest],
+    );
+    service.set_settings(
+        ReminderSettings::default()
+            .turned(REMINDER, true)
+            .turned(&other, true),
+    );
+    service.opened(engine.clone());
+    service.refresh().await;
+    let written = service.notices().expect("known").pending;
+    assert_eq!(written.len(), 1, "one for both");
+
+    // Shown, with both records still ahead.
+    *clock.lock().expect("clock") = replica.start - chrono::Duration::minutes(20);
+    service.refresh().await;
+    assert!(service
+        .notices()
+        .expect("known")
+        .shown
+        .contains(&written[0].id));
+    engine
+        .delete_record(
+            VISIT,
+            &replica.visit,
+            replica.visit_version,
+            MutationContext::new(Uuid::now_v7()),
+        )
+        .await
+        .expect("deleted");
+    service.refresh().await;
+    let left = service.notices().expect("known");
+    service.closed();
+    service.drained().await;
+    files.close_all().await;
+    assert!(left.pending.is_empty());
+    assert_eq!(left.shown.len(), 1, "the other record is still ahead");
+    assert!(!left.shown.contains(&written[0].id));
 }

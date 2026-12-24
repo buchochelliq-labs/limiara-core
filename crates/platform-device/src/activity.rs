@@ -37,7 +37,7 @@ use platform_objects::progress_activities::{progress_texts, ProgressCandidate, P
 use platform_objects::{ObjectError, ObjectService};
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -237,6 +237,9 @@ struct Inner {
     order: tokio::sync::Mutex<()>,
     asked: AtomicBool,
     taps: tokio::sync::Notify,
+    /// The page that asked last for the next tap: an earlier one's request,
+    /// left behind by a reload, gives way to it.
+    page: AtomicU64,
     clock: ActivityClock,
     /// The carried plugins' manifests, which declare the activities and
     /// are the only source of their words.
@@ -290,6 +293,7 @@ impl ActivityService {
             order: tokio::sync::Mutex::new(()),
             asked: AtomicBool::new(false),
             taps: tokio::sync::Notify::new(),
+            page: AtomicU64::new(0),
             clock,
             plugins,
         }))
@@ -600,36 +604,50 @@ impl ActivityService {
     /// to `wait` for one: the object of the record shown, by API name. A
     /// tap with no workspace open waits for one; a tap older than
     /// [`TAP_WAIT`], or with nothing shown, opens nothing.
+    ///
+    /// One page asks at a time: the newest request is the one answered, and
+    /// an older one, left behind by a reload, answers `None` at once and
+    /// leaves the tap.
     pub async fn next_open(&self, wait: Duration) -> Option<String> {
         let deadline = tokio::time::Instant::now() + wait;
+        let page = self.0.page.fetch_add(1, Ordering::SeqCst) + 1;
+        let replaced = || self.0.page.load(Ordering::SeqCst) != page;
+        self.0.taps.notify_waiters();
         loop {
             let notified = self.0.taps.notified();
-            let taken = {
-                let mut state = locked(&self.0.state);
-                match state.engine {
-                    Some(_) => state.tapped.take(),
-                    None => None,
+            tokio::pin!(notified);
+            // Listening before looking: a tap between the two is heard.
+            notified.as_mut().enable();
+            let tapped = {
+                let state = locked(&self.0.state);
+                if replaced() {
+                    return None;
                 }
+                state.engine.as_ref().and(state.tapped)
             };
-            match taken {
-                Some(at) => {
-                    let waited = (self.now() - at).to_std().unwrap_or_default();
-                    if waited <= TAP_WAIT {
-                        // What is shown now, not when it was tapped.
-                        self.refresh().await;
-                        let object = locked(&self.0.state)
-                            .shown
-                            .as_ref()
-                            .map(|shown| shown.object.clone());
-                        if object.is_some() {
-                            return object;
-                        }
-                    }
+            let Some(at) = tapped else {
+                if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                    return None;
                 }
-                None => {
-                    if tokio::time::timeout_at(deadline, notified).await.is_err() {
-                        return None;
-                    }
+                continue;
+            };
+            let waited = (self.now() - at).to_std().unwrap_or_default();
+            let fresh = waited <= TAP_WAIT;
+            if fresh {
+                // What is shown now, not when it was tapped.
+                self.refresh().await;
+            }
+            // Taken only now: a page that replaced this one meanwhile
+            // finds the tap still there.
+            let mut state = locked(&self.0.state);
+            if replaced() {
+                return None;
+            }
+            if state.tapped == Some(at) {
+                state.tapped = None;
+                let object = state.shown.as_ref().map(|shown| shown.object.clone());
+                if fresh && object.is_some() {
+                    return object;
                 }
             }
         }

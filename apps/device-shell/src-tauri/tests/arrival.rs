@@ -569,10 +569,23 @@ async fn a_late_permission_answer_never_undoes_a_turn_off_or_reaches_another_wor
     let asking = turn_on();
     asked(3).await;
     controller.close_local().await;
-    controller
+    let second = controller
         .create_local_with("Second", "Grace", &plugins)
         .await
         .expect("created");
+    drop(answer);
+    let (status, refused) = asking.await.expect("ran");
+    assert_eq!(status, 409, "{refused}");
+    assert_eq!(refused["code"], "arrival.no_workspace");
+    assert!(!controller.arrival_settings().on);
+
+    // The same workspace and member, closed and opened again: another
+    // session, which nobody asked for this in.
+    let answer = on_screen();
+    let asking = turn_on();
+    asked(4).await;
+    controller.close_local().await;
+    controller.open_local(second.id).await.expect("reopened");
     drop(answer);
     let (status, refused) = asking.await.expect("ran");
     assert_eq!(status, 409, "{refused}");

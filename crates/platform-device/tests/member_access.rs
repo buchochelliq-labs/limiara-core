@@ -10,8 +10,8 @@ use axum::extract::{Request, State};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use platform_device::app::{
-    AppSettings, Browser, Controller, DeviceProfile, LoopbackRedirects, MemoryVault, ProfileMember,
-    ProfileWorkspace, Services, SessionVault, StoredSession,
+    AppSettings, Browser, Controller, DeviceProfile, MemoryVault, PendingRedirect, Phase,
+    ProfileMember, ProfileWorkspace, Redirects, Services, SessionVault, StoredSession,
 };
 use platform_device::{device_databases, MemoryKeys};
 use platform_objects::store::sqlite::{SqliteObjectStore, SQLITE_MIGRATIONS};
@@ -50,6 +50,10 @@ struct Server {
     workspace: Uuid,
     role: Uuid,
     device: Uuid,
+    /// While set, the server has no change stream to follow.
+    streamless: Arc<AtomicBool>,
+    /// Who signs in in the browser next.
+    signs_in: Arc<Mutex<Uuid>>,
     /// How many times a device read the object list: once each time it
     /// takes the definitions.
     definitions_read: Arc<AtomicUsize>,
@@ -116,6 +120,10 @@ async fn authenticate(State(server): State<Server>, mut request: Request, next: 
     if request.method() == axum::http::Method::GET && request.uri().path().ends_with("/objects") {
         server.definitions_read.fetch_add(1, Ordering::SeqCst);
     }
+    if request.uri().path().ends_with("/changes/stream") && server.streamless.load(Ordering::SeqCst)
+    {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     if request.uri().path().ends_with("/composite") {
         server.pushes.fetch_add(1, Ordering::SeqCst);
     }
@@ -125,14 +133,43 @@ async fn authenticate(State(server): State<Server>, mut request: Request, next: 
         permissions: server.access(user_id).permissions,
         source: platform_objects::MutationSource::device(Some(server.device)),
     });
-    next.run(request).await
+    // Finished even when the device hangs up, for the same reason a stream
+    // is not offered to one that signs out (`Server::streamless`).
+    tokio::spawn(next.run(request))
+        .await
+        .unwrap_or_else(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-struct NoBrowser;
+/// The system browser, where whoever the server says signs in at once and
+/// is sent back to the app.
+#[derive(Default)]
+struct SignsIn(Mutex<Option<tokio::sync::oneshot::Sender<url::Url>>>);
 
-impl Browser for NoBrowser {
-    fn open(&self, _url: &str) -> Result<(), String> {
-        Err("no browser in tests".into())
+impl Browser for SignsIn {
+    fn open(&self, url: &str) -> Result<(), String> {
+        let login = url::Url::parse(url).map_err(|error| error.to_string())?;
+        let query: BTreeMap<_, _> = login.query_pairs().into_owned().collect();
+        let mut back =
+            url::Url::parse(&query["redirect_uri"]).map_err(|error| error.to_string())?;
+        back.query_pairs_mut()
+            .append_pair("code", "once")
+            .append_pair("state", &query["state"]);
+        let waiting = self.0.lock().expect("waiting").take();
+        waiting
+            .ok_or("nobody waits for the redirect")?
+            .send(back)
+            .map_err(|_| "the app stopped waiting".to_owned())
+    }
+}
+
+#[async_trait]
+impl Redirects for SignsIn {
+    async fn prepare(&self) -> Result<PendingRedirect, String> {
+        let (sender, redirect) = tokio::sync::oneshot::channel();
+        *self.0.lock().expect("waiting") = Some(sender);
+        Ok(Box::pin(async move {
+            redirect.await.map_err(|error| error.to_string())
+        }))
     }
 }
 
@@ -220,6 +257,8 @@ impl World {
             workspace,
             role,
             device: Uuid::now_v7(),
+            streamless: Arc::new(AtomicBool::new(false)),
+            signs_in: Arc::new(Mutex::new(member)),
             definitions_read: Arc::new(AtomicUsize::new(0)),
             profiles_read: Arc::new(AtomicUsize::new(0)),
             pushes: Arc::new(AtomicUsize::new(0)),
@@ -229,6 +268,7 @@ impl World {
         ], "can_manage": false});
         let roles = json!({"data": [{"id": role, "name": "Sales"}]});
         let profiles = server.clone();
+        let signs_in = server.signs_in.clone();
         let app = platform_objects_http::routes::<Server>()
             .route(
                 "/api/v1/workspaces/:workspace_id/users",
@@ -242,8 +282,9 @@ impl World {
             // now, with the same permissions and role ids its engine uses.
             .route(
                 "/api/v1/workspaces/:workspace_id/devices/current",
-                axum::routing::get(move || {
+                axum::routing::get(move |axum::Extension(caller): axum::Extension<Caller>| {
                     let server = profiles.clone();
+                    let member = caller.user_id;
                     async move {
                         server.profiles_read.fetch_add(1, Ordering::SeqCst);
                         let access = server.access(member);
@@ -268,6 +309,7 @@ impl World {
             .route(
                 "/oauth/token",
                 axum::routing::post(move || async move {
+                    let member = *signs_in.lock().expect("signs in");
                     axum::Json(json!({
                         "access_token": member.to_string(),
                         "refresh_token": "refresh-1",
@@ -442,6 +484,7 @@ impl World {
         permissions: &[&str],
         vault: Arc<dyn SessionVault>,
     ) -> Arc<Controller> {
+        let browser = Arc::new(SignsIn::default());
         vault
             .save(&StoredSession {
                 server: format!("http://{}", self.address),
@@ -484,10 +527,8 @@ impl World {
                 local_keys: Arc::new(platform_device::app::MemoryLocalKeys::default()),
                 backup_keys: Arc::new(platform_device::backup::MemoryBackupKeys::default()),
                 backup_folders: Arc::new(platform_device::auto_backup::NoBackupFolders),
-                browser: Arc::new(NoBrowser),
-                redirects: Arc::new(
-                    LoopbackRedirects::new("http://127.0.0.1:47185/callback").expect("loopback"),
-                ),
+                browser: browser.clone(),
+                redirects: browser.clone(),
             },
         );
         controller.resume().await;
@@ -1279,5 +1320,138 @@ async fn a_sync_ends_the_activity_of_a_record_the_server_gave_to_someone_else() 
     })
     .await
     .expect("the sync ended what the phone shows");
+    world.finish(&controller).await;
+}
+
+/// Two members of one workspace on one phone, one after the other: the
+/// second signs in in the browser, against the server, and starts with
+/// reminders off though the first had them on and both have a visit ahead.
+/// The first, back again, starts with them off too, in a session of their
+/// own.
+#[tokio::test]
+async fn the_next_member_to_sign_in_starts_with_reminders_off() {
+    use platform_device::reminders::Notices;
+    const PLUGIN: &str = "platform.fieldservice";
+    const REMINDER: &str = "platform.fieldservice:next_visit";
+    let everything = [OBJECTS_MANAGE_PERMISSION, RECORDS_MODIFY_ALL_PERMISSION];
+    let world = World::new(&everything).await;
+    // Signing out hangs up on what is under way. A change stream dropped
+    // while it begins a transaction leaves this server's one SQLite file
+    // locked, so there is none: each sign-in's first sync is what matters.
+    world.server.streamless.store(true, Ordering::SeqCst);
+    let (ada, grace) = (world.member, Uuid::now_v7());
+    world.server.members.lock().expect("members").insert(
+        grace,
+        Access {
+            permissions: set(&everything),
+            roles: vec![world.role],
+        },
+    );
+    // Field Service on the server, with a visit ahead for each.
+    let manifest = plugin_contract::Manifest::parse_toml(include_str!(
+        "../../../plugins/field-service/plugin.toml"
+    ))
+    .expect("manifest");
+    let installer = ObjectService::new(
+        world.server.store.clone(),
+        ObjectCaller::plugin_installer(world.workspace, world.admin, PLUGIN),
+    );
+    let context = || platform_objects::MutationContext::new(Uuid::now_v7());
+    installer
+        .install_plugin_objects(&manifest, context())
+        .await
+        .expect("installed");
+    installer
+        .resume_plugin_objects(PLUGIN, context())
+        .await
+        .expect("in service");
+    // Near enough for its notice to come before the hour's lease runs out.
+    let start = (chrono::Utc::now() + chrono::Duration::minutes(75)).to_rfc3339();
+    for member in [ada, grace] {
+        let (status, job) = world
+            .call(
+                member,
+                "POST",
+                "/objects/platform.fieldservice:job/records",
+                Some(json!({"name": "Job"})),
+            )
+            .await;
+        assert_eq!(status, 201, "{job}");
+        let (status, visit) = world
+            .call(
+                member,
+                "POST",
+                "/objects/platform.fieldservice:visit/records",
+                Some(json!({
+                    "name": "Visit",
+                    "platform.fieldservice:job": job["id"],
+                    "platform.fieldservice:scheduled_start": start,
+                })),
+            )
+            .await;
+        assert_eq!(status, 201, "{visit}");
+    }
+
+    let vault = Arc::new(MemoryVault::default());
+    let controller = world.device_keeping(&everything, vault.clone()).await;
+    let reminders = controller.local_services().reminders().clone();
+    let offered = || async {
+        reminders.refresh().await;
+        reminders.offers(REMINDER)
+    };
+    let turn_on = || async {
+        controller
+            .change_reminder_settings(|kept| Ok(kept.clone().turned(REMINDER, true)))
+            .await
+            .expect("saved");
+    };
+    let holds = |count: usize| {
+        let reminders = reminders.clone();
+        move || {
+            let reminders = reminders.clone();
+            async move {
+                reminders.refresh().await;
+                reminders
+                    .notices()
+                    .is_some_and(|notices| notices.pending.len() == count)
+            }
+        }
+    };
+    eventually("the first member is offered it", offered).await;
+    turn_on().await;
+    eventually("the phone holds the first member's notice", holds(1)).await;
+    let first = reminders.notices().expect("known").pending.remove(0);
+    let session = reminders.whose().expect("open");
+
+    for (member, name) in [(grace, "the second member"), (ada, "the first again")] {
+        controller.sign_out().await;
+        assert_eq!(reminders.notices(), Some(Notices::default()), "{name}");
+        *world.server.signs_in.lock().expect("signs in") = member;
+        controller
+            .start_sign_in(&format!(
+                "http://{}/workspaces/{}",
+                world.address, world.workspace
+            ))
+            .expect("started");
+        eventually("signed in", || async {
+            let status = controller.status().await;
+            assert_eq!(status.notice, None, "{name}");
+            status.phase == Phase::Ready
+        })
+        .await;
+        let kept = vault.load().await.expect("vault").expect("a session");
+        assert_eq!(kept.profile.member.id, member, "{name}");
+        // Offered, off, and nothing held though they have a visit ahead.
+        eventually("the member is offered it", offered).await;
+        assert!(kept.reminders.is_default(), "{name}");
+        assert!(controller.reminder_settings().is_default(), "{name}");
+        assert_eq!(reminders.notices(), Some(Notices::default()), "{name}");
+        assert_ne!(reminders.whose(), Some(session), "{name}");
+        turn_on().await;
+        eventually("the phone holds their own notice", holds(1)).await;
+        let theirs = reminders.notices().expect("known").pending.remove(0);
+        assert_ne!(theirs.id, first.id, "{name}");
+    }
+    controller.sign_out().await;
     world.finish(&controller).await;
 }
