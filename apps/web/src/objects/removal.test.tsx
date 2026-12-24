@@ -74,17 +74,17 @@ const link = (name: string) => [...container.querySelectorAll('a')].find(item =>
 const button = (name: string) => [...container.querySelectorAll('button')].find(item => item.textContent?.trim() === name);
 
 describe('the notice that recycle bins are emptied (ADR 0055 §5)', () => {
-  it('names each bin with a link and says when, then reports that it was shown', async () => {
+  it('names each type with its count, links to the one recycle bin and says when, then reports that it was shown', async () => {
     const removal = client(untold);
     await show(removal);
     const text = (container.textContent ?? '').replace(/[\u2066-\u2069]/g, '');
     expect(text).toContain('Deleted records are now removed after a time');
-    expect(text).toContain('12 records in your recycle bins will be removed from January 15.');
+    expect(text).toContain('12 records in your recycle bin will be removed from January 15.');
     expect(text).toContain('Restore any you want to keep.');
     expect(container.querySelector('[role="status"]')).not.toBeNull();
     // One element holds the name and the count: apart in a flex box they lose the space between them.
-    expect([...(link('Boats')?.childNodes ?? [])].map(node => node.textContent)).toEqual(['Boats (9)']);
-    expect(link('Boats')?.getAttribute('href')).toBe('/o/custom%3Aboat?view=recycle-bin');
+    expect([...container.querySelectorAll('.removal-notice__bins > li > *')].map(part => [...part.childNodes].map(node => node.textContent))).toEqual([['Boats (9)'], ['Crews (3)']]);
+    expect([...container.querySelectorAll('a')].map(item => [item.textContent, item.getAttribute('href')])).toEqual([['Open the recycle bin', '/recycle-bin']]);
     expect(removal.told).not.toHaveBeenCalled();
     await pass(2_000);
     expect(removal.told).toHaveBeenCalledTimes(1);
@@ -93,8 +93,8 @@ describe('the notice that recycle bins are emptied (ADR 0055 §5)', () => {
     expect(container.textContent).toContain('Boats');
     await pass(10_000);
     expect(removal.told).toHaveBeenCalledTimes(1);
-    act(() => link('Crews')?.click());
-    expect(navigated).toEqual(['/o/custom%3Acrew?view=recycle-bin']);
+    act(() => link('Open the recycle bin')?.click());
+    expect(navigated).toEqual(['/recycle-bin']);
   });
 
   it('does not report while the app is in the background', async () => {
@@ -119,7 +119,7 @@ describe('the notice that recycle bins are emptied (ADR 0055 §5)', () => {
     expect(removal.told).toHaveBeenCalledTimes(1);
   });
 
-  it('does not report until its text and every bin link were on screen', async () => {
+  it('does not report until its text and every type were on screen', async () => {
     for (const cut of [130, 180, 230]) {
       const removal = client(untold);
       fold = cut;
@@ -144,16 +144,16 @@ describe('the notice that recycle bins are emptied (ADR 0055 §5)', () => {
     expect(removal.told).toHaveBeenCalledTimes(1);
   });
 
-  it('counts a deleted object’s records, with no link to a bin that does not open', async () => {
+  it('counts a deleted object’s records, which are not in the bin the link opens', async () => {
     await show(client({...untold, bins: [boats, {...crews, restorable: false}]}));
-    expect(link('Boats')).toBeDefined();
-    expect(link('Crews')).toBeUndefined();
+    expect(link('Open the recycle bin')).toBeDefined();
     expect(container.textContent?.replace(/[\u2066-\u2069]/g, '')).toContain('Crews (3): can no longer be restored');
     expect(container.textContent).toContain('Restore any you want to keep.');
     act(() => root.unmount());
     root = createRoot(container);
     await show(client({...untold, bins: [{...crews, restorable: false}]}));
     expect(container.textContent).not.toContain('Restore any');
+    expect(link('Open the recycle bin')).toBeUndefined();
   });
 
   it('does not count a glimpse', async () => {
@@ -263,13 +263,24 @@ describe('in the shell', () => {
     expect(asked()).toBe(1);
     expect(container.textContent).toContain('Deleted records are now removed after a time');
   });
-  it('opens an object’s recycle bin from the address, and goes back to its records', async () => {
+  it('leads an object’s old bin, and its list’s button, to the page with the type chosen', async () => {
     const [first] = (await createFixtureObjectsClient().listObjects()).objects;
-    const api = first?.apiName ?? '';
-    await page('local', `/o/${encodeURIComponent(api)}`, '?view=recycle-bin');
-    expect(container.querySelector('h1')?.textContent).toContain('recycle bin');
-    await act(async () => { button('Back to records')?.click(); });
-    expect(container.querySelector('h1')?.textContent).not.toContain('recycle bin');
-    expect(navigated.at(-1)).toBe(`/o/${encodeURIComponent(api)}`);
+    const api = encodeURIComponent(first?.apiName ?? '');
+    const onNavigate = vi.fn();
+    const at = async (route: string, search: string) => {
+      await act(async () => { root.render(<AppShell model={shellFixture('ready')} route={route} search={search} onNavigate={onNavigate} onWorkspaceChange={() => undefined} onRetry={() => undefined} objectsClient={createFixtureObjectsClient()} />); });
+      await pass(50);
+    };
+    await at(`/o/${api}`, '?view=recycle-bin');
+    expect(onNavigate.mock.calls).toEqual([[`/recycle-bin?type=${api}`, {replace: true}]]);
+    onNavigate.mockClear();
+    await at(`/o/${api}`, '');
+    expect(onNavigate).not.toHaveBeenCalled();
+    await act(async () => { button('Recycle bin')?.click(); });
+    expect(onNavigate.mock.calls).toEqual([[`/recycle-bin?type=${api}`]]);
+    await at('/recycle-bin', `?type=${api}`);
+    expect(container.querySelector('h1')?.textContent).toBe('Recycle bin');
+    expect(document.title.replace(/[\u2066-\u2069]/g, '')).toBe('Recycle bin - Limiara');
+    expect((container.querySelector('.bin-filters select') as HTMLSelectElement | null)?.selectedOptions[0]?.textContent).toBe(first?.label);
   });
 });

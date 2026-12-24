@@ -13,7 +13,7 @@ The shell establishes Limiara’s durable workspace frame without coupling the h
 - The page header owns the route breadcrumb, one level-one heading, supporting context, and an optional primary-action slot.
 - The content canvas renders the active contribution or an honest lifecycle/permission state without exposing unavailable routes.
 
-In a workspace kept only on a phone, Home says when deleted records start being removed for good, with a link to each recycle bin that holds some (`/o/{object}?view=recycle-bin`). The notice stays until the member hides it. Nothing is removed before it was in front of them; see [Emptying the recycle bins](../api/device.md#emptying-the-recycle-bins).
+In a workspace kept only on a phone, Home says when deleted records start being removed for good, how many of each type, and links to the workspace's recycle bin (`/recycle-bin`). The notice stays until the member hides it. Nothing is removed before it was in front of them; see [Emptying the recycle bins](../api/device.md#emptying-the-recycle-bins).
 
 At widths below 768px, the persistent rail becomes a modal navigation drawer. The compact top bar retains the workspace selector, menu control, and account entry; the page action remains in the content header. Opening the drawer moves focus inside, Tab/Shift+Tab stay within it, and Escape returns focus to the menu button.
 

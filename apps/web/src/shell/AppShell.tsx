@@ -10,6 +10,7 @@ import {
   Note,
   Question,
   SignOut,
+  Trash,
   UserCircle,
   X,
 } from '@phosphor-icons/react';
@@ -28,7 +29,7 @@ import brandMark from '../assets/limiara-mark.svg';
 import {AppLauncher} from './AppLauncher';
 import {AppSwitcher, DrawerApps, useAppText} from './AppSwitcher';
 import {activeAppItem, appForRoute, appListingObject, defaultApp, memberDefaultApp, readAppChoice, shellApps, writeAppChoice, type AppChoices, type ShellApp} from './apps';
-import {activeContributionFor, movedRoute} from './navigation';
+import {activeContributionFor, featuresWithOwnBin, movedRoute} from './navigation';
 export {activeContributionFor} from './navigation';
 import {ObjectGlyph, ObjectTile} from './ObjectIcon';
 import {TabBar, useTabBar, type TabBarState} from './TabBar';
@@ -79,6 +80,11 @@ import {createConflictsApiClient, type ConflictsClient} from '../conflicts/api';
 import {ConflictsProvider, conflictsRoute} from '../conflicts/context';
 import {RecycleBinRemovalNotice} from '../objects/RecycleBinRemovalNotice';
 import {createRemovalClient} from '../objects/removal';
+import {RecycleBinPage} from '../objects/RecycleBin';
+import {movedBinRoute, recycleBinRoute} from '../objects/binRoute';
+import type {Stay} from '../objects/stay';
+import {useOffersRecycleBin} from './useOffersRecycleBin';
+import {useStay} from './useStay';
 import {ConflictsNotice, ConflictsPage} from '../conflicts/ConflictsPage';
 import {DraftSettingsPage, draftSettingsRoute} from '../drafts/DraftSettingsPage';
 import {TimeZoneSettingsPage, timeZoneSettingsRoute} from '../workspace/TimeZoneSettingsPage';
@@ -197,20 +203,22 @@ function useAppNavigation(app: ShellApp | undefined, navigation: readonly Naviga
   }, [app, navigation, t]);
 }
 
-function ShellNavigation({model, route, search = '', app, onNavigate, mobile = false}: Pick<AppShellProps, 'model' | 'route' | 'search' | 'onNavigate'> & {app?: ShellApp; mobile?: boolean}) {
+function ShellNavigation({model, route, search = '', app, offersBin, onNavigate, mobile = false}: Pick<AppShellProps, 'model' | 'route' | 'search' | 'onNavigate'> & {offersBin: boolean; app?: ShellApp; mobile?: boolean}) {
   const t = useT();
   const text = useAppText();
   const items = useAppNavigation(app, model.navigation);
   const inApp = app !== undefined && !app.allFeatures;
   const activeId = inApp ? activeAppItem(app, route, search)?.id : activeContributionFor(model.navigation, route)?.id;
+  // It belongs with the workspace, beside Settings, whichever app is open (ADR 0056 §2).
+  const recycleBin = offersBin && <NavLink label={t('recycle_bin.open')} route={recycleBinRoute()} active={route === recycleBinRoute()} icon={<Trash aria-hidden="true" />} onNavigate={onNavigate} />;
   return <nav className={mobile ? 'mobile-nav density-fixed' : 'shell-nav'} aria-label={t('shell.nav.primary')}>
     {!mobile && !inApp && <AppLauncher apps={model.navigation} route={route} onNavigate={onNavigate} />}
     {mobile && app && inApp && <p className="mobile-nav__app" id="mobile-nav-app">{text.label(app)}</p>}
     <NavLink label={t('shell.nav.home')} route="/" active={route === '/'} icon={<House aria-hidden="true" />} onNavigate={onNavigate} />
     {items.map(item => <NavLink key={item.id} label={item.label} route={item.route} active={activeId === item.id} icon={<ObjectGlyph icon={item.icon} />} onNavigate={onNavigate} />)}
     {mobile
-      ? <NavLink label={t('shell.nav.settings')} route="/settings" active={route === '/settings' || route.startsWith('/settings/')} icon={<Gear aria-hidden="true" />} onNavigate={onNavigate} />
-      : <div className="shell-nav__bottom"><NavLink label={t('shell.nav.settings')} route="/settings" active={route === '/settings' || route.startsWith('/settings/')} icon={<Gear aria-hidden="true" />} onNavigate={onNavigate} /></div>}
+      ? <>{recycleBin}<NavLink label={t('shell.nav.settings')} route="/settings" active={route === '/settings' || route.startsWith('/settings/')} icon={<Gear aria-hidden="true" />} onNavigate={onNavigate} /></>
+      : <div className="shell-nav__bottom">{recycleBin}<NavLink label={t('shell.nav.settings')} route="/settings" active={route === '/settings' || route.startsWith('/settings/')} icon={<Gear aria-hidden="true" />} onNavigate={onNavigate} /></div>}
   </nav>;
 }
 
@@ -414,7 +422,7 @@ function SettingsHome({onNavigate, headingRef, canManageObjects, canReadDeviceEn
   </div>;
 }
 
-function PageContent({route, search = '', model, homeApp, onNavigate, contactsClient, usersClient, devicesClient, deviceEnergyClient, objectsClient, dashboardCardsClient, workspaceCardsClient, personalWidgetsClient, tabs}: Pick<AppShellProps, 'route' | 'search' | 'model' | 'onNavigate' | 'contactsClient' | 'usersClient' | 'devicesClient' | 'deviceEnergyClient' | 'objectsClient' | 'dashboardCardsClient' | 'workspaceCardsClient' | 'personalWidgetsClient'> & {homeApp?: ShellApp; tabs?: TabBarState}) {
+function PageContent({route, search = '', model, homeApp, onNavigate, contactsClient, usersClient, devicesClient, deviceEnergyClient, objectsClient, dashboardCardsClient, workspaceCardsClient, personalWidgetsClient, tabs, stay}: Pick<AppShellProps, 'route' | 'search' | 'model' | 'onNavigate' | 'contactsClient' | 'usersClient' | 'devicesClient' | 'deviceEnergyClient' | 'objectsClient' | 'dashboardCardsClient' | 'workspaceCardsClient' | 'personalWidgetsClient'> & {stay: Stay; homeApp?: ShellApp; tabs?: TabBarState}) {
   const t = useT();
   const callerPermissions = useMemo(() => new Set(model.permissions), [model.permissions]);
   // The client is recreated only when the workspace or a forced write state
@@ -463,7 +471,10 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
   const detailPersonName = detailPersonId ? detailPersonId.split('-').map(part => `${part[0]?.toUpperCase() ?? ''}${part.slice(1)}`).join(' ') : '';
   const organisationName = (editOrganisationId ?? detailOrganisationId)?.split('-').map(part => `${part[0]?.toUpperCase() ?? ''}${part.slice(1)}`).join(' ') ?? '';
   const draftId = new URLSearchParams(search).get('draft') ?? undefined;
-  const title = isHome ? t('shell.title.overview') : userId ? t('shell.title.user') : route === draftsRoute ? t('shell.title.drafts') : route === conflictsRoute ? t('shell.title.conflicts') : route === draftSettingsRoute ? t('settings.record_drafts.title') : route === timeZoneSettingsRoute ? t('settings.time_zone.title') : route === addressLookupSettingsRoute ? t('settings.address_lookup.title') : route === addToContactsSettingsRoute ? t('settings.add_to_contacts.title') : route === '/settings' ? t('settings.title') : route === languageSettingsRoute ? t('settings.language.title') : route === aboutRoute ? t('settings.about.title') : route === appearanceSettingsRoute ? t('settings.appearance.title') : route === batterySettingsRoute ? t('settings.battery.title') : route === arrivalSettingsRoute ? t('settings.arrival.title') : route === activitySettingsRoute ? t('settings.lock_screen.title') : route === reminderSettingsRoute ? t('settings.reminders.title') : route === objectManagerRoute || managedObject ? t('settings.object_manager.title') : route === membersRoute ? t('settings.members.title') : route === devicesRoute ? t('settings.devices.title') : route === deviceEnergyRoute ? t('settings.device_energy.title') : route === queryRoute ? t('settings.query.title') : route === reportsRoute || route.startsWith(`${reportsRoute}/`) ? t('shell.title.reports') : route === searchRoute ? t('search.title') : objectApiName ? (activeContribution?.label ?? t('shell.title.records')) : route === '/contacts/people/new' ? t('shell.title.add_person') : route === '/contacts/organisations/new' ? t('shell.title.add_organisation') : editPersonId ? t('shell.title.edit', {name: editPersonName}) : detailPersonId ? detailPersonName : editOrganisationId ? t('shell.title.edit', {name: organisationName}) : detailOrganisationId ? organisationName : route === '/contacts/organisations' ? t('shell.title.organisations') : activeContribution?.label ?? t('shell.title.unavailable');
+  const workspaceMode = model.workspaces.find(item => item.id === model.activeWorkspaceId)?.mode;
+  const ownPages = useMemo(() => featuresWithOwnBin(model.navigation), [model.navigation]);
+  const iconOf = (object: string) => model.navigation.find(item => item.route === `/o/${object}` || item.route === `/o/${encodeURIComponent(object)}`)?.icon ?? 'cube';
+  const title = isHome ? t('shell.title.overview') : userId ? t('shell.title.user') : route === draftsRoute ? t('shell.title.drafts') : route === conflictsRoute ? t('shell.title.conflicts') : route === draftSettingsRoute ? t('settings.record_drafts.title') : route === timeZoneSettingsRoute ? t('settings.time_zone.title') : route === addressLookupSettingsRoute ? t('settings.address_lookup.title') : route === addToContactsSettingsRoute ? t('settings.add_to_contacts.title') : route === recycleBinRoute() ? t('recycle_bin.open') : route === '/settings' ? t('settings.title') : route === languageSettingsRoute ? t('settings.language.title') : route === aboutRoute ? t('settings.about.title') : route === appearanceSettingsRoute ? t('settings.appearance.title') : route === batterySettingsRoute ? t('settings.battery.title') : route === arrivalSettingsRoute ? t('settings.arrival.title') : route === activitySettingsRoute ? t('settings.lock_screen.title') : route === reminderSettingsRoute ? t('settings.reminders.title') : route === objectManagerRoute || managedObject ? t('settings.object_manager.title') : route === membersRoute ? t('settings.members.title') : route === devicesRoute ? t('settings.devices.title') : route === deviceEnergyRoute ? t('settings.device_energy.title') : route === queryRoute ? t('settings.query.title') : route === reportsRoute || route.startsWith(`${reportsRoute}/`) ? t('shell.title.reports') : route === searchRoute ? t('search.title') : objectApiName ? (activeContribution?.label ?? t('shell.title.records')) : route === '/contacts/people/new' ? t('shell.title.add_person') : route === '/contacts/organisations/new' ? t('shell.title.add_organisation') : editPersonId ? t('shell.title.edit', {name: editPersonName}) : detailPersonId ? detailPersonName : editOrganisationId ? t('shell.title.edit', {name: organisationName}) : detailOrganisationId ? organisationName : route === '/contacts/organisations' ? t('shell.title.organisations') : activeContribution?.label ?? t('shell.title.unavailable');
   const subtitle = activeContribution ? t.rich('shell.page.manage_feature', {feature: quote(activeContribution.label)}) : t('shell.page.route_unavailable_here');
   const headingRef = useRef<HTMLHeadingElement>(null);
   const hasMounted = useRef(false);
@@ -488,6 +499,7 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
   if (route === timeZoneSettingsRoute) return <TimeZoneSettingsPage workspaceId={model.activeWorkspaceId} canManage={callerPermissions.has('objects.manage')} headingRef={headingRef} />;
   if (route === addressLookupSettingsRoute) return <AddressLookupSettingsPage workspaceId={model.activeWorkspaceId} canManage={callerPermissions.has(mapsSettingsManagePermission)} headingRef={headingRef} onNavigate={onNavigate} />;
   if (route === addToContactsSettingsRoute) return <AddToContactsSettingsPage workspaceId={model.activeWorkspaceId} canManage={callerPermissions.has(contactsExportManagePermission)} headingRef={headingRef} onNavigate={onNavigate} />;
+  if (route === recycleBinRoute()) return <RecycleBinPage client={resolvedObjects} memberId={model.user.id} type={new URLSearchParams(search).get('type') || undefined} onDevice={workspaceMode === 'replica'} deviceOnly={workspaceMode === 'local'} stay={stay} iconOf={iconOf} ownPages={ownPages} onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === membersRoute) return <MembersPage client={resolvedObjects} onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === deviceEnergyRoute) return <DeviceEnergyPage client={resolvedEnergy} canRead={callerPermissions.has(energyReadPermission)} onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === devicesRoute) return <DevicesPage client={resolvedDevices} address={currentWorkspaceAddress(model.activeWorkspaceId)} onNavigate={onNavigate} headingRef={headingRef} />;
@@ -498,7 +510,7 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
   if (managedObject) return <ObjectManagerDetail key={managedObject} client={resolvedObjects} apiName={decodeRouteSegment(managedObject)} onNavigate={onNavigate} headingRef={headingRef} />;
   if (objectApiName && objectRecordId === 'new') return <NewRecordPage key={`${objectApiName}/${draftId ?? ''}`} client={resolvedObjects} apiName={objectApiName} onNavigate={onNavigate} headingRef={headingRef} draftId={draftId} />;
   if (objectApiName && objectRecordId) return <ObjectRecordPage key={`${objectApiName}/${objectRecordId}/${draftId ?? ''}`} client={resolvedObjects} apiName={objectApiName} recordId={objectRecordId} onNavigate={onNavigate} headingRef={headingRef} draftId={draftId} memberName={model.user.displayName} />;
-  if (objectApiName) return <ObjectHome key={objectApiName} client={resolvedObjects} apiName={objectApiName} onNavigate={onNavigate} headingRef={headingRef} preferenceScope={{workspaceId: model.activeWorkspaceId, memberId: model.user.id}} requestedView={requestedView(search)} requestedBin={new URLSearchParams(search).get('view') === 'recycle-bin'} />;
+  if (objectApiName) return <ObjectHome key={objectApiName} client={resolvedObjects} apiName={objectApiName} onNavigate={onNavigate} headingRef={headingRef} preferenceScope={{workspaceId: model.activeWorkspaceId, memberId: model.user.id}} requestedView={requestedView(search)} />;
   if (userId) return <UserRecordPage key={userId} userId={decodeRouteSegment(userId)} client={resolvedUsers} headingRef={headingRef} onNavigate={onNavigate} onTitle={name => { document.title = t('shell.document_title', {page: name}); }} />;
   if (route === '/contacts/people/new' && contactsActive) return <PersonForm client={resolvedClient} onNavigate={onNavigate} permissions={callerPermissions} />;
   if (editPersonId && contactsActive) return <PersonForm key={editPersonId} client={resolvedClient} personId={editPersonId} onNavigate={onNavigate} permissions={callerPermissions} />;
@@ -592,10 +604,11 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   // A link saved before the workspace moved to the engine opens the same
   // record on the generic pages (ADR 0035 §3), without a history entry to
   // bounce back through.
-  const moved = model.status === 'ready' ? movedRoute(model.navigation, route) : undefined;
+  // An object's own recycle bin is the workspace's now, with its type chosen (ADR 0056 §1).
+  const moved = movedBinRoute(route, search) ?? (model.status === 'ready' ? movedRoute(model.navigation, route) : undefined);
   useEffect(() => {
-    if (moved) onNavigate(moved, {replace: true});
-  }, [moved, onNavigate]);
+    if (moved && pagesOpen) onNavigate(moved, {replace: true});
+  }, [moved, pagesOpen, onNavigate]);
 
   const closeDrawer = () => {
     if (holdOpen) return;
@@ -678,11 +691,12 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   const tabItems = useAppNavigation(currentApp, model.navigation);
   const tabs = useTabBar({workspaceId, app: currentApp, items: tabItems, navigation: model.navigation, homeLabel: homeApp ? t('shell.tabs.today') : t('shell.nav.home')});
 
-  const navigate = (nextRoute: string) => {
+  const navigate = (nextRoute: string, options?: {replace?: boolean}) => {
     if (holdOpen) return;
     setDrawerOpen(false);
     setWorkspaceSheetOpen(false);
-    onNavigate(nextRoute);
+    if (options) onNavigate(nextRoute, options);
+    else onNavigate(nextRoute);
   };
   // A tap on what the lock screen shows (ADR 0054 §2) opens the home of the
   // app that lists the record's object: the shell names the object only.
@@ -693,6 +707,8 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   };
   const shellLabel = useMemo(() => t.accessibleName('shell.application', {workspace: activeWorkspace?.name ?? t('shell.brand')}), [activeWorkspace, t]);
   const searchClient = useMemo(() => objectsClient ?? resolveObjectsClient(model.activeWorkspaceId), [objectsClient, model.activeWorkspaceId]);
+  const offersBin = useOffersRecycleBin(model, pagesOpen, searchClient);
+  const stay = useStay(workspaceId, memberId, route);
 
   return <AppearanceProvider scope={appearanceScope} themes={themes} client={appearanceClient}><DraftsContext.Provider value={drafts}><GuidedCreatesContext.Provider value={guidedCreates}><AddressLookupContext.Provider value={addressLookup}><div className="shell" aria-label={shellLabel} data-tab-bar={shellFormFactor === 'compact' && model.status === 'ready' ? 'shown' : undefined}>
     <a className="skip-link" href="#main-content">{t('shell.skip_to_main')}</a>
@@ -701,7 +717,7 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
 
     <aside className="shell-rail density-fixed">
       <a className="brand" href="/" aria-label={t('shell.brand_home')} onClick={event => { event.preventDefault(); navigate('/'); }}><img src={brandMark} alt="" /><span>{t('shell.brand')}</span></a>
-      <ShellNavigation model={model} route={route} search={search} app={currentApp} onNavigate={navigate} />
+      <ShellNavigation offersBin={offersBin} model={model} route={route} search={search} app={currentApp} onNavigate={navigate} />
       {deviceMenu && <div className="shell-rail__workspace">
         <button ref={workspaceButtonRef} type="button" className="shell-nav__link" aria-expanded={workspaceSheetOpen} aria-controls="workspace-sheet"
           aria-describedby={deviceMenu.attention ? `${attentionId}-rail` : undefined} onClick={() => setWorkspaceSheetOpen(true)}>
@@ -724,7 +740,7 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
         {offersApps && switcherProps && <AppSwitcher {...switcherProps} />}
       </div>
       {model.status === 'ready' ? <GlobalSearch key={model.activeWorkspaceId} client={searchClient} onNavigate={navigate} /> : <label className="global-search"><MagnifyingGlass aria-hidden="true" /><span className="sr-only">{t('search.label')}</span><input type="search" placeholder={t('search.label')} disabled /><kbd>{t('search.shortcut')}</kbd></label>}
-      <div className="topbar-actions">{model.status === 'ready' && <GlobalNew key={model.activeWorkspaceId} client={searchClient} onNavigate={navigate} />}<IconButton label={t('shell.help')} variant="quiet" icon={<Question aria-hidden="true" />} /><UserMenu model={model} onNavigate={navigate} onSignOut={onSignOut} /></div>
+      <div className="topbar-actions">{model.status === 'ready' && <GlobalNew key={model.activeWorkspaceId} client={searchClient} onNavigate={navigate} />}<IconButton label={t('shell.help')} variant="quiet" icon={<Question aria-hidden="true" />} /><UserMenu model={model} onNavigate={navigate} onSignOut={onSignOut && (() => { stay.end(); onSignOut(); })} /></div>
     </header>
 
     {/* Held open, the menu stays on screen at any width: the wide layout
@@ -735,7 +751,7 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
         <div className="mobile-drawer__header"><a className="brand" href="/" onClick={event => { event.preventDefault(); navigate('/'); }}><img src={brandMark} alt="" /><span>{t('shell.brand')}</span></a><IconButton label={t('shell.nav.close')} variant="quiet" icon={<X aria-hidden="true" />} disabled={holdOpen} onClick={closeDrawer} /></div>
         <WorkspaceControl compact model={model} onWorkspaceChange={onWorkspaceChange} />
         {offersApps && switcherProps && <DrawerApps {...switcherProps} onChoose={app => { if (holdOpen) return; setDrawerOpen(false); chooseApp(app); }} />}
-        <ShellNavigation mobile model={model} route={route} search={search} app={currentApp} onNavigate={navigate} />
+        <ShellNavigation mobile offersBin={offersBin} model={model} route={route} search={search} app={currentApp} onNavigate={navigate} />
         <DeviceMenuSection />
         <DeviceMenuExit />
       </div>
@@ -755,7 +771,7 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
     {pagesOpen && <ArrivalPromptWatcher key={`arrival-${workspaceStateKey(model)}`} run={(object, id, action, version, values) => searchClient.runQuickAction(object, id, action, version, values)} />}
 
     <main ref={mainRef} id="main-content" className="shell-main">
-      {pagesOpen && route === moreRoute ? <MoreTab key={workspaceStateKey(model)} tabs={tabs} onNavigate={navigate} /> : pagesOpen ? moved === undefined ? <ConflictsProvider key={`conflicts-${workspaceStateKey(model)}`} client={resolvedConflicts}><PageContent key={workspaceStateKey(model)} route={route} search={search} model={model} homeApp={homeApp} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} deviceEnergyClient={deviceEnergyClient} objectsClient={objectsClient} dashboardCardsClient={dashboardCardsClient} workspaceCardsClient={workspaceCardsClient} personalWidgetsClient={personalWidgetsClient} tabs={shellFormFactor === 'compact' ? tabs : undefined} /></ConflictsProvider> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 tabIndex={-1}>{model.status === 'loading' ? t('shell.state.loading_workspace') : t('shell.state.workspace_features')}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
+      {pagesOpen && route === moreRoute ? <MoreTab key={workspaceStateKey(model)} tabs={tabs} recycleBin={offersBin} onNavigate={navigate} /> : pagesOpen ? moved === undefined ? <ConflictsProvider key={`conflicts-${workspaceStateKey(model)}`} client={resolvedConflicts}><PageContent key={workspaceStateKey(model)} stay={stay} route={route} search={search} model={model} homeApp={homeApp} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} deviceEnergyClient={deviceEnergyClient} objectsClient={objectsClient} dashboardCardsClient={dashboardCardsClient} workspaceCardsClient={workspaceCardsClient} personalWidgetsClient={personalWidgetsClient} tabs={shellFormFactor === 'compact' ? tabs : undefined} /></ConflictsProvider> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 tabIndex={-1}>{model.status === 'loading' ? t('shell.state.loading_workspace') : t('shell.state.workspace_features')}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
     </main>
     {shellFormFactor === 'compact' && model.status === 'ready' && <TabBar layout={tabs.layout} app={currentApp} navigation={model.navigation} route={route} search={search} onNavigate={navigate} />}
   </div></AddressLookupContext.Provider></GuidedCreatesContext.Provider></DraftsContext.Provider></AppearanceProvider>;

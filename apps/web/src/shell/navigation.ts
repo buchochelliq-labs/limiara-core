@@ -1,4 +1,4 @@
-import type {NavigationContribution} from './types';
+import type {AppContribution, NavigationContribution} from './types';
 
 /** The contribution whose route is the longest prefix of the current route, so nested app routes resolve to the right app. */
 export function activeContributionFor(navigation: readonly NavigationContribution[], route: string): NavigationContribution | undefined {
@@ -36,4 +36,24 @@ export function movedRoute(navigation: readonly NavigationContribution[], route:
     return `${home}/${record}`;
   }
   return undefined;
+}
+
+const isEngineRoute = (route: string) => route.startsWith('/o/');
+
+/**
+ * Whether the member has a use for the workspace's recycle bin (ADR 0056
+ * §2): they can read some object, as far as the contributions show one in
+ * the navigation or in an app.
+ */
+export function offersRecycleBin(navigation: readonly NavigationContribution[], apps: readonly AppContribution[] = []): boolean {
+  return navigation.some(item => isEngineRoute(item.route)) || apps.some(app => app.items.some(item => item.kind === 'object'));
+}
+
+/**
+ * The features whose records the object engine does not keep yet, by label:
+ * their deleted records are on their own pages, not in the workspace's
+ * recycle bin (ADR 0056 §9).
+ */
+export function featuresWithOwnBin(navigation: readonly NavigationContribution[]): string[] {
+  return navigation.filter(item => movedContacts.some(({id}) => id === item.id) && !isEngineRoute(item.route)).map(item => item.label);
 }

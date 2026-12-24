@@ -16,11 +16,16 @@ cargo build --locked
 
 log="$(mktemp)"
 export WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1
+# The app's own status, kept in a file: xvfb-run answers 5 instead when it
+# cannot remove its temporary folder, however the app did.
+ended="$(mktemp)"
 XDG_DATA_HOME="$(mktemp -d)" xvfb-run -a -s "-screen 0 1280x860x24" \
-  timeout --preserve-status 15 ./target/debug/device-shell >"$log" 2>&1 || status=$?
+  sh -c 'timeout --preserve-status 15 ./target/debug/device-shell; echo $? >"$1"' sh "$ended" \
+  >"$log" 2>&1 || true
+status="$(cat "$ended")"
 # `timeout` stops the app with SIGTERM (143): the app was still running.
-if [ "${status:-0}" -ne 143 ]; then
-  echo "the shell exited early (status ${status:-0}):" >&2
+if [ "$status" != 143 ]; then
+  echo "the shell exited early or never started (status ${status:-none}):" >&2
   cat "$log" >&2
   exit 1
 fi

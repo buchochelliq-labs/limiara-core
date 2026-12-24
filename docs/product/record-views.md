@@ -14,8 +14,23 @@ member's choice is remembered per object on that device:
 | Calendar | The object has a readable, indexed date or date-and-time field | Records on the days of that field. |
 
 The search box and the **Show** filter (active, archived or all records)
-apply to every view. The recycle bin is always a table, or rows on a
-phone, each with the day it was deleted and **Restore**.
+apply to every view. Deleted records are not in a list: **Recycle
+bin** opens the workspace's one recycle bin with the object's type chosen.
+
+## The recycle bin
+
+`/recycle-bin` lists the deleted records of every object that the member may
+see ([ADR 0056](../adr/0056-one-recycle-bin.md)): a table, or rows on a phone,
+each with its type, who deleted it and the day it is kept until. It is in the
+menu beside Settings, and in More on a phone. The member can search by name,
+filter by type (`?type={object}`) or to their own deletions, and sort.
+
+**Restore** is on the records the member may bring back, and **Select**
+restores several, in the order that puts links between them back. A record
+whose master is also deleted offers **Restore both**. What could not be
+restored stays selected, with the reason. A restore of several goes on while
+the member opens other pages, until they switch workspace or sign out. On a phone the page works from the
+device's own copy, offline too.
 
 ## Rows and swipe actions on a phone
 

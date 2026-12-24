@@ -5,6 +5,7 @@ import {formatLocale} from '../i18n/format';
 // rendered as text.
 
 import {addressText} from './address';
+import {binPageFromApi, binParams, binTypesFromApi, type BinPage, type BinQuery, type BinRow, type BinType} from './bin';
 import type {CompositeCreate} from './guided';
 
 export type FieldType =
@@ -584,6 +585,10 @@ export type ObjectsClient = {
   runQuickAction(apiName: string, id: string, action: string, version: number, values: Record<string, unknown>): Promise<ObjectRecord>;
   deleteRecord(apiName: string, id: string, version: number): Promise<ObjectRecord>;
   undeleteRecord(apiName: string, id: string, version: number): Promise<RestoredRecord>;
+  /** Deleted records of every object the member may see (ADR 0056). */
+  listBin(query: BinQuery, signal?: AbortSignal): Promise<BinPage>;
+  /** The objects with such a record. */
+  binTypes(signal?: AbortSignal): Promise<BinType[]>;
   /** Archives a record (ADR 0035 G1); an edit, so it needs edit access. */
   archiveRecord(apiName: string, id: string, version: number): Promise<ObjectRecord>;
   /** Brings an archived record back to default lists. */
@@ -900,6 +905,13 @@ export function createObjectsApiClient(workspaceId: string, fetcher: typeof fetc
     async undeleteRecord(apiName, id, version) {
       const body = await request<ApiRecord>(`${object(apiName)}/records/${encodeURIComponent(id)}/undelete?expected_version=${version}`, {method: 'POST'});
       return {...recordFromApi(body), lookupsRestored: lookupRestoreFromApi((body as Record<string, unknown>).lookups_restored)};
+    },
+    async listBin(query, signal) {
+      const params = binParams(query);
+      return binPageFromApi(await request<unknown>(`${workspaceBase}/recycle-bin/records${params.size ? `?${params}` : ''}`, {signal}));
+    },
+    async binTypes(signal) {
+      return binTypesFromApi(await request<unknown>(`${workspaceBase}/recycle-bin/types`, {signal}));
     },
     async archiveRecord(apiName, id, version) {
       return recordFromApi(await request<ApiRecord>(`${object(apiName)}/records/${encodeURIComponent(id)}/archive?expected_version=${version}`, {method: 'POST'}));
@@ -1247,6 +1259,16 @@ export function createFixtureObjectsClient(options: {timelines?: Record<string, 
       if (found.version !== version) throw new ObjectsApiError('conflict', 'records.version_conflict');
       stamp(found, {isDeleted: false});
       return {...structuredClone(found), lookupsRestored: {restored: 0, skipped: 0}};
+    },
+    async listBin(query) {
+      if (query.type) find(query.type);
+      const term = query.search?.toLowerCase() ?? '';
+      const rows = objects.filter(object => !query.type || object.apiName === query.type).flatMap(object => (records[object.apiName] ?? []).filter(item => item.isDeleted && item.name.toLowerCase().includes(term)).map((item): BinRow => ({id: item.id, object: object.apiName, label: object.label, name: item.name, version: item.version, deletedAt: item.updatedAt, deletedBy: fixtureUser, keptUntil: new Date(Date.parse(item.updatedAt) + RECYCLE_BIN_RETENTION_DAYS * 86_400_000).toISOString(), keptReason: null, canRestore: true, linked: 0, belongsTo: null})));
+      const by = (row: BinRow) => query.sort === 'name' ? row.name : row.deletedAt;
+      return {rows: rows.sort((one, other) => (query.sort === 'name' || query.sort === 'deleted_at' ? 1 : -1) * by(one).localeCompare(by(other))), nextCursor: null};
+    },
+    async binTypes() {
+      return objects.filter(object => (records[object.apiName] ?? []).some(item => item.isDeleted)).map(({apiName, label, pluralLabel}) => ({object: apiName, label, pluralLabel}));
     },
     async archiveRecord(apiName, id, version) {
       const found = record(apiName, id);

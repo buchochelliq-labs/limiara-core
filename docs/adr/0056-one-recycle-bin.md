@@ -2,9 +2,9 @@
 
 ## Status
 
-Accepted (2026-12-24). Slice 1 is built, and so are the engine and routes of
-slice 3, with the points under [As built](#as-built). The product owner approved the screens and the
-points under [As decided](#as-decided).
+Accepted (2026-12-24). Slices 1 and 2 are built, and so are the engine and
+routes of slice 3, with the points under [As built](#as-built). The product
+owner approved the screens and the points under [As decided](#as-decided).
 
 Asked for by the product owner: a generic recycle bin like Salesforce's, "across the
 entire workspace". Builds on ADR 0014 §5, 0025 §4, 0035 (G2, G3) and 0055 §5, whose
@@ -275,7 +275,9 @@ By the product owner, 2026-12-24, with the screens:
 
 ## As built
 
-Slice 1, where the text above left a choice open or could not be followed to
+### Slice 1: the list
+
+Where the text above left a choice open or could not be followed to
 the letter:
 
 - **Two deleted masters.** A detail with two masters in the bin names neither
@@ -313,7 +315,60 @@ the letter:
   not on synced phones until the record next changes: the upgrade writes no
   change for them.
 
-Slice 3, its engine and routes (the page's controls follow slice 2):
+### Slice 2: the page
+
+- **The menu entry is the shell's own.** Slice 1 left it out of the
+  contribution endpoint, so the shell draws it in the places §2 names. It is
+  offered as §2 says, to members who can read any object: where neither the
+  navigation nor an app shows one, the shell asks for the member's objects,
+  and asks again if that failed.
+- **Restoring several sends one undelete for each record,** in the order of §4,
+  instead of one `POST .../recycle-bin/restore`, which is not built. The
+  outcomes are the same: each record already had its own transaction.
+- **A master that is not on the page yet is restored first.** Its deletion time
+  is not in the answer, so it cannot take its exact place among the others.
+- **A record nobody chose is counted.** Selecting a detail also restores its
+  master, so the page says "1 selected, and 1 it needs", and the button counts
+  both.
+- **The unnamed reason is wider than "deleted".** The answer is the same when
+  what a record belongs to is hidden by a feature turned off, so the row says
+  "Cannot be restored now: something it belongs to is deleted or unavailable",
+  and a refused restore says the same. Members told `feature_off` for the row
+  also read that turning the feature on may help.
+- **The list is read again after a restore when something else in it can have
+  changed,** as far as it was shown: after a refusal, or where a record that
+  came back frees others. The next try then has the record as it is now.
+- **Leaving the page does not stop a restore.** The member asked for it, and
+  what fails is still in the bin, so the rest is finished while they are on
+  other pages of the workspace. Switching workspace or signing out stops it
+  before the next record, as does "Stop" on the page, and a session that ended
+  stops it at once, and so does another member signing in in another tab. The
+  page says how many are left, and keeps them selected.
+- **One restore runs at a time in a workspace.** A member who comes back to the
+  page finds it busy, with how far the restore is and a way to stop it. What it
+  did is told when they are back, once.
+- **An answer that never came is not a failure.** The page looks whether the
+  record is still in the bin. If not, it says that the record may have been
+  restored; if that cannot be told either, it says so. A record still there may
+  be restored yet, when something on the way gave up before the server did, and
+  the page says that too. It waits half a minute for an answer. A restore of
+  several then stops, and keeps the rest selected: the one without an answer
+  may still be running, and a record restored before it would lose the links
+  that it holds for good.
+- **A workspace kept only on a phone** promises no 15 days on the page, since
+  its records go from its own date (ADR 0055 §5): the page points to the day
+  on each record.
+- **A record archived before it was deleted** comes back archived, and the page
+  says so once it is back. The bin does not show it before.
+- **A search that finds little stops** after about 20 requests, says that there
+  is more to look through, and offers to keep looking.
+- **The removal notice** counts each type and has one link, to the page.
+- **People and Organisations not yet moved to the engine** are named on the
+  page, with where to restore them (§9).
+
+### Slice 3: its engine and routes
+
+The page's controls follow.
 
 - **A question of its own.** §5 has the page say how many linked records go,
   "every detail the purge would take", while a row's `linked` counts fewer:

@@ -3713,7 +3713,9 @@ impl platform_objects::record_files::AttachFile for NoReference {
 
 /// Adds a file and its preview to a record, which no route does yet, and
 /// answers where the two are. A file `removed` just now is one the record
-/// stopped holding.
+/// stopped holding. The workspace must be closed: the sweep of an open one
+/// spares the files being saved by the same app, which this is not, and
+/// would now and then delete one before its row is there.
 async fn add_sealed(
     phone: &Phone,
     clock: &TestClock,
@@ -3780,10 +3782,12 @@ async fn emptying_the_bins_takes_the_files_of_what_goes() {
     let (status, live) = call(&controller, "POST", &path, Some(json!({"name": "Stays"}))).await;
     assert_eq!(status, 201, "{live}");
     let live = live["id"].as_str().expect("id");
+    controller.close_local().await;
     let mut going = Vec::new();
     going.extend(add_sealed(&phone, &clock, local.id, &record, false).await);
     going.extend(add_sealed(&phone, &clock, local.id, live, true).await);
     let staying = add_sealed(&phone, &clock, local.id, live, false).await;
+    controller.open_local(local.id).await.expect("open");
     delete_note(&controller, local.id, &record).await;
 
     // Undated, then dated and not there yet.
@@ -3818,7 +3822,9 @@ async fn a_lock_a_close_and_a_wipe_do_not_wait_for_a_purge_and_a_sweep() {
             .await
             .expect("created");
         let record = define_and_save(&controller, local.id).await;
+        controller.close_local().await;
         let file = add_sealed(&phone, &clock, local.id, &record, false).await;
+        controller.open_local(local.id).await.expect("open");
         delete_note(&controller, local.id, &record).await;
         told(&controller, local.id, json!(["custom:note"])).await;
         three_weeks_and_a_day(&controller, &clock, local.id).await;
@@ -3891,8 +3897,6 @@ async fn emptying_the_bin_gives_way_to_a_lock_a_close_and_a_wipe() {
             .await
             .expect("created");
         let record = define_and_save(&controller, local.id).await;
-        // Closed meanwhile: its sweep does not know of a file being saved
-        // through another opening of the storage.
         controller.close_local().await;
         let file = add_sealed(&phone, &clock, local.id, &record, false).await;
         controller.open_local(local.id).await.expect("open again");

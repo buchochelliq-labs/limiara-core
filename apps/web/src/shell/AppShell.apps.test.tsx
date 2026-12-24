@@ -73,14 +73,14 @@ describe('apps in the shell (ADR 0041 §6)', () => {
   it('keeps the shell as it was when no app is contributed', async () => {
     await mount({...shellFixture('ready'), apps: []});
     expect(switcher()).toBeNull();
-    expect(rail()).toEqual(['Features', 'Home', 'People', 'Organisations', 'Settings']);
+    expect(rail()).toEqual(['Features', 'Home', 'People', 'Organisations', 'Recycle bin', 'Settings']);
   });
 
   it('shows only the current app in the rail, its name in the top bar and on its home', async () => {
     await mount(model([sales, service]));
     expect(switcher()?.textContent).toContain('Sales');
     expect(switcher()?.getAttribute('aria-haspopup')).toBe('menu');
-    expect(rail()).toEqual(['Home', 'Leads', 'Opportunities board', 'Reports', 'Settings']);
+    expect(rail()).toEqual(['Home', 'Leads', 'Opportunities board', 'Reports', 'Recycle bin', 'Settings']);
     expect(container?.querySelector('.page-header__breadcrumb')?.textContent).toBe('Sales');
     expect(container?.querySelector('#home-apps-heading')?.textContent).toContain('Sales');
     // Nothing from an app the member was not given.

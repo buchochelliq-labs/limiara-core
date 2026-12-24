@@ -5,7 +5,7 @@
 /* The status bar and notch on a phone (env() is zero elsewhere). */
 :root { --safe-top: env(safe-area-inset-top, 0px); }
 html { font-family: var(--font-sans); color: var(--text-primary); background: var(--surface-canvas); }
-body { margin: 0; min-width: 20rem; min-height: 100vh; padding: var(--safe-top) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px); background: var(--surface-canvas); }
+body { margin: 0; min-width: 320px; min-height: 100vh; padding: var(--safe-top) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px); background: var(--surface-canvas); }
 /* An opaque strip behind the status bar, so content scrolled up passes
    under it rather than showing through. Dialogs and the drawer sit above
    it and keep their own top inset. */
