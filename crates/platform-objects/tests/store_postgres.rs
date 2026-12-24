@@ -2866,6 +2866,15 @@ fn postgres_reads_the_one_recycle_bin_from_what_a_member_sees() {
     });
 }
 
+/// Pages the statement touched, by PostgreSQL's own count, so a slow
+/// computer changes nothing.
+fn pages(plan: &serde_json::Value) -> i64 {
+    ["Shared Hit Blocks", "Shared Read Blocks"]
+        .iter()
+        .filter_map(|key| plan[0]["Plan"][key].as_i64())
+        .sum()
+}
+
 async fn pages_of_the_one_bin(live: usize, binned: usize) -> Vec<(String, i64)> {
     let app = pool("PLATFORM_TEST_DATABASE_URL").await;
     let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
