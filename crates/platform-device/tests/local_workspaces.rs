@@ -3149,46 +3149,38 @@ async fn markers(phone: &Phone, workspace: Uuid) -> i64 {
 }
 
 /// ADR 0055 §4: a file no row holds is deleted as the workspace opens, and
-/// the markers of erased files go only if no backup was ever made.
+/// without a backup the markers of erased files go too. That a backup keeps
+/// them is `file_sweep`'s own test.
 #[tokio::test]
-async fn opening_sweeps_files_and_keeps_markers_only_for_backups() {
-    for backed_up in [false, true] {
-        let phone = Phone::new();
-        let controller = phone.launch().await;
-        let created = controller
-            .create_local("Notebook", "Ada")
-            .await
-            .expect("created");
-        if backed_up {
-            controller.new_recovery_key().await.expect("key");
-        }
-        controller.close_local().await;
-        add_marker(&phone, created.id).await;
-        let folder = sealed_folder(&phone, created.id);
-        std::fs::create_dir(&folder).expect("folder");
-        let left = folder.join(Uuid::now_v7().to_string());
-        std::fs::write(&left, "sealed").expect("left behind");
-        let other = folder.join("notes.txt");
-        std::fs::write(&other, "not a sealed file").expect("other");
+async fn opening_sweeps_files_and_the_markers_no_backup_needs() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("created");
+    controller.close_local().await;
+    add_marker(&phone, created.id).await;
+    let folder = sealed_folder(&phone, created.id);
+    std::fs::create_dir(&folder).expect("folder");
+    let left = folder.join(Uuid::now_v7().to_string());
+    std::fs::write(&left, "sealed").expect("left behind");
+    let other = folder.join("notes.txt");
+    std::fs::write(&other, "not a sealed file").expect("other");
 
-        controller.open_local(created.id).await.expect("open");
-        until("the sweep", || !left.exists()).await;
-        assert!(other.exists());
-        // Forgetting markers is the sweep's last step.
-        if !backed_up {
-            for _ in 0..500 {
-                if markers(&phone, created.id).await == 0 {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        } else {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    controller.open_local(created.id).await.expect("open");
+    until("the sweep", || !left.exists()).await;
+    assert!(other.exists());
+    // Forgetting markers is the sweep's last step.
+    for _ in 0..500 {
+        if markers(&phone, created.id).await == 0 {
+            break;
         }
-        controller.close_local().await;
-        assert_eq!(markers(&phone, created.id).await, i64::from(backed_up));
-        phone.shut_down().await;
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
+    controller.close_local().await;
+    assert_eq!(markers(&phone, created.id).await, 0);
+    phone.shut_down().await;
 }
 
 /// ADR 0055 §5: deleting a workspace takes its files with it.

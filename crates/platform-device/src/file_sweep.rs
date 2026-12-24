@@ -90,4 +90,83 @@ mod tests {
         assert!(due(Some(now), now + TimeDelta::hours(24)));
         assert!(due(Some(now), now - TimeDelta::hours(1)));
     }
+
+    /// Backup keys that can be out of reach.
+    struct Keys(Option<crate::backup::MemoryBackupKeys>);
+
+    #[async_trait::async_trait]
+    impl BackupKeyStore for Keys {
+        async fn get(
+            &self,
+            workspace: Uuid,
+        ) -> Result<Option<crate::backup::StoredBackupKey>, crate::KeyError> {
+            match &self.0 {
+                Some(keys) => keys.get(workspace).await,
+                None => Err(crate::KeyError::Unavailable),
+            }
+        }
+
+        async fn put(
+            &self,
+            _: Uuid,
+            _: &crate::backup::StoredBackupKey,
+        ) -> Result<(), crate::KeyError> {
+            Err(crate::KeyError::Unavailable)
+        }
+
+        async fn find(&self, _: &str) -> Result<Option<crate::DatabaseKey>, crate::KeyError> {
+            Err(crate::KeyError::Unavailable)
+        }
+
+        async fn forget(&self, _: Uuid) -> Result<(), crate::KeyError> {
+            Err(crate::KeyError::Unavailable)
+        }
+    }
+
+    /// Only a certain answer that there was never a backup lets go of the
+    /// markers of erased files.
+    #[tokio::test]
+    async fn markers_go_only_when_there_was_certainly_no_backup() {
+        use crate::backup::{MemoryBackupKeys, RecoveryKey, StoredBackupKey};
+        use platform_objects::store::{SqliteObjectStore, SQLITE_MIGRATIONS};
+        use platform_storage::sqlite::SqliteTenantDatabases;
+
+        let workspace = Uuid::now_v7();
+        let backed_up = MemoryBackupKeys::default();
+        let recovery = RecoveryKey::generate().expect("recovery key");
+        let key = StoredBackupKey::new(recovery.backup_key().expect("key")).expect("set");
+        backed_up.put(workspace, &key).await.expect("kept");
+        for (keys, left) in [
+            (Keys(Some(backed_up)), 1_i64),
+            (Keys(None), 1),
+            (Keys(Some(MemoryBackupKeys::default())), 0),
+        ] {
+            let directory = tempfile::tempdir().expect("dir");
+            let databases = Arc::new(SqliteTenantDatabases::new(
+                directory.path(),
+                SQLITE_MIGRATIONS,
+            ));
+            let pool = databases.create(workspace).await.expect("workspace");
+            sqlx::query(
+                "INSERT INTO record_files (tenant_id, id, record_id, field_id, bytes, added_at) \
+                 VALUES (?1, 'erased', 'gone', 'field', 1, '')",
+            )
+            .bind(workspace.to_string())
+            .execute(&pool)
+            .await
+            .expect("marker");
+            let files = RecordFiles::new(
+                Arc::new(SqliteObjectStore::new(databases.clone())),
+                Arc::new(databases.files().clone()),
+                workspace,
+            );
+            assert!(sweep(workspace, &files, &keys).await);
+            let markers: i64 = sqlx::query_scalar("SELECT count(*) FROM record_files")
+                .fetch_one(&pool)
+                .await
+                .expect("count");
+            assert_eq!(markers, left);
+            databases.close_all().await;
+        }
+    }
 }

@@ -1602,6 +1602,26 @@ pub const FILE_KEYS_TABLE: &str = "record_files";
 const ERASE: &str = "UPDATE record_files SET sealing_key = NULL, sha256 = NULL \
      WHERE tenant_id = ?1 AND sealing_key IS NOT NULL";
 
+/// [`ObjectTx::erase_removed_files`]: workspace `?1`, before `?2`, at most
+/// `?3`. Each half finds its files by an index of its own; `CROSS JOIN`
+/// keeps SQLite from starting with the files.
+pub(crate) const ERASE_REMOVED: &str = "UPDATE record_files \
+     SET sealing_key = NULL, sha256 = NULL \
+     WHERE tenant_id = ?1 AND sealing_key IS NOT NULL AND id IN ( \
+       SELECT h.id FROM record_files h \
+       LEFT JOIN field_definitions f ON f.tenant_id = h.tenant_id AND f.id = h.field_id \
+       LEFT JOIN object_definitions o ON o.tenant_id = f.tenant_id AND o.id = f.object_id \
+       WHERE h.tenant_id = ?1 AND h.sealing_key IS NOT NULL AND h.removed_at < ?2 \
+         AND coalesce(f.suspended, 0) = 0 AND coalesce(o.suspended, 0) = 0 \
+       UNION \
+       SELECT h.id FROM field_definitions f \
+       LEFT JOIN object_definitions o ON o.tenant_id = f.tenant_id AND o.id = f.object_id \
+       CROSS JOIN record_files h ON h.tenant_id = f.tenant_id AND h.field_id = f.id \
+       WHERE f.tenant_id = ?1 AND h.sealing_key IS NOT NULL \
+         AND (f.deleted_at < ?2 OR o.deleted_at < ?2) \
+         AND f.suspended = 0 AND coalesce(o.suspended, 0) = 0 \
+       ORDER BY 1 LIMIT ?3) RETURNING id";
+
 fn ids_json(ids: &[Uuid]) -> Result<String, ObjectError> {
     serde_json::to_string(ids).map_err(|_| ObjectError::Invariant)
 }
@@ -7109,21 +7129,12 @@ impl ObjectTx for SqliteObjectTx {
         before: DateTime<Utc>,
         limit: u32,
     ) -> Result<u64, ObjectError> {
-        let erased = sqlx::query_scalar(&format!(
-            "{ERASE} AND id IN ( \
-               SELECT h.id FROM record_files h \
-               LEFT JOIN field_definitions f ON f.tenant_id = h.tenant_id AND f.id = h.field_id \
-               LEFT JOIN object_definitions o ON o.tenant_id = f.tenant_id AND o.id = f.object_id \
-               WHERE h.tenant_id = ?1 AND h.sealing_key IS NOT NULL \
-                 AND (h.removed_at < ?2 OR f.deleted_at < ?2 OR o.deleted_at < ?2) \
-                 AND coalesce(f.suspended, 0) = 0 AND coalesce(o.suspended, 0) = 0 \
-               ORDER BY h.id LIMIT ?3) RETURNING id"
-        ))
-        .bind(&self.tenant)
-        .bind(timestamp(before))
-        .bind(i64::from(limit))
-        .fetch_all(&mut *self.tx)
-        .await?;
+        let erased = sqlx::query_scalar(ERASE_REMOVED)
+            .bind(&self.tenant)
+            .bind(timestamp(before))
+            .bind(i64::from(limit))
+            .fetch_all(&mut *self.tx)
+            .await?;
         self.erase_after_commit(erased)
     }
 

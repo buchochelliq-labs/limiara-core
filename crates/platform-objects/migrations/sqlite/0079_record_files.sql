@@ -23,6 +23,9 @@ CREATE TABLE record_files (
 );
 -- A record's files, for its purge and its field.
 CREATE INDEX record_files_record_idx ON record_files (tenant_id, record_id, field_id);
+-- The files of a field that was deleted, with its object or alone.
+CREATE INDEX record_files_field_idx ON record_files (tenant_id, field_id)
+  WHERE sealing_key IS NOT NULL;
 -- Files waiting to be erased.
 CREATE INDEX record_files_removed_idx ON record_files (tenant_id, removed_at)
   WHERE removed_at IS NOT NULL AND sealing_key IS NOT NULL;

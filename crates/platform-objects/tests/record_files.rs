@@ -106,12 +106,12 @@ impl Workspace {
     }
 
     async fn file(&self, record: &Record) -> Uuid {
-        let pending = self
+        let mut pending = self
             .files
             .prepare(record.id, self.field.id, b"content".to_vec(), None)
             .expect("prepared");
         self.files
-            .save(pending, &mut NoReference)
+            .save(&mut pending, &mut NoReference)
             .await
             .expect("saved")
             .id

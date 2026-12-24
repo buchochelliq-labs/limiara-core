@@ -8,8 +8,9 @@
 //!
 //! **Saving** ([`RecordFiles::save`]) seals the file first, durably, then
 //! adds the row and whatever the caller attaches it to in one transaction.
-//! A refusal deletes the file. Anything else, such as the device locking,
-//! hands the file back to be saved again, since it may be the only copy.
+//! A refusal known to be final deletes the file. After anything else, such as
+//! the device locking or the caller giving up, the [`PendingFile`] still
+//! holds what it takes to save it again, since it may be the only copy.
 //!
 //! **Erasing** is the transaction's ([`ObjectTx::erase_files`] and the
 //! purge): the key goes with the commit and the file after it.
@@ -19,6 +20,7 @@
 //! Nothing here checks who may read or change a record: the engine does,
 //! before it calls. No field uses files yet (ADR 0055, slice 2).
 
+use crate::service::ARCHIVE_DELETED;
 use crate::{ObjectError, ObjectStore, ObjectTx};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -72,20 +74,29 @@ pub trait AttachFile: Send {
         -> Result<(), ObjectError>;
 }
 
-/// A file on its way to its record. While it exists the sweep leaves its
-/// file alone; dropping it gives the file up. Its `Debug` shows neither the
-/// key nor the content.
+/// A file on its way to its record. Its owner keeps it until
+/// [`RecordFiles::save`] answers that it is saved or refused: while it
+/// exists the sweep leaves its file alone, and dropping it gives the file
+/// up. A save given up half way changes nothing of that. Its `Debug` shows
+/// neither the key nor the content.
 pub struct PendingFile {
     file: RecordFile,
     key: FileKey,
-    /// The content until it is sealed and on disk, and nothing after.
-    content: Option<Content>,
+    stage: Stage,
     _note: FileNote,
 }
 
-struct Content {
-    original: Vec<u8>,
-    preview: Option<Vec<u8>>,
+/// Where a pending file is.
+enum Stage {
+    /// Only in memory; what is on disk of it, if anything, is not whole.
+    Unsealed {
+        original: Vec<u8>,
+        preview: Option<Vec<u8>>,
+    },
+    /// Sealed and safe on disk.
+    Sealed,
+    /// Refused for good, and deleted.
+    Refused,
 }
 
 impl PendingFile {
@@ -99,7 +110,7 @@ impl std::fmt::Debug for PendingFile {
         formatter
             .debug_struct("PendingFile")
             .field("id", &self.file.id)
-            .field("sealed", &self.content.is_none())
+            .field("sealed", &matches!(self.stage, Stage::Sealed))
             .finish_non_exhaustive()
     }
 }
@@ -109,12 +120,9 @@ impl std::fmt::Debug for PendingFile {
 pub enum Unsaved {
     /// A rule or a permission refused it. The file is deleted.
     Refused(ObjectError),
-    /// The device locked, or storage failed: the file is kept, to be saved
-    /// again.
-    Kept {
-        file: Box<PendingFile>,
-        error: RecordFileError,
-    },
+    /// The device locked, storage failed, or something else that another
+    /// try may pass: the file is kept, to be saved again.
+    Kept(RecordFileError),
 }
 
 /// Whether the sweep leaves the markers of erased files.
@@ -197,42 +205,41 @@ impl RecordFiles {
                 removed_at: None,
             },
             key,
-            content: Some(Content { original, preview }),
+            stage: Stage::Unsealed { original, preview },
             _note: self.files.in_use().note(id),
         })
     }
 
-    /// Saves a file with its record: the first time, and again with what
-    /// [`Unsaved::Kept`] handed back. A save that was made although its
-    /// answer was an error is found by the file's id, and nothing is added
-    /// twice.
+    /// Saves a file with its record: the first time, and again after
+    /// [`Unsaved::Kept`] or a save that was given up. A save that was made
+    /// although its answer was an error, or never came, is found by the
+    /// file's id, and nothing is added twice.
     pub async fn save(
         &self,
-        mut pending: PendingFile,
+        pending: &mut PendingFile,
         attach: &mut dyn AttachFile,
     ) -> Result<RecordFile, Unsaved> {
-        let kept = |file: PendingFile, error: RecordFileError| Unsaved::Kept {
-            file: Box::new(file),
-            error,
-        };
+        let kept = |error: RecordFileError| Unsaved::Kept(error);
         // Once for the whole save, and before the database (ADR 0055 §3).
-        let entered = match self.files.enter(self.workspace).await {
-            Ok(entered) => entered,
-            Err(error) => return Err(kept(pending, error.into())),
-        };
-        if let Err(error) = self.write(entered.as_ref(), &mut pending).await {
-            return Err(kept(pending, error.into()));
-        }
+        let entered = self
+            .files
+            .enter(self.workspace)
+            .await
+            .map_err(|error| kept(error.into()))?;
+        self.write(entered.as_ref(), pending)
+            .await
+            .map_err(|error| kept(error.into()))?;
         match self.save_row(&pending.file, attach).await {
             Ok(file) => Ok(file),
             // Refused before anything was committed.
             Err((error, false)) if is_refusal(&error) => {
+                pending.stage = Stage::Refused;
                 if let Err(error) = entered.remove(pending.file.id).await {
                     tracing::warn!(code = error.code(), "a refused file is left for the sweep");
                 }
                 Err(Unsaved::Refused(error))
             }
-            Err((error, _)) => Err(kept(pending, error.into())),
+            Err((error, _)) => Err(kept(error.into())),
         }
     }
 
@@ -242,15 +249,18 @@ impl RecordFiles {
         entered: &dyn EnteredFiles,
         pending: &mut PendingFile,
     ) -> Result<(), FileError> {
-        let Some(content) = &pending.content else {
-            return Ok(());
+        let (original, preview) = match &pending.stage {
+            Stage::Unsealed { original, preview } => (original, preview),
+            Stage::Sealed => return Ok(()),
+            // Never a row for a file that is gone.
+            Stage::Refused => return Err(FileError::Missing),
         };
         let id = pending.file.id;
-        // What an earlier try left, if it failed half way.
+        // What an earlier try left, if it ended half way.
         entered.remove(id).await?;
         let parts = [
-            (FileVariant::Original, Some(&content.original)),
-            (FileVariant::Preview, content.preview.as_ref()),
+            (FileVariant::Original, Some(original)),
+            (FileVariant::Preview, preview.as_ref()),
         ];
         for (variant, content) in parts {
             if let Some(content) = content {
@@ -258,7 +268,7 @@ impl RecordFiles {
                 entered.put(id, variant, &sealed).await?;
             }
         }
-        pending.content = None;
+        pending.stage = Stage::Sealed;
         Ok(())
     }
 
@@ -376,15 +386,25 @@ struct Unwatched;
 
 impl WatchSweep for Unwatched {}
 
-/// Whether a save was refused for good, rather than failed. A version
-/// conflict is not: the same save can pass on another try.
+/// The conflicts a save of a record answers that another try of the same save
+/// would meet again: a unique value another record holds, and a record or
+/// its master in the recycle bin.
+const FINAL_CONFLICTS: [&str; 3] = [
+    "records.duplicate_value",
+    ARCHIVE_DELETED,
+    "records.master_deleted",
+];
+
+/// Whether a save was refused for good, rather than failed. Only what is
+/// known to be final is: the file may be the only copy, so a code not listed
+/// keeps it. Nor is a version conflict, which can pass on another try.
 fn is_refusal(error: &ObjectError) -> bool {
     match error {
         ObjectError::NotFound
         | ObjectError::PermissionDenied
         | ObjectError::Validation(_)
         | ObjectError::Refused(..) => true,
-        ObjectError::Conflict(code) => !code.starts_with("storage."),
+        ObjectError::Conflict(code) => FINAL_CONFLICTS.contains(code),
         ObjectError::VersionConflict | ObjectError::Database(_) | ObjectError::Invariant => false,
     }
 }
@@ -452,9 +472,9 @@ mod tests {
         }
 
         async fn saved(&self) -> Uuid {
-            let pending = self.prepare();
+            let mut pending = self.prepare();
             self.files
-                .save(pending, &mut Attached::default())
+                .save(&mut pending, &mut Attached::default())
                 .await
                 .expect("saved")
                 .id
@@ -545,9 +565,9 @@ mod tests {
         }
     }
 
-    fn kept(unsaved: Result<RecordFile, Unsaved>) -> (PendingFile, RecordFileError) {
+    fn kept(unsaved: Result<RecordFile, Unsaved>) -> RecordFileError {
         match unsaved {
-            Err(Unsaved::Kept { file, error }) => (*file, error),
+            Err(Unsaved::Kept(error)) => error,
             other => panic!("not kept: {other:?}"),
         }
     }
@@ -583,13 +603,13 @@ mod tests {
     #[tokio::test]
     async fn a_file_without_a_preview_has_none() {
         let device = Device::new().await;
-        let pending = device
+        let mut pending = device
             .files
             .prepare(device.record, Uuid::now_v7(), b"original".to_vec(), None)
             .expect("prepared");
         let id = device
             .files
-            .save(pending, &mut Attached::default())
+            .save(&mut pending, &mut Attached::default())
             .await
             .expect("saved")
             .id;
@@ -613,14 +633,17 @@ mod tests {
             ObjectError::PermissionDenied,
             ObjectError::NotFound,
             ObjectError::invalid("photos", "records.too_many", "Remove one first."),
-            ObjectError::Conflict("records.some_rule"),
+            ObjectError::Conflict("records.duplicate_value"),
         ] {
             let mut attach = Attached {
                 answers: vec![error],
                 times: 0,
             };
-            let refused = device.files.save(device.prepare(), &mut attach).await;
+            let mut pending = device.prepare();
+            let refused = device.files.save(&mut pending, &mut attach).await;
             assert!(matches!(refused, Err(Unsaved::Refused(_))), "{refused:?}");
+            // Nor does another try add a row for the file that is gone.
+            kept(device.files.save(&mut pending, &mut attach).await);
             assert!(device.on_disk().is_empty());
             assert_eq!(device.rows().await, 0);
         }
@@ -631,7 +654,7 @@ mod tests {
         let device = Device::new().await;
         // Locked before anything was sealed.
         device.databases.suspend().await;
-        let pending = device.prepare();
+        let mut pending = device.prepare();
         let id = pending.id();
         let mut attach = Attached {
             // The database closes once the file is sealed, then fails.
@@ -642,24 +665,22 @@ mod tests {
             ],
             times: 0,
         };
-        let (pending, error) = kept(device.files.save(pending, &mut attach).await);
+        let error = kept(device.files.save(&mut pending, &mut attach).await);
         assert!(matches!(error, RecordFileError::File(FileError::Locked)));
         assert!(device.on_disk().is_empty());
         device.databases.resume().await;
 
-        let mut pending = pending;
         for _ in 0..3 {
-            let (again, _) = kept(device.files.save(pending, &mut attach).await);
+            kept(device.files.save(&mut pending, &mut attach).await);
             // Sealed and safe, with no row, and the sweep leaves it.
             assert_eq!(device.on_disk(), [id.to_string(), format!("{id}.preview")]);
             assert_eq!(device.rows().await, 0);
             let swept = device.files.sweep(Markers::Forget).await.expect("sweep");
             assert_eq!(swept, Swept::default());
-            pending = again;
         }
         device
             .files
-            .save(pending, &mut attach)
+            .save(&mut pending, &mut attach)
             .await
             .expect("saved after the unlock");
         assert_eq!(attach.times, 4);
@@ -670,21 +691,25 @@ mod tests {
     #[tokio::test]
     async fn a_retry_after_a_save_that_was_made_adds_nothing() {
         let device = Device::new().await;
-        let pending = device.prepare();
+        let mut pending = device.prepare();
         let (id, key) = (pending.id(), pending.key.clone());
-        let again = PendingFile {
+        let mut again = PendingFile {
             file: pending.file.clone(),
             key,
-            content: None,
+            stage: Stage::Sealed,
             _note: device.files.files.in_use().note(id),
         };
         device
             .files
-            .save(pending, &mut Attached::default())
+            .save(&mut pending, &mut Attached::default())
             .await
             .expect("saved");
         let mut attach = Attached::default();
-        let saved = device.files.save(again, &mut attach).await.expect("saved");
+        let saved = device
+            .files
+            .save(&mut again, &mut attach)
+            .await
+            .expect("saved");
         assert_eq!(saved.id, id);
         assert_eq!(attach.times, 0, "the record was changed twice");
         assert_eq!(device.rows().await, 1);
@@ -694,7 +719,7 @@ mod tests {
     #[tokio::test]
     async fn a_write_that_failed_half_way_is_done_again() {
         let device = Device::new().await;
-        let pending = device.prepare();
+        let mut pending = device.prepare();
         let id = pending.id();
         // Something in the preview's place stops the write after the
         // original went in.
@@ -705,13 +730,18 @@ mod tests {
             .folder_for(device.workspace)
             .join(format!("{id}.preview"));
         std::fs::create_dir(&blocked).expect("blocked");
-        let (pending, _) = kept(device.files.save(pending, &mut Attached::default()).await);
+        kept(
+            device
+                .files
+                .save(&mut pending, &mut Attached::default())
+                .await,
+        );
         std::fs::remove_dir(&blocked).expect("unblocked");
         // And an earlier try's original is in the way.
         std::fs::write(blocked.with_file_name(id.to_string()), "half").expect("half");
         device
             .files
-            .save(pending, &mut Attached::default())
+            .save(&mut pending, &mut Attached::default())
             .await
             .expect("saved");
         device.assert_reads(id).await;
@@ -726,7 +756,8 @@ mod tests {
             answers: vec![ObjectError::Invariant],
             times: 0,
         };
-        let (pending, _) = kept(device.files.save(device.prepare(), &mut attach).await);
+        let mut pending = device.prepare();
+        kept(device.files.save(&mut pending, &mut attach).await);
         assert_eq!(device.on_disk().len(), 2);
         // Unfinished forms a crash left while writing.
         let folder = device.databases.files().folder_for(device.workspace);
@@ -899,9 +930,9 @@ mod tests {
                 return;
             }
             let pending = self.pending.lock().expect("pending").take();
-            if let Some(pending) = pending {
+            if let Some(mut pending) = pending {
                 self.files
-                    .save(pending, &mut Attached::default())
+                    .save(&mut pending, &mut Attached::default())
                     .await
                     .expect("saved");
             }
@@ -923,7 +954,7 @@ mod tests {
                         answers: vec![ObjectError::Conflict("storage.workspace_locked")],
                         times: 0,
                     };
-                    pending = kept(device.files.save(pending, &mut locked).await).0;
+                    kept(device.files.save(&mut pending, &mut locked).await);
                 }
                 let watch = SaveAt {
                     step,
@@ -964,9 +995,9 @@ mod tests {
             let device = Device::new().await;
             let (started, go) = (Arc::default(), Arc::default());
             let mut held = Held(Arc::clone(&started), Arc::clone(&go));
-            let (files, pending) = (device.files.clone(), device.prepare());
+            let (files, mut pending) = (device.files.clone(), device.prepare());
             let id = pending.id();
-            let save = tokio::spawn(async move { files.save(pending, &mut held).await });
+            let save = tokio::spawn(async move { files.save(&mut pending, &mut held).await });
             started.notified().await;
             let (databases, workspace) = (device.databases.clone(), device.workspace);
             let closing = tokio::spawn(async move {
@@ -999,5 +1030,143 @@ mod tests {
                 device.assert_reads(id).await;
             }
         }
+    }
+
+    #[tokio::test]
+    async fn only_refusals_known_to_be_final_delete_the_file() {
+        let device = Device::new().await;
+        for (error, kept) in [
+            (ObjectError::Conflict("records.duplicate_value"), false),
+            (ObjectError::Conflict("records.deleted"), false),
+            (ObjectError::Conflict("records.master_deleted"), false),
+            // Another try can pass.
+            (ObjectError::Conflict("sync.lease_expired"), true),
+            (ObjectError::Conflict("query.timeout"), true),
+            (ObjectError::Conflict("records.definition_changed"), true),
+            (ObjectError::Conflict("storage.key_unavailable"), true),
+            (ObjectError::Conflict(FILES_UNAVAILABLE), true),
+            (ObjectError::Conflict("records.a_code_added_later"), true),
+        ] {
+            let shown = error.to_string();
+            let mut attach = Attached {
+                answers: vec![error],
+                times: 0,
+            };
+            let mut pending = device.prepare();
+            let unsaved = device.files.save(&mut pending, &mut attach).await;
+            assert_eq!(
+                matches!(unsaved, Err(Unsaved::Kept(_))),
+                kept,
+                "{shown}: {unsaved:?}"
+            );
+            assert_eq!(device.on_disk().is_empty(), !kept, "{shown}");
+            drop(pending);
+            device.files.sweep(Markers::Keep).await.expect("sweep");
+        }
+    }
+
+    /// Whoever asked for the save went away.
+    #[tokio::test]
+    async fn a_save_given_up_half_way_keeps_the_file_to_save_again() {
+        struct Never;
+        #[async_trait]
+        impl AttachFile for Never {
+            async fn attach(
+                &mut self,
+                _: &mut dyn ObjectTx,
+                _: &RecordFile,
+            ) -> Result<(), ObjectError> {
+                std::future::pending().await
+            }
+        }
+        for at_begin in [true, false] {
+            let device = Device::new().await;
+            let mut pending = device.prepare();
+            let id = pending.id();
+            let write = match at_begin {
+                true => Some(device.databases.begin(device.workspace).await.expect("tx")),
+                false => None,
+            };
+            let gone = tokio::time::timeout(
+                std::time::Duration::from_millis(200),
+                device.files.save(&mut pending, &mut Never),
+            )
+            .await;
+            assert!(gone.is_err());
+            drop(write);
+            assert_eq!(device.on_disk().len(), 2, "at begin: {at_begin}");
+            let swept = device.files.sweep(Markers::Forget).await.expect("sweep");
+            assert_eq!(swept, Swept::default(), "at begin: {at_begin}");
+            assert_eq!(device.on_disk().len(), 2);
+            // The key and the content are still there to save.
+            device
+                .files
+                .save(&mut pending, &mut Attached::default())
+                .await
+                .expect("saved");
+            device.assert_reads(id).await;
+        }
+    }
+
+    /// Another write holds the database for long, and a save waits for it
+    /// inside the gate: the device locks in time all the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lock_ends_in_time_behind_a_long_write_and_a_waiting_save() {
+        let device = Device::new().await;
+        let long = device.databases.begin(device.workspace).await.expect("tx");
+        let (files, mut pending) = (device.files.clone(), device.prepare());
+        let save = tokio::spawn(async move {
+            let unsaved = files.save(&mut pending, &mut Attached::default()).await;
+            (pending, unsaved)
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let started = std::time::Instant::now();
+        let databases = device.databases.clone();
+        let lock = tokio::spawn(async move { databases.suspend().await });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(device.databases.pool(device.workspace).await.is_err());
+        lock.await.expect("lock");
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_millis(2_500), "{took:?}");
+        drop(long);
+        let (mut pending, unsaved) = save.await.expect("task");
+        // It had its connection, so it may have finished; if not, it can be
+        // tried again.
+        assert!(!matches!(unsaved, Err(Unsaved::Refused(_))), "{unsaved:?}");
+        device.databases.resume().await;
+        let saved = device
+            .files
+            .save(&mut pending, &mut Attached::default())
+            .await
+            .expect("saved after the unlock");
+        device.assert_reads(saved.id).await;
+    }
+
+    #[tokio::test]
+    async fn erasing_removed_files_finds_them_by_index() {
+        let device = Device::new().await;
+        let pool = device.databases.pool(device.workspace).await.expect("pool");
+        let plan: Vec<String> = sqlx::query_as::<_, (i64, i64, i64, String)>(&format!(
+            "EXPLAIN QUERY PLAN {}",
+            crate::store::sqlite::ERASE_REMOVED
+        ))
+        .bind(device.workspace.to_string())
+        .bind("2000-01-01T00:00:00.000000Z")
+        .bind(10_i64)
+        .fetch_all(&pool)
+        .await
+        .expect("plan")
+        .into_iter()
+        .map(|(_, _, _, step)| step)
+        .collect();
+        let plan = plan.join("; ");
+        assert!(
+            plan.contains("record_files_removed_idx (tenant_id=? AND removed_at<?)"),
+            "{plan}"
+        );
+        assert!(
+            plan.contains("record_files_field_idx (tenant_id=? AND field_id=?)"),
+            "{plan}"
+        );
     }
 }
