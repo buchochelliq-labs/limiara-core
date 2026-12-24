@@ -14,11 +14,13 @@ const LOOKS = 3;
 /** Looks to let pass after a report that failed. */
 const LOOKS_AFTER_FAILURE = 20;
 
-/** Whether `element` is on the screen with nothing over it. */
-function inFront(element: Element | null): boolean {
-  if (!element) return false;
+/** The heights at which a part of the notice is looked at: near its top, in the middle and near its bottom. */
+const HEIGHTS = [0.1, 0.5, 0.9];
+
+/** Whether `element` is on the screen at `height` of its own, with nothing over it. */
+function inFront(element: Element, height: number): boolean {
   const box = element.getBoundingClientRect();
-  const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+  const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height * height);
   return top !== null && (element === top || element.contains(top));
 }
 
@@ -26,8 +28,9 @@ function inFront(element: Element | null): boolean {
  * On the home of a workspace kept only on this device: says that deleted
  * records are now removed after a time, from when, and which bins hold some
  * (ADR 0055 §5). Nothing is removed before the member was told, so the page
- * reports the notice only once its text was in front of them, and with
- * empty bins only that the page was.
+ * reports the notice only once its text and every bin it names were in front
+ * of them, together or scrolled to in turn, and with empty bins only that
+ * the page was.
  */
 export function RecycleBinRemovalNotice({client, onNavigate, onDismissed}: {client: RemovalClient; onNavigate: (route: string) => void; onDismissed: () => void}) {
   const t = useT();
@@ -35,7 +38,7 @@ export function RecycleBinRemovalNotice({client, onNavigate, onDismissed}: {clie
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  const textRef = useRef<HTMLParagraphElement>(null);
+  const noticeRef = useRef<HTMLDivElement>(null);
   const reporting = useRef(false);
   const refresh = useCallback(() => setAttempt(value => value + 1), []);
 
@@ -62,18 +65,30 @@ export function RecycleBinRemovalNotice({client, onNavigate, onDismissed}: {clie
   // Until the date is set: watch for the notice to have been in front.
   useEffect(() => {
     if (!status || status.set) return;
-    let looks = 0;
+    // Looks in a row at each height of each part; at LOOKS it was shown.
+    let looks = new Map<string, number>();
+    let wait = 0;
     let gone = false;
     const timer = window.setInterval(() => {
       if (reporting.current) return;
-      const shown = document.visibilityState === 'visible' && (status.bins.length === 0 || inFront(textRef.current));
-      looks = shown ? looks + 1 : Math.min(looks, 0);
-      if (looks < LOOKS) return;
-      looks = 0;
+      if (wait > 0) { wait -= 1; return; }
+      const visible = document.visibilityState === 'visible';
+      const look = (key: string, shown: boolean) => {
+        const before = looks.get(key) ?? 0;
+        if (before < LOOKS) looks.set(key, visible && shown ? before + 1 : 0);
+      };
+      if (status.bins.length === 0) look('page', true);
+      else {
+        const parts = [...noticeRef.current?.querySelectorAll('[data-removal-part]') ?? []];
+        if (parts.length !== status.bins.length + 1) return;
+        parts.forEach((part, index) => HEIGHTS.forEach(height => look(`${index}:${height}`, inFront(part, height))));
+      }
+      if (!visible || [...looks.values()].some(count => count < LOOKS)) return;
+      looks = new Map();
       reporting.current = true;
       client.told(status.bins.map(bin => bin.object), false)
         .then(value => { if (!gone) setStatus(value); })
-        .catch(() => { looks = -LOOKS_AFTER_FAILURE; })
+        .catch(() => { wait = LOOKS_AFTER_FAILURE; })
         .finally(() => { reporting.current = false; });
     }, LOOK_MS);
     return () => { gone = true; window.clearInterval(timer); };
@@ -95,12 +110,13 @@ export function RecycleBinRemovalNotice({client, onNavigate, onDismissed}: {clie
   };
   const count = status.bins.reduce((sum, bin) => sum + bin.records, 0);
   const date = t.intl.formatDate(new Date(status.removesFrom), {day: 'numeric', month: 'long'});
-  return <div className="removal-notice">
+  return <div className="removal-notice" ref={noticeRef}>
     <Alert variant="warning" title={t('recycle_bin.removal.title')}>
-      <p ref={textRef} data-removal-text>{t('recycle_bin.removal.body', {count, date})}</p>
+      <p data-removal-part>{t('recycle_bin.removal.body', {count, date})}{status.bins.some(bin => bin.restorable) && ` ${t('recycle_bin.removal.restore')}`}</p>
       <ul className="removal-notice__bins" aria-label={t('recycle_bin.removal.bins')}>
         {status.bins.map(bin => <li key={bin.object}>
-          <a href={recycleBinRoute(bin.object)} onClick={event => { event.preventDefault(); onNavigate(recycleBinRoute(bin.object)); }}>{t('recycle_bin.removal.bin', {object: bin.pluralLabel, count: bin.records})}</a>
+          {bin.restorable ? <a data-removal-part href={recycleBinRoute(bin.object)} onClick={event => { event.preventDefault(); onNavigate(recycleBinRoute(bin.object)); }}>{t('recycle_bin.removal.bin', {object: bin.pluralLabel, count: bin.records})}</a>
+            : <span data-removal-part>{t('recycle_bin.removal.bin_gone', {object: bin.pluralLabel, count: bin.records})}</span>}
         </li>)}
       </ul>
       {failed && <p role="alert">{t('recycle_bin.removal.dismiss_failed')}</p>}

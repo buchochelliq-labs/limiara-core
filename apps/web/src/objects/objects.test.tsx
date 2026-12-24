@@ -150,10 +150,10 @@ describe('archiving records (ADR 0035 G1)', () => {
   });
 
   it('tells the member how many links an undelete restored', () => {
-    expect(describeLookupRestore(null)).toBe('');
-    expect(describeLookupRestore({restored: 0, skipped: 0})).toBe('');
-    expect(describeLookupRestore({restored: 1, skipped: 0})).toBe(' 1 link to it was restored.');
-    expect(describeLookupRestore({restored: 3, skipped: 2})).toBe(' 3 links to it were restored. 2 links were not restored because the linking record changed or is in the recycle bin.');
+    expect(describeLookupRestore(sourceText as Parameters<typeof describeLookupRestore>[0], null)).toBe('');
+    expect(describeLookupRestore(sourceText as Parameters<typeof describeLookupRestore>[0], {restored: 0, skipped: 0})).toBe('');
+    expect(describeLookupRestore(sourceText as Parameters<typeof describeLookupRestore>[0], {restored: 1, skipped: 0})).toBe(' 1 link to it was restored.');
+    expect(describeLookupRestore(sourceText as Parameters<typeof describeLookupRestore>[0], {restored: 3, skipped: 2})).toBe(' 3 links to it were restored. 2 links were not restored because the linking record changed or is in the recycle bin.');
   });
 
   it('states the recycle bin retention (ADR 0035 G2)', () => {

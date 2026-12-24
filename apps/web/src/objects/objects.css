@@ -47,7 +47,7 @@
 .removal-notice .ui-alert__body { display: grid; gap: var(--space-3); justify-items: start; }
 .removal-notice p { margin: 0; }
 .removal-notice__bins { display: flex; flex-wrap: wrap; gap: 0 var(--space-4); margin: 0; padding: 0; list-style: none; }
-.removal-notice__bins a { display: inline-flex; align-items: center; min-height: 2.75rem; }
+.removal-notice__bins a, .removal-notice__bins span { display: inline-flex; align-items: center; min-height: 2.75rem; }
 
 @media (max-width: 40rem) {
   .object-section { padding: var(--space-4); }
@@ -333,6 +333,8 @@ button.record-path__step:focus-visible { outline: 2px solid var(--focus-ring, va
 .record-row__text { display: grid; gap: 2px; min-width: 0; flex: 1; }
 .record-row__name { font-weight: 650; color: var(--text-primary); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; -webkit-touch-callout: none; }
 .record-row__name::after { content: ""; position: absolute; inset: 0; }
+/* A deleted record opens nothing, so its name covers no row. */
+.record-row__name--plain::after { content: none; }
 .record-row__name:focus-visible { outline: none; }
 .record-row__name:focus-visible::after { box-shadow: inset var(--focus-shadow); border-radius: var(--radius-sm); }
 .record-row__summary { color: var(--text-muted); font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

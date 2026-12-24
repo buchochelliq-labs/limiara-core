@@ -162,14 +162,36 @@ export function RecordRows({client, object, records, routeOf, onNavigate, onChan
   </>;
 }
 
+/** Puts a deleted record back. */
+export function RestoreButton({record, busy, onRestore}: {record: ObjectRecord; busy: boolean; onRestore: (record: ObjectRecord) => void}) {
+  const t = useT();
+  return <Button size="small" variant="secondary" disabled={busy} aria-label={t('recycle_bin.restore_name', {name: record.name})} onClick={() => onRestore(record)}>{t('recycle_bin.restore')}</Button>;
+}
+
+/** A recycle bin on a phone: the same rows, each with the day it was deleted and Restore in sight. A deleted record opens no page. */
+export function DeletedRows({object, records, deletedOn, busy, onRestore}: {object: ObjectDescription; records: ObjectRecord[]; deletedOn: (record: ObjectRecord) => string; busy: boolean; onRestore: (record: ObjectRecord) => void}) {
+  const t = useT();
+  const none = () => undefined;
+  return <ul className="record-rows" aria-label={t('recycle_bin.title', {objects: object.pluralLabel})}>
+    {records.map(record => <SwipeRow key={record.id} record={record} actions={[]} open={null} menuOpen={false} busy={busy} summary={summaryOf(object, record, undefined)}
+      detail={t('recycle_bin.deleted_on', {date: deletedOn(record)})} badge={record.archivedAt && <Badge variant="warning">{t('objects.archived')}</Badge>}
+      button={<RestoreButton record={record} busy={busy} onRestore={onRestore} />} onOpenRecord={none} onOpenChange={none} onMenuChange={none} onRun={none} />)}
+  </ul>;
+}
+
 type SwipeRowProps = {
   record: ObjectRecord;
   actions: RowAction[];
   open: RowSide | null;
   menuOpen: boolean;
   busy: boolean;
-  href: string;
+  /** The record's page; none for a deleted record. */
+  href?: string;
   summary: string;
+  /** A third line. */
+  detail?: string;
+  /** A button always in sight, in place of the ••• menu. */
+  button?: React.ReactNode;
   badge: React.ReactNode;
   children?: React.ReactNode;
   onOpenRecord: () => void;
@@ -217,7 +239,7 @@ function linkProps(action: RowAction): React.AnchorHTMLAttributes<HTMLAnchorElem
   return undefined;
 }
 
-function SwipeRow({record, actions, open, menuOpen, busy, href, summary, badge, children, onOpenRecord, onOpenChange, onMenuChange, onRun}: SwipeRowProps) {
+function SwipeRow({record, actions, open, menuOpen, busy, href, summary, detail, button, badge, children, onOpenRecord, onOpenChange, onMenuChange, onRun}: SwipeRowProps) {
   const t = useT();
   const leading = actions.filter(action => action.side === 'leading');
   const trailing = actions.filter(action => action.side === 'trailing');
@@ -314,10 +336,14 @@ function SwipeRow({record, actions, open, menuOpen, busy, href, summary, badge, 
       <div ref={contentRef} className="record-row__content" data-dragging={drag !== null || undefined} style={{transform: offset ? `translateX(${offset}px)` : undefined}}
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel} onClickCapture={onClickCapture}>
         <div className="record-row__text">
-          <a className="record-row__name" href={href} draggable={false} onClick={event => { event.preventDefault(); onOpenRecord(); }}>{record.name}</a>
+          {href === undefined
+            ? <span className="record-row__name record-row__name--plain">{record.name}</span>
+            : <a className="record-row__name" href={href} draggable={false} onClick={event => { event.preventDefault(); onOpenRecord(); }}>{record.name}</a>}
           {summary && <span className="record-row__summary">{summary}</span>}
+          {detail && <span className="record-row__summary">{detail}</span>}
         </div>
         {badge && <span className="record-row__badge">{badge}</span>}
+        {button && <div className="record-row__more">{button}</div>}
         {actions.length > 0 && <div className="record-row__more">
           <button ref={moreRef} type="button" className="ui-icon-button ui-icon-button--quiet record-row__more-button" aria-label={t('objects.rows.actions_for', {name: record.name})}
             aria-haspopup="menu" aria-expanded={menuOpen} aria-controls={menuOpen ? menuId : undefined}

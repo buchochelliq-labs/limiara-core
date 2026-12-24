@@ -14,7 +14,8 @@ member's choice is remembered per object on that device:
 | Calendar | The object has a readable, indexed date or date-and-time field | Records on the days of that field. |
 
 The search box and the **Show** filter (active, archived or all records)
-apply to every view. The recycle bin is always a table.
+apply to every view. The recycle bin is always a table, or rows on a
+phone, each with the day it was deleted and **Restore**.
 
 ## Rows and swipe actions on a phone
 

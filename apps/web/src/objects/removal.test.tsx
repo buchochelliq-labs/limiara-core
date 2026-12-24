@@ -11,8 +11,8 @@ import {createRemovalClient, removalFromApi, type RemovalClient, type RemovalSta
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
-const boats = {object: 'custom:boat', pluralLabel: 'Boats', records: 9};
-const crews = {object: 'custom:crew', pluralLabel: 'Crews', records: 3};
+const boats = {object: 'custom:boat', pluralLabel: 'Boats', records: 9, restorable: true};
+const crews = {object: 'custom:crew', pluralLabel: 'Crews', records: 3, restorable: true};
 const untold: RemovalStatus = {set: false, removesFrom: '2027-01-15T09:00:00Z', notice: true, bins: [boats, crews]};
 const empty: RemovalStatus = {set: false, removesFrom: '2027-01-15T09:00:00Z', notice: false, bins: []};
 
@@ -21,15 +21,26 @@ let container: HTMLDivElement;
 let visible: DocumentVisibilityState;
 /** Whether something else (a sheet, a menu) lies over the notice. */
 let covered: boolean;
+/** How far down the page the screen shows, and how far it is scrolled. */
+let fold: number;
+let scrolled: number;
+/** The notice's parts in order, each 40 high and 10 apart. */
+const parts = () => [...container.querySelectorAll('[data-removal-part]')];
+const topOf = (element: Element) => 100 + 50 * parts().indexOf(element) - scrolled;
 const navigated: string[] = [];
 
 beforeEach(() => {
   vi.useFakeTimers();
   visible = 'visible';
   covered = false;
+  fold = 800;
+  scrolled = 0;
   navigated.length = 0;
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visible);
-  document.elementFromPoint = () => covered ? document.body : container.querySelector('[data-removal-text]');
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    return new DOMRect(0, parts().includes(this) ? topOf(this) : 0, 300, 40);
+  });
+  document.elementFromPoint = (_x, y) => y < 0 || y > fold ? null : covered ? document.body : parts().find(part => y >= topOf(part) && y <= topOf(part) + 40) ?? document.body;
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -106,6 +117,43 @@ describe('the notice that recycle bins are emptied (ADR 0055 §5)', () => {
     expect(removal.told).toHaveBeenCalledTimes(1);
   });
 
+  it('does not report until its text and every bin link were on screen', async () => {
+    for (const cut of [130, 180, 230]) {
+      const removal = client(untold);
+      fold = cut;
+      await show(removal);
+      await pass(60_000);
+      expect(removal.told, `cut at ${cut}`).not.toHaveBeenCalled();
+      act(() => root.unmount());
+      root = createRoot(container);
+    }
+  });
+
+  it('counts parts scrolled into view one after another, as on a small screen', async () => {
+    const removal = client(untold);
+    fold = 145;
+    await show(removal);
+    await pass(2_000);
+    scrolled = 50;
+    await pass(2_000);
+    expect(removal.told).not.toHaveBeenCalled();
+    scrolled = 100;
+    await pass(2_000);
+    expect(removal.told).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts a deleted object’s records, with no link to a bin that does not open', async () => {
+    await show(client({...untold, bins: [boats, {...crews, restorable: false}]}));
+    expect(link('Boats')).toBeDefined();
+    expect(link('Crews')).toBeUndefined();
+    expect(container.textContent?.replace(/[\u2066-\u2069]/g, '')).toContain('Crews (3): can no longer be restored');
+    expect(container.textContent).toContain('Restore any you want to keep.');
+    act(() => root.unmount());
+    root = createRoot(container);
+    await show(client({...untold, bins: [{...crews, restorable: false}]}));
+    expect(container.textContent).not.toContain('Restore any');
+  });
+
   it('does not count a glimpse', async () => {
     const removal = client(untold);
     await show(removal);
@@ -180,7 +228,7 @@ describe('the delete question', () => {
 });
 
 describe('the client', () => {
-  const body = {set: true, removes_from: '2027-01-15T09:00:00Z', notice: true, bins: [{object: 'custom:boat', plural_label: 'Boats', records: 9}]};
+  const body = {set: true, removes_from: '2027-01-15T09:00:00Z', notice: true, bins: [{object: 'custom:boat', plural_label: 'Boats', records: 9, restorable: true}]};
   it('reads and reports through the workspace’s routes', async () => {
     const fetcher = vi.fn(async (..._call: Parameters<typeof fetch>) => new Response(JSON.stringify(body)));
     const removal = createRemovalClient('w 1', fetcher as unknown as typeof fetch);
@@ -190,7 +238,7 @@ describe('the client', () => {
     expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body))).toEqual({bins: ['custom:boat'], dismissed: true});
   });
   it('refuses an answer it cannot read, so nothing is reported on it', () => {
-    for (const wrong of [null, {}, {...body, bins: 'none'}, {...body, bins: [{object: 1}]}, {...body, removes_from: 'soon'}]) {
+    for (const wrong of [null, {}, {...body, bins: 'none'}, {...body, bins: [{object: 1}]}, {...body, bins: [{object: 'custom:boat', plural_label: 'Boats', records: 9}]}, {...body, removes_from: 'soon'}]) {
       expect(() => removalFromApi(wrong)).toThrow();
     }
   });
@@ -204,7 +252,7 @@ describe('in the shell', () => {
     await pass(50);
   };
   it('asks only in a workspace kept on this device', async () => {
-    const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({set: false, removes_from: untold.removesFrom, notice: true, bins: [{object: 'custom:boat', plural_label: 'Boats', records: 9}]})));
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({set: false, removes_from: untold.removesFrom, notice: true, bins: [{object: 'custom:boat', plural_label: 'Boats', records: 9, restorable: true}]})));
     const asked = () => fetcher.mock.calls.filter(call => String(call[0]).endsWith('/recycle-bin')).length;
     await page('replica');
     await page(undefined);

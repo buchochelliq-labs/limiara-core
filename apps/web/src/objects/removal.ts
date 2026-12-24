@@ -8,7 +8,13 @@
  * so an answer of an unexpected shape is refused rather than guessed at.
  */
 
-export type RemovalBin = {object: string; pluralLabel: string; records: number};
+export type RemovalBin = {
+  object: string;
+  pluralLabel: string;
+  records: number;
+  /** Whether the bin opens; not once the object itself was deleted. */
+  restorable: boolean;
+};
 
 export type RemovalStatus = {
   /** Whether the date is set. While it is not, nothing is removed. */
@@ -35,8 +41,8 @@ export function removalFromApi(value: unknown): RemovalStatus {
     removesFrom: value.removes_from,
     notice: value.notice,
     bins: value.bins.map((bin: unknown) => {
-      if (!isObject(bin) || typeof bin.object !== 'string' || typeof bin.plural_label !== 'string' || typeof bin.records !== 'number') throw new Error('unexpected recycle bin');
-      return {object: bin.object, pluralLabel: bin.plural_label, records: bin.records};
+      if (!isObject(bin) || typeof bin.object !== 'string' || typeof bin.plural_label !== 'string' || typeof bin.records !== 'number' || typeof bin.restorable !== 'boolean') throw new Error('unexpected recycle bin');
+      return {object: bin.object, pluralLabel: bin.plural_label, records: bin.records, restorable: bin.restorable};
     }),
   };
 }
