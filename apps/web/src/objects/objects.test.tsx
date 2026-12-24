@@ -5,7 +5,7 @@ import {shellFixture} from '../shell/data';
 import {sourceText} from '../i18n';
 import {createFixtureObjectsClient, createObjectsApiClient, formatValue, sourceFromApi, ObjectsApiError, quickActionFromApi, recordFromApi, type ObjectDescription, type ObjectSummary, type QuickAction} from './api';
 import {AllowlistForm, allowlistChoices, AssistantAccess, AssistantPolicyForm, AssistantSwitch, indexFields, LookupFilterForm, suggestName, ValidationRules} from './ObjectManager';
-import {ArchivedNotice, archiveProblem, describeLookupRestore, failed, LocalUnavailable, RecordForm, RecordModal, RecycleBinNotice, RelatedLists, valuesToSend} from './ObjectPages';
+import {ArchivedNotice, archiveProblem, describeLookupRestore, failed, LocalUnavailable, RecordForm, RecordModal, RelatedLists, valuesToSend} from './ObjectPages';
 import {creatable, GlobalNew} from './GlobalNew';
 import {SharingPanel} from './SharingPanel';
 import {actionFields, actionTargets, QuickActionForm, QuickActions, targetLabel} from './QuickActions';
@@ -156,9 +156,6 @@ describe('archiving records (ADR 0035 G1)', () => {
     expect(describeLookupRestore(sourceText as Parameters<typeof describeLookupRestore>[0], {restored: 3, skipped: 2})).toBe(' 3 links to it were restored. 2 links were not restored because the linking record changed or is in the recycle bin.');
   });
 
-  it('states the recycle bin retention (ADR 0035 G2)', () => {
-    expect(renderToStaticMarkup(<RecycleBinNotice />)).toContain('Deleted records are permanently removed after 15 days');
-  });
 
   it('posts archive and unarchive with the version and reads archived_at', async () => {
     const shape = {...recordFromApiShape(), archived_at: '2026-11-02T10:00:00Z'};

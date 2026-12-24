@@ -214,10 +214,35 @@ try {
   await page.getByRole('alertdialog').getByRole('button', {name: 'Delete'}).click();
   await page.getByRole('heading', {level: 1, name: 'Projects'}).waitFor();
   await page.getByRole('button', {name: 'Recycle bin'}).click();
-  await page.getByRole('heading', {level: 1, name: 'Projects recycle bin'}).waitFor();
-  await page.getByRole('row', {name: /Browser project/}).getByRole('button', {name: 'Restore'}).click();
-  await page.getByText('Browser project was restored.').first().waitFor();
+  // The object's list leads to the workspace's one recycle bin, with its type chosen (ADR 0056 §1).
+  await page.waitForURL(`${origin}/recycle-bin?type=custom%3Aproject`);
+  await page.getByRole('heading', {level: 1, name: 'Recycle bin', exact: true}).waitFor();
+  const deletedRow = name => page.getByRole('row', {name: new RegExp(name)});
+  await deletedRow('Browser project').getByText('Project', {exact: true}).waitFor();
+  if (await page.getByLabel('Record type', {exact: true}).inputValue() !== 'custom:project') throw new Error('the object’s own type must be chosen');
   await shot(page, '04-recycle-bin');
+  await deletedRow('Browser project').getByRole('button', {name: 'Restore Browser project', exact: true}).click();
+  await page.getByText('Browser project was restored.').first().waitFor();
+  await deletedRow('Browser project').waitFor({state: 'detached'});
+
+  step('the workspace’s recycle bin finds records of every object and puts links between them back (ADR 0056 §4)');
+  // Quay linked to Harbour; Harbour was deleted first, which cleared the link, then Quay. Only restoring Quay first
+  // brings the link back, which the script checks after this journey.
+  await page.goto(`${origin}/`);
+  await allFeatures();
+  await nav.getByRole('link', {name: 'Recycle bin'}).click();
+  await deletedRow('Quay').waitFor();
+  await page.getByLabel('Search by name', {exact: true}).fill('harb');
+  await deletedRow('Quay').waitFor({state: 'detached'});
+  await deletedRow('Harbour').waitFor();
+  await page.getByRole('button', {name: 'Clear', exact: true}).click();
+  await deletedRow('Quay').waitFor();
+  await page.getByRole('button', {name: 'Select', exact: true}).click();
+  await page.getByRole('checkbox', {name: 'Select Harbour', exact: true}).check();
+  await page.getByRole('checkbox', {name: 'Select Quay', exact: true}).check();
+  await shot(page, '04-recycle-bin-selected');
+  await page.getByRole('button', {name: 'Restore 2', exact: true}).click();
+  await page.getByText('2 records were restored. 1 link was put back.').first().waitFor();
 
   step('record access: an administrator makes Projects private');
   await page.goto(`${origin}/settings/objects/custom:project`);

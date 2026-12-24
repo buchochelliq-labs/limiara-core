@@ -1,5 +1,5 @@
 import {describe, expect, it} from 'vitest';
-import {movedRoute} from './navigation';
+import {featuresWithOwnBin, movedRoute, offersRecycleBin} from './navigation';
 
 const contactsPages = [
   {id: 'contacts', label: 'People', route: '/contacts', order: 100},
@@ -39,5 +39,22 @@ describe('Contacts routes after the move to the engine', () => {
     const peopleOnly = [enginePages[0], contactsPages[1]];
     expect(movedRoute(peopleOnly, '/contacts/people/per1')).toBe('/o/platform.contacts:person/per1');
     expect(movedRoute(peopleOnly, '/contacts/organisations/org1')).toBeUndefined();
+  });
+});
+
+describe('the workspace’s recycle bin in the menus (ADR 0056)', () => {
+  it('is offered to a member who can read an object, in the navigation or in an app', () => {
+    const app = (kind: 'object' | 'page') => ({id: 'a', label: 'A', items: [{id: 'i', kind, label: 'I', route: '/o/custom:thing'}]}) as unknown as Parameters<typeof offersRecycleBin>[1];
+    expect(offersRecycleBin([])).toBe(false);
+    expect(offersRecycleBin(contactsPages)).toBe(false);
+    expect(offersRecycleBin(enginePages)).toBe(true);
+    expect(offersRecycleBin([], [app('object')].flat() as Parameters<typeof offersRecycleBin>[1])).toBe(true);
+    expect(offersRecycleBin([], [app('page')].flat() as Parameters<typeof offersRecycleBin>[1])).toBe(false);
+  });
+
+  it('knows whose deleted records are still on their own pages', () => {
+    expect(featuresWithOwnBin(contactsPages)).toEqual(['People', 'Organisations']);
+    expect(featuresWithOwnBin(enginePages)).toEqual([]);
+    expect(featuresWithOwnBin([{id: 'other', label: 'Other', route: '/other', order: 1}])).toEqual([]);
   });
 });
