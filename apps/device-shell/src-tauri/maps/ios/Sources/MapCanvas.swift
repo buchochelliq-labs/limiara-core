@@ -92,7 +92,7 @@ private enum PinPicture {
 /// once cleared. The member's own position is MapKit's to show: it is read
 /// here only to widen the map once so it can be seen, and is never kept,
 /// logged or handed on. Main thread only.
-final class MapCanvas: NSObject, MKMapViewDelegate {
+final class MapCanvas: NSObject {
     /// Told the map and the number of a tapped pin.
     var tapped: ((Int, Int) -> Void)?
     /// Told whether the picture of a map is missing.
@@ -239,9 +239,11 @@ final class MapCanvas: NSObject, MKMapViewDelegate {
             view.zPriority = selected || pin.look == "next" ? .max : .defaultUnselected
         }
     }
+}
 
-    // MARK: - MKMapViewDelegate
-
+/// What MapKit asks and tells. Apart from the class, so the class takes no
+/// isolation from the protocol and the plugin can call it as it is.
+extension MapCanvas: MKMapViewDelegate {
     func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
         // The member's own position is drawn by MapKit.
         guard let pin = annotation as? PinAnnotation else { return nil }

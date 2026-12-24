@@ -349,7 +349,7 @@ pub enum CardBody {
         compare: Option<CardCompare>,
     },
     Next {
-        record: Option<CardRecord>,
+        record: Option<Box<CardRecord>>,
         /// Up to three quick actions offered on the record.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         actions: Vec<CardAction>,
@@ -385,7 +385,7 @@ pub(crate) enum Usable {
         /// For a `list`: how its records are shown on a map.
         map: Option<MapPlan>,
         compare: Option<Box<Comparison>>,
-        next: NextPlan,
+        next: Box<NextPlan>,
     },
     Report(Report),
 }
@@ -763,7 +763,7 @@ impl ObjectService {
             address,
             map,
             compare,
-            next,
+            next: Box::new(next),
         }))
     }
 
@@ -1178,7 +1178,7 @@ impl ObjectService {
                         let (actions, checklist) =
                             self.next_extras(&object, &mut record, &next).await?;
                         let body = CardBody::Next {
-                            record: Some(record),
+                            record: Some(Box::new(record)),
                             actions,
                             checklist,
                         };
