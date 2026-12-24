@@ -453,6 +453,33 @@ impl crate::energy::EnergySource for PhoneEnergy {
     }
 }
 
+/// Complete file protection for the folders of workspaces' sealed files,
+/// through the system plugin, which on a phone also checks that a new file
+/// takes it (ADR 0055 §4).
+#[cfg(target_os = "ios")]
+struct PhoneProtection(device_system::System<tauri::Wry>);
+
+#[cfg(target_os = "ios")]
+#[async_trait::async_trait]
+impl platform_device::FileProtection for PhoneProtection {
+    async fn protect(&self, folder: &std::path::Path) -> bool {
+        let Some(folder) = folder.to_str().map(str::to_owned) else {
+            return false;
+        };
+        let system = self.0.clone();
+        // The plugin's call waits for its answer.
+        let protected = tauri::async_runtime::spawn_blocking(move || system.protect(&folder)).await;
+        match protected {
+            Ok(Ok(())) => true,
+            Ok(Err(error)) => {
+                eprintln!("a workspace's files could not be protected: {error}");
+                false
+            }
+            Err(_) => false,
+        }
+    }
+}
+
 /// Addresses from Apple Maps, through the places plugin.
 #[cfg(target_os = "ios")]
 struct PhonePlaces(device_places::Places<tauri::Wry>);
@@ -1293,6 +1320,11 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
             // MetricKit signposts, at each action's boundaries.
             #[cfg(target_os = "ios")]
             controller.set_marks(crate::energy::Signposts::new(device_system::signpost));
+            // Without it no file is kept: never one that is unprotected.
+            #[cfg(target_os = "ios")]
+            if let Some(system) = &system {
+                controller.set_file_protection(Arc::new(PhoneProtection(system.clone())));
+            }
             // The daily summaries the member may share with the workspace,
             // from the reports the phone keeps.
             #[cfg(target_os = "ios")]

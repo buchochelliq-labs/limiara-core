@@ -2653,6 +2653,36 @@ async fn postgres_store_audits_saves_to_device_contacts_without_values() {
     assert!(rls && forced);
 }
 
+/// A server has no file store yet (ADR 0055 §11), so its store takes no
+/// file, and erasing finds none.
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn postgres_store_takes_no_files() {
+    use platform_objects::record_files::{RecordFile, FILES_UNAVAILABLE};
+    let store = PostgresObjectStore::new(pool("PLATFORM_TEST_DATABASE_URL").await);
+    let file = RecordFile {
+        id: Uuid::now_v7(),
+        record_id: Uuid::now_v7(),
+        field_id: Uuid::now_v7(),
+        key: None,
+        sha256: None,
+        bytes: 0,
+        preview_bytes: None,
+        added_at: chrono::Utc::now(),
+        removed_at: None,
+    };
+    let mut tx = store.begin(Uuid::now_v7()).await.expect("transaction");
+    assert!(matches!(
+        tx.add_record_file(&file).await,
+        Err(platform_objects::ObjectError::Conflict(FILES_UNAVAILABLE))
+    ));
+    assert!(tx.record_file(file.id).await.expect("none").is_none());
+    assert_eq!(tx.erase_files(&[file.id]).await.expect("none"), 0);
+    let now = chrono::Utc::now();
+    assert_eq!(tx.erase_removed_files(now, 10).await.expect("none"), 0);
+    tx.commit().await.expect("commit");
+}
+
 /// A workspace with a plugin turned off, `binned` records in its recycle
 /// bin and `live` others, analysed as the server's own upkeep would.
 async fn big_bin(

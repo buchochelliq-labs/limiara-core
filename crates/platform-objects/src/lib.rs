@@ -56,6 +56,7 @@ pub mod progress_activities;
 pub mod push;
 pub mod query;
 pub mod quick_actions;
+pub mod record_files;
 pub mod record_places;
 pub mod recycle_bin;
 pub mod related;
@@ -132,6 +133,7 @@ pub use recycle_bin::{
 pub use related::{RelatedList, RelatedTarget, Relationship};
 pub use removal_date::{
     OwnPurge, RemovalBin, RemovalState, RemovalStatus, SystemWallClock, WallClock,
+    REMOVED_FILES_BATCH,
 };
 pub use replica::{
     Applied, Choices, DeleteConflict, FieldConflict, Lease, Merge, RemoteRecord, Side,

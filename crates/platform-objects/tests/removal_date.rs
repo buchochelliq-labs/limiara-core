@@ -2,12 +2,16 @@
 //! 0055 §5): one stored date decides, set once the member was told, and a
 //! jump of the clock sets it again. The clock is the test's own.
 
+use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
+use platform_objects::record_files::{AttachFile, Markers, RecordFile, RecordFiles};
 use platform_objects::store::{SqliteObjectStore, SQLITE_MIGRATIONS};
 use platform_objects::*;
+use platform_storage::files::FileVariant;
 use platform_storage::sqlite::SqliteTenantDatabases;
 use plugin_contract::Manifest;
 use serde_json::{json, Value};
+use std::future::Future as _;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
@@ -173,6 +177,7 @@ impl World {
 fn purged(records: u64) -> OwnPurge {
     OwnPurge::Ran {
         purged: records,
+        files: 0,
         more: false,
     }
 }
@@ -699,6 +704,7 @@ async fn a_plugin_turned_off_during_a_run_keeps_its_records_and_those_tied_to_th
         app.purge_own_batch(&mut run).await.expect("first"),
         OwnPurge::Ran {
             purged: 100,
+            files: 0,
             more: true
         }
     );
@@ -712,4 +718,286 @@ async fn a_plugin_turned_off_during_a_run_keeps_its_records_and_those_tied_to_th
         "only the last task"
     );
     assert!(world.holds(&ticket).await && world.holds(&note).await);
+}
+
+struct NoReference;
+
+#[async_trait]
+impl AttachFile for NoReference {
+    async fn attach(&mut self, _: &mut dyn ObjectTx, _: &RecordFile) -> Result<(), ObjectError> {
+        Ok(())
+    }
+}
+
+/// Sealed files, which no field holds yet: any field stands for one.
+impl World {
+    async fn held_field(&self) -> FieldDefinition {
+        let field = json!({"name": "held", "label": "Held", "field_type": "text"});
+        let field = serde_json::from_value(field).expect("field");
+        self.owner
+            .create_field(NOTE, field, context())
+            .await
+            .expect("field")
+    }
+
+    fn sealed(&self) -> RecordFiles {
+        let files = Arc::new(self.files.files().clone());
+        RecordFiles::new(self.store.clone(), files, self.tenant)
+    }
+
+    /// A file with its preview.
+    async fn file(&self, record: &Record, field: Uuid) -> Uuid {
+        let sealed = self.sealed();
+        let (original, preview) = (b"content".to_vec(), b"small".to_vec());
+        let mut pending = sealed
+            .prepare(record.id, field, original, Some(preview))
+            .expect("prepared");
+        sealed
+            .save(&mut pending, &mut NoReference)
+            .await
+            .expect("saved")
+            .id
+    }
+
+    /// A file the record stopped holding just now.
+    async fn removed_file(&self, record: &Record, field: Uuid) -> Uuid {
+        let id = self.file(record, field).await;
+        let mut tx = self.store.begin(self.tenant).await.expect("tx");
+        let now = self.clock.now();
+        assert!(tx.set_file_removed(id, Some(now)).await.expect("removed"));
+        tx.commit().await.expect("commit");
+        id
+    }
+
+    /// Whether the file and its preview are there and open; `false` only
+    /// when neither has a key or anything on disk.
+    async fn keeps(&self, id: Uuid) -> bool {
+        let folder = self.files.files().folder_for(self.tenant);
+        let mut kept = Vec::new();
+        for (variant, name) in [
+            (FileVariant::Original, id.to_string()),
+            (FileVariant::Preview, format!("{id}.preview")),
+        ] {
+            kept.push(self.sealed().read(id, variant).await.is_ok());
+            kept.push(folder.join(name).exists());
+        }
+        assert!(kept.iter().all(|one| *one == kept[0]), "{id}: {kept:?}");
+        kept[0]
+    }
+}
+
+#[tokio::test]
+async fn files_go_with_the_records_and_removals_only_once_the_date_comes() {
+    let world = World::new().await;
+    let held = world.held_field().await;
+    let dropped = world
+        .owner
+        .create_field(
+            NOTE,
+            serde_json::from_value(json!({"name": "old", "label": "Old", "field_type": "text"}))
+                .expect("field"),
+            context(),
+        )
+        .await
+        .expect("field");
+    let live = world.add(NOTE, json!({"name": "Live"})).await;
+    let binned = world.add(NOTE, json!({"name": "Old"})).await;
+    let stays = world.file(&live, held.id).await;
+    let going = [
+        world.file(&binned, held.id).await,
+        world.removed_file(&live, held.id).await,
+        world.file(&live, dropped.id).await,
+    ];
+    world.delete(NOTE, &binned).await;
+    world
+        .owner
+        .delete_field(NOTE, &dropped.api_name, dropped.version, context())
+        .await
+        .expect("field deleted");
+
+    // No date, and then one that has not come: nothing goes, however old.
+    world.use_until(40).await;
+    assert_eq!(world.purge().await, OwnPurge::Held);
+    world.told(&[NOTE], false).await;
+    world.use_until(61).await;
+    assert_eq!(world.purge().await, OwnPurge::Held);
+    for id in going {
+        assert!(world.keeps(id).await);
+    }
+
+    world.use_until(62).await;
+    // Removed today, so it stays its 15 days.
+    let recent = world.removed_file(&live, held.id).await;
+    let gone = OwnPurge::Ran {
+        purged: 1,
+        files: 2,
+        more: false,
+    };
+    assert_eq!(world.purge().await, gone);
+    for id in going {
+        assert!(!world.keeps(id).await);
+    }
+    assert!(world.keeps(stays).await && world.keeps(recent).await);
+    world.use_until(76).await;
+    assert_eq!(world.purge().await, purged(0));
+    assert!(world.keeps(recent).await);
+    // To the day after the 15th: a file goes once it is past them.
+    world.use_until(78).await;
+    let last = OwnPurge::Ran {
+        purged: 0,
+        files: 1,
+        more: false,
+    };
+    assert_eq!(world.purge().await, last);
+    assert!(!world.keeps(recent).await && world.keeps(stays).await);
+}
+
+#[tokio::test]
+async fn removed_files_go_in_batches_until_none_is_due() {
+    let world = World::new().await;
+    let held = world.held_field().await;
+    let live = world.add(NOTE, json!({"name": "Live"})).await;
+    let first = world.removed_file(&live, held.id).await;
+    let mut tx = world.store.begin(world.tenant).await.expect("tx");
+    let row = tx.record_file(first).await.expect("row").expect("a row");
+    for _ in 0..REMOVED_FILES_BATCH {
+        let id = Uuid::now_v7();
+        let another = RecordFile { id, ..row.clone() };
+        tx.add_record_file(&another).await.expect("added");
+        let now = world.clock.now();
+        assert!(tx.set_file_removed(id, Some(now)).await.expect("removed"));
+    }
+    tx.commit().await.expect("commit");
+    world.told(&[], false).await;
+    world.use_until(22).await;
+    let app = ObjectService::new(world.store.clone(), ObjectCaller::system(world.tenant))
+        .with_own_recycle_bin(world.clock.clone());
+    let mut run = PurgeRun::new();
+    for (files, more) in [(REMOVED_FILES_BATCH.into(), true), (1, false), (0, false)] {
+        let ran = OwnPurge::Ran {
+            purged: 0,
+            files,
+            more,
+        };
+        assert_eq!(app.purge_own_batch(&mut run).await.expect("batch"), ran);
+    }
+}
+
+/// The records and the removed files go together or not at all.
+#[tokio::test]
+async fn a_purge_that_cannot_erase_removed_files_keeps_everything() {
+    let world = World::new().await;
+    let held = world.held_field().await;
+    let live = world.add(NOTE, json!({"name": "Live"})).await;
+    let binned = world.add(NOTE, json!({"name": "Old"})).await;
+    let files = [
+        world.file(&binned, held.id).await,
+        world.removed_file(&live, held.id).await,
+    ];
+    world.delete(NOTE, &binned).await;
+    world.told(&[NOTE], false).await;
+    world.use_until(22).await;
+    let pool = world.files.pool(world.tenant).await.expect("pool");
+    sqlx::query(
+        "CREATE TRIGGER crash BEFORE UPDATE ON record_files WHEN OLD.removed_at IS NOT NULL \
+         BEGIN SELECT RAISE(ABORT, 'the phone died'); END",
+    )
+    .execute(&pool)
+    .await
+    .expect("trigger");
+    let app = ObjectService::new(world.store.clone(), ObjectCaller::system(world.tenant))
+        .with_own_recycle_bin(world.clock.clone());
+    assert!(app.purge_own_batch(&mut PurgeRun::new()).await.is_err());
+    assert!(world.holds(&binned).await);
+    for id in files {
+        assert!(world.keeps(id).await);
+    }
+}
+
+/// A purge given up at any moment leaves each record with its file or
+/// neither, and the sweep takes what a crash left on disk.
+#[tokio::test]
+async fn a_purge_cut_short_at_any_moment_loses_and_orphans_nothing() {
+    let world = World::new().await;
+    let held = world.held_field().await;
+    let live = world.add(NOTE, json!({"name": "Live"})).await;
+    let binned = world.add(NOTE, json!({"name": "Old"})).await;
+    let files = [
+        world.file(&binned, held.id).await,
+        world.removed_file(&live, held.id).await,
+    ];
+    let stays = world.file(&live, held.id).await;
+    world.delete(NOTE, &binned).await;
+    world.told(&[NOTE], false).await;
+    world.use_until(22).await;
+    let folder = world.files.files().folder_for(world.tenant);
+    let sealed = std::fs::read(folder.join(files[0].to_string())).expect("sealed");
+
+    let app = ObjectService::new(world.store.clone(), ObjectCaller::system(world.tenant))
+        .with_own_recycle_bin(world.clock.clone());
+    let mut cuts = 0;
+    while world.holds(&binned).await {
+        for id in files {
+            assert!(world.keeps(id).await, "lost after {cuts} steps");
+        }
+        cuts += 1;
+        let mut run = PurgeRun::new();
+        let mut purge = std::pin::pin!(app.purge_own_batch(&mut run));
+        let mut left = cuts;
+        std::future::poll_fn(|cx| match left {
+            0 => std::task::Poll::Ready(()),
+            _ => {
+                left -= 1;
+                purge.as_mut().poll(cx).map(|done| {
+                    done.expect("purged");
+                })
+            }
+        })
+        .await;
+    }
+    assert!(cuts > 10, "cut only {cuts} times");
+    // As if the phone had died between the commit and the deletes.
+    std::fs::write(folder.join(files[0].to_string()), sealed).expect("left");
+    world.sealed().sweep(Markers::Keep).await.expect("sweep");
+    for id in files {
+        assert!(!world.keeps(id).await);
+    }
+    assert!(world.keeps(stays).await);
+}
+
+/// As a delete of a record does: what a field or an object held is counted
+/// from a time the clock gave.
+#[tokio::test]
+async fn deleting_a_field_or_an_object_while_the_clock_is_behind_sets_the_date_again() {
+    for whole_object in [false, true] {
+        let world = World::new().await;
+        let held = world.held_field().await;
+        let live = world.add(NOTE, json!({"name": "Live"})).await;
+        let file = world.file(&live, held.id).await;
+        world.told(&[], false).await;
+        world.use_until(30).await;
+        world.at(day(2));
+        if whole_object {
+            let (object, _) = world.owner.describe(NOTE).await.expect("object");
+            let deleted = world.owner.delete_object(NOTE, object.version, context());
+            assert_eq!(deleted.await.expect("deleted").updated_at, day(2));
+        } else {
+            let deleted = world
+                .owner
+                .delete_field(NOTE, &held.api_name, held.version, context());
+            assert_eq!(deleted.await.expect("deleted").updated_at, day(2));
+        }
+        world.at(day(31));
+        assert_eq!(world.purge().await, OwnPurge::Held);
+        assert!(world.keeps(file).await);
+        assert_eq!(world.status().await.removes_from, day(53));
+        world.use_until(53).await;
+        let gone = OwnPurge::Ran {
+            purged: 0,
+            files: 1,
+            more: false,
+        };
+        assert_eq!(world.purge().await, gone);
+        assert!(!world.keeps(file).await);
+    }
 }

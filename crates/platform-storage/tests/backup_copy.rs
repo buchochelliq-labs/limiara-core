@@ -763,3 +763,46 @@ async fn a_destination_that_is_not_unicode_is_refused() {
     assert!(!backup.exists());
     source.close_all().await;
 }
+
+#[tokio::test]
+async fn a_workspace_that_holds_files_is_not_copied_without_them() {
+    const FILES: TenantMigration = TenantMigration {
+        owner: "test.files",
+        id: "0001_files",
+        sql: "CREATE TABLE held_files (tenant_id TEXT NOT NULL, sealing_key BLOB)",
+    };
+    let directory = tempfile::tempdir().expect("dir");
+    let databases = SqliteTenantDatabases::new(directory.path().join("live"), &[NOTES, FILES])
+        .with_keys(Arc::new(MemoryKeys::new()))
+        .with_file_keys_in("held_files");
+    let tenant = Uuid::now_v7();
+    write_note(&databases, tenant).await;
+    let key = DatabaseKey::generate();
+    let copy = |name: &str| directory.path().join(name);
+    // A marker without a key holds no file.
+    for (value, expected) in [(None, true), (Some(vec![7_u8; 32]), false)] {
+        let mut tx = databases.begin(tenant).await.expect("transaction");
+        sqlx::query("INSERT INTO held_files (tenant_id, sealing_key) VALUES (?1, ?2)")
+            .bind(tenant.to_string())
+            .bind(value)
+            .execute(&mut *tx)
+            .await
+            .expect("row");
+        tx.commit().await.expect("commit");
+        let path = copy(&format!("{expected}.sqlite"));
+        let copied = databases.export_copy(tenant, &path, &key, MANIFEST).await;
+        if expected {
+            copied.expect("copied");
+        } else {
+            assert!(matches!(copied, Err(SqliteStoreError::FilesNotCopied)));
+        }
+        assert_eq!(path.exists(), expected);
+    }
+    // Only the first copy is in the folder: nothing half made stays.
+    let left = std::fs::read_dir(directory.path())
+        .expect("folder")
+        .filter(|entry| entry.as_ref().is_ok_and(|entry| entry.path().is_file()))
+        .count();
+    assert_eq!(left, 1);
+    databases.close_all().await;
+}

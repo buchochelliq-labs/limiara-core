@@ -180,13 +180,14 @@ candidate until its adapter exists and passes.
 - SQLite (public domain) for the record store, as today.
 - SQLCipher Community Edition (BSD-style licence) for encryption at rest.
   Its key lives in the iOS Keychain or Android Keystore.
-- Planned: the app's sandboxed directory for files, through the file port
-  (#192), which does not exist yet.
+- The app's sandboxed directory for files, through the file port (#192):
+  its first adapter keeps sealed files beside each workspace's database
+  ([ADR 0055](0055-photos-and-signatures.md)). No field uses it yet.
 
 **Self-hosted**, free software on the operator's own machine:
 - PostgreSQL for the record store, as today.
-- Planned for the file port (#192), which does not exist yet, in order of
-  preference:
+- Planned for the file port (#192), which has only the device's adapter so
+  far, in order of preference:
   - local disk, the first adapter;
   - SeaweedFS (Apache 2.0), S3-compatible;
   - Garage (AGPLv3), S3-compatible. Running it unmodified, as a separate
