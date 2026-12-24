@@ -1,6 +1,7 @@
 import React, {useEffect, useId, useRef, useState} from 'react';
-import {CaretRight, Gear, MagnifyingGlass, SlidersHorizontal} from '@phosphor-icons/react';
+import {CaretRight, Gear, MagnifyingGlass, SlidersHorizontal, Trash} from '@phosphor-icons/react';
 import {quote, useT} from '../i18n';
+import {recycleBinRoute} from '../objects/binRoute';
 import {objectTone} from './ObjectIcon';
 import {EditTabs} from './EditTabs';
 import {TabGlyph, type TabBarState} from './TabBar';
@@ -23,9 +24,9 @@ function MoreRow({href, title, description, icon, onOpen}: {href?: string; title
 
 /**
  * The More tab's page: the areas the bar leaves out, then the workspace's
- * Settings and the bar's own editor.
+ * recycle bin and Settings, and the bar's own editor.
  */
-export function MoreTab({tabs, onNavigate}: {tabs: TabBarState; onNavigate: (route: string) => void}) {
+export function MoreTab({tabs, recycleBin = false, onNavigate}: {tabs: TabBarState; /** Whether the member is offered the workspace's recycle bin. */ recycleBin?: boolean; onNavigate: (route: string) => void}) {
   const t = useT();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const editButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -64,6 +65,7 @@ export function MoreTab({tabs, onNavigate}: {tabs: TabBarState; onNavigate: (rou
     <section aria-labelledby={`${findId}-workspace`}>
       <h2 id={`${findId}-workspace`} className="more-tab__heading">{t('shell.more.workspace')}</h2>
       <ul className="more-tab__group" ref={list => { editButtonRef.current = list?.querySelector<HTMLButtonElement>('button.more-tab__row') ?? null; }}>
+        {recycleBin && <MoreRow href={recycleBinRoute()} title={t('recycle_bin.open')} description={t('recycle_bin.menu_description')} icon={<span className="object-tile object-tile--medium object-tile--app" aria-hidden="true"><Trash weight="fill" /></span>} onOpen={() => onNavigate(recycleBinRoute())} />}
         <MoreRow href="/settings" title={t('shell.nav.settings')} description={t('shell.more.settings_description')} icon={<span className="object-tile object-tile--medium object-tile--app" aria-hidden="true"><Gear weight="fill" /></span>} onOpen={() => onNavigate('/settings')} />
         {tabs.layout.more && <MoreRow title={t('shell.tabs.edit')} description={t('shell.tabs.edit_description')} icon={<span className="object-tile object-tile--medium more-tab__edit-tile" aria-hidden="true"><SlidersHorizontal /></span>} onOpen={() => setEditing(true)} />}
       </ul>

@@ -36,12 +36,12 @@ function model(extra: NavigationContribution[] = contributed): ShellViewModel {
   return {...base, apps: [], navigation: [...base.navigation, ...extra]};
 }
 
-async function mount(shell: ShellViewModel, route = '/', onNavigate = vi.fn()) {
+async function mount(shell: ShellViewModel, route = '/', onNavigate = vi.fn(), objectsClient = createFixtureObjectsClient()) {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
   await act(async () => {
-    root?.render(<AppShell model={shell} route={route} onNavigate={onNavigate} onWorkspaceChange={vi.fn()} onRetry={vi.fn()} objectsClient={createFixtureObjectsClient()} />);
+    root?.render(<AppShell model={shell} route={route} onNavigate={onNavigate} onWorkspaceChange={vi.fn()} onRetry={vi.fn()} objectsClient={objectsClient} />);
   });
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   return {onNavigate};
@@ -104,11 +104,11 @@ describe('the phone tab bar', () => {
 });
 
 describe('More and Edit tabs', () => {
-  it('lists the areas the bar leaves out, then Settings and Edit tabs', async () => {
+  it('lists the areas the bar leaves out, then the recycle bin, Settings and Edit tabs', async () => {
     await mount(model(), '/more');
     expect(container?.querySelector('h1')?.textContent).toBe('More');
     const rows = Array.from(container?.querySelectorAll('.more-tab__row strong') ?? []).map(text);
-    expect(rows).toEqual(['Invoices', 'Visits', 'Stock', 'Vans', 'Settings', 'Edit tabs']);
+    expect(rows).toEqual(['Invoices', 'Visits', 'Stock', 'Vans', 'Recycle bin', 'Settings', 'Edit tabs']);
     const find = container?.querySelector<HTMLInputElement>('.more-tab__find input');
     expect(find?.placeholder).toBe('Find an area');
   });
@@ -172,5 +172,34 @@ describe('Edit tabs in Settings', () => {
     phone = false;
     await mount(model(boats), '/settings');
     expect(settingsLink('Edit tabs')).toBeUndefined();
+  });
+});
+
+describe('the recycle bin in the menus (ADR 0056 §2)', () => {
+  const engine = contributed;
+  const none = (): ShellViewModel => ({...shellFixture('ready'), apps: [], navigation: []});
+  const link = (root: Element | null | undefined) => Array.from(root?.querySelectorAll('a[href="/recycle-bin"]') ?? []);
+
+  it('is in More beside Settings, never a tab', async () => {
+    const {onNavigate} = await mount(model(engine), '/more');
+    const names = Array.from(container?.querySelectorAll('.more-tab__row strong') ?? []).map(text);
+    expect(names.indexOf('Settings') - names.indexOf('Recycle bin')).toBe(1);
+    expect(tabs()).not.toContain('Recycle bin');
+    await click(row('Recycle bin'));
+    expect(onNavigate).toHaveBeenCalledWith('/recycle-bin');
+  });
+
+  it('is in the menu of a wide screen just before Settings, and marked when open', async () => {
+    phone = false;
+    await mount(model(engine), '/recycle-bin');
+    const bottom = container?.querySelector('.shell-nav__bottom');
+    expect(Array.from(bottom?.querySelectorAll('a') ?? []).map(item => item.getAttribute('href'))).toEqual(['/recycle-bin', '/settings']);
+    expect(link(bottom)[0]?.getAttribute('aria-current')).toBe('page');
+  });
+
+  it('is not offered to a member who can read no object', async () => {
+    await mount(none(), '/more', vi.fn(), {...createFixtureObjectsClient(), listObjects: async () => ({objects: [], canManage: false})});
+    expect(row('Recycle bin')).toBeUndefined();
+    expect(row('Settings')).toBeDefined();
   });
 });

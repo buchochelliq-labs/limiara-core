@@ -1309,12 +1309,28 @@ log "the browser: object pages and the Object Manager against the real API"
 grant_code code-watch "$verifier"
 expect 200 "$(redeem code-watch "$verifier" "Viewer's watch")" "a device to revoke from the browser"
 watch_refresh=$(field '.refresh_token')
+# Two linked records, deleted in the order that loses the link unless they are restored the other way round (ADR 0056 §4).
+regions="$workspace/objects/custom:region/records"
+expect 201 "$(call "$member_cookie" POST "$workspace/objects/custom:region/fields" \
+  '{"name":"neighbour","label":"Neighbour","field_type":"lookup","reference_object":"custom:region"}')" "a second lookup between regions"
+expect 201 "$(call "$member_cookie" POST "$regions" '{"name":"Harbour"}')" "the region linked to"
+harbour=$(field '.id')
+expect 201 "$(call "$member_cookie" POST "$regions" "{\"name\":\"Quay\",\"custom:neighbour\":\"$harbour\"}")" "the region that links"
+quay=$(field '.id')
+expect 200 "$(call "$member_cookie" DELETE "$regions/$harbour?expected_version=1")" "delete the region linked to first"
+expect 200 "$(call "$member_cookie" DELETE "$regions/$quay?expected_version=2")" "then the region that linked"
 pnpm --filter web build >"$work_root/web-build.log" 2>&1 || { cat "$work_root/web-build.log" >&2; fail "web build failed"; }
 # Drafts are opened with every decrypt held back, as on a slow runner or device, so input typed
 # while a form looks for its draft is proven to be kept (ADR 0036 §7).
 API_BASE="$api_base" SESSION_TOKEN="$member_token" SIGN_OUT_TOKEN="$signout_token" SCREENSHOT_DIR="$work_root/screenshots" \
   BROWSER_SLOW_DECRYPT_MS="${BROWSER_SLOW_DECRYPT_MS:-300}" \
   node tests/objects-acceptance/browser.mjs || fail "the object pages did not complete the journey"
+expect 200 "$(call "$member_cookie" GET "$regions/$quay")" "the region restored from the recycle bin"
+[[ "$(field '."custom:neighbour"')" == "$harbour" ]] || fail "restoring both puts the link back: $(cat "$body")"
+# The lists below hold only their own regions.
+expect 200 "$(call "$member_cookie" DELETE "$regions/$quay?expected_version=$(field '.version')")" "delete the region that links"
+expect 200 "$(call "$member_cookie" GET "$regions/$harbour")" "the region linked to"
+expect 200 "$(call "$member_cookie" DELETE "$regions/$harbour?expected_version=$(field '.version')")" "delete the region linked to"
 expect 400 "$(token_form --data-urlencode grant_type=refresh_token --data-urlencode "refresh_token=$watch_refresh")" "the device revoked in the browser"
 [[ "$(field '.wipe')" == true ]] || fail "the device revoked from the page is told to wipe: $(cat "$body")"
 # Sign-out in the browser revoked that session and deleted its browser's key with it (ADR 0036 §11).
@@ -1324,7 +1340,6 @@ expect 400 "$(token_form --data-urlencode grant_type=refresh_token --data-urlenc
 [[ "$(sql --command="SELECT count(*) FROM outbox WHERE tenant_id = '$tenant' AND event_type LIKE 'platform.objects.record-%' AND envelope->'payload'->>'object' = 'custom:project' AND envelope::text LIKE '%Left on a shared computer%';")" == 0 ]] || fail "a draft never becomes a record change"
 
 log "archiving (ADR 0035 G1): an edit that leaves lists, queries and search"
-regions="$workspace/objects/custom:region/records"
 expect 200 "$(call "$member_cookie" GET "$workspace/objects/changes?limit=1")" "the change log head"
 region_head=$(field '.head')
 expect 201 "$(call "$member_cookie" POST "$regions" '{"name":"South"}')" "a region to archive"
