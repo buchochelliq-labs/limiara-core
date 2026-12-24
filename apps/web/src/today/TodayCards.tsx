@@ -807,6 +807,14 @@ type NextWork = {
   /** Runs `send` unless a request for `record` is still out, whatever the card showed since. */
   sending(record: string, name: string, send: () => Promise<void>): Promise<void>;
   isOut(record: string): boolean;
+  /** Whether the card shows this record, or showed it last before a lock. */
+  isShowing(record: string): boolean;
+  /**
+   * The version each action without an answer was sent at, by record and
+   * action. It may have been saved, so it is sent again at that version,
+   * which the engine then refuses as a conflict, whatever the card read since.
+   */
+  unsure: Map<string, number>;
   /** What the last request came to, for a live region. */
   said: string;
   say(text: string): void;
@@ -823,6 +831,7 @@ function useNextWork(prepare: PrepareMessage | undefined): NextWork {
   /** The requests that are out, by record. */
   const out = useRef(new Map<string, string>());
   const hadFocus = useRef(false);
+  const shown = useRef<string | undefined>(undefined);
   const [fixed] = useState(() => {
     const fresh = (record: string): Work => ({record, open: null, values: {}, busy: out.current.get(record) ?? null, failed: null});
     return {
@@ -831,7 +840,12 @@ function useNextWork(prepare: PrepareMessage | undefined): NextWork {
         if (current?.record !== record) return current;
         return {...current, ...(typeof change === 'function' ? change(current) : change)};
       }),
-      showing: (record: string | undefined) => setWork(current => record === undefined ? null : current?.record === record ? current : fresh(record)),
+      showing: (record: string | undefined) => {
+        shown.current = record;
+        setWork(current => record === undefined ? null : current?.record === record ? current : fresh(record));
+      },
+      isShowing: (record: string) => shown.current === record,
+      unsure: new Map<string, number>(),
       sending: async (record: string, name: string, send: () => Promise<void>) => {
         if (out.current.has(record)) return;
         out.current.set(record, name);
@@ -1084,7 +1098,10 @@ function NextRecord({record, actions, checklist, client, work, onNavigate, onCha
   // answer read while the request is still out does not end it.
   useEffect(() => { if (!isOut(record.id)) update(record.id, {busy: null}); }, [record, checklist, update, isOut]);
   const fail = (error: unknown) => {
-    change({busy: null, failed: refusal(error, t)});
+    const failure = refusal(error, t);
+    change({busy: null, failed: failure});
+    // Another record has the card now: say whose it was.
+    if (!work.isShowing(record.id)) work.say(t('today.next.failed_for', {record: record.name || t('today.card.unnamed'), reason: failure.message}));
     // A record that changed, or an action no longer offered: show it as it is now.
     if (error instanceof ObjectsApiError && (error.reason === 'conflict' || error.reason === 'missing')) onChanged();
   };
@@ -1105,7 +1122,16 @@ function NextRecord({record, actions, checklist, client, work, onNavigate, onCha
     const {runAction} = client;
     try {
       await work.sending(record.id, action.name, async () => {
-        await runAction(object, record.id, action.name, version, given);
+        const key = `${record.id} ${action.name}`;
+        const sentAt = work.unsure.get(key) ?? version;
+        work.unsure.set(key, sentAt);
+        try {
+          await runAction(object, record.id, action.name, sentAt, given);
+        } catch (error) {
+          if (error instanceof ObjectsApiError && error.reason !== 'unavailable') work.unsure.delete(key);
+          throw error;
+        }
+        work.unsure.delete(key);
         change({open: null, values: {}});
         work.say(t('today.next.ran', {action: action.label}));
         // The action is saved. One that prepares a message then has it

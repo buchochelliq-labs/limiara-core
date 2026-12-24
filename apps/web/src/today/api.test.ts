@@ -287,6 +287,24 @@ describe('a next card\'s quick actions and checklist (ADR 0041 §8)', () => {
     expect(JSON.parse(String(tickInit?.body))).toEqual({'platform.fieldservice:done': true, expected_version: 2});
   });
 
+  it('waits 30 seconds for a write or a message, then answers that it could not, and ends the request', async () => {
+    vi.useFakeTimers();
+    try {
+      const signals: (AbortSignal | null | undefined)[] = [];
+      const client = createDashboardCardsApiClient('ws', vi.fn<typeof fetch>((_url, init) => { signals.push(init?.signal); return new Promise<Response>(() => undefined); }));
+      const ended: unknown[] = [];
+      for (const work of [client.runAction?.('a:b', 'r', 'done', 1, {}), client.tick?.('a:b', 'r', 'a:done', true, 1), client.prepareMessage?.('a:b', 'r', 'go', 'en')]) work?.catch((error: unknown) => { ended.push(error); });
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(ended).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(ended).toHaveLength(3);
+      for (const error of ended) expect(error).toMatchObject({reason: 'unavailable'});
+      expect(signals.map(signal => signal?.aborted)).toEqual([true, true, true]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('answers a refusal as the objects API does, with its code and issues', async () => {
     const issue = {field: 'platform.fieldservice:status', code: 'records.validation_rule', detail: 'Tick every required item.'};
     const refused = async (status: number, body: unknown) => {

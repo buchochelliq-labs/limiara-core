@@ -10,7 +10,7 @@ import {inDeviceShell} from './device/session';
 import {prepareBrowserDrafts, signOut} from './drafts/runtime';
 import {RouteReporter} from './shell/route-context';
 import {FilesLocked} from './shell/FilesLocked';
-import {HOLD_MS, HOLD_RETRY_MS, refusalOf, revalidated} from './shell/revalidation';
+import {HOLD_AFTER_MS, HOLD_MS, HOLD_RETRY_MS, refusalOf, revalidated} from './shell/revalidation';
 import {LanguageProvider, prepareLanguage, useT} from './i18n';
 // Original's type (ADR 0047 §3), bundled and served from the app's own origin.
 import '@fontsource-variable/plus-jakarta-sans/wght.css';
@@ -27,7 +27,8 @@ function LimiaraApp() {
   const [announcement, setAnnouncement] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
   const requestSequence = useRef(new WorkspaceRequestSequence());
-  const revalidationInFlight = useRef(false);
+  /** The read of the features again that is out now. */
+  const rereading = useRef<AbortController | undefined>(undefined);
   /**
    * While the features cannot be read, for now: how long the pages were held
    * with the app in front, up to `since` when it is there now, and how often
@@ -74,12 +75,17 @@ function LimiaraApp() {
   }, [giveUp]);
   const revalidateLater = useRef<() => void>(() => undefined);
   /** Whether the pages stay through this refusal. One deadline holds for all the reads until one succeeds. */
+  const startHold = useCallback(() => {
+    const {status} = modelRef.current;
+    if (status !== 'ready' && status !== 'empty') return undefined;
+    held.current ??= {spent: 0, tried: 0};
+    count();
+    return held.current;
+  }, [count]);
   const hold = useCallback((reason: unknown): boolean => {
     const refusal = refusalOf(reason);
-    const {status} = modelRef.current;
-    if (refusal === 'final' || (status !== 'ready' && status !== 'empty')) return false;
-    const holding = held.current ??= {spent: 0, tried: 0};
-    count();
+    const holding = refusal === 'final' ? undefined : startHold();
+    if (!holding) return false;
     if (document.visibilityState === 'visible') {
       window.clearTimeout(holding.retry);
       holding.retry = window.setTimeout(() => revalidateLater.current(), HOLD_RETRY_MS[holding.tried] ?? HOLD_RETRY_MS[HOLD_RETRY_MS.length - 1]);
@@ -88,10 +94,12 @@ function LimiaraApp() {
     // Only a read that succeeds says that the files are open again.
     if (refusal === 'locked') setFilesLocked(true);
     return true;
-  }, [count]);
+  }, [startHold]);
 
   const loadNavigation = useCallback(async (workspaceId: string, baseModel: Pick<ShellViewModel, 'workspaces' | 'user'>, announce = false) => {
     const sequence = requestSequence.current.begin();
+    rereading.current?.abort();
+    rereading.current = undefined;
     release();
     commitModel({status: 'loading', workspaces: baseModel.workspaces, activeWorkspaceId: workspaceId, navigation: [], permissions: [], activationRevision: '', user: baseModel.user});
     try {
@@ -109,12 +117,15 @@ function LimiaraApp() {
 
   const revalidateActivation = useCallback(async () => {
     const current = modelRef.current;
-    if (!current.activeWorkspaceId || current.status === 'loading' || revalidationInFlight.current) return;
+    if (!current.activeWorkspaceId || current.status === 'loading' || rereading.current) return;
     const workspaceId = current.activeWorkspaceId;
     const sequence = requestSequence.current.begin();
-    revalidationInFlight.current = true;
+    const reading = new AbortController();
+    rereading.current = reading;
+    // Slow is not failed: the read goes on, and its success ends the hold.
+    const slow = window.setTimeout(() => { startHold(); }, HOLD_AFTER_MS);
     try {
-      const {navigation, permissions, revision, routeContext, syncConflicts, drafts, apps, guidedCreates, themes} = await loadWorkspaceNavigation(workspaceId);
+      const {navigation, permissions, revision, routeContext, syncConflicts, drafts, apps, guidedCreates, themes} = await loadWorkspaceNavigation(workspaceId, reading.signal);
       if (!requestSequence.current.isCurrent(sequence)) return;
       const latest = modelRef.current;
       if (latest.activeWorkspaceId !== workspaceId) return;
@@ -132,9 +143,10 @@ function LimiaraApp() {
       if (latest.activeWorkspaceId !== workspaceId || hold(reason)) return;
       giveUp((reason as {status?: number}).status === 403 ? 'denied' : 'error');
     } finally {
-      revalidationInFlight.current = false;
+      window.clearTimeout(slow);
+      if (rereading.current === reading) rereading.current = undefined;
     }
-  }, [commitModel, giveUp, hold, release]);
+  }, [commitModel, giveUp, hold, release, startHold]);
 
   useEffect(() => {
     if (debugStatus) return;
@@ -165,7 +177,12 @@ function LimiaraApp() {
     revalidateLater.current = refresh;
     const refreshWhenVisible = () => {
       count();
-      if (document.visibilityState === 'visible') refresh();
+      if (document.visibilityState !== 'visible') return;
+      // One that was out when the app left may never be answered.
+      requestSequence.current.begin();
+      rereading.current?.abort();
+      rereading.current = undefined;
+      refresh();
     };
     window.addEventListener('focus', refresh);
     window.addEventListener(FEATURES_CHANGED_EVENT, refresh);
@@ -173,8 +190,10 @@ function LimiaraApp() {
     const interval = window.setInterval(refresh, activationRevalidationIntervalMs);
     const sequence = requestSequence.current;
     return () => {
-      // A read still out starts nothing when it fails.
+      // A read still out starts nothing when it ends.
       sequence.begin();
+      rereading.current?.abort();
+      rereading.current = undefined;
       window.removeEventListener('focus', refresh);
       window.removeEventListener(FEATURES_CHANGED_EVENT, refresh);
       document.removeEventListener('visibilitychange', refreshWhenVisible);

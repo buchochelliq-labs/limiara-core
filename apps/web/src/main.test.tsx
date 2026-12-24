@@ -17,7 +17,7 @@ const features = {navigation: [{id: 'reports', label: 'Reports', route: '/report
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
 
 /** What the host answers for the workspace's features now: a refusal, or a failure to answer, at once or never. */
-let answer: {status: number; body: unknown} | 'unreachable' | 'silent' | 'web page' | Promise<never>;
+let answer: {status: number; body: unknown} | 'unreachable' | 'silent' | 'web page' | {after: number} | Promise<never>;
 let asked = 0;
 let visible: 'visible' | 'hidden';
 
@@ -39,6 +39,7 @@ beforeEach(() => {
       if (answer instanceof Promise) return answer;
       if (answer === 'unreachable') throw new TypeError('no answer');
       if (answer === 'silent') return new Promise<Response>(() => undefined);
+      if (typeof answer === 'object' && 'after' in answer) { const {after} = answer; return new Promise<Response>(resolve => { setTimeout(() => resolve(json(200, features)), after); }); }
       if (answer === 'web page') return new Response('<!doctype html><p>Sign in to the network</p>', {status: 200, headers: {'content-type': 'text/html'}});
       return json(answer.status, answer.body);
     }
@@ -167,15 +168,56 @@ describe('the workspace\'s features, read again', slow, () => {
     answer = 'silent';
     await refresh();
     expect(asked).toBe(2);
-    await pass(12_000);
+    await pass(28_000);
+    expect(asked).toBe(2);
+    await pass(4_000);
     expect(page()).toBe(before);
     expect(asked).toBeGreaterThan(2);
     answer = {status: 200, body: features};
+    // Coming back asks anew, whatever is still out.
+    await returns();
     await pass(12_000);
     expect(page()).toBe(before);
     answer = 'silent';
     await refresh();
     await pass(75_000);
+    expect(failed()).toBe(true);
+  });
+
+  it('works on a network that takes 25 seconds for every answer, and still opens another workspace', async () => {
+    answer = {after: 25_000};
+    await start();
+    await pass(25_000);
+    const before = page();
+    expect(document.body.textContent).toContain('Reports');
+    await pass(5 * 60_000);
+    expect(page()).toBe(before);
+    expect(failed()).toBe(false);
+    const select = Array.from(document.querySelectorAll('select')).find(item => item.querySelector(`option[value="${other}"]`));
+    await act(async () => { select!.value = other; select!.dispatchEvent(new Event('change', {bubbles: true})); });
+    await pass(20_000);
+    expect(failed()).toBe(false);
+    await pass(6_000);
+    expect(document.body.textContent).toContain('Reports');
+  });
+
+  it('says that a first load failed when 30 seconds bring no answer', async () => {
+    answer = 'silent';
+    await start();
+    await pass(29_000);
+    expect(failed()).toBe(false);
+    await pass(1_500);
+    expect(failed()).toBe(true);
+  });
+
+  it('counts a read without an answer from 10 seconds on', async () => {
+    await start();
+    const before = page();
+    answer = 'silent';
+    await refresh();
+    await pass(69_000);
+    expect(page()).toBe(before);
+    await pass(1_500);
     expect(failed()).toBe(true);
   });
 
@@ -213,6 +255,13 @@ describe('the workspace\'s features, read again', slow, () => {
   it('takes a page of the network\'s own, answered as a success, for no answer that may pass', async () => {
     await start();
     answer = 'web page';
+    await refresh();
+    expect(failed()).toBe(true);
+  });
+
+  it.each([[{}], [[]], [null], ['ok'], [{navigation: {}, permissions: [], revision: 'one'}]])('takes a success of another shape, %j, for a refusal that will not pass', async body => {
+    await start();
+    answer = {status: 200, body};
     await refresh();
     expect(failed()).toBe(true);
   });
@@ -261,18 +310,31 @@ describe('the workspace\'s features, read again', slow, () => {
     for (const type of types) { document.removeEventListener(type, listen); window.removeEventListener(type, listen, true); }
   });
 
-  it('closes the cover while it is still in the page, so that the browser gives focus back', async () => {
-    const closed: boolean[] = [];
-    const close = HTMLDialogElement.prototype.close;
-    vi.spyOn(HTMLDialogElement.prototype, 'close').mockImplementation(function (this: HTMLDialogElement) { closed.push(this.isConnected); close.call(this); });
-    const opened = vi.spyOn(HTMLDialogElement.prototype, 'showModal');
+  it('gives focus back to where it was when the cover goes', async () => {
+    // As browsers do: focus goes into the dialog, and back when it closes, if it is still in the page.
+    const {close, showModal} = HTMLDialogElement.prototype;
+    let was: Element | null = null;
+    const opened = vi.spyOn(HTMLDialogElement.prototype, 'showModal').mockImplementation(function (this: HTMLDialogElement) {
+      was = document.activeElement;
+      showModal.call(this);
+      this.tabIndex = -1;
+      this.focus();
+    });
+    vi.spyOn(HTMLDialogElement.prototype, 'close').mockImplementation(function (this: HTMLDialogElement) {
+      if (this.isConnected) (was as HTMLElement | null)?.focus();
+      close.call(this);
+    });
     await start();
+    const link = document.querySelector<HTMLElement>('main a, main button, a[href]');
+    link?.focus();
+    expect(document.activeElement).toBe(link);
     answer = locked;
     await refresh();
+    expect(document.activeElement).toBe(cover());
     answer = {status: 200, body: features};
     await pass(1_100);
     expect(cover()).toBeNull();
-    expect(closed).toEqual([true]);
+    expect(document.activeElement).toBe(link);
     expect(opened).toHaveBeenCalledTimes(1);
   });
 });

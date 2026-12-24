@@ -1358,6 +1358,52 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
       expect(client.runAction).toHaveBeenCalledTimes(1);
     });
 
+    it('sends an action without an answer again at the version it was first sent at, so that it cannot land twice', async () => {
+      // A host that saved the first one, whose answer never came.
+      let version = 4;
+      const landed: number[] = [];
+      let answers = false;
+      const {client, again} = await opened(vi.fn(async (...given: unknown[]) => {
+        if (given[3] !== version) throw new ObjectsApiError('conflict', 'records.version_conflict');
+        landed.push(version);
+        version += 1;
+        if (!answers) throw new ObjectsApiError('unavailable');
+        return undefined;
+      }));
+      const now = () => {
+        const body = answered('vis1');
+        if (body.presentation === 'next' && body.record) body.record = {...body.record, version};
+        return body;
+      };
+      await press();
+      await type('Replaced the trap');
+      await press();
+      expect(button()?.getAttribute('aria-busy')).toBeNull();
+      // The card has read the record again before the member tries again.
+      await again(locked);
+      await again(now());
+      await press();
+      expect(client.runAction.mock.calls.map(call => call[3])).toEqual([4, 4]);
+      expect(landed).toEqual([4]);
+      expect(plain(next()?.querySelector('[role="alert"]')?.textContent)).toContain('This record changed since the card was shown');
+      // Told so, the member may still do it, on the record as it is now.
+      answers = true;
+      await press();
+      expect(landed).toEqual([4, 5]);
+    });
+
+    it('names the record whose action failed after another took the card', async () => {
+      let refuse: () => void = () => undefined;
+      const {again} = await opened(vi.fn(() => new Promise<undefined>((_resolve, reject) => { refuse = () => reject(new ObjectsApiError('unavailable')); })));
+      await press();
+      await press();
+      await again(answered('vis9', 'Radiator check'));
+      await act(async () => { refuse(); });
+      await settle();
+      expect(plain(next()?.querySelector('p[aria-live="polite"]')?.textContent)).toBe('Boiler service: That could not be saved. Try again in a moment.');
+      expect(next()?.querySelector('[role="alert"]')).toBeNull();
+    });
+
     it('says that an action failed when its answer comes after a lock', async () => {
       let refuse: () => void = () => undefined;
       const {again} = await opened(vi.fn(() => new Promise<undefined>((_resolve, reject) => { refuse = () => reject(new ObjectsApiError('unavailable')); })));

@@ -29,5 +29,7 @@ export function refusalOf(reason: unknown): 'locked' | 'passing' | 'final' {
 
 /** How long the pages are kept, with the app in front, while their features cannot be read. */
 export const HOLD_MS = 60_000;
+/** How long a read may go without an answer before the pages count as held. It goes on after that. */
+export const HOLD_AFTER_MS = 10_000;
 /** How long after each failed read the next one starts; the last stays. */
 export const HOLD_RETRY_MS: readonly [number, ...number[]] = [1_000, 2_000, 4_000, 8_000];

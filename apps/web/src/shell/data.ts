@@ -1,6 +1,7 @@
 import {draftsContributionFromApi, type DraftsContribution} from '../drafts/types';
 import {guidedCreatesFromApi, type GuidedCreate} from '../objects/guided';
 import {themesFromApi, type ThemesContribution} from '../themes/contributions';
+import {within} from './within';
 import type {AppCardContribution, AppCardPresentation, AppContribution, AppItemContribution, AppItemKind, AppItemView, NavigationContribution, SessionUser, ShellViewModel, Workspace} from './types';
 
 type ApiProblem = {detail?: string; status?: number};
@@ -46,23 +47,8 @@ async function api<T>(path: string, signal?: AbortSignal): Promise<T> {
   }
 }
 
-/** How long the workspace's features may take to arrive, before the read counts as not answered. */
-export const FEATURES_READ_MS = 10_000;
-
-/** Ends `read` after `ms`, or with `signal`, also where its request does not listen to being ended. */
-function within<T>(ms: number, signal: AbortSignal | undefined, read: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  const controller = new AbortController();
-  return new Promise<T>((resolve, reject) => {
-    const end = () => { controller.abort(); reject(new DOMException('The read was ended.', 'AbortError')); };
-    const timer = setTimeout(end, ms);
-    if (signal?.aborted) end();
-    signal?.addEventListener('abort', end);
-    read(controller.signal).then(resolve, reject).finally(() => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', end);
-    });
-  });
-}
+/** How long the workspace's features may take to arrive, before their read is ended. */
+export const FEATURES_READ_MS = 30_000;
 
 export async function loadShellContext(signal?: AbortSignal): Promise<{workspaces: Workspace[]; user: SessionUser}> {
   try {
@@ -195,6 +181,8 @@ export function appsFromApi(value: unknown): AppContribution[] {
 
 export async function loadWorkspaceNavigation(workspaceId: string, signal?: AbortSignal): Promise<WorkspaceActivation> {
   const result = await within(FEATURES_READ_MS, signal, ending => api<ContributionResponse>(`/workspaces/${workspaceId}/ui/contributions`, ending));
+  // JSON, but not this API's: a network's own answer, say.
+  if (!Array.isArray(result?.navigation) || !Array.isArray(result.permissions) || typeof result.revision !== 'string') throw {code: 'response.invalid', status: 200};
   return {
     navigation: result.navigation.slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
     permissions: [...result.permissions].sort(),

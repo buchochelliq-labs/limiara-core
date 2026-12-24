@@ -535,6 +535,7 @@
   "today.next.denied": "You do not have permission to do that.",
   "today.next.missing": "This record is no longer available.",
   "today.next.failed": "That could not be saved. Try again in a moment.",
+  "today.next.failed_for": "{record}: {reason}",
   "today.next.message_ready": "Your message is ready in Messages. Nothing is sent until you send it.",
   "today.next.message_open": "Open Messages",
   "today.next.message_none": "Saved. No message could be prepared: there is no phone number you can see to send it to.",

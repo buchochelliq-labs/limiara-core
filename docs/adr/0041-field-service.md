@@ -954,12 +954,15 @@ Android are not offered.
   the front or the shell, on an unlock, has read the map again. What the
   member typed on a `next` card is kept for the same record, and an action
   still being saved cannot be sent again, whatever the card showed since.
+  Without an answer in 30 seconds it may be: at the version it was first
+  sent at, so the engine refuses it as a conflict if the first was saved.
   Both belong to one record: when another takes the card, nothing typed
   for the first can be confirmed on it. The page's own features, read every
   15 seconds and when the app comes back, are refused with the same code,
   never answered as an empty list. A read without an answer in 10 seconds
-  counts as failed. From the first failure the page stays mounted for up to
-  60 seconds with the app in front, also while a read is still out, under a
+  counts as failing, but goes on for up to 30, as a first load does. From
+  the first failure the page stays mounted for up to 60 seconds with the
+  app in front, also while a read is still out, under a
   cover that hides all of it while the files are locked, and through a
   server or connection failure without one. Leaving the app stops that
   time, and coming back goes on from there; only a read that succeeds

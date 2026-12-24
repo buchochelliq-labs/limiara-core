@@ -16,6 +16,7 @@
 use crate::{objects::unavailable, AppState};
 use axum::response::Response;
 use serde_json::Value;
+use sqlx::PgPool;
 use uuid::Uuid;
 
 /// The page ids Contacts contributes, all under this prefix.
@@ -81,12 +82,32 @@ pub(crate) async fn engine_pages(state: &AppState, tenant_id: Uuid) -> Result<bo
     if cutover.is_none() {
         return Ok(false);
     }
+    let customised = customised(
+        published_pages(pool, tenant_id)
+            .await?
+            .iter()
+            .map(|(page, patches)| (page.as_str(), *patches)),
+        saved_layouts(pool, tenant_id).await?,
+    );
+    Ok(opens_engine_pages(true, customised))
+}
+
+/// Each page's id with its count of published patches.
+async fn published_pages(pool: &PgPool, tenant_id: Uuid) -> Result<Vec<(String, usize)>, Response> {
     let pages = platform_db::list_ui_metadata_page_states(pool, tenant_id)
         .await
         .map_err(|_| {
             tracing::warn!("Contacts page customisations unavailable");
             unavailable()
         })?;
+    Ok(pages
+        .iter()
+        .map(|page| (page.page_id.clone(), page.published_patches().len()))
+        .collect())
+}
+
+/// Whether each Contacts resource has a saved field layout.
+async fn saved_layouts(pool: &PgPool, tenant_id: Uuid) -> Result<Vec<bool>, Response> {
     let mut layouts = Vec::with_capacity(CONTACTS_RESOURCES.len());
     for resource in CONTACTS_RESOURCES {
         let layout = platform_db::get_field_layout(pool, tenant_id, resource)
@@ -97,13 +118,7 @@ pub(crate) async fn engine_pages(state: &AppState, tenant_id: Uuid) -> Result<bo
             })?;
         layouts.push(layout.is_some());
     }
-    let customised = customised(
-        pages
-            .iter()
-            .map(|page| (page.page_id.as_str(), page.published_patches().len())),
-        layouts,
-    );
-    Ok(opens_engine_pages(true, customised))
+    Ok(layouts)
 }
 
 #[cfg(test)]
@@ -178,6 +193,16 @@ mod tests {
             refused.status(),
             axum::http::StatusCode::SERVICE_UNAVAILABLE
         );
+        let pool = state.pool.as_ref().expect("pool");
+        for refused in [
+            published_pages(pool, Uuid::now_v7()).await.map(|_| ()),
+            saved_layouts(pool, Uuid::now_v7()).await.map(|_| ()),
+        ] {
+            assert_eq!(
+                refused.expect_err("refused").status(),
+                axum::http::StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
         // Without a database there is nothing to look up.
         assert!(!engine_pages(&AppState::default(), Uuid::now_v7())
             .await
