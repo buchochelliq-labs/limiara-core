@@ -219,4 +219,28 @@ describe('the recycle bin in the shell (ADR 0056)', () => {
       root = createRoot(container);
     }
   });
+
+  it('deletes nothing for good while nobody can say who is signed in, where a restore goes on', async () => {
+    const asked = vi.fn(async () => { throw new TypeError('offline'); });
+    const objects = {
+      ...client([row('1', 'x')]),
+      previewBinDeletion: vi.fn(async (records: readonly {id: string}[]) => ({fates: records.map(({id}) => ({id, linked: 0, code: null})), linked: 0})),
+      deleteFromBin: vi.fn(async (records: readonly {id: string}[]) => ({fates: records.map(({id}) => ({id, linked: 0, code: null})), deleted: records.length})),
+    };
+    await show({...inMode(undefined), permissions: ['records.modify_all']}, objects);
+    await press('Select');
+    await press('Select all shown');
+    const now = vi.spyOn(performance, 'now');
+    await press('Delete for good');
+    now.mockReturnValue(performance.now() + 60_000);
+    vi.stubGlobal('fetch', asked);
+    await act(async () => { window.dispatchEvent(new Event('blur')); });
+    await press('Delete 1 for good');
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(objects.deleteFromBin).not.toHaveBeenCalled();
+    expect(text()).toContain('Nothing was deleted. It could not be checked who is signed in, so 1 record was not deleted. Try again in a moment.');
+    await press('Restore 1');
+    expect(objects.undeleteRecord).toHaveBeenCalledTimes(1);
+    now.mockRestore();
+  });
 });

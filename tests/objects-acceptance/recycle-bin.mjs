@@ -61,6 +61,27 @@ try {
   await page.keyboard.press('Escape');
   await question.waitFor({state: 'detached'});
   check(await remove.evaluate(element => element === document.activeElement), 'the focus returns to what asked');
+
+  step('at twice the text size it opens with its heading in view, and both answers');
+  for (const [width, height] of [[390, 844], [844, 390]]) {
+    await page.setViewportSize({width, height});
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    await remove.evaluate(element => element.click());
+    await question.waitFor();
+    check(await question.evaluate(dialog => {
+      const {top} = dialog.getBoundingClientRect();
+      return dialog.scrollTop === 0 && [dialog.querySelector('h2'), ...dialog.querySelectorAll('button')].every(item => {
+        const box = item.getBoundingClientRect();
+        return box.top >= Math.max(top, 0) && box.bottom <= window.innerHeight;
+      });
+    }), `the heading and the answers fit ${width} by ${height}`);
+    await page.keyboard.press('Escape');
+    await question.waitFor({state: 'detached'});
+    await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+  }
+  await page.setViewportSize({width: 390, height: 844});
+  await row('Bin deal').getByRole('checkbox', {checked: true}).waitFor();
+
   await remove.click();
   await question.waitFor();
   await page.goBack();

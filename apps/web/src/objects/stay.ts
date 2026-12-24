@@ -36,8 +36,8 @@ export type Deleted = {
   unknown: number;
 };
 export type DeleteReport = {kind: 'delete'; asked: Removal; result: DeletionResult; outcome?: Deleted};
-/** What an emptying did, and what the bin holds now; null where nobody said. */
-export type EmptyReport = {kind: 'empty'; result: EmptyingResult; outcome?: {now: BinToEmpty | null}};
+/** What an emptying did, and what the bin holds now; null where nobody said. `listed`: the list still has records. */
+export type EmptyReport = {kind: 'empty'; result: EmptyingResult; outcome?: {now: BinToEmpty | null; listed: boolean}};
 export type Report = RestoreReport | DeleteReport | EmptyReport;
 
 /** Work in the bin that goes on: the record a restore is at, or how many have gone, of how many. */
@@ -75,10 +75,14 @@ export type Stay = {
   end(): void;
 };
 
-/** `same` tells whether the member is still the one signed in, asked before each record. */
-export function createStay(same?: () => Promise<boolean>): Stay {
+/**
+ * `same` tells whether the member is still the one signed in, asked before
+ * each request; null when nobody could say. A restore then goes on, and finds
+ * out itself; what cannot be undone does not.
+ */
+export function createStay(same?: () => Promise<boolean | null>): Stay {
   let staying = new AbortController();
-  type Controls = {same?: () => Promise<boolean>; stopped: () => boolean; at: (at: number) => void};
+  type Controls = {same?: () => Promise<boolean | null>; stopped: () => boolean; at: (at: number) => void};
   function start(kind: Run['kind'], from: number, total: number, stoppable: boolean, work: (controls: Controls) => Promise<Report>): Run {
     const {signal} = staying;
     const listeners = new Set<() => void>();
@@ -105,7 +109,7 @@ export function createStay(same?: () => Promise<boolean>): Stay {
     last: null,
     doubtful: new Set(),
     unsure: new Set(),
-    begin: (client, steps, asked) => start('restore', 1, steps.length, true, async controls => ({kind: 'restore', ...asked, result: await restoreAll(client, steps, controls)})),
+    begin: (client, steps, asked) => start('restore', 1, steps.length, true, async controls => ({kind: 'restore', ...asked, result: await restoreAll(client, steps, {...controls, same: same && (async () => await same() !== false)})})),
     remove: (client, asked) => start('delete', 0, asked.going.length + asked.linked, asked.going.length > REMOVE_AT_ONCE, async controls => ({kind: 'delete', asked, result: await deleteAll(client, asked.going, controls)})),
     empty: (client, asked) => start('empty', 0, asked.count, asked.count > REMOVE_AT_ONCE, async controls => ({kind: 'empty', result: await emptyAll(client, asked, controls)})),
     // A sign-out can fail and leave the member here, so what starts later is not stopped with it.

@@ -8,6 +8,7 @@ import type {BinPage, BinQuery, BinRow} from './bin';
 import type {BinFate, BinToEmpty} from './binRemoval';
 import {RecycleBinPage} from './RecycleBin';
 import {createStay, type Stay} from './stay';
+import {FilesLocked} from '../shell/FilesLocked';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -67,10 +68,13 @@ function workspace(rows: BinRow[] = all, {details = {b1: 3}, codes = {}}: {detai
 }
 
 const settle = () => act(async () => { for (let turn = 0; turn < 6; turn += 1) await new Promise(resolve => setTimeout(resolve, 0)); });
-type Options = {language?: string; type?: string; canRemove?: boolean; onDevice?: boolean; deviceOnly?: boolean; stay?: Stay};
-function Page({client, type: first, ...options}: Options & {client: ObjectsClient}) {
+type Options = {language?: string; type?: string; canRemove?: boolean; onDevice?: boolean; deviceOnly?: boolean; stay?: Stay; locked?: boolean};
+/** The address, as the browser's Back would change it. */
+let goTo: (type: string | undefined) => void;
+function Page({client, type: first, locked = false, ...options}: Options & {client: ObjectsClient}) {
   const [type, setType] = useState(first);
-  return <RecycleBinPage client={client} memberId="u-me" type={type} canRemove {...options} onNavigate={route => setType(new URL(route, 'http://x').searchParams.get('type') ?? undefined)} />;
+  goTo = setType;
+  return <FilesLocked locked={locked}><RecycleBinPage client={client} memberId="u-me" type={type} canRemove {...options} onNavigate={route => setType(new URL(route, 'http://x').searchParams.get('type') ?? undefined)} /></FilesLocked>;
 }
 async function show(client: ObjectsClient, {language = 'en-GB', ...options}: Options = {}) {
   await act(async () => { root.render(<LanguageProvider preferred={[language]}><Page client={client} {...options} /></LanguageProvider>); });
@@ -79,7 +83,7 @@ async function show(client: ObjectsClient, {language = 'en-GB', ...options}: Opt
 const words = (element: Element | null | undefined = container) => (element?.textContent ?? '').replace(/[\u2066-\u2069]/g, '');
 const button = (name: string) => [...container.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? words(item)).replace(/[\u2066-\u2069]/g, '') === name);
 const press = async (name: string) => { const found = button(name); if (!found) throw new Error(`no button ${name} in ${[...container.querySelectorAll('button')].map(words).join(', ')}`); found.focus(); await act(async () => { found.click(); }); await settle(); };
-const question = () => container.querySelector<HTMLDialogElement>('dialog');
+const question = () => container.querySelector<HTMLDialogElement>('dialog.ui-question');
 /** What the question says, a line for each paragraph and item. */
 const says = () => [...question()?.querySelectorAll('h2, p, li, button') ?? []].map(words);
 /** Reads it for long enough, then answers. */
@@ -102,6 +106,15 @@ function gate<Args extends unknown[], Value>(mock: {getMockImplementation(): ((.
   mock.mockImplementation(async (...args: Args) => { call += 1; if (call === at) await waits; return real(...args); });
   return {open: async () => { await act(async () => { open(); }); await settle(); }};
 }
+/** Chooses one, or a filter's value, as the browser does. */
+const pick = async (name: string) => { await act(async () => { boxes().find(item => item.closest('[data-bin-row]')?.textContent?.includes(name))!.click(); }); };
+const fill = async (field: string, value: string) => {
+  const element = container.querySelector<HTMLInputElement | HTMLSelectElement>(field)!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element) as object, 'value')!.set!.call(element, value);
+    element.dispatchEvent(new Event(element instanceof HTMLSelectElement ? 'change' : 'input', {bubbles: true}));
+  });
+};
 const undo = 'Their history goes too. This cannot be undone. If there is a backup from before, it still holds them.';
 
 describe('who is offered it', () => {
@@ -282,6 +295,18 @@ describe('the answer', () => {
     expect(client.deleteFromBin).toHaveBeenCalledTimes(1);
   });
 
+  it('takes the first of two answers: a yes after a no deletes nothing', async () => {
+    const client = workspace();
+    await show(client);
+    await askAll();
+    clock += 1000;
+    const [yes, no] = question()!.querySelectorAll('button');
+    await act(async () => { no!.click(); yes!.click(); });
+    await settle();
+    expect(client.deleteFromBin).not.toHaveBeenCalled();
+    expect([question(), selected().length]).toEqual([null, 3]);
+  });
+
   it('asks once for two taps, and drops the question when the member turns away while it counts', async () => {
     const client = workspace();
     const door = gate(client.previewBinDeletion);
@@ -325,7 +350,7 @@ describe('what a deletion says afterwards', () => {
     client.deleteFromBin.mockImplementation(async records => { client.state.held = client.state.held.filter(({id}) => id !== 'b1' && id !== 'e1'); return {fates: records.map(({id}) => ({id, linked: 0 as const, code: codes[id as keyof typeof codes]})), deleted: 0}; });
     await answer('Delete 7 for good');
     expect(notice()).toBe('Nothing was deleted. 1 you selected is no longer in the recycle bin. 3 could not be deleted.');
-    expect(words()).toContain('Leak under the sink was not deleted, because it changed while you were looking at it. Check it, then try again.');
+    expect(words()).toContain('Leak under the sink was not deleted, because it changed meanwhile. Check it, then try again.');
     expect(words()).toContain('Boiler cover, Café Central was not deleted, because it was restored meanwhile.');
     expect(words()).toContain('Yearly boiler check was not deleted, because it is tied to a feature that is turned off. Turn that on first.');
     expect(selected()).toEqual(['a1', 'c1']);
@@ -353,12 +378,13 @@ describe('what a deletion says afterwards', () => {
     for (const mock of [client.deleteFromBin, client.previewBinDeletion, client.listBin]) mock.mockImplementation(async () => { throw lost; });
     await answer('Delete 6 for good');
     expect(notice()).toBe('No answer came for 3 records, so they may have been deleted.');
-    expect(boxes()).toHaveLength(3);
+    // Nor what the list still holds: rows that may be gone are not offered to restore.
+    expect(boxes()).toHaveLength(0);
+    expect(button('Try again')).toBeDefined();
   });
 
   it.each([
     [new ObjectsApiError('unavailable', 'auth.unauthenticated'), 'You are signed out, so 3 records were not deleted. Sign in, then try again.'],
-    [new ObjectsApiError('conflict', 'storage.workspace_locked'), 'The phone was locked, so 3 records were not deleted.'],
     [new ObjectsApiError('denied', 'auth.permission_denied'), 'You no longer have permission to delete for good, so 3 records were not deleted.'],
     [new ObjectsApiError('unavailable', 'platform.unavailable'), '3 records were not deleted, because something went wrong. Try again in a moment.'],
   ])('says what a refusal of the whole left, and keeps it selected: %s', async (reason, told) => {
@@ -416,6 +442,218 @@ describe('what a deletion says afterwards', () => {
     expect(client.deleteFromBin).toHaveBeenCalledTimes(2);
     await show(client, {stay});
     expect(notice()).toBe('150 records were deleted for good.');
+  });
+});
+
+describe('what asks again', () => {
+  const linkedChanged = (client: ReturnType<typeof workspace>, ids: string[]) => {
+    const real = client.deleteFromBin.getMockImplementation()!;
+    client.deleteFromBin.mockImplementationOnce(async records => {
+      const done = await real(records.filter(({id}) => !ids.includes(id)));
+      return {deleted: done.deleted, fates: records.map(({id}) => done.fates.find(item => item.id === id) ?? {id, linked: 0, code: 'recycle_bin.linked_changed'})};
+    });
+  };
+  const reason = 'Boiler cover, Café Central was not deleted: more would go with it than you were told, or a record linked to it is not in the recycle bin.';
+
+  it.each([
+    ['cannot be counted', (client: ReturnType<typeof workspace>) => { client.previewBinDeletion.mockRejectedValue(lost); }],
+    ['stays, says the new count', (client: ReturnType<typeof workspace>) => { client.state.codes.b1 = 'recycle_bin.feature_off'; }],
+    ['would take no more than was shown', () => undefined],
+  ])('keeps the first outcome and the reason, and opens no question, when what stayed %s', async (_, then) => {
+    const client = workspace();
+    const stay = createStay();
+    await show(client, {stay});
+    await askAll();
+    linkedChanged(client, ['b1']);
+    then(client);
+    await answer('Delete 6 for good');
+    expect(client.previewBinDeletion).toHaveBeenCalledTimes(2);
+    expect(question()).toBeNull();
+    expect(notice()).toBe('2 records were deleted for good. 1 could not be deleted.');
+    expect(words()).toContain(reason);
+    expect(stay.last).toMatchObject({kind: 'delete', result: {deleted: 2}});
+    expect(selected()).toEqual(['b1']);
+    expect(button('Delete for good')?.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('asks only about those with a higher number, with a count of their own', async () => {
+    const client = workspace();
+    await show(client);
+    await askAll();
+    linkedChanged(client, ['b1', 'c1']);
+    client.state.details.c1 = 2;
+    await answer('Delete 6 for good');
+    expect(says().slice(0, 3)).toEqual(['Delete 3 records for good?', expect.stringContaining('These were not deleted'), 'Yearly boiler check, and 2 linked records']);
+    expect(words()).toContain(reason);
+  });
+
+  it('asks nothing after the member stopped it', async () => {
+    const client = workspace(many(150));
+    await show(client);
+    await askAll();
+    client.state.details.r1 = 4;
+    const door = gate(client.deleteFromBin);
+    linkedChanged(client, ['r1']);
+    await answer('Delete 150 for good');
+    await press('Stop');
+    await door.open();
+    expect(notice()).toBe('99 records were deleted for good. 1 could not be deleted. Stopped, with 50 records not deleted.');
+    expect(question()).toBeNull();
+    expect(client.previewBinDeletion).toHaveBeenCalledTimes(2);
+  });
+
+  it('counts none that went with another in an earlier request a second time', async () => {
+    const client = workspace(many(101), {details: {r0: 1}});
+    await show(client);
+    await askAll();
+    const real = client.deleteFromBin.getMockImplementation()!;
+    // The last one is a detail of the first, which the list could not say.
+    client.deleteFromBin.mockImplementationOnce(async records => { const done = await real(records); client.state.held = []; return done; });
+    await answer('Delete up to 102 for good');
+    expect(notice()).toBe('101 records were deleted for good.');
+  });
+});
+
+describe('a list that cannot be read afterwards', () => {
+  it.each([
+    ['part of it went and a lock came', new ObjectsApiError('conflict', 'storage.workspace_locked'), 1],
+    ['a lock came first', new ObjectsApiError('conflict', 'storage.workspace_locked'), 0],
+    ['nobody answered', lost, 0],
+    ['all that was asked about went', null, 1],
+  ])('is not shown as it was, once %s in an emptying', async (_, reason, at) => {
+    const client = workspace(many(150));
+    await show(client);
+    await press('Empty bin');
+    const real = client.emptyBin.getMockImplementation()!;
+    let batch = 0;
+    client.emptyBin.mockImplementation(async sent => { batch += 1; if (reason && batch > at) throw reason; return real(sent); });
+    client.listBin.mockRejectedValue(lost);
+    await answer('Delete 150 for good');
+    expect(container.querySelectorAll('[data-bin-row]')).toHaveLength(0);
+    expect(notice()).not.toBe('');
+    client.listBin.mockResolvedValue({rows: [row('n1', 'New')], nextCursor: null});
+    await press('Try again');
+    expect(container.querySelectorAll('[data-bin-row]')).toHaveLength(1);
+  });
+
+  it('is not shown as it was after linked records went, which may have rows of their own', async () => {
+    const detail = row('e1', 'Visit', {belongsTo: {id: 'b1', object: 'custom:plan', label: 'Plan', name: 'Boiler cover', version: 1}});
+    const client = workspace([...all, detail], {details: {b1: 1}});
+    await show(client);
+    await press('Select');
+    await pick('Yearly boiler check');
+    await press('Delete for good');
+    client.listBin.mockRejectedValue(lost);
+    await answer('Delete 1 for good');
+    // Nothing went with this one: the rest is as it was.
+    expect([...container.querySelectorAll('[data-bin-row]')].map(item => item.getAttribute('data-bin-row'))).toEqual(['a1', 'b1', 'e1']);
+    await press('Select');
+    await pick('Café Central');
+    await press('Delete for good');
+    await answer('Delete 2 for good');
+    expect(notice()).toBe('2 records were deleted for good.');
+    expect(container.querySelectorAll('[data-bin-row]')).toHaveLength(0);
+    expect(button('Try again')).toBeDefined();
+  });
+
+  it('is not shown as it was after a lock, which may have come once the records were gone', async () => {
+    const client = workspace();
+    await show(client);
+    await askAll();
+    client.deleteFromBin.mockRejectedValue(new ObjectsApiError('conflict', 'storage.workspace_locked'));
+    client.listBin.mockRejectedValue(lost);
+    await answer('Delete 6 for good');
+    expect(container.querySelectorAll('[data-bin-row]')).toHaveLength(0);
+    expect(button('Try again')).toBeDefined();
+  });
+
+  it('says every reason in one announcement', async () => {
+    const client = workspace([...all, tied], {codes: {a1: 'recycle_bin.feature_off', c1: 'recycle_bin.feature_off', d1: 'recycle_bin.feature_off'}});
+    await show(client);
+    await askAll();
+    client.listBin.mockResolvedValue({rows: [row('n1', 'New')], nextCursor: null});
+    await answer('Delete 4 for good');
+    const told = [...container.querySelectorAll('[role="alert"]')].filter(item => words(item).includes('was not deleted'));
+    expect(told).toHaveLength(1);
+    expect(words(told[0]).match(/was not deleted/g)).toHaveLength(3);
+  });
+});
+
+describe('a question whose time has passed', () => {
+  it('does not open over the cover of locked files', async () => {
+    const client = workspace();
+    const door = gate(client.previewBinDeletion);
+    await show(client);
+    await askAll();
+    await show(client, {locked: true});
+    const opened = vi.spyOn(HTMLDialogElement.prototype, 'showModal');
+    await door.open();
+    expect([question(), opened.mock.calls.length]).toEqual([null, 0]);
+    expect(container.querySelector<HTMLDialogElement>('.files-locked')?.open).toBe(true);
+    await show(client);
+    expect(question()).toBeNull();
+    await press('Delete for good');
+    expect(question()?.open).toBe(true);
+    // One that was open is under the cover, and still there after it.
+    await show(client, {locked: true});
+    await show(client);
+    expect(question()?.open).toBe(true);
+    expect(client.deleteFromBin).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['searches', () => fill('input[type="search"]', 'Leak')],
+    ['chooses who deleted it', () => fill('.bin-filters select:has(option[value="me"])', 'me')],
+    ['opens the bin of one type', async () => { await act(async () => { goTo('custom:job'); }); }],
+  ])('is not asked when the member %s while it counts', async (_, turn) => {
+    const client = workspace();
+    const door = gate(client.binToEmpty);
+    await show(client);
+    await press('Empty bin');
+    expect(button('Empty bin')?.getAttribute('aria-busy')).toBe('true');
+    await press('Search and filters');
+    await turn();
+    await settle();
+    const signal = (client.binToEmpty.mock.calls as unknown as [AbortSignal][])[0]?.[0];
+    await door.open();
+    expect([question(), signal?.aborted]).toEqual([null, true]);
+    await press('Restore Leak under the sink');
+    expect(client.undeleteRecord).toHaveBeenCalledTimes(1);
+  });
+
+  it('goes with the list it was asked about', async () => {
+    const client = workspace();
+    await show(client);
+    await press('Empty bin');
+    expect(question()).not.toBeNull();
+    await act(async () => { goTo('custom:job'); });
+    await settle();
+    expect(question()).toBeNull();
+    expect(client.emptyBin).not.toHaveBeenCalled();
+  });
+
+  it('counts no further once the page is left', async () => {
+    const client = workspace(many(150));
+    const door = gate(client.previewBinDeletion);
+    await show(client);
+    await askAll();
+    again();
+    await door.open();
+    expect(client.previewBinDeletion).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the question on the screen', () => {
+  it('gives Cancel the focus without moving what it says, and lets the keyboard scroll that alone', async () => {
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('ui-question__body') ? 500 : 0; });
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(200);
+    await show(workspace());
+    await askAll();
+    const at = focus.mock.contexts.findIndex(element => words(element as Element) === 'Cancel' && question()?.contains(element as Element));
+    expect(focus.mock.calls[at]).toEqual([{preventScroll: true}]);
+    expect(question()?.querySelector('.ui-question__body')?.getAttribute('tabindex')).toBe('0');
+    expect(question()?.querySelector('.ui-question__body h2, .ui-question__body button')).toBeNull();
   });
 });
 
@@ -492,7 +730,7 @@ describe('emptying the bin', () => {
 
   it.each([
     [lost, 'No answer came for the last part, so more may have been deleted. 50 records are still in the recycle bin.'],
-    [new ObjectsApiError('conflict', 'storage.workspace_locked'), 'The phone was locked, so 50 records were not deleted.'],
+    [new ObjectsApiError('conflict', 'storage.workspace_locked'), 'The phone was locked before it was through, so some records may not have been deleted. 50 records are still in the recycle bin.'],
   ])('keeps what was done when it is cut short: %s', async (reason, told) => {
     const client = workspace(many(150));
     await show(client);
@@ -503,6 +741,126 @@ describe('emptying the bin', () => {
     expect(client.emptyBin).toHaveBeenCalledTimes(2);
     expect(notice()).toBe(`100 records were deleted for good. ${told}`);
     expect(button('Empty bin')?.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('claims nothing of a lock that came first: the batch may have gone all the same', async () => {
+    const client = workspace();
+    await show(client);
+    await press('Empty bin');
+    client.emptyBin.mockRejectedValueOnce(new ObjectsApiError('conflict', 'storage.workspace_locked'));
+    client.binToEmpty.mockRejectedValueOnce(lost);
+    await answer('Delete 3 for good');
+    expect(notice()).toBe('The phone was locked before it was through, so some records may not have been deleted.');
+    again();
+    const other = workspace();
+    await show(other);
+    await askAll();
+    other.deleteFromBin.mockRejectedValueOnce(new ObjectsApiError('conflict', 'storage.workspace_locked'));
+    await answer('Delete 6 for good');
+    expect(notice()).toBe('The phone was locked before it was through, so some records may not have been deleted.');
+    expect(selected()).toHaveLength(3);
+  });
+
+  it('tells a server that could not from one that never answered, on the first request too', async () => {
+    for (const [reason, told] of [
+      [lost, 'No answer came, so some of it may have been deleted. 3 records are still in the recycle bin.'],
+      [new ObjectsApiError('unavailable', 'platform.unavailable'), '3 records were not deleted, because something went wrong. Try again in a moment.'],
+    ] as const) {
+      const client = workspace();
+      await show(client);
+      await press('Empty bin');
+      client.emptyBin.mockRejectedValueOnce(reason);
+      await answer('Delete 3 for good');
+      expect(notice()).toBe(told);
+      again();
+    }
+  });
+
+  it('says that nothing is left when somebody else emptied it, before the question or after', async () => {
+    const told = 'Nothing was deleted. There is nothing left to delete: the recycle bin changed meanwhile.';
+    const client = workspace();
+    await show(client);
+    await press('Empty bin');
+    client.state.held = [];
+    await answer('Delete 3 for good');
+    expect([notice(), question()]).toEqual([told, null]);
+    expect(words()).toContain('The recycle bin is empty');
+    again();
+    client.state.held = [...all];
+    await show(client);
+    client.state.held = [];
+    await press('Empty bin');
+    expect([notice(), question()]).toEqual([told, null]);
+    expect(words()).toContain('The recycle bin is empty');
+  });
+
+  it('does not say that nothing is left above records that are: a clock set back keeps them from being counted', async () => {
+    const client = workspace();
+    const none = {cutoff: 'c', count: 0, linked: 0, unrestorable: 0, staying: 0};
+    client.binToEmpty.mockResolvedValueOnce(none);
+    await show(client);
+    await press('Empty bin');
+    expect([notice(), question(), container.querySelectorAll('[data-bin-row]').length]).toEqual(['Nothing was deleted.', null, 3]);
+    await press('Empty bin');
+    client.emptyBin.mockRejectedValueOnce(new ObjectsApiError('conflict', 'recycle_bin.changed'));
+    client.binToEmpty.mockResolvedValueOnce(none);
+    await answer('Delete 3 for good');
+    expect([notice(), question(), container.querySelectorAll('[data-bin-row]').length]).toEqual(['Nothing was deleted.', null, 3]);
+  });
+
+  it('does not ask again over a list the member has filtered meanwhile', async () => {
+    const client = workspace(many(150));
+    const door = gate(client.emptyBin, 2);
+    await show(client);
+    await press('Empty bin');
+    await answer('Delete 150 for good');
+    client.state.held = [...client.state.held, row('n1', 'New')];
+    await act(async () => { goTo('custom:job'); });
+    await settle();
+    await door.open();
+    expect(notice()).toContain('The recycle bin changed meanwhile, so 51 records were not deleted.');
+    expect(question()).toBeNull();
+  });
+
+  it('nor over one they are typing a search for', async () => {
+    const client = workspace(many(150));
+    const door = gate(client.emptyBin, 2);
+    await show(client);
+    await press('Empty bin');
+    await answer('Delete 150 for good');
+    client.state.held = [...client.state.held, row('n1', 'New')];
+    await press('Search and filters');
+    await fill('input[type="search"]', 'Leak');
+    await door.open();
+    expect(notice()).toContain('The recycle bin changed meanwhile');
+    expect(question()).toBeNull();
+  });
+
+  it('is not offered once a search is typed, before the list has it', async () => {
+    await show(workspace());
+    await press('Search and filters');
+    await fill('input[type="search"]', 'Leak');
+    await press('Hide search and filters');
+    expect(button('Empty bin')).toBeUndefined();
+  });
+
+  it('shows nothing that a read begun before the yes brings', async () => {
+    const client = workspace(many(60));
+    const later = {open: () => undefined as void};
+    client.listBin.mockImplementation(async ({cursor}: BinQuery) => {
+      if (!cursor) return {rows: client.state.held, nextCursor: 'more'};
+      await new Promise<void>(resolve => { later.open = resolve; });
+      return {rows: [row('late', 'Late')], nextCursor: null};
+    });
+    await show(client);
+    await press('Show more');
+    await press('Empty bin');
+    const door = gate(client.emptyBin);
+    await answer('Delete 60 for good');
+    await act(async () => { later.open(); });
+    await settle();
+    expect(words()).not.toContain('Late');
+    await door.open();
   });
 
   it('is told when the member is back, without a question they did not ask for', async () => {

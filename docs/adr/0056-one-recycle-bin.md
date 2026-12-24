@@ -459,8 +459,14 @@ The page:
   double tap must not answer what the first one asked.
 - **Asked again, never repeated by itself.** When more would go with a record
   than was shown, or the bin changed before it was emptied, the page asks once
-  more with the new number. A member who was on another page meanwhile is told,
-  and not asked.
+  more with the new number. For records that stayed it does so only when the
+  number is higher than the one shown: the server gives the same answer when a
+  linked record is not in the bin, and the question would come back for ever.
+  What the deletion did stays told, also when the new count fails. A member who
+  was on another page meanwhile is told, and not asked.
+- **A question belongs to its list.** Searching, filtering or another type gives
+  up the count, and a question that is open goes with its list. Nor does one
+  open while the phone's files are locked, as it would lie over their cover.
 - **One run at a time,** restores included, with §4's rules for other pages,
   switching workspace and signing out. Stop is offered when there is more than
   one request to send, since one that was sent cannot be taken back. A
@@ -468,6 +474,16 @@ The page:
 - **An answer that never came ends the run.** The page then asks the question
   again without showing it, which deletes nothing, and says what is no longer
   in the bin and "most likely deleted". An emptying is not resumed by itself.
+  A lock may follow a batch that was already deleted, so the words after one
+  promise no number of what is left.
+- **Nobody knows who is signed in:** a restore goes on and finds out itself, a
+  deletion stops.
+- **A list that cannot be read again** is shown as it was only when nothing else
+  of it can have gone. After an emptying, linked records that went, a lock or
+  an answer that never came, the page says that it could not be loaded, with
+  Try again.
+- **A record "changed meanwhile",** and not "while you were looking at it": with
+  more than 100, an earlier request of the same deletion may have changed it.
 - **"Empty bin" is not offered while a search or a filter is on,** as §5 says, nor
   while the list is empty. What is left then can only be records the list
   does not show, which go after their 15 days.

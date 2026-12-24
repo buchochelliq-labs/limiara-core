@@ -79,6 +79,7 @@ export function keptProblem(t: Translate, row: BinRow, code: Kept['code']): Reac
 const ends = {
   signed_out: 'recycle_bin.remove_signed_out',
   another: 'recycle_bin.remove_another',
+  unchecked: 'recycle_bin.remove_unchecked',
   stopped: 'recycle_bin.remove_stopped',
   locked: 'recycle_bin.remove_locked',
   denied: 'recycle_bin.remove_denied',
@@ -95,7 +96,7 @@ export function deletionOutcome(t: Translate, {result}: DeleteReport, {kept, gon
   // The server's own answer about these was that it could not: nothing is on its way.
   const failed = mayFinish ? 0 : there;
   return sentences([
-    deleted === 1 && only ? t.rich('recycle_bin.removed', {name: quote(only.name)}) : deleted > 0 ? t('recycle_bin.removed_many', {count: deleted}) : perhaps + unknown === 0 && t('recycle_bin.removed_none'),
+    deleted === 1 && only ? t.rich('recycle_bin.removed', {name: quote(only.name)}) : deleted > 0 ? t('recycle_bin.removed_many', {count: deleted}) : perhaps + unknown === 0 && ended !== 'locked' && t('recycle_bin.removed_none'),
     perhaps > 0 && t('recycle_bin.removed_perhaps', {count: perhaps}),
     gone > 0 && t('recycle_bin.removed_gone', {count: gone}),
     kept.length > 0 && t('recycle_bin.remove_refused', {count: kept.length}),
@@ -105,15 +106,21 @@ export function deletionOutcome(t: Translate, {result}: DeleteReport, {kept, gon
   ]);
 }
 
-/** `now` is what the bin holds after it; null when nobody said. */
-export function emptyingOutcome(t: Translate, {deleted, featureOff, remaining, ended}: EmptyingResult, now: BinToEmpty | null): ReactNode {
+/** `now` is what the bin holds after it; null when nobody said. `listed`: the list still has records, which a clock set back keeps from being counted. */
+export function emptyingOutcome(t: Translate, {deleted, featureOff, remaining, ended, mayFinish}: EmptyingResult, now: BinToEmpty | null, listed: boolean): ReactNode {
   const left = now?.count ?? remaining;
   const staying = now?.staying ?? featureOff;
+  const holds = now && left > 0 && t('recycle_bin.empty_holds', {count: left});
+  const rest = (): ReactNode[] => {
+    // The batch may have gone all the same, so what is left is told only when it was counted.
+    if (ended === 'locked') return [t(ends.locked), holds];
+    if (ended === 'unanswered') return !mayFinish && holds ? [t('recycle_bin.remove_unavailable', {count: left})] : [t(deleted > 0 ? 'recycle_bin.empty_unanswered' : 'recycle_bin.empty_no_answer'), holds];
+    if (left > 0) return [t(ended === null ? 'recycle_bin.empty_later' : ended === 'changed' ? 'recycle_bin.empty_changed' : ends[ended], {count: left})];
+    return [(staying > 0 ? ended === 'changed' : !listed && (ended === 'changed' || deleted === 0)) && t('recycle_bin.empty_already')];
+  };
   return sentences([
-    deleted > 0 ? t('recycle_bin.removed_many', {count: deleted}) : ended !== 'unanswered' && t('recycle_bin.removed_none'),
-    ended === 'unanswered' && t('recycle_bin.empty_unanswered'),
-    ended === 'unanswered' ? now && left > 0 && t('recycle_bin.empty_holds', {count: left})
-      : left > 0 && t(ended === null ? 'recycle_bin.empty_later' : ended === 'changed' ? 'recycle_bin.empty_changed' : ends[ended], {count: left}),
+    deleted > 0 ? t('recycle_bin.removed_many', {count: deleted}) : ended !== 'unanswered' && ended !== 'locked' && t('recycle_bin.removed_none'),
+    ...rest(),
     staying > 0 && t('recycle_bin.staying', {count: staying}),
   ]);
 }

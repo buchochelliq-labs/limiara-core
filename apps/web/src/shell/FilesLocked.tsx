@@ -1,5 +1,11 @@
-import {useEffect, useId, useLayoutEffect, useRef} from 'react';
+import {createContext, useEffect, useId, useLayoutEffect, useRef, type ReactNode} from 'react';
 import {useT} from '../i18n';
+
+/**
+ * Whether the cover is over the app. The browser puts the modal dialog that
+ * opened last on top, so a page opens none of its own until the cover goes.
+ */
+export const FilesLockedContext = createContext(false);
 
 /**
  * Over the whole app while the phone's files are locked: the pages stay
@@ -7,11 +13,16 @@ import {useT} from '../i18n';
  * read or reached, their own dialogs included. A native modal dialog, so
  * the browser keeps everything else out of reach and gives focus back.
  *
- * It is always rendered, so that it listens at the window before any page
- * does: while it covers them, no page hears a key. The browser's own keys
- * still work, except Escape, which would close it.
+ * It listens at the window before any page does: while it covers them, no
+ * page hears a key. The browser's own keys still work, except Escape, which
+ * would close it.
  */
-export function FilesLocked({locked}: {locked: boolean}) {
+export function FilesLocked({locked, children}: {locked: boolean; children: ReactNode}) {
+  // The keys first: the effects of what is rendered later run later.
+  return <FilesLockedContext.Provider value={locked}><Keys locked={locked} />{locked ? <Cover /> : null}{children}</FilesLockedContext.Provider>;
+}
+
+function Keys({locked}: {locked: boolean}) {
   const covering = useRef(locked);
   covering.current = locked;
   useEffect(() => {
@@ -24,7 +35,7 @@ export function FilesLocked({locked}: {locked: boolean}) {
     for (const type of types) window.addEventListener(type, stop, true);
     return () => { for (const type of types) window.removeEventListener(type, stop, true); };
   }, []);
-  return locked ? <Cover /> : null;
+  return null;
 }
 
 function Cover() {

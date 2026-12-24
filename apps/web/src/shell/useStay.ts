@@ -21,10 +21,9 @@ export function useStay(workspaceId: string, memberId: string, route: string): S
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const stay = useMemo(() => createStay(async () => {
     if (!doubt.current || inDeviceShell()) return true;
-    // Without an answer the restore itself finds out what is wrong.
     const id = await loadMemberId().catch(() => null);
     if (id === memberId && document.hasFocus()) doubt.current = false;
-    return id === null || id === memberId;
+    return id === null ? null : id === memberId;
   }), [workspaceId, memberId]);
   useEffect(() => () => stay.end(), [stay]);
   useEffect(() => {
