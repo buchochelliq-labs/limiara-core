@@ -1153,15 +1153,17 @@ async fn sqlite_store_passes_the_client_id_conformance_suite() {
     conformance::client_ids::run(store, uuid::Uuid::now_v7()).await;
 }
 
-#[tokio::test]
-async fn sqlite_store_passes_the_push_conformance_suite() {
-    let directory = tempfile::tempdir().expect("temp dir");
-    let databases = Arc::new(SqliteTenantDatabases::new(
-        directory.path(),
-        SQLITE_MIGRATIONS,
-    ));
-    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
-    conformance::push::run(store).await;
+#[test]
+fn sqlite_store_passes_the_push_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let databases = Arc::new(SqliteTenantDatabases::new(
+            directory.path(),
+            SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+        conformance::push::run(store).await;
+    });
 }
 
 #[tokio::test]
@@ -1864,4 +1866,134 @@ async fn sqlite_store_purges_past_thousands_of_held_records() {
             .expect("copies");
     }
     conformance::big_bin::purges_only_what_is_free(store, tenant, 5_503).await;
+}
+
+#[test]
+fn sqlite_store_lists_the_one_recycle_bin_by_each_sharing_rule() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let databases = Arc::new(SqliteTenantDatabases::new(
+            directory.path(),
+            SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+        conformance::one_bin::sharing(store, uuid::Uuid::now_v7(), uuid::Uuid::now_v7()).await;
+    });
+}
+
+#[test]
+fn sqlite_store_lists_details_of_deleted_masters() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let databases = Arc::new(SqliteTenantDatabases::new(
+            directory.path(),
+            SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+        conformance::one_bin::details(store, uuid::Uuid::now_v7()).await;
+    });
+}
+
+#[test]
+fn sqlite_store_keeps_who_deleted_a_record() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let databases = Arc::new(SqliteTenantDatabases::new(
+            directory.path(),
+            SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+        conformance::one_bin::deleter(store, uuid::Uuid::now_v7()).await;
+    });
+}
+
+#[test]
+fn sqlite_store_pages_through_records_deleted_at_one_moment() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let databases = Arc::new(SqliteTenantDatabases::new(
+            directory.path(),
+            SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+        conformance::one_bin::ties(store, uuid::Uuid::now_v7()).await;
+    });
+}
+
+#[test]
+fn sqlite_store_lists_nothing_of_a_turned_off_plugin() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let databases = Arc::new(SqliteTenantDatabases::new(
+            directory.path(),
+            SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+        conformance::one_bin::turned_off(store, uuid::Uuid::now_v7()).await;
+    });
+}
+
+/// A workspace file from before the deleter was kept: the migration names
+/// who made each record's latest deletion, and nobody when no entry says.
+#[tokio::test]
+async fn sqlite_upgrade_names_who_deleted_what_is_in_the_bin() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let databases = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases.clone()));
+    let tenant = uuid::Uuid::now_v7();
+    let before = conformance::one_bin::before_upgrade(&store, tenant).await;
+    let pool = databases.pool(tenant).await.expect("pool");
+    for record in &before.unknown {
+        for (table, condition) in [
+            (
+                "record_history",
+                "record_id = ?1 AND kind = 'deleted' AND changed_by = ?2",
+            ),
+            (
+                "audit_log",
+                "target = (SELECT 'record:' || public_id FROM records WHERE id = ?1) \
+                 AND action = 'records.record.deleted' AND actor_id = ?2",
+            ),
+        ] {
+            sqlx::query(&format!("DELETE FROM {table} WHERE {condition}"))
+                .bind(record.id.to_string())
+                .bind(before.second.to_string())
+                .execute(&pool)
+                .await
+                .expect(table);
+        }
+    }
+    // Back to the file as it was, then the migration itself, on one
+    // connection: another would still hold the schema it read before.
+    let mut file = pool.acquire().await.expect("connection");
+    let migration = SQLITE_MIGRATIONS
+        .iter()
+        .find(|migration| migration.id.starts_with("0079_"))
+        .expect("0079");
+    let indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'records_bin_%'",
+    )
+    .fetch_all(&mut *file)
+    .await
+    .expect("indexes");
+    assert_eq!(indexes.len(), 5, "{indexes:?}");
+    for index in indexes {
+        sqlx::query(&format!("DROP INDEX {index}"))
+            .execute(&mut *file)
+            .await
+            .expect("index");
+    }
+    sqlx::query("ALTER TABLE records DROP COLUMN deleted_by")
+        .execute(&mut *file)
+        .await
+        .expect("column");
+    sqlx::raw_sql(migration.sql)
+        .execute(&mut *file)
+        .await
+        .expect("migration");
+    drop(file);
+    conformance::one_bin::after_upgrade(&store, tenant, &before).await;
 }

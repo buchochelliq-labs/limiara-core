@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 /// Keys of a record that are not field values: the standard fields of ADR
 /// 0014, reference names and objects, and the caller's rights.
-const RECORD_KEYS: [&str; 17] = [
+const RECORD_KEYS: [&str; 18] = [
     "id",
     "object",
     "name",
@@ -32,6 +32,7 @@ const RECORD_KEYS: [&str; 17] = [
     "archived_at",
     "is_deleted",
     "deleted_at",
+    "deleted_by",
     "related",
     "related_objects",
     "access",
@@ -75,6 +76,8 @@ pub fn remote_record(value: &Value) -> Result<RemoteRecord, SyncError> {
             None | Some(Value::Null) => None,
             Some(_) => Some(time(map, "deleted_at")?),
         },
+        // An older server does not say who deleted a record (ADR 0056 §3).
+        deleted_by: user(map, "deleted_by")?,
     })
 }
 
@@ -598,6 +601,7 @@ mod tests {
             "archived_at": null,
             "is_deleted": true,
             "deleted_at": "2026-11-01T11:00:00Z",
+            "deleted_by": {"id": "0190a6f2-27f8-7c55-a2a9-8e6a1e0f4b11", "name": "Ben"},
             "custom:tier": "gold",
             "custom:parent": "a0B000000000002AAA",
             "related": {"a0B000000000002AAA": "Parent"},
@@ -608,6 +612,10 @@ mod tests {
         assert_eq!(record.version, 3);
         assert!(record.owner_id.is_some() && record.created_by.is_none());
         assert!(record.deleted_at.is_some());
+        assert_eq!(
+            record.deleted_by.map(|id| id.to_string()).as_deref(),
+            Some("0190a6f2-27f8-7c55-a2a9-8e6a1e0f4b11")
+        );
         assert!(record.archived_at.is_none());
         assert_eq!(
             record.notes.as_deref(),
@@ -625,6 +633,8 @@ mod tests {
             archived.archived_at.map(|at| at.to_rfc3339()),
             Some("2026-11-02T10:00:00+00:00".to_owned())
         );
+        // An older server does not say who deleted a record.
+        assert_eq!(archived.deleted_by, None);
         // A record of an object with notes turned off comes without them.
         assert_eq!(archived.notes, None);
         assert_eq!(

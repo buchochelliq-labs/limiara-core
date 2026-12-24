@@ -853,6 +853,7 @@ pub async fn replica(store: Arc<dyn ObjectStore>) {
         updated_by: None,
         touched_at: at,
         deleted_at: None,
+        deleted_by: None,
         archived_at: None,
     };
     let applied = device

@@ -806,6 +806,7 @@ pub async fn replica(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         touched_at: at,
         archived_at: None,
         deleted_at: None,
+        deleted_by: None,
     };
     replica
         .apply_remote(SITE, &remote, None)

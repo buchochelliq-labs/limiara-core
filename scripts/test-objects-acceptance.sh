@@ -262,6 +262,11 @@ expect 200 "$(call "$member_cookie" GET "$workspace/objects/custom:project/recor
 expect 200 "$(call "$member_cookie" GET "$workspace/objects/custom:project/records?status=deleted")" "recycle bin"
 [[ "$(field '[.data[].id] | join(",")')" == "$gemini" ]] || fail "bin holds gemini"
 expect 201 "$(call "$member_cookie" POST "$workspace/objects/custom:project/records" '{"name":"Gemini two","custom:code":"GE-1"}')" "deleted records release unique values"
+expect 200 "$(call "$member_cookie" GET "$workspace/recycle-bin/records?type=custom:project&deleted_by=me")" "the one recycle bin"
+[[ "$(field ".data[] | select(.id == \"$gemini\") | [.object, .deleted_by.id, .can_restore, .belongs_to] | map(tostring) | join(\",\")")" == "custom:project,$member,true,null" ]] || fail "the one recycle bin: $(cat "$body")"
+expect 200 "$(call "$member_cookie" GET "$workspace/recycle-bin/types")" "the one recycle bin's types"
+[[ "$(field '[.data[].object] | contains(["custom:project"])')" == true ]] || fail "the one recycle bin's types: $(cat "$body")"
+expect 404 "$(call "$member_cookie" GET "$workspace/recycle-bin/records?type=custom:nothing")" "a type that does not exist"
 expect 409 "$(call "$member_cookie" POST "$workspace/objects/custom:project/records/$gemini/undelete?expected_version=$gemini_version")" "undelete conflicts with the reused value"
 [[ "$(field '.code')" == records.duplicate_value ]] || fail "undelete duplicate code"
 

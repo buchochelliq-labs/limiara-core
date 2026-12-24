@@ -31,7 +31,7 @@ pub struct Rendered {
     pub params: Vec<Param>,
 }
 
-struct Writer {
+pub(super) struct Writer {
     dialect: Dialect,
     /// Bound in subqueries that would otherwise correlate on the outer
     /// record's tenant: SQLite runs a correlated list again for every row.
@@ -42,7 +42,7 @@ struct Writer {
 }
 
 impl Writer {
-    fn new(dialect: Dialect, tenant_id: Uuid) -> Self {
+    pub(super) fn new(dialect: Dialect, tenant_id: Uuid) -> Self {
         Self {
             dialect,
             tenant_id,
@@ -52,12 +52,12 @@ impl Writer {
         }
     }
 
-    fn push(&mut self, text: &str) -> &mut Self {
+    pub(super) fn push(&mut self, text: &str) -> &mut Self {
         self.sql.push_str(text);
         self
     }
 
-    fn bind(&mut self, param: Param) -> &mut Self {
+    pub(super) fn bind(&mut self, param: Param) -> &mut Self {
         self.params.push(param);
         let placeholder = match self.dialect {
             Dialect::Postgres => format!("${}", self.params.len()),
@@ -67,7 +67,7 @@ impl Writer {
         self
     }
 
-    fn bind_list(&mut self, params: impl IntoIterator<Item = Param>) -> &mut Self {
+    pub(super) fn bind_list(&mut self, params: impl IntoIterator<Item = Param>) -> &mut Self {
         for (index, param) in params.into_iter().enumerate() {
             if index > 0 {
                 self.push(", ");
@@ -90,7 +90,7 @@ impl Writer {
         std::mem::replace(&mut self.sql, outer)
     }
 
-    fn finish(self) -> Rendered {
+    pub(super) fn finish(self) -> Rendered {
         Rendered {
             sql: self.sql,
             params: self.params,
@@ -101,7 +101,7 @@ impl Writer {
 const RECORD_COLUMNS: &str =
     "r.id, r.object_id, r.public_id, r.name, r.owner_id, r.record_type_id, \
      r.data, r.version, r.created_at, r.created_by, r.updated_at, r.updated_by, r.touched_at, \
-     r.archived_at, r.deleted_at, r.notes";
+     r.archived_at, r.deleted_at, r.notes, r.deleted_by";
 
 fn column(alias: &str, column: Column) -> String {
     let name = match column {
@@ -727,7 +727,7 @@ pub fn search(dialect: Dialect, tenant_id: Uuid, plan: &crate::search::SearchPla
     }
     writer.push(
         ")) SELECT id, object_id, public_id, name, owner_id, record_type_id, data, version, \
-         created_at, created_by, updated_at, updated_by, touched_at, archived_at, deleted_at, notes, score \
+         created_at, created_by, updated_at, updated_by, touched_at, archived_at, deleted_at, notes, deleted_by, score \
          FROM ranked WHERE place <= ",
     );
     writer.bind(Param::Int(i64::from(plan.per_object) + 1));

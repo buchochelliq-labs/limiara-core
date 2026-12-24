@@ -602,7 +602,8 @@ be a roll-up's relationship (`objects.rollup_relationship_invalid`).
 
 A record carries the standard fields of ADR 0014 (`id`, `object`, `name`,
 `owner`, `created_at`, `created_by`, `updated_at`, `updated_by`,
-`touched_at`, `version`, `archived_at`, `is_deleted`, `deleted_at`), then
+`touched_at`, `version`, `archived_at`, `is_deleted`, `deleted_at`,
+`deleted_by`), then
 `notes` when the record has notes and its object has them on (see Notes),
 followed by its values keyed by field API name, then `related`, which maps the id of
 each lookup, master-detail or related-to target the caller can read to that
@@ -617,8 +618,10 @@ its id.
  "related": {"0a0000000000003CD": "Acme"},
  "related_objects": {"0a0000000000003CD": "custom:account"}}
 ```
-`owner`, `created_by` and `updated_by` are references to the member's user
-record with their display name.
+`owner`, `created_by`, `updated_by` and `deleted_by` are references to the
+member's user record with their display name. `deleted_by` is set while the
+record is in the recycle bin, and is `null` when the system deleted it or
+when nothing says who did.
 
 A create may send `id` to keep an id a device assigned offline (ADR 0031):
 it must carry the object's key prefix and come from the device range, or
@@ -1024,6 +1027,81 @@ value came back or not, or when it is purged.
 to read the records involved. A synced device's own undelete answers
 without it; the server restores the values when the undelete is pushed and
 the device takes them with the next pull.
+
+### The workspace's one recycle bin
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /recycle-bin/records` | Deleted records of every object, as far as the member may see them |
+| `GET /recycle-bin/types` | The objects with such a record, to filter by |
+
+Both lie directly under the workspace, beside `/objects` (ADR 0056), and
+answer alike on a server and on a device.
+[API clients](#api-clients) are refused them, as any route outside the
+object routes: they read each object's bin with `?status=deleted`.
+
+A member sees a deleted record if they could read it were it live: object
+permission, then ownership, the reporting line and shares, with
+`records.view_all` and `records.modify_all` seeing every record. Having
+deleted a record gives no right to see it. A detail follows its first
+master, also while that master is in the bin; every other route hides a
+detail whose master is deleted. Nothing says that there are records the
+member cannot see: there is no total, `types` names only objects with a row
+for them, `linked` counts only records they may read, and a cursor holds the
+place of a row they see. Records of deleted objects and of turned-off
+plugins are not listed.
+
+`GET /recycle-bin/records` takes these parameters, and answers
+`400 validation.failed` to any other:
+
+| Parameter | Meaning |
+| --- | --- |
+| `type` | One object, by API name. One that is unknown, that the member may not read, that is out of service or that is another workspace's answers the same `404 resource.unavailable` |
+| `search` | Text in the name, upper or lower case, at most 100 characters |
+| `deleted_by` | `me`: only what the member deleted |
+| `sort` | `-deleted_at` (deleted last first, the default), `deleted_at` (next to be removed first) or `name` |
+| `limit` | 1 to 200, 50 by default |
+| `cursor` | `next_cursor` of the page before, with the same parameters |
+
+```json
+{"data": [
+  {"id": "0a4000000000001AB", "object": "custom:visit", "label": "Visit",
+   "name": "January", "version": 3,
+   "deleted_at": "2026-12-20T09:00:00Z",
+   "deleted_by": {"id": "0190a6f2-27f8-7c55-a2a9-8e6a1e0f4b10", "name": "Ana"},
+   "kept_until": "2027-01-04T09:00:00Z", "kept_reason": null,
+   "can_restore": false, "linked": 0,
+   "belongs_to": {"can_restore": true, "id": "0a2000000000003CD",
+     "object": "custom:plan", "label": "Plan", "name": "Boiler cover",
+     "version": 5}}],
+ "next_cursor": null}
+```
+
+- A search looks through at most 5,000 of the member's rows in a request. It
+  can answer fewer rows than `limit`, or none, with a `next_cursor`: ask
+  again with it to carry on. The bin is searched to its end when
+  `next_cursor` is `null`.
+- `kept_until` is 15 days after the deletion, or, in a workspace kept only on
+  a device, the [removal date](device.md#emptying-the-recycle-bins) when that
+  is later. It is `null` with the `kept_reason` `no_removal_date` while such a
+  workspace has no date. It is also `null` for a record tied to records of a
+  plugin turned off, which is kept until the plugin is on again:
+  `kept_reason` is then `feature_off` for members with `records.modify_all`,
+  and `null` for others.
+- `can_restore` says whether the member may restore the record now, by itself,
+  with `POST .../records/{id}/undelete` and this `version`.
+- `linked` is how many records deleted with it come back with it. They have
+  no row of their own while the record they were deleted with is in the bin.
+- `belongs_to` is `null` unless a master of the record is in the bin too, so
+  that the record cannot come back alone. The master is named only when the
+  member may read both it and the master-detail field, and may restore both
+  records: restore the master first, then the record. Otherwise it is
+  `{"can_restore": false}`, which says only that something it belongs to is
+  deleted. That is also the answer while two masters of the record are in
+  the bin, since restoring one of them does not bring it back.
+
+`GET /recycle-bin/types` answers `{"data": [{"object": "custom:visit",
+"label": "Visit", "plural_label": "Visits"}]}`, by plural label.
 
 ## Change data capture
 

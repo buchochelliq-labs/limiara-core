@@ -55,6 +55,42 @@ pub trait ObjectStore: Send + Sync {
     }
 }
 
+/// One row of the workspace's recycle bin as the store reads it. No field
+/// value is among it, so none can show (ADR 0056 §1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BinRecord {
+    pub id: Uuid,
+    pub object_id: Uuid,
+    pub public_id: String,
+    pub name: String,
+    pub name_key: String,
+    pub version: i64,
+    pub owner_id: Option<Uuid>,
+    pub deleted_at: chrono::DateTime<chrono::Utc>,
+    pub deleted_by: Option<Uuid>,
+    /// Whether the search finds it. The window's last row is read even when
+    /// it does not, for the cursor.
+    pub matches: bool,
+    /// Whether visible rows follow the window read.
+    pub more: bool,
+    /// Its place in the window, from 1.
+    pub place: i64,
+}
+
+/// A master of a record in the bin.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BinMaster {
+    pub record_id: Uuid,
+    pub field_id: Uuid,
+    pub object_id: Uuid,
+    pub public_id: String,
+    pub name: String,
+    pub version: i64,
+    pub owner_id: Option<Uuid>,
+    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub share: Option<crate::ShareAccess>,
+}
+
 /// What ties a record in the recycle bin to one other, as its master or its
 /// detail, or, with `other` empty and `hidden` set, what is said of the
 /// record itself ([`ObjectTx::bin_ties`]).
@@ -800,6 +836,31 @@ pub trait ObjectTx: Send {
     /// matter to [`Self::held_in_bin`]: those also in the bin, and those
     /// hidden.
     async fn bin_ties(&mut self, ids: &[Uuid]) -> Result<Vec<BinTie>, ObjectError>;
+    /// The rows of the workspace's one recycle bin a plan asks for (ADR 0056
+    /// §3), in its order: see [`crate::query::bin::page`].
+    async fn bin_page(
+        &mut self,
+        plan: &crate::query::bin::BinPlan,
+    ) -> Result<Vec<BinRecord>, ObjectError>;
+    /// The objects with a row in the bin that the scope sees.
+    async fn bin_types(
+        &mut self,
+        scope: &crate::query::bin::BinScope,
+    ) -> Result<Vec<Uuid>, ObjectError>;
+    /// How many records deleted with each of `roots` the scope sees.
+    async fn bin_linked(
+        &mut self,
+        scope: &crate::query::bin::BinScope,
+        roots: &[Uuid],
+    ) -> Result<std::collections::BTreeMap<Uuid, i64>, ObjectError>;
+    /// The masters `details` point to through `fields`, in the bin or not,
+    /// with the caller's strongest share on each.
+    async fn bin_masters(
+        &mut self,
+        scope: &crate::query::bin::BinScope,
+        details: &[Uuid],
+        fields: &[Uuid],
+    ) -> Result<Vec<BinMaster>, ObjectError>;
     /// Holds a record for purging until the transaction ends, if it is
     /// still in the recycle bin and, with `before`, went there before that
     /// moment. False when it was undeleted meanwhile or is gone: an

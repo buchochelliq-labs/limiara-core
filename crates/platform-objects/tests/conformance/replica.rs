@@ -27,6 +27,7 @@ fn remote(public_id: &str, name: &str, version: i64) -> RemoteRecord {
         touched_at: at,
         archived_at: None,
         deleted_at: None,
+        deleted_by: None,
     }
 }
 

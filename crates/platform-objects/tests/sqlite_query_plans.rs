@@ -6,6 +6,7 @@
 
 mod conformance;
 
+use platform_objects::query::bin;
 use platform_objects::query::plan::{
     Column, Keyset, Op, Param, PivotKind, Predicate, RecordPlan, Scope, Semi, SortKey, Source, Test,
 };
@@ -13,7 +14,7 @@ use platform_objects::query::sql::{self, Dialect, Rendered};
 use platform_objects::search::SearchPlan;
 use platform_objects::store::sqlite::{recycle_bin_reads, SqliteObjectStore, SQLITE_MIGRATIONS};
 use platform_objects::{ObjectStore, RecordStatus};
-use platform_storage::sqlite::SqliteTenantDatabases;
+use platform_storage::sqlite::{SqliteTenantDatabases, KERNEL_TENANT_MIGRATIONS};
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use sqlx::Row;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,7 +32,8 @@ async fn database() -> SqlitePool {
         .connect("sqlite::memory:")
         .await
         .expect("database");
-    for migration in SQLITE_MIGRATIONS {
+    // In the order every workspace file gets them.
+    for migration in KERNEL_TENANT_MIGRATIONS.iter().chain(SQLITE_MIGRATIONS) {
         sqlx::raw_sql(migration.sql)
             .execute(&pool)
             .await
@@ -407,6 +409,98 @@ async fn steps_of_a_big_bin(binned: usize, live: usize, tied: bool) -> Vec<u64> 
         }
         query.fetch_all(&mut *connection).await.expect("read");
         taken.push(steps.load(Ordering::Relaxed));
+    }
+    taken
+}
+
+/// The one recycle bin is read from what the member sees (ADR 0056 §3): each
+/// read by the index made for it, and none by walking the bin or every
+/// record.
+#[test]
+fn the_one_recycle_bin_costs_a_member_what_they_see_and_not_its_size() {
+    conformance::on_large_stack(|| async {
+        let small = steps_of_the_one_bin(17_000, 3_000).await;
+        let large = steps_of_the_one_bin(17_000, 9_000).await;
+        for ((name, small), (_, large)) in small.iter().zip(&large) {
+            println!("{name}: {small} then {large} steps");
+            assert!(*large < 5_000, "{name}: {large}");
+            // Three times the bin, the same work for the same rows. SQLite
+            // reports its steps in uneven strides, hence the margin.
+            assert!(*large <= small + 1_000, "{name}: {small} then {large}");
+        }
+    });
+}
+
+async fn steps_of_the_one_bin(live: usize, binned: usize) -> Vec<(String, u64)> {
+    let directory = tempfile::tempdir().expect("dir");
+    let files = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(files.clone()));
+    let mut big = conformance::big_workspace::BigWorkspace::new(&store, TENANT).await;
+    let pool = files.pool(TENANT).await.expect("pool");
+    let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('records')")
+        .fetch_all(&pool)
+        .await
+        .expect("columns");
+    for statement in big.fill(&columns, "", "", live, binned) {
+        sqlx::query(&statement).execute(&pool).await.expect("fill");
+    }
+    big.check(binned).await;
+    let mut reads: Vec<(String, Rendered)> = big
+        .plans()
+        .into_iter()
+        .map(|(name, plan)| (name, bin::page(Dialect::Sqlite, TENANT, &plan)))
+        .collect();
+    reads.push((
+        "types".into(),
+        bin::types(Dialect::Sqlite, TENANT, &big.scope()),
+    ));
+    let mut taken = Vec::new();
+    for (name, read) in reads {
+        for step in plan(&pool, &read).await {
+            assert!(
+                !["SCAN r", "SCAN m", "SCAN l", "SCAN s", "SCAN records"]
+                    .iter()
+                    .any(|scan| step == *scan || step.starts_with(&format!("{scan} ")))
+                    || step.contains("SCAN s USING")
+                    || step == "SCAN s",
+                "{name}: {step}"
+            );
+            assert!(
+                !step.contains("records_tenant_bin_idx") && !step.contains("records_bin_name_idx"),
+                "{name} walks the bin: {step}"
+            );
+        }
+        let mut connection = pool.acquire().await.expect("connection");
+        let steps = Arc::new(AtomicU64::new(0));
+        let count = steps.clone();
+        connection
+            .lock_handle()
+            .await
+            .expect("handle")
+            .set_progress_handler(10, move || {
+                count.fetch_add(10, Ordering::Relaxed);
+                true
+            });
+        let mut query = sqlx::query(&read.sql);
+        for param in &read.params {
+            query = match param {
+                Param::Text(text) => query.bind(text.clone()),
+                Param::Number(number) => query.bind(*number),
+                Param::Int(number) => query.bind(*number),
+                Param::Time(time) => query.bind(time.to_rfc3339()),
+                Param::Uuid(id) => query.bind(id.to_string()),
+            };
+        }
+        query.fetch_all(&mut *connection).await.expect("read");
+        connection
+            .lock_handle()
+            .await
+            .expect("handle")
+            .remove_progress_handler();
+        taken.push((name, steps.load(Ordering::Relaxed)));
     }
     taken
 }

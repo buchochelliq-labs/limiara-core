@@ -4,6 +4,9 @@
 
 mod conformance;
 
+use platform_objects::query::bin;
+use platform_objects::query::plan::Param;
+use platform_objects::query::sql::Dialect;
 use platform_objects::store::postgres::recycle_bin_reads;
 use platform_objects::store::PostgresObjectStore;
 use platform_objects::{ChangeKind, ObjectStore, RecordChange};
@@ -2786,4 +2789,202 @@ async fn postgres_finds_ties_in_the_recycle_bin_by_index() {
         "held {held:?}, due {due:?}"
     );
     println!("held {held:?}, due {due:?}");
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_lists_the_one_recycle_bin_by_each_sharing_rule() {
+    conformance::on_large_stack(|| async {
+        let [tenant, other] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::one_bin::sharing(store, tenant, other).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_lists_details_of_deleted_masters() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::one_bin::details(store, tenant).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_keeps_who_deleted_a_record() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::one_bin::deleter(store, tenant).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_pages_through_records_deleted_at_one_moment() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::one_bin::ties(store, tenant).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_lists_nothing_of_a_turned_off_plugin() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::one_bin::turned_off(store, tenant).await;
+    });
+}
+
+async fn one_bin_tenants<const N: usize>() -> [Uuid; N] {
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let tenants = std::array::from_fn(|_| Uuid::now_v7());
+    for tenant in tenants {
+        sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'One bin')")
+            .bind(tenant)
+            .execute(&migrator)
+            .await
+            .expect("tenant");
+    }
+    tenants
+}
+
+/// The one recycle bin is read from what the member sees (ADR 0056 §3):
+/// three times the bin costs a member who sees few of it the same pages.
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_reads_the_one_recycle_bin_from_what_a_member_sees() {
+    conformance::on_large_stack(|| async {
+        let small = pages_of_the_one_bin(17_000, 3_000).await;
+        let large = pages_of_the_one_bin(17_000, 9_000).await;
+        for ((name, small), (_, large)) in small.iter().zip(&large) {
+            println!("{name}: {small} then {large} pages");
+            assert!(*large < 400, "{name}: {large}");
+            assert!(*large <= small + 40, "{name}: {small} then {large}");
+        }
+    });
+}
+
+async fn pages_of_the_one_bin(live: usize, binned: usize) -> Vec<(String, i64)> {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let [tenant] = one_bin_tenants().await;
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app.clone()));
+    let mut big = conformance::big_workspace::BigWorkspace::new(&store, tenant).await;
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns \
+         WHERE table_name = 'records' AND is_generated = 'NEVER' ORDER BY ordinal_position",
+    )
+    .fetch_all(&migrator)
+    .await
+    .expect("columns");
+    for statement in big.fill(&columns, "::uuid", "::timestamptz", live, binned) {
+        sqlx::query(&statement)
+            .execute(&migrator)
+            .await
+            .expect("fill");
+    }
+    // As autovacuum leaves them.
+    for table in ["records", "record_references", "record_shares"] {
+        sqlx::query(&format!("VACUUM ANALYZE {table}"))
+            .execute(&migrator)
+            .await
+            .expect("analyze");
+    }
+    big.check(binned).await;
+    let mut reads: Vec<_> = big
+        .plans()
+        .into_iter()
+        .map(|(name, plan)| (name, bin::page(Dialect::Postgres, tenant, &plan)))
+        .collect();
+    reads.push((
+        "types".into(),
+        bin::types(Dialect::Postgres, tenant, &big.scope()),
+    ));
+    let mut taken = Vec::new();
+    for (name, read) in reads {
+        let mut tx = app.begin().await.expect("tx");
+        sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+            .bind(tenant.to_string())
+            .execute(&mut *tx)
+            .await
+            .expect("workspace");
+        let explain = format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {}", read.sql);
+        let mut query = sqlx::query_scalar::<_, serde_json::Value>(&explain);
+        for param in &read.params {
+            query = match param {
+                Param::Text(text) => query.bind(text.clone()),
+                Param::Number(number) => query.bind(*number),
+                Param::Int(number) => query.bind(*number),
+                Param::Time(time) => query.bind(*time),
+                Param::Uuid(id) => query.bind(*id),
+            };
+        }
+        let plan = query.fetch_one(&mut *tx).await.expect("plan");
+        let used = pages(&plan);
+        if used >= 400 {
+            println!("{name}: {plan:#}");
+        }
+        taken.push((name, used));
+    }
+    taken
+}
+
+/// The migration's own statements over records in the bin from before the
+/// deleter was kept.
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn postgres_upgrade_names_who_deleted_what_is_in_the_bin() {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let [tenant] = one_bin_tenants().await;
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+    let before = conformance::one_bin::before_upgrade(&store, tenant).await;
+    for record in &before.unknown {
+        for (table, condition) in [
+            (
+                "record_history",
+                "record_id = $1 AND kind = 'deleted' AND changed_by = $2",
+            ),
+            (
+                "audit_log",
+                "target = (SELECT 'record:' || public_id FROM records WHERE id = $1) \
+                 AND action = 'records.record.deleted' AND actor_id = $2",
+            ),
+        ] {
+            sqlx::query(&format!("DELETE FROM {table} WHERE {condition}"))
+                .bind(record.id)
+                .bind(before.second)
+                .execute(&migrator)
+                .await
+                .expect(table);
+        }
+    }
+    let migration = include_str!("../../platform-db/migrations/0082_recycle_bin_deleted_by.sql");
+    let updates: Vec<&str> = migration
+        .split(';')
+        .filter(|statement| statement.contains("UPDATE records r"))
+        .collect();
+    assert_eq!(updates.len(), 2);
+    let mut tx = migrator.begin().await.expect("tx");
+    sqlx::query("UPDATE records SET deleted_by = NULL WHERE tenant_id = $1")
+        .bind(tenant)
+        .execute(&mut *tx)
+        .await
+        .expect("before");
+    for update in updates {
+        sqlx::raw_sql(update).execute(&mut *tx).await.expect("fill");
+    }
+    tx.commit().await.expect("commit");
+    conformance::one_bin::after_upgrade(&store, tenant, &before).await;
 }

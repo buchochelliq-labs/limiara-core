@@ -1065,7 +1065,7 @@ impl<T: SyncTransport> SyncClient<T> {
         let mut answers = BTreeMap::new();
         for result in self.net(self.transport.composite(&batch.request())).await? {
             let answer = if (200..300).contains(&result.status) {
-                PushAnswer::Done(remote_record(&result.body)?)
+                PushAnswer::Done(Box::new(remote_record(&result.body)?))
             } else {
                 PushAnswer::Failed {
                     status: result.status,

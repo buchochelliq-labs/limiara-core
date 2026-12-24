@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted (2026-12-24), not built. The product owner approved the screens and the
+Accepted (2026-12-24). Slice 1 is built, with the points under
+[As built](#as-built). The product owner approved the screens and the
 points under [As decided](#as-decided).
 
 Asked for by the product owner: a generic recycle bin like Salesforce's, "across the
@@ -266,3 +267,27 @@ By the product owner, 2026-12-24, with the screens:
 3. **Deleted reports come later,** not in the first version.
 4. **Synced phones only restore at first,** with no deleting for good.
 5. **The page sits beside Settings,** and never becomes a tab by itself.
+
+## As built
+
+Slice 1, where the text above left a choice open or could not be followed to
+the letter:
+
+- **Two deleted masters.** A detail with two masters in the bin names neither
+  and offers no button, since restoring one would not bring it back. Once one
+  is restored from its own row, the detail names the other.
+- **The master is named only with "Restore both":** when the member may
+  restore the detail as well as the master.
+- **More partial indexes** than §3 names: by object and name, and on SQLite by
+  object and deletion time. An object whose every record a member reads is
+  listed from its own part of the bin, so records of other objects cost
+  nothing.
+- **Only members who see everything walk the whole bin.** They have no hidden
+  rows for the time to tell of. "Deleted by me" walks what the member
+  deleted, which they know.
+- **A synced phone cannot tell that a feature is off** on the server from an
+  object the member lost, so it shows the day after 15 days for a record §7
+  keeps longer.
+- **Records in the bin before the upgrade** name their deleter on the server,
+  not on synced phones until the record next changes: the upgrade writes no
+  change for them.

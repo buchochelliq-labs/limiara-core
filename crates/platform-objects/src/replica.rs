@@ -34,6 +34,8 @@ pub struct RemoteRecord {
     /// When the server archived the record (ADR 0035 G1), or `None`.
     pub archived_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
+    /// Who deleted it; `None` also from a server that does not say.
+    pub deleted_by: Option<Uuid>,
 }
 
 impl RemoteRecord {
@@ -281,6 +283,7 @@ impl ObjectService {
             touched_at: remote.touched_at,
             archived_at: remote.archived_at,
             deleted_at: remote.deleted_at,
+            deleted_by: remote.deleted_by.filter(|_| remote.deleted_at.is_some()),
         };
         match existing {
             Some(current) => {

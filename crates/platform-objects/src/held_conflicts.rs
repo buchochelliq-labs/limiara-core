@@ -75,6 +75,9 @@ struct StoredRemote {
     touched_at: DateTime<Utc>,
     archived_at: Option<DateTime<Utc>>,
     deleted_at: Option<DateTime<Utc>>,
+    /// Absent from copies kept before there was one.
+    #[serde(default)]
+    deleted_by: Option<Uuid>,
 }
 
 impl From<&RemoteRecord> for StoredRemote {
@@ -93,6 +96,7 @@ impl From<&RemoteRecord> for StoredRemote {
             touched_at: remote.touched_at,
             archived_at: remote.archived_at,
             deleted_at: remote.deleted_at,
+            deleted_by: remote.deleted_by,
         }
     }
 }
@@ -113,6 +117,7 @@ impl From<StoredRemote> for RemoteRecord {
             touched_at: stored.touched_at,
             archived_at: stored.archived_at,
             deleted_at: stored.deleted_at,
+            deleted_by: stored.deleted_by,
         }
     }
 }

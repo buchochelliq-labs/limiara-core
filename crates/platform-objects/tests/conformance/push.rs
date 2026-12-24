@@ -30,6 +30,7 @@ pub fn remote(record: &Record) -> RemoteRecord {
         touched_at: record.touched_at,
         archived_at: record.archived_at,
         deleted_at: record.deleted_at,
+        deleted_by: record.deleted_by,
     }
 }
 
@@ -59,7 +60,9 @@ pub async fn flush(
         .into_iter()
         .map(|(reference, outcome)| {
             let answer = match outcome {
-                CompositeOutcome::Done { record, .. } => PushAnswer::Done(remote(&record)),
+                CompositeOutcome::Done { record, .. } => {
+                    PushAnswer::Done(Box::new(remote(&record)))
+                }
                 CompositeOutcome::Failed(error) => PushAnswer::Failed {
                     status: 409,
                     code: code(&error),

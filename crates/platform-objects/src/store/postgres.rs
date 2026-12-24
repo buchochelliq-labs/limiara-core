@@ -1,7 +1,8 @@
 //! The PostgreSQL object store: kernel tables under forced row-level
 //! security, written in the engine's own execution context.
 
-use super::{ObjectStore, ObjectTx};
+use super::{BinMaster, BinRecord, ObjectStore, ObjectTx};
+use crate::query::bin::{self, BinPlan, BinScope};
 use crate::query::limits;
 use crate::query::plan::{AggregatePlan, Cell, CellKind, Param, RecordPlan};
 use crate::query::sql::{self, Dialect, Rendered};
@@ -289,7 +290,7 @@ const FIELD_FROM: &str = "FROM field_definitions f LEFT JOIN object_definitions 
 const RECORD_COLUMNS: &str =
     "r.id, r.object_id, r.public_id, r.name, r.owner_id, r.record_type_id, \
      r.data, r.version, r.created_at, r.created_by, r.updated_at, r.updated_by, r.touched_at, \
-     r.archived_at, r.deleted_at, r.notes";
+     r.archived_at, r.deleted_at, r.notes, r.deleted_by";
 
 fn parse<T>(value: Option<T>) -> Result<T, ObjectError> {
     value.ok_or(ObjectError::Invariant)
@@ -732,6 +733,7 @@ fn record_from_row(row: &PgRow) -> Result<Record, ObjectError> {
         touched_at: row.try_get("touched_at")?,
         archived_at: row.try_get("archived_at")?,
         deleted_at: row.try_get("deleted_at")?,
+        deleted_by: row.try_get("deleted_by")?,
         notes: row.try_get("notes")?,
     })
 }
@@ -875,6 +877,42 @@ impl PostgresObjectTx {
         .execute(&mut *self.tx)
         .await?)
     }
+}
+
+fn bin_record(row: &PgRow) -> Result<BinRecord, ObjectError> {
+    Ok(BinRecord {
+        id: row.try_get("id")?,
+        object_id: row.try_get("object_id")?,
+        public_id: row.try_get("public_id")?,
+        name: row.try_get("name")?,
+        name_key: row.try_get("name_key")?,
+        version: row.try_get("version")?,
+        owner_id: row.try_get("owner_id")?,
+        deleted_at: row.try_get("deleted_at")?,
+        deleted_by: row.try_get("deleted_by")?,
+        matches: row.try_get("matches")?,
+        more: row.try_get("more")?,
+        place: row.try_get("place")?,
+    })
+}
+
+fn bin_master(row: &PgRow) -> Result<BinMaster, ObjectError> {
+    Ok(BinMaster {
+        record_id: row.try_get("record_id")?,
+        field_id: row.try_get("field_id")?,
+        object_id: row.try_get("object_id")?,
+        public_id: row.try_get("public_id")?,
+        name: row.try_get("name")?,
+        version: row.try_get("version")?,
+        owner_id: row.try_get("owner_id")?,
+        deleted_at: row.try_get("deleted_at")?,
+        share: row
+            .try_get::<Option<i64>, _>("share")?
+            .map(|share| match share {
+                2 => ShareAccess::Edit,
+                _ => ShareAccess::Read,
+            }),
+    })
 }
 
 #[async_trait]
@@ -1354,8 +1392,8 @@ impl ObjectTx for PostgresObjectTx {
         sqlx::query(
             "INSERT INTO records (tenant_id, id, object_id, public_id, name, name_key, owner_id, \
                record_type_id, data, version, created_at, created_by, updated_at, updated_by, \
-               touched_at, archived_at, deleted_at, notes) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)",
+               touched_at, archived_at, deleted_at, notes, deleted_by) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)",
         )
         .bind(self.tenant_id)
         .bind(record.id)
@@ -1375,6 +1413,7 @@ impl ObjectTx for PostgresObjectTx {
         .bind(record.archived_at)
         .bind(record.deleted_at)
         .bind(&record.notes)
+        .bind(record.deleted_by)
         .execute(&mut *self.tx)
         .await?;
         Ok(())
@@ -1388,7 +1427,7 @@ impl ObjectTx for PostgresObjectTx {
         let updated = sqlx::query(
             "UPDATE records SET name = $4, name_key = $5, owner_id = $6, record_type_id = $7, \
                data = $8, version = $9, updated_at = $10, updated_by = $11, touched_at = $12, \
-               archived_at = $13, deleted_at = $14, notes = $15 \
+               archived_at = $13, deleted_at = $14, notes = $15, deleted_by = $16 \
              WHERE tenant_id = $1 AND id = $2 AND version = $3",
         )
         .bind(self.tenant_id)
@@ -1406,6 +1445,7 @@ impl ObjectTx for PostgresObjectTx {
         .bind(record.archived_at)
         .bind(record.deleted_at)
         .bind(&record.notes)
+        .bind(record.deleted_by)
         .execute(&mut *self.tx)
         .await?
         .rows_affected();
@@ -4006,6 +4046,43 @@ impl ObjectTx for PostgresObjectTx {
                 hidden,
             })
             .collect())
+    }
+
+    async fn bin_page(&mut self, plan: &BinPlan) -> Result<Vec<BinRecord>, ObjectError> {
+        let rendered = bin::page(Dialect::Postgres, self.tenant_id, plan);
+        let rows = self.run_query(&rendered).await?;
+        rows.iter().map(bin_record).collect()
+    }
+
+    async fn bin_types(&mut self, scope: &BinScope) -> Result<Vec<Uuid>, ObjectError> {
+        let rendered = bin::types(Dialect::Postgres, self.tenant_id, scope);
+        let rows = self.run_query(&rendered).await?;
+        rows.iter()
+            .map(|row| Ok(row.try_get("object_id")?))
+            .collect()
+    }
+
+    async fn bin_linked(
+        &mut self,
+        scope: &BinScope,
+        roots: &[Uuid],
+    ) -> Result<BTreeMap<Uuid, i64>, ObjectError> {
+        let rendered = bin::linked(Dialect::Postgres, self.tenant_id, scope, roots);
+        let rows = self.run_query(&rendered).await?;
+        rows.iter()
+            .map(|row| Ok((row.try_get("root")?, row.try_get("records")?)))
+            .collect()
+    }
+
+    async fn bin_masters(
+        &mut self,
+        scope: &BinScope,
+        details: &[Uuid],
+        fields: &[Uuid],
+    ) -> Result<Vec<BinMaster>, ObjectError> {
+        let rendered = bin::masters(Dialect::Postgres, self.tenant_id, scope, details, fields);
+        let rows = self.run_query(&rendered).await?;
+        rows.iter().map(bin_master).collect()
     }
 
     async fn claim_purge(

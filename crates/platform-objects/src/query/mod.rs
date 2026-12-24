@@ -5,6 +5,7 @@
 //! renders plans for each store. [`ObjectService::query`] runs a query in one
 //! workspace transaction and formats the rows.
 
+pub mod bin;
 pub mod parse;
 pub mod plan;
 pub mod sql;

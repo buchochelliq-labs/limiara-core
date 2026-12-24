@@ -481,7 +481,7 @@ impl ObjectService {
 
     /// Adds to `held` those of `ids`, and of the records in the bin tied to
     /// them, that are held now, by following the ties from `ids` alone.
-    async fn hold_newly_hidden(
+    pub(crate) async fn hold_newly_hidden(
         tx: &mut dyn ObjectTx,
         ids: &[Uuid],
         held: &mut BTreeSet<Uuid>,

@@ -4993,6 +4993,7 @@ async fn a_lost_answer_held_as_a_conflict_is_released_once_taken() {
         touched_at: server.touched_at,
         archived_at: server.archived_at,
         deleted_at: server.deleted_at,
+        deleted_by: server.deleted_by,
     };
     world
         .device()
@@ -5206,10 +5207,11 @@ async fn a_step_answered_with_an_unchanged_version_goes_as_one_update() {
         touched_at: server.touched_at,
         archived_at: server.archived_at,
         deleted_at: server.deleted_at,
+        deleted_by: server.deleted_by,
     };
     let answers = BTreeMap::from([(
         batch.operations[0].operation.reference().to_owned(),
-        PushAnswer::Done(remote),
+        PushAnswer::Done(Box::new(remote)),
     )]);
     world
         .device()
@@ -6644,6 +6646,7 @@ fn remote_of(record: &Record) -> RemoteRecord {
         touched_at: record.touched_at,
         archived_at: record.archived_at,
         deleted_at: record.deleted_at,
+        deleted_by: record.deleted_by,
     }
 }
 

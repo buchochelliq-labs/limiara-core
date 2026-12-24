@@ -30,6 +30,7 @@ pub mod apps;
 pub mod arrival_prompts;
 pub mod assistant_policy;
 pub mod automation;
+pub mod bin_list;
 pub mod bulk;
 pub mod composite;
 pub mod dashboard_cards;
@@ -89,6 +90,7 @@ pub use assistant_policy::{
     AssistantMarker, AssistantPolicy, AssistantSettings, MarkedQuickAction, StoredAssistantPolicy,
     UpdateAssistantPolicy, UpdateAssistantSettings, WorkspaceAssistantPolicy,
 };
+pub use bin_list::{BelongsTo, BinPage, BinRequest, BinRow, BinType, Kept, BIN_SEARCH_WINDOW};
 pub use dashboard_cards::{
     CardAnswer, CardBody, CardCompare, CardField, CardMap, CardRecord, CardRecordOnMap, CardReport,
     ResolvedCard, MAX_REPORT_CARD_ROWS,

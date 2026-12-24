@@ -12,14 +12,15 @@ use axum::{
     Extension, Json,
 };
 use platform_objects::composite::{CompositeOperation, CompositeOutcome, CompositeRequest};
+use platform_objects::query::bin::BinSort;
 use platform_objects::service::ListRecords;
 use platform_objects::{
-    AccessFlags, AssistantPolicy, AssistantSettings, Automation, CreateAutomation, CreateField,
-    CreateObject, CreateQuickAction, CreateValidationRule, FieldDefinition, FieldType, GranteeKind,
-    MutationContext, ObjectDefinition, ObjectError, ObjectService, QuickAction, Record, RecordSort,
-    RecordStatus, RunQuickAction, ShareAccess, SortDirection, UpdateAssistantPolicy,
-    UpdateAssistantSettings, UpdateAutomation, UpdateField, UpdateObject, UpdateQuickAction,
-    UpdateValidationRule, ValidationIssue, ValidationRule,
+    AccessFlags, AssistantPolicy, AssistantSettings, Automation, BelongsTo, BinRequest, BinRow,
+    CreateAutomation, CreateField, CreateObject, CreateQuickAction, CreateValidationRule,
+    FieldDefinition, FieldType, GranteeKind, Kept, MutationContext, ObjectDefinition, ObjectError,
+    ObjectService, QuickAction, Record, RecordSort, RecordStatus, RunQuickAction, ShareAccess,
+    SortDirection, UpdateAssistantPolicy, UpdateAssistantSettings, UpdateAutomation, UpdateField,
+    UpdateObject, UpdateQuickAction, UpdateValidationRule, ValidationIssue, ValidationRule,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -765,6 +766,7 @@ fn record_json(
         "archived_at": record.archived_at,
         "is_deleted": record.deleted_at.is_some(),
         "deleted_at": record.deleted_at,
+        "deleted_by": crate::user_reference(record.deleted_by),
     });
     if let Some(map) = value.as_object_mut() {
         // Notes the record has, only while its object has them turned on:
@@ -2770,6 +2772,107 @@ fn serde_urlencoded_pairs(raw: &str) -> Option<Vec<(String, String)>> {
         .collect()
 }
 
+/// `type`, `search`, `deleted_by=me`, `sort`, `cursor` and `limit`; `None`
+/// for anything else.
+fn bin_request(raw: Option<&str>) -> Option<BinRequest> {
+    let mut request = BinRequest::default();
+    for (key, value) in serde_urlencoded_pairs(raw.unwrap_or_default())? {
+        match key.as_str() {
+            "type" => request.object = Some(value),
+            "search" => request.search = Some(value),
+            "deleted_by" if value == "me" => request.deleted_by_me = true,
+            "sort" => {
+                request.sort = match value.as_str() {
+                    "-deleted_at" => BinSort::Latest,
+                    "deleted_at" => BinSort::Oldest,
+                    "name" => BinSort::Name,
+                    _ => return None,
+                }
+            }
+            "cursor" => request.cursor = Some(value),
+            "limit" => request.limit = Some(value.parse().ok()?),
+            _ => return None,
+        }
+    }
+    Some(request)
+}
+
+fn bin_row_json(row: &BinRow) -> Value {
+    let (kept_until, kept_reason) = match row.kept {
+        Kept::Until(date) => (json!(date), Value::Null),
+        Kept::NoDateYet => (Value::Null, json!("no_removal_date")),
+        Kept::FeatureOff { told: true } => (Value::Null, json!("feature_off")),
+        Kept::FeatureOff { told: false } => (Value::Null, Value::Null),
+    };
+    json!({
+        "id": row.public_id,
+        "object": row.object,
+        "label": row.label,
+        "name": row.name,
+        "version": row.version,
+        "deleted_at": row.deleted_at,
+        "deleted_by": crate::user_reference(row.deleted_by),
+        "kept_until": kept_until,
+        "kept_reason": kept_reason,
+        "can_restore": row.can_restore,
+        "linked": row.linked,
+        "belongs_to": match &row.belongs_to {
+            None => Value::Null,
+            Some(BelongsTo::Unnamed) => json!({"can_restore": false}),
+            Some(BelongsTo::Restorable { public_id, object, label, name, version }) => json!({
+                "can_restore": true,
+                "id": public_id,
+                "object": object,
+                "label": label,
+                "name": name,
+                "version": version,
+            }),
+        },
+    })
+}
+
+/// A page of the workspace's one recycle bin (ADR 0056 §3).
+pub async fn bin_records<H: ObjectsHost>(
+    State(state): State<H>,
+    Path(_workspace): Path<Uuid>,
+    Extension(caller): Extension<Caller>,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    let Some(request) = bin_request(raw.as_deref()) else {
+        return invalid_query();
+    };
+    let service = match service(&state, &caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service.bin_records(request).await {
+        Ok(page) => {
+            let value = json!({
+                "data": page.rows.iter().map(bin_row_json).collect::<Vec<_>>(),
+                "next_cursor": page.next_cursor,
+            });
+            respond_records(&state, &caller, StatusCode::OK, value).await
+        }
+        Err(error) => error_response(error),
+    }
+}
+
+/// The types with a row in the bin that the member sees.
+pub async fn bin_types<H: ObjectsHost>(
+    State(state): State<H>,
+    Path(_workspace): Path<Uuid>,
+    Extension(caller): Extension<Caller>,
+) -> Response {
+    let service = match service(&state, &caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service.bin_types().await {
+        Ok(types) => Json(json!({"data": types})).into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
 pub async fn list_records<H: ObjectsHost>(
     State(state): State<H>,
     Path((_workspace, object)): Path<(Uuid, String)>,
@@ -4091,6 +4194,7 @@ mod tests {
             touched_at: now,
             archived_at: None,
             deleted_at: None,
+            deleted_by: None,
         };
         let value = record_json("custom:project", &record, &BTreeMap::new());
         assert_eq!(value["object"], "custom:project");

@@ -31,7 +31,8 @@ request answers `403 local.unavailable`:
 - composite requests, which create, change and delete several records all
   or none, as the guided create wizard does (ADR 0046);
 - `search` and `query`;
-- when its [recycle bins](#emptying-the-recycle-bins) start being emptied.
+- the workspace's [one recycle bin](objects.md#the-workspaces-one-recycle-bin),
+  and when its [recycle bins](#emptying-the-recycle-bins) start being emptied.
 
 Quick actions, automations, object and field permissions, sharing, owner
 changes, archiving, reports, bulk jobs, draft settings, the assistant policy

@@ -2376,6 +2376,7 @@ impl ObjectService {
             touched_at: now,
             archived_at: None,
             deleted_at: None,
+            deleted_by: None,
         };
         // A new master has no details yet: its counts and sums are zero.
         for field in rollup_fields(object) {
@@ -3122,6 +3123,7 @@ impl ObjectService {
         let before_delete = record.clone();
         self.stamp(&mut record);
         record.deleted_at = Some(record.updated_at);
+        record.deleted_by = self.caller.actor();
         self.note_removal_clock(tx, record.updated_at).await?;
         if !tx.update_record(&record, current_version).await? {
             return Err(ObjectError::VersionConflict);
@@ -3456,6 +3458,7 @@ impl ObjectService {
         let version = record.version;
         self.stamp(&mut record);
         record.deleted_at = Some(record.updated_at);
+        record.deleted_by = self.caller.actor();
         self.note_removal_clock(tx, record.updated_at).await?;
         if !tx.update_record(&record, version).await? {
             return Err(ObjectError::VersionConflict);
@@ -3580,6 +3583,7 @@ impl ObjectService {
         let before_restore = record.clone();
         self.stamp(&mut record);
         record.deleted_at = None;
+        record.deleted_by = None;
         if !tx.update_record(&record, expected_version).await? {
             return Err(ObjectError::VersionConflict);
         }
@@ -3788,6 +3792,7 @@ impl ObjectService {
             let version = record.version;
             self.stamp(&mut record);
             record.deleted_at = None;
+            record.deleted_by = None;
             if !tx.update_record(&record, version).await? {
                 return Err(ObjectError::VersionConflict);
             }
