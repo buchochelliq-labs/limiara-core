@@ -141,6 +141,10 @@ pub struct SqliteTenantDatabases {
     /// Tables emptied in every copy [`export_copy`](Self::export_copy)
     /// makes ([`SqliteTenantDatabases::clearing_in_copies`]).
     cleared_in_copies: &'static [&'static str],
+    /// Tables emptied in every file [`import_copy`](Self::import_copy)
+    /// makes ([`SqliteTenantDatabases::clearing_in_restored`]).
+    #[cfg_attr(not(feature = "encryption"), allow(dead_code))]
+    cleared_in_restored: &'static [&'static str],
 }
 
 impl SqliteTenantDatabases {
@@ -164,6 +168,7 @@ impl SqliteTenantDatabases {
             create_missing: true,
             suspended: std::sync::atomic::AtomicBool::new(false),
             cleared_in_copies: &[],
+            cleared_in_restored: &[],
         }
     }
 
@@ -175,6 +180,18 @@ impl SqliteTenantDatabases {
     /// when a copy is made.
     pub fn clearing_in_copies(mut self, tables: &'static [&'static str]) -> Self {
         self.cleared_in_copies = tables;
+        self
+    }
+
+    /// Empties `tables` in every file [`import_copy`](Self::import_copy)
+    /// restores, in the transaction that writes it, so before the workspace
+    /// is first opened: data about the device the copy was made on, which
+    /// the restored workspace starts without. A table the copy does not have
+    /// is passed over. The names are the caller's constants, checked as
+    /// [`clearing_in_copies`](Self::clearing_in_copies) checks them; any
+    /// other refuses the restore.
+    pub fn clearing_in_restored(mut self, tables: &'static [&'static str]) -> Self {
+        self.cleared_in_restored = tables;
         self
     }
 
@@ -388,6 +405,7 @@ impl SqliteTenantDatabases {
         let Some(keys) = &self.keys else {
             return Err(SqliteStoreError::Key);
         };
+        plain_table_names(self.cleared_in_restored)?;
         let destination = self.path_for(tenant_id);
         if destination.exists() {
             return Err(SqliteStoreError::Exists);
@@ -425,7 +443,9 @@ impl SqliteTenantDatabases {
             &destination,
             &own,
             "restored",
-            Finish::DropManifest,
+            Finish::DropManifest {
+                cleared: self.cleared_in_restored,
+            },
         )
         .await;
         let _ = sqlx::Connection::close(copy).await;
@@ -660,8 +680,9 @@ enum Finish<'a> {
         manifest: &'a str,
         cleared: &'a [&'a str],
     },
-    /// A restored workspace: the copy's manifest is not part of it.
-    DropManifest,
+    /// A restored workspace: the copy's manifest is not part of it, and
+    /// `cleared` tables are emptied.
+    DropManifest { cleared: &'a [&'a str] },
 }
 
 #[cfg(feature = "encryption")]
@@ -675,8 +696,10 @@ async fn copy_into(
     let path = path.to_str().ok_or(SqliteStoreError::NotUnicodePath)?;
     // Table names go into statements, so they are checked before anything
     // is attached or written.
-    if let Finish::AddManifest { cleared, .. } = &finish {
-        plain_table_names(cleared)?;
+    match &finish {
+        Finish::AddManifest { cleared, .. } | Finish::DropManifest { cleared } => {
+            plain_table_names(cleared)?;
+        }
     }
     let clears = matches!(&finish, Finish::AddManifest { cleared, .. } if !cleared.is_empty());
     // The key is a literal in the statement, as SQLCipher requires; the
@@ -733,19 +756,7 @@ async fn copy_into(
                         .execute(&mut *tx)
                         .await?;
                 }
-                for table in cleared {
-                    let present: i64 = sqlx::query_scalar(&format!(
-                        "SELECT count(*) FROM {name}.sqlite_master WHERE type = 'table' AND name = ?1"
-                    ))
-                    .bind(*table)
-                    .fetch_one(&mut *tx)
-                    .await?;
-                    if present > 0 {
-                        sqlx::query(&format!("DELETE FROM {name}.{table}"))
-                            .execute(&mut *tx)
-                            .await?;
-                    }
-                }
+                empty_tables(&mut tx, name, cleared).await?;
                 sqlx::query(&format!(
                     "CREATE TABLE {name}.backup_manifest (format INTEGER NOT NULL, manifest TEXT NOT NULL)"
                 ))
@@ -758,7 +769,8 @@ async fn copy_into(
                 .execute(&mut *tx)
                 .await?;
             }
-            Finish::DropManifest => {
+            Finish::DropManifest { cleared } => {
+                empty_tables(&mut tx, name, cleared).await?;
                 sqlx::query(&format!("DROP TABLE {name}.backup_manifest"))
                     .execute(&mut *tx)
                     .await?;
@@ -783,6 +795,30 @@ async fn copy_into(
         .await;
     copied?;
     detached?;
+    Ok(())
+}
+
+/// Empties `tables`, already checked, in the attached database `name`; one
+/// it does not have is passed over.
+#[cfg(feature = "encryption")]
+async fn empty_tables(
+    connection: &mut sqlx::SqliteConnection,
+    name: &str,
+    tables: &[&str],
+) -> Result<(), SqliteStoreError> {
+    for table in tables {
+        let present: i64 = sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM {name}.sqlite_master WHERE type = 'table' AND name = ?1"
+        ))
+        .bind(*table)
+        .fetch_one(&mut *connection)
+        .await?;
+        if present > 0 {
+            sqlx::query(&format!("DELETE FROM {name}.{table}"))
+                .execute(&mut *connection)
+                .await?;
+        }
+    }
     Ok(())
 }
 
