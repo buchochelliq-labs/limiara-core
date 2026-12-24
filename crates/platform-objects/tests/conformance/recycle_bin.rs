@@ -135,11 +135,11 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> RecycleBinReport 
     let survivor = delete(create("Survivor".into()).await).await;
     let mut tx = store.begin(tenant).await.expect("tx");
     let due = tx
-        .purge_candidates(after_days(16) - RECYCLE_BIN_RETENTION, 1000)
+        .purge_candidates(after_days(16) - RECYCLE_BIN_RETENTION, None, 1000)
         .await
         .expect("candidates");
     tx.commit().await.expect("commit");
-    assert!(due.contains(&survivor.id));
+    assert!(due.iter().any(|(id, _)| *id == survivor.id));
     let survivor = admin
         .undelete_record(
             "custom:note",

@@ -28,7 +28,7 @@ use platform_storage::sqlite::{
 use serde_json::Value;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{QueryBuilder, Row, Sqlite, Transaction};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -1597,32 +1597,90 @@ pub const COPY_CLEARED_TABLES: &[&str] = &["replica_drafts", "replica_draft_noti
 /// anything is removed (ADR 0055 §5).
 pub const RESTORE_CLEARED_TABLES: &[&str] = &["recycle_bin_removal"];
 
-/// The deleted records of workspace `?1` the purge leaves alone because a
-/// turned-off plugin hides them or something they are tied to (ADR 0055 §5):
-/// records of an object out of service, their masters and their details, and
-/// every deleted record tied to one of those in turn, as a junction record
-/// ties its two masters. A detail comes back only with its master, and a
-/// master is restored with its details, so none goes without the others.
+/// [`ObjectTx::held_in_bin`] for workspace `?1`, as `held`. Every step from a
+/// record to those it is tied to looks up one end in an index:
+/// `record_references_record_idx` or `record_references_target_idx`.
 const HELD: &str = "\
-     WITH RECURSIVE held (id) AS ( \
-       SELECT d.id FROM records d \
-       WHERE d.tenant_id = ?1 AND d.deleted_at IS NOT NULL \
-         AND EXISTS (SELECT 1 FROM object_definitions o WHERE o.tenant_id = ?1 AND o.suspended) \
-         AND (EXISTS (SELECT 1 FROM object_definitions o \
-             WHERE o.tenant_id = d.tenant_id AND o.id = d.object_id AND o.suspended) \
-           OR EXISTS (SELECT 1 FROM field_definitions f \
-             JOIN object_definitions o ON o.tenant_id = f.tenant_id \
-               AND o.id IN (f.object_id, f.reference_object_id) AND o.suspended \
-             JOIN record_references l ON l.tenant_id = f.tenant_id AND l.field_id = f.id \
-               AND (l.record_id = d.id OR l.target_id = d.id) \
-             WHERE f.tenant_id = d.tenant_id AND f.field_type = 'master_detail')) \
+     WITH RECURSIVE hiding (id) AS MATERIALIZED ( \
+       SELECT id FROM object_definitions WHERE tenant_id = ?1 AND suspended), \
+     hidden_ties (id) AS MATERIALIZED ( \
+       SELECT id FROM field_definitions WHERE tenant_id = ?1 AND field_type = 'master_detail' \
+         AND (object_id IN (SELECT id FROM hiding) \
+           OR reference_object_id IN (SELECT id FROM hiding))), \
+     held (id) AS ( \
+       SELECT id FROM records WHERE tenant_id = ?1 AND deleted_at IS NOT NULL \
+         AND EXISTS (SELECT 1 FROM hiding) \
+         AND (object_id IN (SELECT id FROM hiding) \
+           OR EXISTS (SELECT 1 FROM record_references l WHERE l.tenant_id = ?1 \
+             AND l.record_id = records.id AND l.field_id IN (SELECT id FROM hidden_ties)) \
+           OR EXISTS (SELECT 1 FROM record_references l WHERE l.tenant_id = ?1 \
+             AND l.target_id = records.id AND l.field_id IN (SELECT id FROM hidden_ties))) \
        UNION \
        SELECT n.id FROM held h \
-       JOIN record_references l ON l.tenant_id = ?1 AND (l.record_id = h.id OR l.target_id = h.id) \
-       JOIN field_definitions f ON f.tenant_id = l.tenant_id AND f.id = l.field_id \
+       CROSS JOIN record_references l ON l.tenant_id = ?1 AND l.record_id = h.id \
+       CROSS JOIN field_definitions f ON f.tenant_id = ?1 AND f.id = l.field_id \
          AND f.field_type = 'master_detail' \
-       JOIN records n ON n.tenant_id = l.tenant_id AND n.id IN (l.record_id, l.target_id) \
-         AND n.deleted_at IS NOT NULL)";
+       CROSS JOIN records n ON n.tenant_id = ?1 AND n.id = l.target_id AND n.deleted_at IS NOT NULL \
+       UNION \
+       SELECT n.id FROM held h \
+       CROSS JOIN record_references l ON l.tenant_id = ?1 AND l.target_id = h.id \
+       CROSS JOIN field_definitions f ON f.tenant_id = ?1 AND f.id = l.field_id \
+         AND f.field_type = 'master_detail' \
+       CROSS JOIN records n ON n.tenant_id = ?1 AND n.id = l.record_id AND n.deleted_at IS NOT NULL)";
+
+/// The recycle bin's reads that follow ties between records, for the tests
+/// of how SQLite runs them.
+#[doc(hidden)]
+pub fn recycle_bin_reads() -> [String; 3] {
+    [held_in_bin_sql(), removal_bins_sql(), BIN_TIES.to_owned()]
+}
+
+fn held_in_bin_sql() -> String {
+    format!("{HELD} SELECT id FROM held")
+}
+
+fn removal_bins_sql() -> String {
+    format!(
+        "{HELD} SELECT b.api_name, b.plural_label, b.status = 'active' AS restorable, \
+           count(*) AS records \
+         FROM records r JOIN object_definitions b \
+           ON b.tenant_id = r.tenant_id AND b.id = r.object_id \
+         WHERE r.tenant_id = ?1 AND r.deleted_at IS NOT NULL \
+           AND (?2 IS NULL OR r.deleted_at < ?2) \
+           AND r.id NOT IN (SELECT id FROM held) \
+         GROUP BY b.id, b.api_name, b.plural_label, b.status ORDER BY b.plural_label, b.api_name"
+    )
+}
+
+/// [`ObjectTx::bin_ties`] for the ids in the JSON array `?2`.
+const BIN_TIES: &str = "\
+     WITH wanted (id) AS MATERIALIZED (SELECT value FROM json_each(?2)) \
+     SELECT r.id AS record, NULL AS other, 1 AS hidden \
+     FROM wanted w \
+     CROSS JOIN records r ON r.tenant_id = ?1 AND r.id = w.id \
+     CROSS JOIN object_definitions o ON o.tenant_id = ?1 AND o.id = r.object_id AND o.suspended \
+     UNION ALL \
+     SELECT w.id, CASE WHEN n.deleted_at IS NOT NULL THEN n.id END, o.suspended \
+     FROM wanted w \
+     CROSS JOIN record_references l ON l.tenant_id = ?1 AND l.record_id = w.id \
+     CROSS JOIN field_definitions f ON f.tenant_id = ?1 AND f.id = l.field_id \
+       AND f.field_type = 'master_detail' \
+     CROSS JOIN records n ON n.tenant_id = ?1 AND n.id = l.target_id \
+     CROSS JOIN object_definitions o ON o.tenant_id = ?1 AND o.id = n.object_id \
+     WHERE n.deleted_at IS NOT NULL OR o.suspended \
+     UNION ALL \
+     SELECT w.id, CASE WHEN n.deleted_at IS NOT NULL THEN n.id END, o.suspended \
+     FROM wanted w \
+     CROSS JOIN record_references l ON l.tenant_id = ?1 AND l.target_id = w.id \
+     CROSS JOIN field_definitions f ON f.tenant_id = ?1 AND f.id = l.field_id \
+       AND f.field_type = 'master_detail' \
+     CROSS JOIN records n ON n.tenant_id = ?1 AND n.id = l.record_id \
+     CROSS JOIN object_definitions o ON o.tenant_id = ?1 AND o.id = n.object_id \
+     WHERE n.deleted_at IS NOT NULL OR o.suspended";
+
+fn id_from(text: &str) -> Result<Uuid, ObjectError> {
+    Uuid::parse_str(text).map_err(|_| ObjectError::Invariant)
+}
 
 #[derive(Clone)]
 pub struct SqliteObjectStore {
@@ -1680,6 +1738,19 @@ fn storage(error: SqliteStoreError) -> ObjectError {
 impl ObjectStore for SqliteObjectStore {
     async fn begin(&self, tenant_id: Uuid) -> Result<Box<dyn ObjectTx>, ObjectError> {
         let tx = self.databases.begin(tenant_id).await.map_err(storage)?;
+        Ok(Box::new(SqliteObjectTx {
+            tx,
+            tenant: tenant_id.to_string(),
+            tenant_id,
+        }))
+    }
+
+    async fn begin_read(&self, tenant_id: Uuid) -> Result<Box<dyn ObjectTx>, ObjectError> {
+        let tx = self
+            .databases
+            .begin_read(tenant_id)
+            .await
+            .map_err(storage)?;
         Ok(Box::new(SqliteObjectTx {
             tx,
             tenant: tenant_id.to_string(),
@@ -5798,19 +5869,62 @@ impl ObjectTx for SqliteObjectTx {
     async fn purge_candidates(
         &mut self,
         before: DateTime<Utc>,
+        after: Option<(DateTime<Utc>, Uuid)>,
         limit: u32,
-    ) -> Result<Vec<Uuid>, ObjectError> {
-        let ids: Vec<String> = sqlx::query_scalar(&format!(
-            "{HELD} SELECT r.id FROM records r WHERE r.tenant_id = ?1 AND r.deleted_at IS NOT NULL \
-                 AND r.deleted_at < ?2 AND r.id NOT IN (SELECT id FROM held) ORDER BY r.deleted_at, r.id LIMIT ?3"
-        ))
+    ) -> Result<Vec<(Uuid, DateTime<Utc>)>, ObjectError> {
+        let (deleted_at, id) = after.unzip();
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id, deleted_at FROM records WHERE tenant_id = ?1 AND deleted_at IS NOT NULL \
+             AND deleted_at < ?2 AND (deleted_at, id) > (?3, ?4) \
+             ORDER BY deleted_at, id LIMIT ?5",
+        )
         .bind(&self.tenant)
         .bind(timestamp(before))
+        .bind(deleted_at.map(timestamp).unwrap_or_default())
+        .bind(id.map(|id| id.to_string()).unwrap_or_default())
         .bind(i64::from(limit))
         .fetch_all(&mut *self.tx)
         .await?;
-        ids.iter()
-            .map(|id| Uuid::parse_str(id).map_err(|_| ObjectError::Invariant))
+        rows.iter()
+            .map(|(id, deleted_at)| {
+                let deleted_at = parse_timestamp(deleted_at).ok_or(ObjectError::Invariant)?;
+                Ok((id_from(id)?, deleted_at))
+            })
+            .collect()
+    }
+
+    async fn hides_objects(&mut self) -> Result<bool, ObjectError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM object_definitions WHERE tenant_id = ?1 AND suspended)",
+        )
+        .bind(&self.tenant)
+        .fetch_one(&mut *self.tx)
+        .await?)
+    }
+
+    async fn held_in_bin(&mut self) -> Result<BTreeSet<Uuid>, ObjectError> {
+        let ids: Vec<String> = sqlx::query_scalar(&held_in_bin_sql())
+            .bind(&self.tenant)
+            .fetch_all(&mut *self.tx)
+            .await?;
+        ids.iter().map(|id| id_from(id)).collect()
+    }
+
+    async fn bin_ties(&mut self, ids: &[Uuid]) -> Result<Vec<super::BinTie>, ObjectError> {
+        let wanted = serde_json::to_string(ids).map_err(|_| ObjectError::Invariant)?;
+        let rows: Vec<(String, Option<String>, bool)> = sqlx::query_as(BIN_TIES)
+            .bind(&self.tenant)
+            .bind(wanted)
+            .fetch_all(&mut *self.tx)
+            .await?;
+        rows.iter()
+            .map(|(record, other, hidden)| {
+                Ok(super::BinTie {
+                    record: id_from(record)?,
+                    other: other.as_deref().map(id_from).transpose()?,
+                    hidden: *hidden,
+                })
+            })
             .collect()
     }
 
@@ -5855,6 +5969,7 @@ impl ObjectTx for SqliteObjectTx {
 
     async fn purge_records(&mut self, ids: &[Uuid]) -> Result<u64, ObjectError> {
         let mut purged = 0;
+        let mut gone = Vec::new();
         for record_id in ids {
             let id = record_id.to_string();
             let removed = sqlx::query(
@@ -5878,9 +5993,6 @@ impl ObjectTx for SqliteObjectTx {
                 "DELETE FROM record_shares WHERE tenant_id = ?1 AND record_id = ?2",
                 "DELETE FROM record_history WHERE tenant_id = ?1 AND record_id = ?2",
                 "DELETE FROM record_activity WHERE tenant_id = ?1 AND record_id = ?2",
-                "DELETE FROM record_changes WHERE tenant_id = ?1 AND record_id = ?2",
-                "DELETE FROM record_cleared_lookups WHERE tenant_id = ?1 \
-                 AND (deleted_record_id = ?2 OR record_id = ?2)",
                 "DELETE FROM replica_versions WHERE tenant_id = ?1 AND record_id = ?2",
                 "DELETE FROM replica_pending_references WHERE tenant_id = ?1 AND record_id = ?2",
                 "DELETE FROM replica_bases WHERE tenant_id = ?1 AND record_id = ?2",
@@ -5894,6 +6006,23 @@ impl ObjectTx for SqliteObjectTx {
                     .execute(&mut *self.tx)
                     .await?;
             }
+            gone.push(id);
+        }
+        // These are read from end to end for want of an index by record, so
+        // once for the whole batch.
+        let gone = serde_json::to_string(&gone).map_err(|_| ObjectError::Invariant)?;
+        for statement in [
+            "DELETE FROM record_changes WHERE tenant_id = ?1 \
+             AND record_id IN (SELECT value FROM json_each(?2))",
+            "DELETE FROM record_cleared_lookups WHERE tenant_id = ?1 \
+             AND (deleted_record_id IN (SELECT value FROM json_each(?2)) \
+               OR record_id IN (SELECT value FROM json_each(?2)))",
+        ] {
+            sqlx::query(statement)
+                .bind(&self.tenant)
+                .bind(&gone)
+                .execute(&mut *self.tx)
+                .await?;
         }
         Ok(purged)
     }
@@ -5961,20 +6090,11 @@ impl ObjectTx for SqliteObjectTx {
         &mut self,
         before: Option<DateTime<Utc>>,
     ) -> Result<Vec<crate::RemovalBin>, ObjectError> {
-        let rows = sqlx::query(&format!(
-            "{HELD} SELECT b.api_name, b.plural_label, b.status = 'active' AS restorable, \
-               count(*) AS records \
-             FROM records r JOIN object_definitions b \
-               ON b.tenant_id = r.tenant_id AND b.id = r.object_id \
-             WHERE r.tenant_id = ?1 AND r.deleted_at IS NOT NULL \
-               AND (?2 IS NULL OR r.deleted_at < ?2) \
-               AND r.id NOT IN (SELECT id FROM held) \
-             GROUP BY b.id, b.api_name, b.plural_label, b.status ORDER BY b.plural_label, b.api_name"
-        ))
-        .bind(&self.tenant)
-        .bind(before.map(timestamp))
-        .fetch_all(&mut *self.tx)
-        .await?;
+        let rows = sqlx::query(&removal_bins_sql())
+            .bind(&self.tenant)
+            .bind(before.map(timestamp))
+            .fetch_all(&mut *self.tx)
+            .await?;
         rows.iter()
             .map(|row| {
                 Ok(crate::RemovalBin {

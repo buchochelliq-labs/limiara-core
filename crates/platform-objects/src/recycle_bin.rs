@@ -24,9 +24,13 @@
 //! purged with it, since they could never be restored.
 //!
 //! **A plugin that is turned off** hides its objects and their recycle bins,
-//! so the purge passes over their records, and over a master whose details
-//! they are, until the plugin is on again. The rule is the store's
-//! ([`ObjectTx::purge_candidates`]), so it holds on a server and on a phone.
+//! so the purge passes over their records, and over every record in the bin
+//! tied to one of those as master or detail, until the plugin is on again.
+//! The rule is the store's ([`ObjectTx::held_in_bin`]). A run reads what is
+//! held once, before its first batch and outside any write transaction, and
+//! each batch asks again, in its own transaction, about the records it is
+//! about to remove ([`PurgeRun`]), so a plugin turned off meanwhile is
+//! respected and one turned on waits for the next run.
 //!
 //! **A workspace kept only on a device** has no worker: the app purges it
 //! through [`ObjectService::purge_own_batch`], under the removal date
@@ -136,6 +140,45 @@ impl LookupRestore {
         for (reason, count) in other.skipped {
             *self.skipped.entry(reason).or_default() += count;
         }
+    }
+}
+
+/// Records looked at in one read for a batch.
+const PURGE_WINDOW: u32 = 500;
+/// Such reads in one batch, so that a bin full of held records does not
+/// keep one write transaction open.
+const PURGE_WINDOWS: u32 = 10;
+
+/// What one purge pass over a workspace carries from batch to batch.
+#[derive(Debug)]
+pub struct PurgeRun {
+    id: Uuid,
+    /// Batches that removed records.
+    batches: u32,
+    /// The last record looked at, in the order of deletion.
+    after: Option<(DateTime<Utc>, Uuid)>,
+    /// Records the pass leaves alone; `None` before they were read.
+    held: Option<BTreeSet<Uuid>>,
+}
+
+impl PurgeRun {
+    pub fn new() -> Self {
+        Self {
+            id: Uuid::now_v7(),
+            batches: 0,
+            after: None,
+            held: None,
+        }
+    }
+
+    pub(crate) fn is_ready(&self) -> bool {
+        self.held.is_some()
+    }
+}
+
+impl Default for PurgeRun {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -371,10 +414,11 @@ pub async fn purge_recycle_bin(
     let started = std::time::Instant::now();
     let cutoff = now - RECYCLE_BIN_RETENTION;
     let service = ObjectService::new(store, ObjectCaller::system(tenant_id));
-    let run = Uuid::now_v7();
+    let mut run = PurgeRun::new();
+    service.prepare_purge(&mut run).await?;
     let mut outcome = PurgeOutcome::default();
     loop {
-        let (purged, more) = service.purge_batch(cutoff, run, outcome.batches).await?;
+        let (purged, more) = service.purge_batch(cutoff, &mut run).await?;
         if purged > 0 {
             outcome.purged += purged;
             outcome.batches += 1;
@@ -390,18 +434,101 @@ pub async fn purge_recycle_bin(
 }
 
 impl ObjectService {
+    /// Reads what `run` leaves alone, without keeping a writer waiting.
+    pub(crate) async fn prepare_purge(&self, run: &mut PurgeRun) -> Result<(), ObjectError> {
+        let mut tx = self.begin_read().await?;
+        run.held = Some(if tx.hides_objects().await? {
+            tx.held_in_bin().await?
+        } else {
+            BTreeSet::new()
+        });
+        Ok(())
+    }
+
+    /// The next records of `run` to remove, and whether more may be due.
+    async fn next_to_purge(
+        tx: &mut dyn ObjectTx,
+        cutoff: DateTime<Utc>,
+        run: &mut PurgeRun,
+    ) -> Result<(Vec<Uuid>, bool), ObjectError> {
+        let held = run.held.as_mut().ok_or(ObjectError::Invariant)?;
+        let mut going = Vec::new();
+        let mut more = true;
+        for _ in 0..PURGE_WINDOWS {
+            let window = tx.purge_candidates(cutoff, run.after, PURGE_WINDOW).await?;
+            more = window.len() == PURGE_WINDOW as usize;
+            for (id, deleted_at) in window {
+                if going.len() == PURGE_BATCH as usize {
+                    more = true;
+                    break;
+                }
+                run.after = Some((deleted_at, id));
+                if !held.contains(&id) {
+                    going.push(id);
+                }
+            }
+            if !more || going.len() == PURGE_BATCH as usize {
+                break;
+            }
+        }
+        // A plugin may have been turned off since the run read what is held.
+        if !going.is_empty() && tx.hides_objects().await? {
+            Self::hold_newly_hidden(tx, &going, held).await?;
+            going.retain(|id| !held.contains(id));
+        }
+        Ok((going, more))
+    }
+
+    /// Adds to `held` those of `ids`, and of the records in the bin tied to
+    /// them, that are held now, by following the ties from `ids` alone.
+    async fn hold_newly_hidden(
+        tx: &mut dyn ObjectTx,
+        ids: &[Uuid],
+        held: &mut BTreeSet<Uuid>,
+    ) -> Result<(), ObjectError> {
+        let mut ties: BTreeMap<Uuid, Vec<Uuid>> = BTreeMap::new();
+        let mut found = Vec::new();
+        let mut seen: BTreeSet<Uuid> = ids.iter().copied().collect();
+        let mut asking = ids.to_vec();
+        while !asking.is_empty() {
+            let mut next = Vec::new();
+            for tie in tx.bin_ties(&asking).await? {
+                if tie.hidden {
+                    found.push(tie.record);
+                }
+                let Some(other) = tie.other else { continue };
+                ties.entry(other).or_default().push(tie.record);
+                ties.entry(tie.record).or_default().push(other);
+                if held.contains(&other) {
+                    found.push(other);
+                } else if seen.insert(other) {
+                    next.push(other);
+                }
+            }
+            asking = next;
+        }
+        while let Some(id) = found.pop() {
+            held.insert(id);
+            for tied in ties.remove(&id).unwrap_or_default() {
+                if !held.contains(&tied) {
+                    found.push(tied);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// One purge transaction: up to [`PURGE_BATCH`] due records, with the
     /// details that go with them. Returns how many records went and
     /// whether more may be due.
     async fn purge_batch(
         &self,
         cutoff: DateTime<Utc>,
-        run: Uuid,
-        batch: u32,
+        run: &mut PurgeRun,
     ) -> Result<(u64, bool), ObjectError> {
         let mut tx = self.begin().await?;
         let done = self
-            .purge_batch_in(tx.as_mut(), cutoff, run, batch, Utc::now())
+            .purge_batch_in(tx.as_mut(), cutoff, run, Utc::now())
             .await?;
         tx.commit().await?;
         Ok(done)
@@ -413,12 +540,11 @@ impl ObjectService {
         &self,
         tx: &mut dyn ObjectTx,
         cutoff: DateTime<Utc>,
-        run: Uuid,
-        batch: u32,
+        pass: &mut PurgeRun,
         purged_at: DateTime<Utc>,
     ) -> Result<(u64, bool), ObjectError> {
-        let candidates = tx.purge_candidates(cutoff, PURGE_BATCH).await?;
-        let more = candidates.len() >= PURGE_BATCH as usize;
+        let (candidates, more) = Self::next_to_purge(tx, cutoff, pass).await?;
+        let run = pass.id;
         let context = MutationContext {
             causation_id: Some(run),
             ..MutationContext::new(run)
@@ -522,13 +648,14 @@ impl ObjectService {
                 "cleared_references": cleared,
                 "deleted_before": cutoff,
                 "retention_days": RECYCLE_BIN_RETENTION_DAYS,
-                "batch": batch + 1,
+                "batch": pass.batches + 1,
                 "source": crate::MutationSource::system(),
             }),
         );
         audit.occurred_at = purged_at;
         tx.append_audit(&audit).await?;
         tx.note_purge().await?;
+        pass.batches += 1;
         Ok((purged, more))
     }
 }

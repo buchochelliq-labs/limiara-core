@@ -310,6 +310,11 @@ impl ObjectService {
         self.store.begin(self.caller.tenant_id()).await
     }
 
+    /// A transaction that only reads the store as it is.
+    pub(crate) async fn begin_read(&self) -> Result<Box<dyn ObjectTx>, ObjectError> {
+        self.store.begin_read(self.caller.tenant_id()).await
+    }
+
     /// A replica writes down the latest device time it has seen, in a
     /// transaction of its own so it is kept even when the work that follows
     /// is refused, which stops a clock turned back from reopening a lease

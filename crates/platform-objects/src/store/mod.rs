@@ -48,6 +48,23 @@ pub trait ObjectStore: Send + Sync {
     /// A write transaction for one workspace. Metadata, records, pivots,
     /// audit evidence and outbox events written through it commit together.
     async fn begin(&self, tenant_id: Uuid) -> Result<Box<dyn ObjectTx>, ObjectError>;
+    /// A transaction for reads alone, which keeps no other writer waiting
+    /// where the store can tell the two apart.
+    async fn begin_read(&self, tenant_id: Uuid) -> Result<Box<dyn ObjectTx>, ObjectError> {
+        self.begin(tenant_id).await
+    }
+}
+
+/// What ties a record in the recycle bin to one other, as its master or its
+/// detail, or, with `other` empty and `hidden` set, what is said of the
+/// record itself ([`ObjectTx::bin_ties`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BinTie {
+    pub record: Uuid,
+    /// The record it is tied to, when that one is in the bin too.
+    pub other: Option<Uuid>,
+    /// Whether an object out of service hides either of them.
+    pub hidden: bool,
 }
 
 /// One roll-up summary for one master record (ADR 0026).
@@ -758,15 +775,31 @@ pub trait ObjectTx: Send {
     /// just rebuilt.
     async fn mark_formulas_indexed(&mut self, object_id: Uuid) -> Result<(), ObjectError>;
 
-    /// Ids of records in the recycle bin since before `before`, oldest
-    /// deletion first (ADR 0035 G2). Records of an object out of service,
-    /// as while its plugin is turned off, are left out, and so are masters
-    /// with such records among their details (ADR 0055 §5).
+    /// Records in the recycle bin since before `before`, with when they went
+    /// there, oldest deletion first (ADR 0035 G2), from the one after
+    /// `after`. Those the purge must leave alone
+    /// ([`Self::held_in_bin`]) are among them.
     async fn purge_candidates(
         &mut self,
         before: chrono::DateTime<chrono::Utc>,
+        after: Option<(chrono::DateTime<chrono::Utc>, Uuid)>,
         limit: u32,
-    ) -> Result<Vec<Uuid>, ObjectError>;
+    ) -> Result<Vec<(Uuid, chrono::DateTime<chrono::Utc>)>, ObjectError>;
+    /// Whether any object is out of service, as while its plugin is turned
+    /// off; when none is, nothing in the bin is held.
+    async fn hides_objects(&mut self) -> Result<bool, ObjectError>;
+    /// The records in the recycle bin that the purge leaves alone because a
+    /// turned-off plugin hides them or something they are tied to (ADR 0055
+    /// §5): records of an object out of service, their masters and details,
+    /// and every record in the bin tied to one of those in turn, as a
+    /// junction record ties its two masters. A detail comes back only with
+    /// its master, and a master is restored with its details, so none goes
+    /// without the others.
+    async fn held_in_bin(&mut self) -> Result<std::collections::BTreeSet<Uuid>, ObjectError>;
+    /// The masters and details of these records in the bin, as far as they
+    /// matter to [`Self::held_in_bin`]: those also in the bin, and those
+    /// hidden.
+    async fn bin_ties(&mut self, ids: &[Uuid]) -> Result<Vec<BinTie>, ObjectError>;
     /// Holds a record for purging until the transaction ends, if it is
     /// still in the recycle bin and, with `before`, went there before that
     /// moment. False when it was undeleted meanwhile or is gone: an

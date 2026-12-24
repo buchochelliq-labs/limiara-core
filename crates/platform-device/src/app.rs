@@ -3191,7 +3191,7 @@ impl Controller {
         &self,
     ) -> Result<Option<platform_objects::PurgeOutcome>, platform_objects::ObjectError> {
         let started = tokio::time::Instant::now();
-        let run = Uuid::now_v7();
+        let mut run = platform_objects::PurgeRun::new();
         let mut opened = None;
         let mut outcome = platform_objects::PurgeOutcome::default();
         loop {
@@ -3209,7 +3209,7 @@ impl Controller {
                 ObjectCaller::system(*id),
             )
             .with_own_recycle_bin(self.wall_clock());
-            let done = engine.purge_own_batch(run, outcome.batches).await?;
+            let done = engine.purge_own_batch(&mut run).await?;
             let platform_objects::OwnPurge::Ran { purged, more } = done else {
                 outcome.complete = true;
                 return Ok(Some(outcome));

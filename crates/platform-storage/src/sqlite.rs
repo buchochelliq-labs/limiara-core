@@ -576,6 +576,16 @@ impl SqliteTenantDatabases {
         Ok(begin_write(&pool).await?)
     }
 
+    /// A transaction that only reads a workspace's file: one snapshot,
+    /// without the write lock, so writes go on meanwhile.
+    pub async fn begin_read(
+        &self,
+        tenant_id: Uuid,
+    ) -> Result<Transaction<'static, Sqlite>, SqliteStoreError> {
+        let pool = self.pool(tenant_id).await?;
+        Ok(begin_as(&pool, "BEGIN DEFERRED").await?)
+    }
+
     async fn migrate(&self, pool: &SqlitePool) -> Result<(), SqliteStoreError> {
         let mut tx = begin_write(pool).await?;
         sqlx::query(LEDGER).execute(&mut *tx).await?;
@@ -907,6 +917,11 @@ fn remove_with_logs(path: &std::path::Path) {
 }
 
 /// Begins a write transaction, which holds the file's write lock.
+async fn begin_write(pool: &SqlitePool) -> Result<Transaction<'static, Sqlite>, sqlx::Error> {
+    begin_as(pool, "BEGIN IMMEDIATE").await
+}
+
+/// Begins a transaction with `statement`.
 ///
 /// The `BEGIN` runs in a task of its own, so it always comes to its end:
 /// sqlx waits once more after a `BEGIN` it was given has run, and a caller
@@ -918,9 +933,12 @@ fn remove_with_logs(path: &std::path::Path) {
 /// The connection is had before that, in the caller: one that goes away
 /// while it waits leaves the queue, and nothing it left behind can open the
 /// file again after a wipe.
-async fn begin_write(pool: &SqlitePool) -> Result<Transaction<'static, Sqlite>, sqlx::Error> {
+async fn begin_as(
+    pool: &SqlitePool,
+    statement: &'static str,
+) -> Result<Transaction<'static, Sqlite>, sqlx::Error> {
     let connection = pool.acquire().await?;
-    let begin = Transaction::begin(connection, Some("BEGIN IMMEDIATE".into()));
+    let begin = Transaction::begin(connection, Some(statement.into()));
     match tokio::spawn(begin.in_current_span()).await {
         Ok(begun) => begun,
         Err(ended) => match ended.try_into_panic() {
@@ -1039,6 +1057,36 @@ mod tests {
         id: "0001_widgets",
         sql: "CREATE TABLE p_widgets (tenant_id TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (tenant_id, id));",
     };
+
+    /// A read goes on beside a write, sees none of it, and holds up none.
+    #[tokio::test]
+    async fn a_read_transaction_waits_for_no_writer_and_keeps_none_waiting() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let files = SqliteTenantDatabases::new(directory.path(), &[WIDGETS]);
+        let tenant = Uuid::now_v7();
+        let add = "INSERT INTO p_widgets (tenant_id, id) VALUES ('t', ?1)";
+        let mut write = files.begin(tenant).await.expect("write");
+        sqlx::query(add)
+            .bind("a")
+            .execute(&mut *write)
+            .await
+            .expect("add");
+        let mut read = files.begin_read(tenant).await.expect("read");
+        let count = "SELECT count(*) FROM p_widgets";
+        let seen: i64 = sqlx::query_scalar(count)
+            .fetch_one(&mut *read)
+            .await
+            .expect("count");
+        assert_eq!(seen, 0);
+        write.commit().await.expect("commit");
+        let mut write = files.begin(tenant).await.expect("a write while reading");
+        sqlx::query(add)
+            .bind("b")
+            .execute(&mut *write)
+            .await
+            .expect("add");
+        write.commit().await.expect("commit");
+    }
 
     /// Polls `future` at most `polls` times, then drops it: a request whose
     /// caller went away while it waited.

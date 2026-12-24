@@ -27,13 +27,12 @@
 //! the date and purges by it. A server's engine and a synced replica's
 //! never do: the server purges, and the replica learns of it.
 
-use crate::recycle_bin::RECYCLE_BIN_RETENTION;
+use crate::recycle_bin::{PurgeRun, RECYCLE_BIN_RETENTION};
 use crate::service::ObjectService;
 use crate::{ObjectError, ObjectTx};
 use chrono::{DateTime, SubsecRound, TimeDelta, Utc};
 use serde::Serialize;
 use std::sync::Arc;
-use uuid::Uuid;
 
 /// How far ahead the date is set: the bin's 15 days and [`CLOCK_JUMP`].
 pub const REMOVAL_NOTICE: TimeDelta = TimeDelta::days(22);
@@ -189,10 +188,10 @@ impl ObjectService {
         Ok((state, now))
     }
 
-    async fn removal_status_in(
-        tx: &mut dyn ObjectTx,
-        state: RemovalState,
-    ) -> Result<RemovalStatus, ObjectError> {
+    /// What the notice says for `state`, read without the write lock: the
+    /// member's saves do not wait for it.
+    async fn removal_status_of(&self, state: RemovalState) -> Result<RemovalStatus, ObjectError> {
+        let mut tx = self.begin_read().await?;
         // Once the date is set, only what will have been 15 days in the bin
         // by then goes on it.
         let before = state.removes_from.map(|date| date - RECYCLE_BIN_RETENTION);
@@ -209,9 +208,8 @@ impl ObjectService {
     pub async fn removal_status(&self) -> Result<RemovalStatus, ObjectError> {
         let mut tx = self.begin().await?;
         let (state, _) = self.read_removal(tx.as_mut()).await?;
-        let status = Self::removal_status_in(tx.as_mut(), state).await?;
         tx.commit().await?;
-        Ok(status)
+        self.removal_status_of(state).await
     }
 
     /// The page showed the member, in front, a notice naming `bins` (object
@@ -227,6 +225,8 @@ impl ObjectService {
         let mut tx = self.begin().await?;
         let (mut state, _) = self.read_removal(tx.as_mut()).await?;
         if state.removes_from.is_none() {
+            // Under the write lock, so that a plugin turned on meanwhile
+            // opens no bin the member was not told about.
             let holding = tx.removal_bins(None).await?;
             if holding.iter().all(|bin| bins.contains(&bin.object)) {
                 state.removes_from = Some(state.next_date());
@@ -237,23 +237,28 @@ impl ObjectService {
             state.notice_open = false;
         }
         tx.put_removal_state(&state).await?;
-        let status = Self::removal_status_in(tx.as_mut(), state).await?;
         tx.commit().await?;
-        Ok(status)
+        self.removal_status_of(state).await
     }
 
     /// One purge transaction in a workspace kept only on this device. The
     /// clock and the date are read in the same transaction, before anything
     /// is looked for; a failure to read them purges nothing. Refused for
     /// any other workspace, whose server purges it.
-    pub async fn purge_own_batch(&self, run: Uuid, batch: u32) -> Result<OwnPurge, ObjectError> {
+    pub async fn purge_own_batch(&self, run: &mut PurgeRun) -> Result<OwnPurge, ObjectError> {
         let mut tx = self.begin().await?;
-        let (state, now) = self.read_removal(tx.as_mut()).await?;
-        let done = if state.removes_from.is_some_and(|date| now >= date) {
+        let (mut state, mut now) = self.read_removal(tx.as_mut()).await?;
+        let due = |state: RemovalState, now| state.removes_from.is_some_and(|date| now >= date);
+        if due(state, now) && !run.is_ready() {
+            // Read outside the write lock; the date is then read again.
+            tx.commit().await?;
+            self.prepare_purge(run).await?;
+            tx = self.begin().await?;
+            (state, now) = self.read_removal(tx.as_mut()).await?;
+        }
+        let done = if due(state, now) {
             let cutoff = now - RECYCLE_BIN_RETENTION;
-            let (purged, more) = self
-                .purge_batch_in(tx.as_mut(), cutoff, run, batch, now)
-                .await?;
+            let (purged, more) = self.purge_batch_in(tx.as_mut(), cutoff, run, now).await?;
             OwnPurge::Ran { purged, more }
         } else {
             OwnPurge::Held

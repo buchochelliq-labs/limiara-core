@@ -126,7 +126,7 @@ pub use plugin_objects::{AllowlistJoined, ObjectsWoken, PluginObjectsInstalled};
 pub use push::{PushAnswer, PushBatch, PushOperation, PushReport, StepFetch};
 pub use query::{QueryColumn, QueryRequest, QueryResult};
 pub use recycle_bin::{
-    purge_recycle_bin, ClearedLookup, LookupRestore, PurgeOutcome, SkipReason,
+    purge_recycle_bin, ClearedLookup, LookupRestore, PurgeOutcome, PurgeRun, SkipReason,
     RECYCLE_BIN_RETENTION, RECYCLE_BIN_RETENTION_DAYS,
 };
 pub use related::{RelatedList, RelatedTarget, Relationship};

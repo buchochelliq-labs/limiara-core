@@ -134,7 +134,7 @@ impl World {
     async fn purge(&self) -> OwnPurge {
         ObjectService::new(self.store.clone(), ObjectCaller::system(self.tenant))
             .with_own_recycle_bin(self.clock.clone())
-            .purge_own_batch(Uuid::now_v7(), 0)
+            .purge_own_batch(&mut PurgeRun::new())
             .await
             .expect("purge")
     }
@@ -533,7 +533,7 @@ async fn a_purge_that_fails_part_way_leaves_every_record() {
     .expect("trigger");
     let system = ObjectService::new(world.store.clone(), ObjectCaller::system(world.tenant))
         .with_own_recycle_bin(world.clock.clone());
-    assert!(system.purge_own_batch(Uuid::now_v7(), 0).await.is_err());
+    assert!(system.purge_own_batch(&mut PurgeRun::new()).await.is_err());
     for note in &notes {
         assert!(world.holds(note).await);
     }
@@ -557,7 +557,7 @@ async fn a_date_that_cannot_be_read_purges_nothing() {
     world.at(day(23));
     let system = ObjectService::new(world.store.clone(), ObjectCaller::system(world.tenant))
         .with_own_recycle_bin(world.clock.clone());
-    assert!(system.purge_own_batch(Uuid::now_v7(), 0).await.is_err());
+    assert!(system.purge_own_batch(&mut PurgeRun::new()).await.is_err());
     assert!(world.holds(&note).await);
 }
 
@@ -574,7 +574,7 @@ async fn an_engine_that_is_not_a_local_workspaces_keeps_no_date_and_purges_nothi
         .with_replica();
     for engine in [system, replica] {
         assert!(matches!(
-            engine.purge_own_batch(Uuid::now_v7(), 0).await,
+            engine.purge_own_batch(&mut PurgeRun::new()).await,
             Err(ObjectError::PermissionDenied)
         ));
         assert!(engine.removal_status().await.is_err());
@@ -647,4 +647,69 @@ async fn the_bin_of_a_deleted_object_is_named_and_cannot_be_opened() {
     assert!(world.told(&[NOTE], false).await.set);
     world.use_until(22).await;
     assert_eq!(world.purge().await, purged(1));
+}
+
+/// What a run leaves alone is read once, before its first batch; each batch
+/// asks again about what it is about to remove.
+#[tokio::test]
+async fn a_plugin_turned_off_during_a_run_keeps_its_records_and_those_tied_to_them() {
+    let world = World::new().await;
+    let installer = world.install_plugin().await;
+    world
+        .owner
+        .create_field(
+            NOTE,
+            serde_json::from_value(json!({
+                "name": "ticket", "label": "Ticket", "field_type": "master_detail",
+                "reference_object": TICKET,
+            }))
+            .expect("field"),
+            context(),
+        )
+        .await
+        .expect("master-detail");
+    world
+        .owner
+        .create_object(object("task", "Task"), context())
+        .await
+        .expect("task");
+    // The first batch takes these.
+    for _ in 0..platform_objects::recycle_bin::PURGE_BATCH {
+        let task = world.add("custom:task", json!({"name": "Task"})).await;
+        world.delete("custom:task", &task).await;
+    }
+    world.at(day(0) + TimeDelta::minutes(1));
+    let ticket = world.add(TICKET, json!({"name": "Slates"})).await;
+    let note = world
+        .add(
+            NOTE,
+            json!({"name": "Detail", "custom:ticket": ticket.public_id}),
+        )
+        .await;
+    world.delete(TICKET, &ticket).await;
+    let task = world.add("custom:task", json!({"name": "Last"})).await;
+    world.delete("custom:task", &task).await;
+    world.told(&[NOTE, TICKET, "custom:task"], false).await;
+    world.use_until(23).await;
+
+    let app = ObjectService::new(world.store.clone(), ObjectCaller::system(world.tenant))
+        .with_own_recycle_bin(world.clock.clone());
+    let mut run = PurgeRun::new();
+    assert_eq!(
+        app.purge_own_batch(&mut run).await.expect("first"),
+        OwnPurge::Ran {
+            purged: 100,
+            more: true
+        }
+    );
+    installer
+        .suspend_plugin_objects(PLUGIN, context())
+        .await
+        .expect("off");
+    assert_eq!(
+        app.purge_own_batch(&mut run).await.expect("second"),
+        purged(1),
+        "only the last task"
+    );
+    assert!(world.holds(&ticket).await && world.holds(&note).await);
 }
