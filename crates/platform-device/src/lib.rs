@@ -928,6 +928,7 @@ async fn dashboard_card(
         &manifests,
         &card_id,
         host.0.mode == Mode::Replica,
+        true,
     )
     .await
 }

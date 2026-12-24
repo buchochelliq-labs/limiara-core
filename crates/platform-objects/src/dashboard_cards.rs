@@ -1023,6 +1023,18 @@ impl ObjectService {
         Ok(resolved)
     }
 
+    /// Answers one card as [`Self::answer_dashboard_card`] does, and with it
+    /// what a phone shows of the same records on its own map, when the card
+    /// declares one: only a device's host can show it.
+    pub async fn answer_dashboard_card_with_map(
+        &self,
+        plugins: &[&Manifest],
+        card_id: &str,
+        reports: bool,
+    ) -> Result<CardAnswer, ObjectError> {
+        self.answer_card(plugins, card_id, reports, true).await
+    }
+
     /// Answers one card as the member: `card_id` is `<plugin>:<name>` of a
     /// card one of `plugins` declares. `reports` says whether the host
     /// serves reports. A card that does not exist, or that the member may
@@ -1032,6 +1044,16 @@ impl ObjectService {
         plugins: &[&Manifest],
         card_id: &str,
         reports: bool,
+    ) -> Result<CardAnswer, ObjectError> {
+        self.answer_card(plugins, card_id, reports, false).await
+    }
+
+    async fn answer_card(
+        &self,
+        plugins: &[&Manifest],
+        card_id: &str,
+        reports: bool,
+        on_map: bool,
     ) -> Result<CardAnswer, ObjectError> {
         if let Some(id) = card_id.strip_prefix(crate::personal_widgets::PERSONAL_WIDGET_PREFIX) {
             return self.answer_personal_widget(plugins, id).await;
@@ -1051,10 +1073,13 @@ impl ObjectService {
         let (manifest, decl) = find(plugins, &card).ok_or(ObjectError::NotFound)?;
         let mut tx = self.begin().await?;
         let context = self.card_context(tx.as_mut(), reports).await?;
-        let usable = self
+        let mut usable = self
             .usable_card(tx.as_mut(), &context, manifest, decl)
             .await?
             .ok_or(ObjectError::NotFound)?;
+        if let (false, Usable::Query { map, .. }) = (on_map, &mut usable) {
+            *map = None;
+        }
         let route = self
             .card_route(tx.as_mut(), &context, manifest, decl, &usable)
             .await?;

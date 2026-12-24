@@ -44,7 +44,7 @@ fn hiding(object: &str, name: &str) -> Manifest {
 async fn card(member: &ObjectService, plugins: &[&Manifest]) -> Value {
     serde_json::to_value(
         member
-            .answer_dashboard_card(plugins, CARD, true)
+            .answer_dashboard_card_with_map(plugins, CARD, true)
             .await
             .expect("the card"),
     )
@@ -149,6 +149,23 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             "status": field("status"),
         })
     );
+    // A host without a map is answered the plain list, nothing beside it.
+    let plain = serde_json::to_value(
+        ana.answer_dashboard_card(&plugins, CARD, true)
+            .await
+            .expect("the plain card"),
+    )
+    .expect("json");
+    assert_eq!(
+        plain["records"].as_array().map(Vec::len),
+        Some(answer["records"].as_array().expect("records").len())
+    );
+    assert!(plain.get("map").is_none());
+    for record in plain["records"].as_array().expect("records") {
+        for key in ["map", "address", "through"] {
+            assert!(record.get(key).is_none(), "{key} without a map");
+        }
+    }
     let records = answer["records"].as_array().expect("records");
     let ids: Vec<_> = records.iter().map(|record| &record["id"]).collect();
     assert_eq!(ids, [&first.public_id, &second.public_id, &third.public_id]);

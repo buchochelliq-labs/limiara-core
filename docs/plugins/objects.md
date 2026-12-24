@@ -928,7 +928,8 @@ The answers, by presentation:
   "rows": [{ "platform.sales:stage": "proposal", "amount": 12000, "opportunities": 2 }] }
 ```
 
-A `list` card with a `map` also answers `map`, with its `object` and the API
+On a device, a `list` card with a `map` also answers `map` (the server,
+whose pages have no such map, answers the plain list), with its `object` and the API
 names of `address`, `starts`, `ends` and `status`; and in each record its
 `address`, a `map` with the values of `starts`, `ends` and `status`, and
 the fields of `through`. A member who cannot read the address, the start or

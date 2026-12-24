@@ -531,7 +531,7 @@ async fn dashboard_card(
     debug_assert_eq!(principal.workspace.tenant_id, workspace_id);
     let manifests: Vec<&plugin_contract::Manifest> =
         principal.activation.active_manifests().collect();
-    platform_objects_http::dashboard_card(&state, &caller, &manifests, &card_id, true).await
+    platform_objects_http::dashboard_card(&state, &caller, &manifests, &card_id, true, false).await
 }
 
 /// Adds a report to an app of the workspace's active plugins.
