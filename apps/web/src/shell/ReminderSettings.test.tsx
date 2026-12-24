@@ -111,7 +111,7 @@ describe('Settings → Reminders (ADR 0054 §7)', () => {
     expect(status()).toBe('On');
     const warning = container.querySelector('.ui-alert');
     expect(warning?.textContent).toContain('Nothing is shown yet');
-    expect(warning?.textContent).toContain('This phone has not been asked whether the app may notify you.');
+    expect(warning?.textContent).toContain('This phone has not asked you yet whether the app may notify you.');
     await press('Allow notifications');
     expect(said()).toContain('the phone asks whether you allow it');
     expect(client.change).not.toHaveBeenCalled();
