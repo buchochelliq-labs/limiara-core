@@ -267,6 +267,8 @@ export function createDashboardCardsApiClient(workspaceId: string, fetcher: type
     // Without an answer it may still have been saved: sent again at the same version, it is then a conflict.
     const {response, body} = await answered(url, {method, headers: {accept: 'application/json', 'content-type': 'application/json'}, body: JSON.stringify(json)});
     if (!response.ok) throw problemError(response.status, body);
+    // A success that is not the record is no answer of the engine's: a network's own page, say.
+    if (!isRecord(body) || typeof body.id !== 'string') throw new ObjectsApiError('unavailable');
   }
   /** A request's whole answer, or `unavailable` when there is none in time; a body that is not JSON reads as empty. */
   async function answered(url: string, init: RequestInit): Promise<{response: Response; body: unknown}> {

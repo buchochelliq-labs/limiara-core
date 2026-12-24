@@ -10,6 +10,7 @@ import {countTrend, formatCardValue, orderCards} from './format';
 import {cardLayoutKey, readCardLayout, type CardLayout, type CardLayoutScope} from './layout';
 import {DashboardLayoutError, type DashboardLayoutClient} from './layoutStore';
 import {arrivalStartedEvent} from '../device/arrival';
+import {createDeviceSessionClient} from '../device/session';
 import {messageHost} from '../objects/messageLink';
 import {LONG_PRESS_MS, TodayCards, type WorkspaceCardsManagement} from './TodayCards';
 
@@ -1274,10 +1275,10 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(notes(), text);
       notes()?.dispatchEvent(new Event('input', {bubbles: true}));
     });
-    async function opened(runAction = vi.fn(async (..._given: unknown[]) => undefined)) {
+    async function opened(runAction = vi.fn(async (..._given: unknown[]) => undefined), scope?: CardLayoutScope) {
       const answers: {now: CardBody | DashboardCardsError} = {now: answered('vis1')};
       const client = {...host([started()]), runAction, card: vi.fn(async () => { if (answers.now instanceof Error) throw answers.now; return answers.now; })};
-      await mount([card('next_visit', 'next')], client);
+      await mount([card('next_visit', 'next')], client, vi.fn(), scope);
       const again = async (answer: CardBody | DashboardCardsError) => {
         answers.now = answer;
         await act(async () => { window.dispatchEvent(new Event(arrivalStartedEvent)); });
@@ -1385,11 +1386,82 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
       await press();
       expect(client.runAction.mock.calls.map(call => call[3])).toEqual([4, 4]);
       expect(landed).toEqual([4]);
-      expect(plain(next()?.querySelector('[role="alert"]')?.textContent)).toContain('This record changed since the card was shown');
+      expect(plain(next()?.querySelector('[role="alert"]')?.textContent)).toBe('This may already be saved: the record changed since you pressed. The card now shows it as it is.');
       // Told so, the member may still do it, on the record as it is now.
       answers = true;
       await press();
       expect(landed).toEqual([4, 5]);
+    });
+
+    /** A host that saves at the current version and whose first answer is lost, then refuses as `refusals` say. */
+    function lossy(refusals: ObjectsApiError[]) {
+      const now = {version: 4, landed: 0};
+      const run = vi.fn(async (...given: unknown[]) => {
+        const refused = now.landed > 0 ? refusals.shift() : undefined;
+        if (refused) throw refused;
+        if (given[3] !== now.version) throw new ObjectsApiError('conflict', 'records.version_conflict');
+        now.version += 1;
+        now.landed += 1;
+        throw new ObjectsApiError('unavailable');
+      });
+      const body = () => {
+        const next = answered('vis1');
+        if (next.presentation === 'next' && next.record) next.record = {...next.record, version: now.version};
+        return next;
+      };
+      return {now, run, body};
+    }
+
+    it('still does not land twice when other refusals come between', async () => {
+      const between = [
+        new ObjectsApiError('conflict', 'storage.workspace_locked'), new ObjectsApiError('conflict', 'storage.key_unavailable'),
+        new ObjectsApiError('conflict', 'sync.lease_expired'), new ObjectsApiError('unavailable', 'auth.required'),
+        new ObjectsApiError('denied'), new ObjectsApiError('missing'), new ObjectsApiError('unavailable'),
+      ];
+      const count = between.length;
+      const {now, run, body} = lossy(between);
+      const {again} = await opened(run);
+      await press();
+      await press();
+      await again(body());
+      for (let index = 0; index <= count; index += 1) { await press(); await again(body()); }
+      expect(run.mock.calls.map(call => call[3])).toEqual(Array.from({length: count + 2}, () => 4));
+      expect(now.landed).toBe(1);
+    });
+
+    it('sends at the version on screen after a refusal that shows nothing was saved', async () => {
+      const {client, again} = await opened(vi.fn(async (..._given: unknown[]) => { throw new ObjectsApiError('invalid', 'validation.failed', []); }));
+      await press();
+      await press();
+      const later = answered('vis1');
+      if (later.presentation === 'next' && later.record) later.record = {...later.record, version: 5};
+      await again(later);
+      await press();
+      expect(client.runAction.mock.calls.map(call => call[3])).toEqual([4, 5]);
+    });
+
+    it('remembers an action without an answer when the card is built again, for that member and workspace only', async () => {
+      const scope = {workspaceId: 'ws-lost', memberId: 'ada', appId: 'app'};
+      const {now, run, body} = lossy([]);
+      await opened(run, scope);
+      await press();
+      await press();
+      const rebuilt = async (scopeNow: CardLayoutScope) => {
+        act(() => root?.unmount());
+        container?.remove();
+        await mount([card('next_visit', 'next')], {...host([body()]), runAction: run}, vi.fn(), scopeNow);
+        await press();
+        await press();
+      };
+      await rebuilt(scope);
+      expect(run.mock.calls.map(call => call[3])).toEqual([4, 4]);
+      expect(now.landed).toBe(1);
+      await rebuilt({...scope, memberId: 'eva'});
+      expect(run.mock.calls.at(-1)?.[3]).toBe(5);
+      // Signing out, or a switch of workspace, forgets it (this one was sent at 5, and the record is at 6 now).
+      await createDeviceSessionClient(async () => new Response('{}', {status: 500})).signOut().catch(() => undefined);
+      await rebuilt({...scope, memberId: 'eva'});
+      expect(run.mock.calls.at(-1)?.[3]).toBe(6);
     });
 
     it('names the record whose action failed after another took the card', async () => {

@@ -18,19 +18,6 @@ export const fixtureNavigation: NavigationContribution[] = [
   {id: 'contacts-organisations', label: 'Organisations', route: '/contacts/organisations', icon: 'organisations', order: 110},
 ];
 
-export class WorkspaceRequestSequence {
-  private latest = 0;
-
-  begin() {
-    this.latest += 1;
-    return this.latest;
-  }
-
-  isCurrent(sequence: number) {
-    return sequence === this.latest;
-  }
-}
-
 async function api<T>(path: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api/v1${path}`, {headers: {'content-type': 'application/json'}, signal});
   if (!response.ok) {
@@ -53,8 +40,8 @@ export const FEATURES_READ_MS = 30_000;
 export async function loadShellContext(signal?: AbortSignal): Promise<{workspaces: Workspace[]; user: SessionUser}> {
   try {
     const [workspaceResult, userResult] = await Promise.all([
-      api<{data: Workspace[]}>('/workspaces', signal),
-      api<{user: {id: string; display_name: string}}>('/me', signal),
+      within(FEATURES_READ_MS, signal, ending => api<{data: Workspace[]}>('/workspaces', ending)),
+      within(FEATURES_READ_MS, signal, ending => api<{user: {id: string; display_name: string}}>('/me', ending)),
     ]);
     return {
       workspaces: workspaceResult.data,

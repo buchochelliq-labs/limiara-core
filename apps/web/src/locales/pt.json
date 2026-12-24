@@ -532,6 +532,7 @@
   "today.next.refused": "Não foi guardado:",
   "today.next.not_offered": "Isso já não está disponível neste registo. O cartão mostra-o agora como está.",
   "today.next.changed": "Este registo mudou desde que o cartão foi mostrado. O cartão mostra-o agora como está; tente novamente.",
+  "today.next.maybe_saved": "Isto pode já estar guardado: o registo mudou desde que premiu. O cartão mostra-o agora como está.",
   "today.next.denied": "Não tem permissão para fazer isso.",
   "today.next.missing": "Este registo já não está disponível.",
   "today.next.failed": "Não foi possível guardar. Tente novamente daqui a pouco.",

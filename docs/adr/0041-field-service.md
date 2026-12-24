@@ -956,6 +956,9 @@ Android are not offered.
   still being saved cannot be sent again, whatever the card showed since.
   Without an answer in 30 seconds it may be: at the version it was first
   sent at, so the engine refuses it as a conflict if the first was saved.
+  The app remembers that version, in memory and past the card, until the
+  action succeeds or meets that conflict, or the member switches workspace
+  or signs out; a lock or any other refusal in between changes nothing.
   Both belong to one record: when another takes the card, nothing typed
   for the first can be confirmed on it. The page's own features, read every
   15 seconds and when the app comes back, are refused with the same code,
@@ -965,8 +968,10 @@ Android are not offered.
   app in front, also while a read is still out, under a
   cover that hides all of it while the files are locked, and through a
   server or connection failure without one. Leaving the app stops that
-  time, and coming back goes on from there; only a read that succeeds
-  starts it anew. No key reaches the page under the cover, and focus
+  time, and coming back goes on from there, the time without an answer
+  included, though the read itself starts over; only a read that succeeds
+  starts it anew. Leaving never ends a first load or a switch of
+  workspace. No key reaches the page under the cover, and focus
   returns to where it was after it. After the 60 seconds the page gives way
   to an error. Any other refusal of the card or the features, an answer
   that is not the API's, a card that is gone, a change of access and

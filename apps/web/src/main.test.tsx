@@ -17,7 +17,7 @@ const features = {navigation: [{id: 'reports', label: 'Reports', route: '/report
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
 
 /** What the host answers for the workspace's features now: a refusal, or a failure to answer, at once or never. */
-let answer: {status: number; body: unknown} | 'unreachable' | 'silent' | 'web page' | {after: number} | Promise<never>;
+let answer: {status: number; body: unknown} | 'unreachable' | 'silent' | 'web page' | {after: number; status?: number} | Promise<never>;
 let asked = 0;
 let visible: 'visible' | 'hidden';
 
@@ -39,7 +39,7 @@ beforeEach(() => {
       if (answer instanceof Promise) return answer;
       if (answer === 'unreachable') throw new TypeError('no answer');
       if (answer === 'silent') return new Promise<Response>(() => undefined);
-      if (typeof answer === 'object' && 'after' in answer) { const {after} = answer; return new Promise<Response>(resolve => { setTimeout(() => resolve(json(200, features)), after); }); }
+      if (typeof answer === 'object' && 'after' in answer) { const {after, status = 200} = answer; return new Promise<Response>(resolve => { setTimeout(() => resolve(json(status, status === 200 ? features : {})), after); }); }
       if (answer === 'web page') return new Response('<!doctype html><p>Sign in to the network</p>', {status: 200, headers: {'content-type': 'text/html'}});
       return json(answer.status, answer.body);
     }
@@ -207,6 +207,59 @@ describe('the workspace\'s features, read again', slow, () => {
     await pass(29_000);
     expect(failed()).toBe(false);
     await pass(1_500);
+    expect(failed()).toBe(true);
+  });
+
+  describe.each([['the first load', false], ['a switch of workspace', true]])('leaving and coming back during %s', (_name, switching) => {
+    async function loading(next: typeof answer) {
+      if (!switching) answer = next;
+      await start();
+      if (switching) {
+        answer = next;
+        const select = Array.from(document.querySelectorAll('select')).find(item => item.querySelector(`option[value="${other}"]`));
+        await act(async () => { select!.value = other; select!.dispatchEvent(new Event('change', {bubbles: true})); });
+      }
+      await pass(1_000);
+      await leaves();
+      await pass(1_000);
+      await returns();
+    }
+    const shown = () => document.body.textContent?.includes('Reports') ?? false;
+
+    it('opens on a good answer', async () => {
+      await loading({after: 5_000});
+      expect(shown()).toBe(false);
+      await pass(5_000);
+      expect(shown()).toBe(true);
+      expect(asked).toBe(switching ? 2 : 1);
+    });
+
+    it('says that it failed, and opens later', async () => {
+      await loading({after: 5_000, status: 503});
+      answer = {status: 200, body: features};
+      await pass(5_000);
+      expect(failed()).toBe(true);
+      await pass(15_000);
+      expect(shown()).toBe(true);
+    });
+
+    it('says that it failed without an answer', async () => {
+      await loading('silent');
+      await pass(31_000);
+      expect(failed()).toBe(true);
+    });
+  });
+
+  it('does not keep the pages longer for a member who comes and goes while nothing answers', async () => {
+    await start();
+    answer = 'silent';
+    await refresh();
+    for (let index = 0; index < 15; index += 1) {
+      await pass(5_000);
+      await leaves();
+      await pass(1_000);
+      await returns();
+    }
     expect(failed()).toBe(true);
   });
 

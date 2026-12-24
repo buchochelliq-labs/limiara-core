@@ -287,6 +287,11 @@ describe('a next card\'s quick actions and checklist (ADR 0041 §8)', () => {
     expect(JSON.parse(String(tickInit?.body))).toEqual({'platform.fieldservice:done': true, expected_version: 2});
   });
 
+  it('does not take a success that is not the record for saved', async () => {
+    const page = vi.fn<typeof fetch>(async () => new Response('<!doctype html>', {status: 200}));
+    for (const fetcher of [page, respond(200, {}), respond(200, null)]) await expect(createDashboardCardsApiClient('ws', fetcher).runAction?.('a:b', 'r', 'done', 1, {})).rejects.toMatchObject({reason: 'unavailable'});
+  });
+
   it('waits 30 seconds for a write or a message, then answers that it could not, and ends the request', async () => {
     vi.useFakeTimers();
     try {
