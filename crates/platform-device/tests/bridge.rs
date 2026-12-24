@@ -1444,11 +1444,7 @@ async fn the_replica_forgets_records_the_server_purged() {
     assert_eq!(row["id"], json!(acme.public_id), "{bin}");
     assert_eq!(row["deleted_by"]["id"], json!(deleter), "{bin}");
     assert!(row["kept_until"].is_string(), "{bin}");
-    assert_eq!(
-        row["can_restore"],
-        json!(false),
-        "the server's admin owns it"
-    );
+    assert_eq!(row["can_restore"], json!(true), "the member owns it");
     let (status, types) = world
         .call("GET", &world.path("/recycle-bin/types"), None)
         .await;
