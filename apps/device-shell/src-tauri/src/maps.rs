@@ -1,0 +1,299 @@
+//! The phone's own map under a page of the app (ADR 0041 §10), for the web
+//! shell, and the shell's half of the `device.map` capability.
+//!
+//! - `GET /api/device/map` answers `{"available"}`: whether this device
+//!   draws maps (only the iPhone app) and a workspace is open.
+//! - `POST /api/device/map` draws records on it, by object, address field
+//!   and id, each with how it looks and the words said beside its name.
+//!   It answers the map's number, which every later request names, and
+//!   the records that have a pin (`placed`). With `map`, the records take
+//!   the place of that map's.
+//! - `PUT /api/device/map/view` says which rectangle the page leaves free
+//!   for the map, whether something covers it, and which pin the page
+//!   shows the details of.
+//! - `GET /api/device/map/next?map=&after=` waits up to 25 seconds for
+//!   something to change after the change `after`: `200` with the same
+//!   answer, and the record whose pin was tapped; or `204`.
+//! - `POST /api/device/map/position` with `{"map", "shown"}` shows the
+//!   member where they are, or hides it, and answers `shown`, `off` or
+//!   `denied`. The position itself is never answered: it does not leave
+//!   the phone's map.
+//! - `DELETE /api/device/map?map=` ends it.
+//!
+//! The map ends by itself when the workspace closes or locks, and when the
+//! page is loaded again. A request that names a map that ended answers
+//! `410 device.map_gone`.
+//!
+//! The names and places are read in the shell, as the member
+//! ([`platform_device::maps`]); the page never sends or receives one, and
+//! the phone is handed only what it draws ([`handed`]).
+
+use device_maps::{Draw, MapsError, Position, Shown, State};
+use http::{Method, Request, Response, StatusCode};
+use platform_device::app::Controller;
+use platform_device::capabilities::{CapabilityError, PluginDeclaration};
+use platform_device::maps::{Drawing, MapError, MapHandle, MapRequest, MapView, PinLook};
+use serde::Deserialize;
+use serde_json::json;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Whether there is a map, and drawing on it.
+pub const MAP_PATH: &str = "/api/device/map";
+/// Where the page leaves room for it.
+pub const MAP_VIEW_PATH: &str = "/api/device/map/view";
+/// What changed of it.
+pub const MAP_NEXT_PATH: &str = "/api/device/map/next";
+/// The member's own position on it.
+pub const MAP_POSITION_PATH: &str = "/api/device/map/position";
+
+/// How long a request for the next change waits.
+const NEXT_WAIT: Duration = Duration::from_secs(25);
+/// How long before a drawing the phone refused is handed to it again: a
+/// map to clear is on screen meanwhile.
+const RETRY_AFTER: Duration = Duration::from_secs(1);
+/// The most bytes of a request: fifty records with their words.
+const REQUEST_MAX: usize = 64 * 1024;
+
+/// What the maps plugin declares: the map's pins and nothing else.
+pub fn declaration() -> Result<PluginDeclaration, CapabilityError> {
+    PluginDeclaration::new(device_maps::NAME, &["device.map"])
+}
+
+/// The phone's native half. An error is only logged, by its code.
+pub trait Surface: Send + Sync {
+    fn state(&self) -> Result<State, MapsError>;
+    fn draw(&self, draw: &Draw) -> Result<(), MapsError>;
+    /// Asks the member, if the phone never did, and waits for them.
+    fn position(&self, map: u64, shown: bool) -> Result<Position, MapsError>;
+}
+
+/// What the native half is handed: exactly what it draws.
+pub fn handed(drawing: Option<&Drawing>) -> Draw {
+    let look = |look| match look {
+        PinLook::Next => device_maps::Look::Next,
+        PinLook::Finished => device_maps::Look::Finished,
+        PinLook::Stopped => device_maps::Look::Stopped,
+        PinLook::Other => device_maps::Look::Other,
+    };
+    Draw {
+        drawing: drawing.map(|drawing| device_maps::Drawing {
+            map: drawing.map,
+            pins: drawing
+                .pins
+                .iter()
+                .map(|pin| device_maps::Pin {
+                    number: pin.number,
+                    label: pin.label.clone(),
+                    look: look(pin.look),
+                    latitude: pin.latitude,
+                    longitude: pin.longitude,
+                    beside: pin.beside,
+                })
+                .collect(),
+            frame: device_maps::Frame {
+                x: drawing.view.frame.x,
+                y: drawing.view.frame.y,
+                width: drawing.view.frame.width,
+                height: drawing.view.frame.height,
+            },
+            covered: drawing.view.covered,
+            selected: drawing.view.selected,
+        }),
+    }
+}
+
+/// Hands the phone what to draw each time it changes, until the app
+/// closes. One the phone refused is handed again until it takes it or
+/// there is a newer one: nothing to draw is what clears the map.
+pub async fn follow(mut handle: MapHandle, surface: Arc<dyn Surface>) {
+    let mut refused = None;
+    loop {
+        let draw = tokio::select! {
+            changed = handle.changed() => match changed {
+                Ok(drawing) => handed(drawing.as_ref()),
+                Err(_) => return,
+            },
+            () = tokio::time::sleep(RETRY_AFTER), if refused.is_some() => {
+                match refused.take() {
+                    Some(last) => last,
+                    None => continue,
+                }
+            }
+        };
+        let native = surface.clone();
+        let given = draw.clone();
+        refused = match tokio::task::spawn_blocking(move || native.draw(&given)).await {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => {
+                eprintln!("the map could not be changed: {error}");
+                Some(draw)
+            }
+            Err(_) => Some(draw),
+        };
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct PlacedView {
+    map: u64,
+    #[serde(flatten)]
+    view: MapView,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PositionAsked {
+    map: u64,
+    shown: bool,
+}
+
+/// The shell's map routes, and the phone's half when the device has it.
+#[derive(Default)]
+pub struct Maps {
+    surface: Option<Arc<dyn Surface>>,
+}
+
+fn refused(error: MapError) -> Response<Vec<u8>> {
+    let status = match error {
+        MapError::NoWorkspace | MapError::Locked => StatusCode::CONFLICT,
+        MapError::Invalid => StatusCode::BAD_REQUEST,
+        MapError::NotAvailable => StatusCode::NOT_FOUND,
+        MapError::Gone => StatusCode::GONE,
+        MapError::Unread => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    crate::problem(status, error.code(), &error.to_string())
+}
+
+fn unavailable() -> Response<Vec<u8>> {
+    crate::problem(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "device.map_unavailable",
+        "this device draws no map",
+    )
+}
+
+/// The number `name` in `query`.
+fn number(query: Option<&str>, name: &str) -> Option<u64> {
+    query?.split('&').find_map(|part| {
+        let (key, value) = part.split_once('=')?;
+        (key == name).then(|| value.parse().ok()).flatten()
+    })
+}
+
+impl Maps {
+    /// The routes over the phone's half.
+    pub fn new(surface: Arc<dyn Surface>) -> Self {
+        Self {
+            surface: Some(surface),
+        }
+    }
+
+    /// Whether `path` is one of the map's.
+    pub fn answers(path: &str) -> bool {
+        matches!(
+            path,
+            MAP_PATH | MAP_VIEW_PATH | MAP_NEXT_PATH | MAP_POSITION_PATH
+        )
+    }
+
+    /// Answers one request to the routes.
+    pub async fn respond(
+        &self,
+        controller: &Arc<Controller>,
+        request: &Request<Vec<u8>>,
+    ) -> Response<Vec<u8>> {
+        let maps = controller.local_services().maps();
+        let path = request.uri().path();
+        if (request.method(), path) == (&Method::GET, MAP_PATH) {
+            let available = maps.is_open() && self.draws().await;
+            return crate::json_response(StatusCode::OK, &json!({"available": available}));
+        }
+        let Some(surface) = &self.surface else {
+            return unavailable();
+        };
+        let body = request.body();
+        if body.len() > REQUEST_MAX {
+            return refused(MapError::Invalid);
+        }
+        let query = request.uri().query();
+        let done = |answer: Result<(), MapError>| match answer {
+            Ok(()) => crate::plain(StatusCode::NO_CONTENT),
+            Err(error) => refused(error),
+        };
+        match (request.method(), path) {
+            (&Method::POST, MAP_PATH) => {
+                let Ok(asked) = serde_json::from_slice::<MapRequest>(body) else {
+                    return refused(MapError::Invalid);
+                };
+                match maps.show(asked).await {
+                    Ok(answer) => crate::json_response(StatusCode::OK, &json!(answer)),
+                    Err(error) => refused(error),
+                }
+            }
+            (&Method::DELETE, MAP_PATH) => match number(query, "map") {
+                Some(map) => {
+                    maps.hide(map);
+                    crate::plain(StatusCode::NO_CONTENT)
+                }
+                None => refused(MapError::Invalid),
+            },
+            (&Method::PUT, MAP_VIEW_PATH) => {
+                done(match serde_json::from_slice::<PlacedView>(body) {
+                    Ok(PlacedView { map, view }) => maps.view(map, view),
+                    Err(_) => Err(MapError::Invalid),
+                })
+            }
+            (&Method::GET, MAP_NEXT_PATH) => {
+                let (Some(map), Some(after)) = (number(query, "map"), number(query, "after"))
+                else {
+                    return refused(MapError::Invalid);
+                };
+                match maps.next(map, after, NEXT_WAIT).await {
+                    Ok(Some(answer)) => crate::json_response(StatusCode::OK, &json!(answer)),
+                    Ok(None) => crate::plain(StatusCode::NO_CONTENT),
+                    Err(error) => refused(error),
+                }
+            }
+            (&Method::POST, MAP_POSITION_PATH) => {
+                let Ok(PositionAsked { map, shown }) = serde_json::from_slice(body) else {
+                    return refused(MapError::Invalid);
+                };
+                if !maps.is_shown(map) {
+                    return refused(MapError::Gone);
+                }
+                let native = surface.clone();
+                let answered =
+                    tokio::task::spawn_blocking(move || native.position(map, shown)).await;
+                // The phone's question can stay on screen for long.
+                if !maps.is_shown(map) {
+                    return refused(MapError::Gone);
+                }
+                let position = match answered {
+                    Ok(Ok(answer)) => match answer.position {
+                        Shown::Shown => "shown",
+                        Shown::Off => "off",
+                        Shown::Denied => "denied",
+                    },
+                    Ok(Err(error)) => {
+                        eprintln!("the position could not be shown: {error}");
+                        return unavailable();
+                    }
+                    Err(_) => return unavailable(),
+                };
+                crate::json_response(StatusCode::OK, &json!({"position": position}))
+            }
+            _ => crate::plain(StatusCode::METHOD_NOT_ALLOWED),
+        }
+    }
+
+    /// Whether the phone says it draws maps.
+    async fn draws(&self) -> bool {
+        let Some(native) = self.surface.clone() else {
+            return false;
+        };
+        tokio::task::spawn_blocking(move || native.state())
+            .await
+            .is_ok_and(|state| state.is_ok_and(|state| state.available))
+    }
+}

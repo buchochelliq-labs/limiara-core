@@ -24,6 +24,8 @@
 //! - `/api/device/reminders` keeps the member's setting for the notices
 //!   some minutes before their own records, and answers a tap on one, on
 //!   the iPhone app only (`reminders`);
+//! - `/api/device/map` draws records on the phone's own map, in the
+//!   rectangle a page leaves for it, on the iPhone app only (`maps`);
 //! - `/api/device/energy` answers the phone's battery reports, exports
 //!   them, and turns sharing their daily summaries with the signed-in
 //!   workspace on and off (`energy`);
@@ -59,6 +61,7 @@ pub mod extend;
 pub mod fixture;
 pub mod keychain;
 pub mod local;
+pub mod maps;
 pub mod message_open;
 #[cfg(any(mobile, test))]
 pub mod phone;
@@ -134,6 +137,9 @@ pub struct Shell {
     /// The notices before the member's own records, where the device has
     /// them.
     reminders: Arc<reminders::Reminders>,
+    /// The map under a page, where the device draws one (ADR 0041 §10):
+    /// only the iPhone app.
+    maps: Arc<maps::Maps>,
     /// The platform's file sheets, for manual exports and restore.
     files: backup::FileState,
     /// An automatic backup after a change is on its way: later changes
@@ -247,6 +253,7 @@ impl Shell {
             arrival: Arc::new(arrival::Arrivals::none()),
             activity: Arc::new(activity::Activities::none()),
             reminders: Arc::new(reminders::Reminders::none()),
+            maps: Arc::new(maps::Maps::default()),
             files: backup::FileState::none(),
             backup_asked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             appearance: appearance::AppearanceState::default(),
@@ -360,6 +367,12 @@ impl Shell {
     /// Where `/api/device/reminders` reaches the phone's notices.
     pub fn with_reminders(mut self, reminders: reminders::Reminders) -> Self {
         self.reminders = Arc::new(reminders);
+        self
+    }
+
+    /// Where `/api/device/map` reaches the phone's map.
+    pub fn with_maps(mut self, maps: maps::Maps) -> Self {
+        self.maps = Arc::new(maps);
         self
     }
 
@@ -497,6 +510,10 @@ impl Shell {
             let response = self.reminders.respond(&self.controller, &request).await;
             return secure(no_store(response));
         }
+        if maps::Maps::answers(&path) {
+            let response = self.maps.respond(&self.controller, &request).await;
+            return secure(no_store(response));
+        }
         if path == message_open::MESSAGE_PATH {
             let response = self.message_open.respond(&request).await;
             return secure(no_store(response));
@@ -569,6 +586,11 @@ impl Shell {
         }
         match self.asset(&path) {
             Some(asset) => {
+                // The page is loaded again: the map the one before it
+                // showed is over, and nothing else would end it.
+                if asset.mime_type.starts_with("text/html") {
+                    self.controller.local_services().maps().page_loaded();
+                }
                 let mut response = Response::new(if request.method() == Method::HEAD {
                     Vec::new()
                 } else {

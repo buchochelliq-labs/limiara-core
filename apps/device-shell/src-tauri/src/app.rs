@@ -763,6 +763,8 @@ fn phone_notices(
                     tauri::async_runtime::block_on(async {
                         controller.activity_foreground().await;
                         controller.reminders_foreground().await;
+                        // The lease may have run out while the app slept.
+                        controller.local_services().maps().refresh().await;
                     });
                 }
                 // Waits for the page: it names no record.
@@ -789,6 +791,81 @@ fn phone_notices(
         crate::activity::Activities::new(screen, handle),
         crate::reminders::Reminders::new(center),
     )
+}
+
+/// The phone's map, through the maps plugin.
+#[cfg(target_os = "ios")]
+struct PhoneMap(device_maps::Maps<tauri::Wry>);
+
+#[cfg(target_os = "ios")]
+impl crate::maps::Surface for PhoneMap {
+    fn state(&self) -> Result<device_maps::State, device_maps::MapsError> {
+        self.0.state()
+    }
+
+    fn draw(&self, draw: &device_maps::Draw) -> Result<(), device_maps::MapsError> {
+        self.0.draw(draw)
+    }
+
+    fn position(
+        &self,
+        map: u64,
+        shown: bool,
+    ) -> Result<device_maps::Position, device_maps::MapsError> {
+        self.0.position(map, shown)
+    }
+}
+
+/// The map under a page (ADR 0041 §10): the plugin gets the `device.map`
+/// grant and nothing else, is handed what to draw, and its reports go back
+/// to the map's service. Without the plugin or the grant the device has no
+/// map.
+#[cfg(target_os = "ios")]
+fn phone_maps(app: &tauri::App<tauri::Wry>, controller: &Controller) -> crate::maps::Maps {
+    use tauri::Manager as _;
+    let Some(native) = app
+        .try_state::<device_maps::Maps<tauri::Wry>>()
+        .map(|maps| maps.inner().clone())
+    else {
+        return crate::maps::Maps::default();
+    };
+    let granted = crate::maps::declaration().and_then(|declaration| {
+        let grant = controller.grant(&declaration);
+        Ok((grant.map()?, grant.map()?))
+    });
+    let (drawings, reports) = match granted {
+        Ok(handles) => handles,
+        Err(error) => {
+            eprintln!("the maps plugin did not start: {error}");
+            return crate::maps::Maps::default();
+        }
+    };
+    let surface: Arc<dyn crate::maps::Surface> = Arc::new(PhoneMap(native.clone()));
+    tauri::async_runtime::spawn(crate::maps::follow(drawings, surface.clone()));
+    let follow = move || {
+        let mut delay = std::time::Duration::from_millis(250);
+        loop {
+            match native.next() {
+                Ok(device_maps::Event::Tapped { map, number }) => reports.tapped(map, number),
+                Ok(device_maps::Event::Picture { map, missing }) => reports.picture(map, missing),
+                Err(error) => {
+                    // Its code only: never what it was handed.
+                    eprintln!("the maps plugin could not be read: {error}");
+                    std::thread::sleep(delay);
+                    delay = (delay * 2).min(std::time::Duration::from_secs(30));
+                    continue;
+                }
+            }
+            delay = std::time::Duration::from_millis(250);
+        }
+    };
+    if let Err(error) = std::thread::Builder::new()
+        .name("device-maps".into())
+        .spawn(follow)
+    {
+        eprintln!("the maps plugin's reports could not be followed: {error}");
+    }
+    crate::maps::Maps::new(surface)
 }
 
 /// Writes the diagnostics the Settings app shows: how many local
@@ -1100,7 +1177,8 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
         .plugin(device_contacts::init())
         .plugin(device_speech::init())
         .plugin(device_arrival::init())
-        .plugin(device_notices::init());
+        .plugin(device_notices::init())
+        .plugin(device_maps::init());
     // The route probe is a test plugin (ADR 0034 §9): debug builds only.
     if cfg!(debug_assertions) {
         builder = builder.plugin(device_route_probe::init());
@@ -1256,6 +1334,7 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                 let controller = opened.controller().clone();
                 let arrival = phone_arrival(app, controller.clone());
                 let (activity, reminders) = phone_notices(app, controller.clone());
+                let maps = phone_maps(app, &controller);
                 let opened = opened
                     .with_address(phone_address(app, &directory, controller.clone()))
                     .with_contact_add(phone_contact_add(app, controller))
@@ -1264,7 +1343,8 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                     .with_speech(phone_speech(app))
                     .with_arrival(arrival)
                     .with_activity(activity)
-                    .with_reminders(reminders);
+                    .with_reminders(reminders)
+                    .with_maps(maps);
                 let workspaces = directory.join("workspaces");
                 match system {
                     Some(system) => {

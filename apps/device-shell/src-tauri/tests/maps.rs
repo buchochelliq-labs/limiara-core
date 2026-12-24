@@ -1,0 +1,366 @@
+//! The map's routes (ADR 0041 §10) with a phone standing in for the native
+//! half: it is handed numbers, words and places and never a record's id, a
+//! drawing it refuses is handed again, the member's position is answered
+//! as shown or not and never as a place, and a page loaded again ends the
+//! map of the one before it.
+
+use device_maps::{Draw, Look, MapsError, Position, Shown, State};
+use device_shell::maps::{
+    self, Maps, Surface, MAP_NEXT_PATH, MAP_PATH, MAP_POSITION_PATH, MAP_VIEW_PATH,
+};
+use device_shell::{Asset, Shell};
+use http::Request;
+use platform_device::app::{
+    AppSettings, Browser, Controller, LoopbackRedirects, MemoryVault, Services,
+};
+use platform_device::MemoryKeys;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const PLUGIN: &str = "platform.fieldservice";
+const VISIT: &str = "platform.fieldservice:visit";
+const ADDRESS: &str = "platform.fieldservice:address";
+
+struct NoBrowser;
+
+impl Browser for NoBrowser {
+    fn open(&self, _url: &str) -> Result<(), String> {
+        Err("no browser in tests".into())
+    }
+}
+
+/// A phone that records what it draws.
+struct Phone {
+    phone: bool,
+    answers: Shown,
+    /// How many of the next drawings fail.
+    failing: Mutex<usize>,
+    drawn: Mutex<Vec<Draw>>,
+    asked: Mutex<Vec<(u64, bool)>>,
+}
+
+impl Phone {
+    fn new(answers: Shown) -> Arc<Self> {
+        Arc::new(Self {
+            phone: true,
+            answers,
+            failing: Mutex::new(0),
+            drawn: Mutex::new(Vec::new()),
+            asked: Mutex::new(Vec::new()),
+        })
+    }
+}
+
+impl Surface for Phone {
+    fn state(&self) -> Result<State, MapsError> {
+        Ok(State {
+            available: self.phone,
+        })
+    }
+
+    fn draw(&self, draw: &Draw) -> Result<(), MapsError> {
+        let mut failing = self.failing.lock().expect("failing");
+        if *failing > 0 {
+            *failing -= 1;
+            return Err(MapsError::Platform("busy".into()));
+        }
+        self.drawn.lock().expect("drawn").push(draw.clone());
+        Ok(())
+    }
+
+    fn position(&self, map: u64, shown: bool) -> Result<Position, MapsError> {
+        self.asked.lock().expect("asked").push((map, shown));
+        Ok(Position {
+            position: if shown { self.answers } else { Shown::Off },
+        })
+    }
+}
+
+fn controller(directory: &std::path::Path) -> Arc<Controller> {
+    Controller::new(
+        directory.join("workspaces"),
+        AppSettings {
+            redirect_uri: "http://127.0.0.1:47185/callback".into(),
+            device_name: "Test".into(),
+            platform: "ios".into(),
+        },
+        Services {
+            vault: Arc::new(MemoryVault::default()),
+            keys: Arc::new(MemoryKeys::new()),
+            local_workspaces: Arc::new(platform_device::app::MemoryLocalWorkspaces::default()),
+            local_keys: Arc::new(platform_device::app::MemoryLocalKeys::default()),
+            backup_keys: Arc::new(platform_device::backup::MemoryBackupKeys::default()),
+            backup_folders: Arc::new(platform_device::auto_backup::NoBackupFolders),
+            browser: Arc::new(NoBrowser),
+            redirects: Arc::new(
+                LoopbackRedirects::new("http://127.0.0.1:47185/callback").expect("loopback"),
+            ),
+        },
+    )
+}
+
+fn shell(directory: &std::path::Path, phone: Option<Arc<Phone>>) -> Shell {
+    let assets = HashMap::from([
+        (
+            "/index.html".to_owned(),
+            Asset {
+                bytes: b"<div id=\"root\"></div>".to_vec(),
+                mime_type: "text/html".into(),
+            },
+        ),
+        (
+            "/app.js".to_owned(),
+            Asset {
+                bytes: Vec::new(),
+                mime_type: "text/javascript".into(),
+            },
+        ),
+    ]);
+    let shell = Shell::new(
+        controller(directory),
+        Arc::new(assets),
+        directory.join("demonstration"),
+    );
+    match phone {
+        Some(phone) => {
+            // As the app starts the plugin: its grant, then what to draw.
+            let handle = maps::declaration()
+                .and_then(|declaration| shell.controller().grant(&declaration).map())
+                .expect("granted");
+            let surface: Arc<dyn Surface> = phone;
+            tokio::spawn(maps::follow(handle, surface.clone()));
+            shell.with_maps(Maps::new(surface))
+        }
+        None => shell,
+    }
+}
+
+async fn call(shell: &Shell, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(format!("limiara://localhost{path}"));
+    if body.is_some() {
+        request = request.header("content-type", "application/json");
+    }
+    let bytes = body
+        .map(|body| serde_json::to_vec(&body).expect("body"))
+        .unwrap_or_default();
+    let response = shell.respond(request.body(bytes).expect("request")).await;
+    (
+        response.status().as_u16(),
+        serde_json::from_slice(response.body()).unwrap_or(Value::Null),
+    )
+}
+
+/// Waits until what the phone was last handed passes `check`.
+async fn drawn(phone: &Phone, what: &str, check: impl Fn(&Draw) -> bool) -> Draw {
+    for _ in 0..800 {
+        let last = phone.drawn.lock().expect("drawn").last().cloned();
+        if let Some(last) = last.filter(|last| check(last)) {
+            return last;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the phone was never handed {what}");
+}
+
+async fn open(shell: &Shell, name: &str) -> uuid::Uuid {
+    shell
+        .controller()
+        .create_local_with(name, "Ada", &[PLUGIN.to_owned()])
+        .await
+        .expect("created")
+        .id
+}
+
+/// A visit with a map position, through the bridge; answers its id.
+async fn visit(shell: &Shell, workspace: uuid::Uuid) -> String {
+    let base = format!("/api/v1/workspaces/{workspace}/objects");
+    let (status, job) = call(
+        shell,
+        "POST",
+        &format!("{base}/platform.fieldservice:job/records"),
+        Some(json!({"name": "Boiler job"})),
+    )
+    .await;
+    assert_eq!(status, 201, "{job}");
+    let (status, visit) = call(
+        shell,
+        "POST",
+        &format!("{base}/{VISIT}/records"),
+        Some(json!({
+            "name": "Boiler",
+            "platform.fieldservice:job": job["id"],
+            "platform.fieldservice:scheduled_start": chrono::Utc::now().to_rfc3339(),
+            ADDRESS: {"line1": "Rua Garrett 45", "locality": "Lisboa", "country": "PT",
+                      "latitude": 38.7106, "longitude": -9.1423},
+        })),
+    )
+    .await;
+    assert_eq!(status, 201, "{visit}");
+    visit["id"].as_str().expect("id").to_owned()
+}
+
+fn asking(visit: &str) -> Value {
+    json!({
+        "object": VISIT,
+        "address": ADDRESS,
+        "pins": [{"record": visit, "look": "next", "detail": "10:30, Next"}],
+    })
+}
+
+#[tokio::test]
+async fn a_device_without_the_native_half_has_no_map() {
+    let directory = tempfile::tempdir().expect("dir");
+    let shell = shell(directory.path(), None);
+    shell.controller().resume().await;
+    open(&shell, "Tuga").await;
+    assert_eq!(
+        call(&shell, "GET", MAP_PATH, None).await,
+        (200, json!({"available": false}))
+    );
+    let (status, refused) = call(&shell, "POST", MAP_PATH, Some(asking("vis_1"))).await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (503, &json!("device.map_unavailable"))
+    );
+    shell.controller().shut_down().await;
+}
+
+#[tokio::test]
+async fn the_page_draws_moves_and_ends_a_map() {
+    let directory = tempfile::tempdir().expect("dir");
+    let phone = Phone::new(Shown::Shown);
+    let shell = shell(directory.path(), Some(phone.clone()));
+    shell.controller().resume().await;
+    // No workspace open: no map.
+    assert_eq!(
+        call(&shell, "GET", MAP_PATH, None).await,
+        (200, json!({"available": false}))
+    );
+    let workspace = open(&shell, "Tuga").await;
+    assert_eq!(
+        call(&shell, "GET", MAP_PATH, None).await,
+        (200, json!({"available": true}))
+    );
+    let visit = visit(&shell, workspace).await;
+    let (status, shown) = call(&shell, "POST", MAP_PATH, Some(asking(&visit))).await;
+    assert_eq!(status, 200, "{shown}");
+    assert_eq!(shown["placed"], json!([visit]));
+    let map = shown["map"].as_u64().expect("a number");
+
+    let view = json!({
+        "map": map,
+        "frame": {"x": 0, "y": 100.5, "width": 390, "height": 300},
+        "covered": true,
+        "selected": 1,
+    });
+    let (status, _) = call(&shell, "PUT", MAP_VIEW_PATH, Some(view)).await;
+    assert_eq!(status, 204);
+    let handed = drawn(&phone, "the view", |draw| {
+        draw.drawing
+            .as_ref()
+            .is_some_and(|drawing| drawing.selected == Some(1))
+    })
+    .await;
+    let written = serde_json::to_string(&handed).expect("json");
+    assert!(!written.contains(&visit) && !written.contains("Garrett"));
+    let drawing = handed.drawing.expect("a map");
+    assert!(drawing.covered);
+    assert_eq!((drawing.frame.y, drawing.frame.width), (100.5, 390.0));
+    assert_eq!(drawing.pins[0].label, "1, Boiler, 10:30, Next");
+    assert_eq!(drawing.pins[0].look, Look::Next);
+
+    // The position is shown or not; where it is is never answered.
+    assert_eq!(
+        call(
+            &shell,
+            "POST",
+            MAP_POSITION_PATH,
+            Some(json!({"map": map, "shown": true}))
+        )
+        .await,
+        (200, json!({"position": "shown"}))
+    );
+    let (status, gone) = call(
+        &shell,
+        "POST",
+        MAP_POSITION_PATH,
+        Some(json!({"map": map + 1, "shown": true})),
+    )
+    .await;
+    assert_eq!((status, &gone["code"]), (410, &json!("device.map_gone")));
+    assert_eq!(*phone.asked.lock().expect("asked"), [(map, true)]);
+
+    // A request the phone could not draw, or that names no map.
+    for (method, path, body) in [
+        ("POST", MAP_PATH.to_owned(), Some(json!({"object": VISIT}))),
+        (
+            "PUT",
+            MAP_VIEW_PATH.to_owned(),
+            Some(json!({"map": map, "frame": {"x": 0, "y": 0, "width": -1, "height": 1}})),
+        ),
+        ("GET", format!("{MAP_NEXT_PATH}?map={map}"), None),
+        ("DELETE", MAP_PATH.to_owned(), None),
+    ] {
+        let (status, refused) = call(&shell, method, &path, body).await;
+        assert_eq!(
+            (status, &refused["code"]),
+            (400, &json!("device.map_invalid")),
+            "{method} {path}"
+        );
+    }
+
+    // Ended while the phone is busy: the empty drawing is handed again
+    // until it takes it, and a page waiting is told.
+    *phone.failing.lock().expect("failing") = 2;
+    let waiting = {
+        let path = format!("{MAP_NEXT_PATH}?map={map}&after=99");
+        let shell = shell.clone();
+        tokio::spawn(async move { call(&shell, "GET", &path, None).await })
+    };
+    let (status, _) = call(&shell, "DELETE", &format!("{MAP_PATH}?map={map}"), None).await;
+    assert_eq!(status, 204);
+    drawn(&phone, "nothing", |draw| draw.drawing.is_none()).await;
+    let (status, gone) = waiting.await.expect("ran");
+    assert_eq!((status, &gone["code"]), (410, &json!("device.map_gone")));
+    assert_eq!(*phone.failing.lock().expect("failing"), 0);
+
+    // A file of the page leaves the map; the page loaded again ends it.
+    call(&shell, "POST", MAP_PATH, Some(asking(&visit))).await;
+    drawn(&phone, "a map", |draw| draw.drawing.is_some()).await;
+    call(&shell, "GET", "/app.js", None).await;
+    assert!(shell
+        .controller()
+        .local_services()
+        .maps()
+        .drawing()
+        .is_some());
+    call(&shell, "GET", "/o/platform.fieldservice:visit", None).await;
+    drawn(&phone, "nothing", |draw| draw.drawing.is_none()).await;
+    shell.controller().shut_down().await;
+}
+
+#[tokio::test]
+async fn a_member_who_refuses_their_position_is_told_so() {
+    let directory = tempfile::tempdir().expect("dir");
+    let phone = Phone::new(Shown::Denied);
+    let shell = shell(directory.path(), Some(phone));
+    shell.controller().resume().await;
+    let workspace = open(&shell, "Tuga").await;
+    let visit = visit(&shell, workspace).await;
+    let (_, shown) = call(&shell, "POST", MAP_PATH, Some(asking(&visit))).await;
+    assert_eq!(
+        call(
+            &shell,
+            "POST",
+            MAP_POSITION_PATH,
+            Some(json!({"map": shown["map"], "shown": true}))
+        )
+        .await,
+        (200, json!({"position": "denied"}))
+    );
+    shell.controller().shut_down().await;
+}
