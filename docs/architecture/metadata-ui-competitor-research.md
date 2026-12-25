@@ -1,5 +1,11 @@
 # Metadata-driven UI competitor research
 
+::: info Background
+This page records research from an earlier stage. It is kept for the reasoning,
+not as a description of what Limiara does today. For that, see
+[How the parts fit together](index.md).
+:::
+
 Research snapshot: 2026-07-15. Primary product/developer documentation was used.
 The goal is to select durable platform patterns, not reproduce any competitor.
 

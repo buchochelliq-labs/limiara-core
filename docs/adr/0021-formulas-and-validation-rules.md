@@ -89,7 +89,8 @@ evaluated in Rust, identically on every backend.
   `objects.manage`, versioned, audited, and published as
   `platform.objects.validation-rule-created.v1` / `-updated.v1` /
   `-deleted.v1` in the same transaction. Like other engine tables they
-  carry `tenant_id` with forced row-level security.
+  carry `tenant_id` with forced row-level security. The Object Manager asks
+  before it deletes one, since that cannot be undone.
 
 ### 4. Formula fields
 

@@ -476,10 +476,38 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .into_iter()
         .find(|rule| rule.name == "won_needs_close")
         .expect("rule");
+    // What the page says before a rule is deleted: saves are no longer
+    // checked against it, and records already saved stay as they are.
+    let won = body(json!({"name": "Won, open end", "custom:stage": "won"}));
+    let saved = admin
+        .create_record("custom:deal", &body(json!({"name": "Before"})), context())
+        .await
+        .expect("a record saved before");
+    let saved = admin
+        .get_record("custom:deal", &saved.public_id, false)
+        .await
+        .expect("as stored");
+    issues(
+        admin
+            .create_record("custom:deal", &won, context())
+            .await
+            .expect_err("still refused"),
+    );
     admin
         .delete_validation_rule("custom:deal", "won_needs_close", rule.version, context())
         .await
         .expect("delete rule");
+    admin
+        .create_record("custom:deal", &won, context())
+        .await
+        .expect("no longer refused");
+    assert_eq!(
+        admin
+            .get_record("custom:deal", &saved.public_id, false)
+            .await
+            .expect("the record saved before"),
+        saved
+    );
     admin
         .delete_field("custom:deal", "custom:close", close.version, context())
         .await

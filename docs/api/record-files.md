@@ -91,6 +91,14 @@ The routes, under `/objects/{api_name}/records/{id}/files/{field}`:
   the object or the field kept none at the time. An empty `fields` with
   `unrecorded` true does not mean that nothing changed. A field the caller may
   not read is in neither. It compares the versions of the record, never times.
+- **Deleting the field** erases its files after 15 days. `GET
+  /objects/{api_name}/fields/{field}/delete/preview` answers how many that
+  would be, in `files`, beside the `quick_actions` it would delete: those its records hold, in the recycle bin too,
+  without those that wait to be erased already or that a plugin that is off
+  keeps. Whoever may not delete the field, or not read it, gets `403
+  auth.permission_denied`. The number only informs: the deletion takes no count
+  and makes its own checks. A server, which keeps no files, answers 0, and a
+  signed-in device, which cannot delete a field, `403 sync.server_only`.
 - **An assistant** adds, puts back and erases no file: `403`.
 - **History** keeps, for photos, what was `added` and `removed` (ids and
   hashes), the `captions` changed and the new `order`, and for a signature

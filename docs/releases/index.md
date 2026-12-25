@@ -2,6 +2,8 @@
 
 Limiara has not published a compatibility-stable release. The repository and documentation describe a changing development baseline; no current page should be interpreted as a long-term support promise.
 
+[What's new](whats-new.md) lists what has changed, month by month.
+
 ## First-release policy
 
 When the first supported release is tagged:

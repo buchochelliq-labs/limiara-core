@@ -2,7 +2,9 @@
 
 ## Status
 
-Proposed (2026-11-20). Builds on ADR 0015 (metadata-driven objects),
+Built in part (proposed 2026-11-20): leads, opportunities, the path, the board,
+reports and Today cards are in `plugins/sales`; converting a lead, contact roles,
+currencies and forecasts are not built. Builds on ADR 0015 (metadata-driven objects),
 ADR 0017 (field history), ADR 0019 (the query language), ADR 0023
 (composite writes), ADR 0016 (sharing and the role hierarchy), ADR 0026
 (rollups), ADR 0027 (reports), ADR 0032 (quick actions), ADR 0033

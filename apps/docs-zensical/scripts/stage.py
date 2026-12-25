@@ -11,7 +11,9 @@ The Zensical site is built from the same Markdown as the VitePress site
    Zensical reads: `::: kind Title` containers into admonitions, the home
    page's `layout: home` front matter into a heading, buttons and cards,
    and links that start at the site root (`/guide/...`) into relative
-   links to the Markdown file;
+   links to the Markdown file; and adds to every page but the home page
+   the status line and the "looked after by" line the VitePress theme
+   shows, in the same words;
 3. writes `build/zensical.toml`: `zensical.toml` with a `nav` taken from
    the VitePress sidebar, so both sites list pages in the same order. A
    public page the sidebar leaves out is added to its folder's section
@@ -44,6 +46,7 @@ DOCS = REPO / "docs"
 BUILD = APP / "build"
 SRC = BUILD / "src"
 VITEPRESS_CONFIG = DOCS / ".vitepress" / "config.mts"
+DOCUMENT_STATUS = REPO / "apps" / "docs" / ".vitepress" / "theme" / "document-status.json"
 SKIPPED = {".vitepress", "public", "inventory.json", "owners.json"}
 
 ADMONITIONS = {"tip": "tip", "info": "info", "warning": "warning", "danger": "danger"}
@@ -270,6 +273,29 @@ def convert_home(text: str) -> str:
     return "\n".join(parts) + text[match.end():]
 
 
+def status_lines() -> dict[str, tuple[str, str]]:
+    """Per page, the line on top ("" when there is none) and the line at the foot."""
+    inventory = json.loads((DOCS / "inventory.json").read_text(encoding="utf-8"))
+    owners = json.loads((DOCS / "owners.json").read_text(encoding="utf-8"))["owners"]
+    words = json.loads(DOCUMENT_STATUS.read_text(encoding="utf-8"))
+    lines = {}
+    for entry in inventory["entries"]:
+        if entry["path"] == "index.md":
+            continue
+        notice = words["notices"].get(entry["productStatus"])
+        top = f"**{notice}**\n{{ .doc-status }}\n\n" if notice else ""
+        names = [words["audiences"].get(name, name) for name in entry["audiences"]]
+        audience = " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+        foot = (
+            f"\n\nLooked after by {owners[entry['owner']]['name']}, for {audience}. "
+            "[How status and ownership work]"
+            "(/contributing/documentation#choose-the-audience-and-status-first)\n"
+            "{ .doc-care }\n"
+        )
+        lines[entry["path"]] = (top, foot)
+    return lines
+
+
 def stage(pages: dict[str, str]) -> None:
     if SRC.exists():
         shutil.rmtree(SRC)
@@ -278,6 +304,7 @@ def stage(pages: dict[str, str]) -> None:
         if item.is_file() and not item.name.startswith("_"):
             shutil.copy2(item, SRC / item.name)
     shutil.copytree(APP / "stylesheets", SRC / "stylesheets")
+    status = status_lines()
     for source in sorted(DOCS.rglob("*")):
         relative = source.relative_to(DOCS)
         if relative.parts[0] in SKIPPED or source.is_dir():
@@ -291,6 +318,8 @@ def stage(pages: dict[str, str]) -> None:
             text = source.read_text(encoding="utf-8")
             if page == "index.md":
                 text = convert_home(text)
+            top, foot = status.get(page, ("", ""))
+            text = top + text.rstrip("\n") + foot if foot else text
             text = convert_links(convert_containers(text, page), page)
             target.write_text(text, encoding="utf-8")
         else:

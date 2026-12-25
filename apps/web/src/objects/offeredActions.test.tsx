@@ -2,6 +2,7 @@
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {idleDelete} from './idleDelete.testing';
 import {createFixtureObjectsClient, ObjectsApiError, type ObjectsClient, type QuickAction, type ValidationRule} from './api';
 import {ValidationRules} from './ObjectManager';
 import {ObjectRecordPage} from './ObjectPages';
@@ -332,7 +333,7 @@ describe('an update action left with presets and no fields', () => {
     const object = await client.describe('custom:project');
     const recode: QuickAction = {name: 'recode', label: 'Recode', kind: 'update', position: 0, targetObject: null, targetField: null, fields: ['custom:code'], presets: {'custom:status': 'won'}, version: 1, offeredWhen: null, ownerPlugin: null, confirm: false};
     vi.spyOn(client, 'quickActions').mockResolvedValue([recode]);
-    await act(async () => { root.render(<QuickActions client={client} object={object} onNotice={vi.fn()} />); });
+    await act(async () => { root.render(<QuickActions client={client} object={object} deletion={idleDelete('action')} onNotice={vi.fn()} />); });
     await settle();
     await act(async () => { button('Edit')?.click(); });
     await settle();
@@ -348,7 +349,7 @@ describe('a quick action that does nothing', () => {
     const client = createFixtureObjectsClient();
     const object = await client.describe('custom:project');
     const create = vi.spyOn(client, 'createQuickAction');
-    await act(async () => { root.render(<QuickActions client={client} object={object} onNotice={vi.fn()} />); });
+    await act(async () => { root.render(<QuickActions client={client} object={object} deletion={idleDelete('action')} onNotice={vi.fn()} />); });
     await settle();
     await act(async () => { button('New quick action')?.click(); });
     const label = Array.from(container.querySelectorAll<HTMLLabelElement>('label')).find(item => item.textContent === 'Label');
@@ -374,7 +375,7 @@ describe('a plugin\'s actions and rules in the Object Manager', () => {
     const owned: QuickAction = {name: 'win', label: 'Win', kind: 'update', position: 0, targetObject: null, targetField: null, fields: [], presets: {'custom:status': 'won'}, version: 1, offeredWhen: {field: 'custom:status', values: ['open']}, ownerPlugin: 'example.work', confirm: false};
     const own: QuickAction = {...owned, name: 'mine', label: 'Mine', fields: ['custom:code'], presets: {}, offeredWhen: null, ownerPlugin: null};
     vi.spyOn(client, 'quickActions').mockResolvedValue([owned, own]);
-    await act(async () => { root.render(<QuickActions client={client} object={object} onNotice={vi.fn()} />); });
+    await act(async () => { root.render(<QuickActions client={client} object={object} deletion={idleDelete('action')} onNotice={vi.fn()} />); });
     await settle();
     const rows = Array.from(container.querySelectorAll('tbody tr'));
     expect(rows[0]?.textContent).toContain('Plugin');
@@ -388,7 +389,7 @@ describe('a plugin\'s actions and rules in the Object Manager', () => {
     const object = await client.describe('custom:project');
     const owned: ValidationRule = {name: 'won_has_code', description: null, condition: 'ISBLANK(custom:code)', message: 'Add a code.', errorField: null, active: true, version: 1, ownerPlugin: 'example.work'};
     vi.spyOn(client, 'validationRules').mockResolvedValue([owned]);
-    await act(async () => { root.render(<ValidationRules client={client} object={object} onNotice={vi.fn()} />); });
+    await act(async () => { root.render(<ValidationRules client={client} object={object} deletion={idleDelete('rule')} onNotice={vi.fn()} />); });
     await settle();
     const row = container.querySelector('tbody tr');
     expect(row?.textContent?.replace(/[\u2068\u2069]/g, '')).toContain('Kept by the example.work plugin');
