@@ -1,6 +1,6 @@
 # Sales' names in European Portuguese (ADR 0042 §4). Terms follow
 # apps/web/src/locales/glossary/pt.json.
-description = "Potenciais clientes e oportunidades, com etapas num percurso e num quadro"
+description = "Potenciais clientes e oportunidades, com etapas e um quadro"
 
 [objects.lead]
 label = "Potencial cliente"
