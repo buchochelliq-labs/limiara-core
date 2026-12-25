@@ -21,15 +21,18 @@
 //! only in memory: it is lost if the app ends first, as ADR 0055 §7 accepts.
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use platform_objects::file_fields::{Unprepared, SIGNATURE_BYTES_MAX};
 use platform_objects::record_files::{
     FileError, FileVariant, RecordFileError, RecordFiles, Unsaved,
 };
 use platform_objects::{
-    AcceptedFile, CleanImage, FileDetails, FileSave, FileTarget, ImageRefused, MutationContext,
-    ObjectService,
+    AcceptedFile, CleanImage, FieldType, FileDetails, FileSave, FileTarget, ImageRefused,
+    MutationContext, ObjectService,
 };
-use platform_objects_http::{FileKeeper, NotAdded, SignatureUpload};
+use platform_objects_http::{not_added, FileKeeper, NotAdded, SignatureUpload};
+use serde::Serialize;
+use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
@@ -44,6 +47,11 @@ const WAITING_MAX: usize = 20;
 /// The most of all workspaces, so that images left waiting in others neither
 /// fill the memory nor take this one's whole room at once.
 const WAITING_TOTAL_MAX: usize = 2 * WAITING_MAX;
+
+/// The most refusals kept for the member to see, the last ones.
+const REFUSED_MAX: usize = 100;
+/// More than a refusal's problem ever takes.
+const REFUSAL_BYTES_MAX: usize = 64 * 1024;
 
 /// How long a workspace that closes waits for the saves under way. One cut
 /// short keeps its image.
@@ -63,9 +71,42 @@ pub trait SignatureImages: Send + Sync {
     fn clean(&self, image: &[u8]) -> Result<CleanImage, ImageRefused>;
 }
 
+/// An image on its way, as its member may be told of it: where it goes and
+/// since when, never the image.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FileOnItsWay {
+    pub file: Uuid,
+    pub object: String,
+    pub record: String,
+    pub field: String,
+    /// `photo` or `signature`.
+    pub kind: &'static str,
+    /// When it was taken, or signed.
+    pub at: DateTime<Utc>,
+}
+
+/// One that was refused when nobody waited for the answer. Its image is
+/// gone, so the member is told until they say they saw it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RefusedFile {
+    #[serde(flatten)]
+    pub file: FileOnItsWay,
+    /// The refusal, as the file routes answer it.
+    pub code: String,
+    pub errors: Value,
+}
+
+/// The open workspace's images that are not in their records.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct FilesOnTheirWay {
+    pub waiting: Vec<FileOnItsWay>,
+    pub refused: Vec<RefusedFile>,
+}
+
 struct Waiting {
     workspace: Uuid,
     file: Uuid,
+    on_its_way: FileOnItsWay,
     /// Locked through each try, so two never run at once.
     step: tokio::sync::Mutex<Step>,
 }
@@ -99,6 +140,8 @@ struct State {
     open: Option<(Uuid, RecordFiles)>,
     /// In the order they came, those of a closed workspace too.
     waiting: Vec<Arc<Waiting>>,
+    /// Refused with nobody waiting for the answer, by workspace.
+    refused: Vec<(Uuid, RefusedFile)>,
     tasks: Vec<JoinHandle<()>>,
     /// The retry under way.
     retrying: Option<AbortHandle>,
@@ -167,9 +210,61 @@ impl FileSaves {
 
     /// The workspace is deleted, and what waited for it goes too.
     pub(crate) fn forget(&self, workspace: Uuid) {
-        self.state()
+        let mut state = self.state();
+        state
             .waiting
             .retain(|waiting| waiting.workspace != workspace);
+        state.refused.retain(|(refused, _)| *refused != workspace);
+    }
+
+    /// The open workspace's images that wait, and those refused meanwhile.
+    pub(crate) fn on_their_way(&self) -> FilesOnTheirWay {
+        let state = self.state();
+        let Some((open, _)) = &state.open else {
+            return FilesOnTheirWay::default();
+        };
+        let waiting = state.waiting.iter().filter(|one| one.workspace == *open);
+        let refused = state.refused.iter().filter(|(of, _)| of == open);
+        FilesOnTheirWay {
+            waiting: waiting.map(|one| one.on_its_way.clone()).collect(),
+            refused: refused.map(|(_, one)| one.clone()).collect(),
+        }
+    }
+
+    /// The member saw that this image was refused.
+    pub(crate) fn refusal_seen(&self, file: Uuid) {
+        let mut state = self.state();
+        let Some((open, _)) = state.open.clone() else {
+            return;
+        };
+        state
+            .refused
+            .retain(|(of, one)| *of != open || one.file.file != file);
+    }
+
+    /// Keeps a refusal that nobody waited for. Anything else is no refusal:
+    /// the image is saved, or waits.
+    async fn note_refusal(&self, waiting: &Waiting, error: NotAdded) {
+        if matches!(error, NotAdded::Kept { .. }) {
+            return;
+        }
+        tracing::warn!("an image that waited was refused");
+        let body = axum::body::to_bytes(not_added(error).into_body(), REFUSAL_BYTES_MAX).await;
+        let body: Value = body
+            .ok()
+            .and_then(|body| serde_json::from_slice(&body).ok())
+            .unwrap_or_default();
+        let mut state = self.state();
+        state.refused.push((
+            waiting.workspace,
+            RefusedFile {
+                file: waiting.on_its_way.clone(),
+                code: body["code"].as_str().unwrap_or_default().to_owned(),
+                errors: body["errors"].clone(),
+            },
+        ));
+        let over = state.refused.len().saturating_sub(REFUSED_MAX);
+        state.refused.drain(..over);
     }
 
     /// Tries the open workspace's images again, in the order they came. While
@@ -239,8 +334,8 @@ impl FileSaves {
         if !waits {
             return;
         }
-        if let Err(NotAdded::Refused(_) | NotAdded::Image) = self.save(files, waiting, step).await {
-            tracing::warn!("an image that waited was refused");
+        if let Err(error) = self.save(files, waiting, step).await {
+            self.note_refusal(waiting, error).await;
         }
     }
 
@@ -262,7 +357,6 @@ impl FileSaves {
 
     /// Saves an image that is safe to store, and keeps it until it is saved
     /// or refused, also when nobody waits for this answer any more.
-    #[cfg_attr(not(test), expect(dead_code, reason = "photos come with the capture"))]
     pub(crate) async fn add(
         self: &Arc<Self>,
         engine: &ObjectService,
@@ -271,9 +365,12 @@ impl FileSaves {
         details: FileDetails,
         context: MutationContext,
     ) -> Result<Uuid, NotAdded> {
-        self.keep(engine.caller().tenant_id(), |files| {
-            let save = engine.new_file(files, target, image, details, context)?;
-            Ok((save.id(), Step::Ready(Box::new(save))))
+        let place = target.clone();
+        self.keep(engine.caller().tenant_id(), &place, |files| {
+            let accepted = engine.accept_file(target, details, context)?;
+            let at = accepted.at();
+            let save = accepted.with_image(files, image)?;
+            Ok((save.id(), at, Step::Ready(Box::new(save))))
         })
         .await
     }
@@ -292,7 +389,8 @@ impl FileSaves {
         if upload.image.len() > SIGNATURE_BYTES_MAX {
             return Err(NotAdded::Image);
         }
-        self.keep(engine.caller().tenant_id(), |_| {
+        let place = target.clone();
+        self.keep(engine.caller().tenant_id(), &place, |_| {
             let details = FileDetails::Signature {
                 signer: upload.signer,
                 replaces: upload.replaces,
@@ -300,6 +398,7 @@ impl FileSaves {
             let accepted = engine.accept_file(target, details, context)?;
             Ok((
                 accepted.id(),
+                accepted.at(),
                 Step::Received(Box::new(Received {
                     accepted,
                     images,
@@ -316,16 +415,29 @@ impl FileSaves {
     async fn keep(
         self: &Arc<Self>,
         workspace: Uuid,
-        accept: impl FnOnce(&RecordFiles) -> Result<(Uuid, Step), Unprepared>,
+        target: &FileTarget,
+        accept: impl FnOnce(&RecordFiles) -> Result<(Uuid, DateTime<Utc>, Step), Unprepared>,
     ) -> Result<Uuid, NotAdded> {
         let (answer, answered) = tokio::sync::oneshot::channel();
         let file = {
             let mut state = self.state();
             let files = Self::room(&state, workspace)?;
-            let (file, step) = accept(&files).map_err(unprepared)?;
+            let (file, at, step) = accept(&files).map_err(unprepared)?;
+            let (object, record, field) = target.place();
             let waiting = Arc::new(Waiting {
                 workspace,
                 file,
+                on_its_way: FileOnItsWay {
+                    file,
+                    object: object.to_owned(),
+                    record: record.to_owned(),
+                    field: field.to_owned(),
+                    kind: match target.kind() {
+                        FieldType::Signature => "signature",
+                        _ => "photo",
+                    },
+                    at,
+                },
                 step: tokio::sync::Mutex::new(step),
             });
             state.waiting.push(waiting.clone());
@@ -334,7 +446,11 @@ impl FileSaves {
                 &mut state.tasks,
                 tokio::spawn(async move {
                     let mut step = waiting.step.lock().await;
-                    let _ = answer.send(me.save(&files, &waiting, &mut step).await);
+                    let saved = me.save(&files, &waiting, &mut step).await;
+                    // Whoever brought it is gone, and does not hear of it.
+                    if let Err(Err(error)) = answer.send(saved) {
+                        me.note_refusal(&waiting, error).await;
+                    }
                 }),
             );
             file
@@ -738,6 +854,141 @@ mod tests {
             "each once, in the order they came"
         );
         assert!(device.saves.changed.load(Ordering::SeqCst));
+        device.saves.close().await;
+        device.databases.close_all().await;
+    }
+
+    /// Two signatures wait through a lock, and only one can be the field's:
+    /// the member is told of the other, once, until they saw it.
+    #[tokio::test]
+    async fn a_refusal_nobody_waited_for_is_kept_for_the_member() {
+        let device = Device::new().await;
+        device.open_gate();
+        let target = device.target().await;
+        device.databases.suspend().await;
+        let _ = device.add(target, "photo").await;
+        let waiting = device.saves.on_their_way();
+        assert_eq!(waiting.waiting.len(), 1);
+        assert_eq!(waiting.waiting[0].kind, "photo");
+        assert_eq!(
+            (
+                waiting.waiting[0].object.as_str(),
+                waiting.waiting[0].record.as_str(),
+                waiting.waiting[0].field.as_str()
+            ),
+            (NOTE, device.note.as_str(), PICTURES)
+        );
+        assert!(waiting.refused.is_empty());
+        device.databases.resume().await;
+        device.saves.retry();
+        device.settled().await;
+        assert_eq!(device.saves.on_their_way(), FilesOnTheirWay::default());
+
+        let mark = device
+            .engine
+            .file_target(NOTE, &device.note, MARK)
+            .await
+            .expect("target");
+        device.databases.suspend().await;
+        let mut kept = Vec::new();
+        for _ in 0..2 {
+            let answer = device
+                .saves
+                .add_signature(&device.engine, mark.clone(), upload(b"one"), context())
+                .await;
+            let Err(NotAdded::Kept { file, .. }) = answer else {
+                panic!("kept");
+            };
+            kept.push(file);
+        }
+        device.databases.resume().await;
+        device.saves.retry();
+        device.settled().await;
+        assert_eq!(device.signed().await, Some(kept[0]));
+        let told = device.saves.on_their_way();
+        assert!(told.waiting.is_empty());
+        assert_eq!(told.refused.len(), 1);
+        assert_eq!(told.refused[0].file.file, kept[1]);
+        assert_eq!(told.refused[0].file.kind, "signature");
+        assert_eq!(told.refused[0].code, "records.signature_changed");
+
+        // Of no concern to another workspace, and there again in its own.
+        device.saves.close().await;
+        device.saves.open(Uuid::now_v7(), device.files.clone());
+        device.saves.refusal_seen(kept[1]);
+        assert!(device.saves.on_their_way().refused.is_empty());
+        device.saves.close().await;
+        device.saves.open(device.workspace, device.files.clone());
+        assert_eq!(device.saves.on_their_way(), told);
+        device.saves.refusal_seen(kept[1]);
+        assert!(device.saves.on_their_way().refused.is_empty());
+        device.saves.close().await;
+        device.databases.close_all().await;
+    }
+
+    /// The page went away, and then the image was refused at its first try.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refusal_of_a_request_that_ended_is_kept_for_the_member() {
+        let device = Arc::new(Device::new().await);
+        let before = device.gate.entered.load(Ordering::SeqCst);
+        let signing = {
+            let device = device.clone();
+            tokio::spawn(async move { device.sign(b"broken").await })
+        };
+        while device.gate.entered.load(Ordering::SeqCst) == before {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        signing.abort();
+        let _ = signing.await;
+        device.open_gate();
+        for _ in 0..500 {
+            if !device.saves.on_their_way().refused.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let refused = device.saves.on_their_way().refused;
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].errors[0]["code"], "files.image_invalid");
+        // One the page was told of is not told twice.
+        assert!(matches!(device.sign(b"broken").await, Err(NotAdded::Image)));
+        assert_eq!(device.saves.on_their_way().refused.len(), 1);
+        // The last ones are kept, and no more of them.
+        {
+            let mut state = device.saves.state();
+            let one = state.refused[0].clone();
+            state.refused = vec![one; REFUSED_MAX];
+        }
+        let waiting = Waiting {
+            workspace: device.workspace,
+            file: Uuid::nil(),
+            on_its_way: FileOnItsWay {
+                file: Uuid::nil(),
+                ..refused[0].file.clone()
+            },
+            step: tokio::sync::Mutex::new(Step::Ready(Box::new(
+                device
+                    .engine
+                    .new_file(
+                        &device.files,
+                        device.target().await,
+                        CleanImage::photo(vec![0xFF, 0xD8, 0xFF], vec![0xFF, 0xD8, 0xFF], (1, 1))
+                            .expect("photo"),
+                        FileDetails::Photo {
+                            source: PhotoSource::Camera,
+                            caption: None,
+                        },
+                        context(),
+                    )
+                    .expect("save"),
+            ))),
+        };
+        device.saves.note_refusal(&waiting, NotAdded::Image).await;
+        let kept = device.saves.on_their_way().refused;
+        assert_eq!(kept.len(), REFUSED_MAX);
+        assert_eq!(kept[REFUSED_MAX - 1].file.file, Uuid::nil());
+        device.saves.forget(device.workspace);
+        assert!(device.saves.on_their_way().refused.is_empty());
         device.saves.close().await;
         device.databases.close_all().await;
     }

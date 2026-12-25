@@ -42,6 +42,11 @@
 //! host accepts it. The route message is the one device-local write; it
 //! never reaches the server.
 
+// Photos and signature fields are for development and tests until backups
+// carry their files (ADR 0055, slices 4 and 5).
+#[cfg(all(feature = "file-fields", not(debug_assertions)))]
+compile_error!("`file-fields` is for development builds only: no released app may use it");
+
 pub mod activity;
 pub mod app;
 pub mod arrival;
@@ -57,6 +62,7 @@ mod file_saves;
 mod file_sweep;
 pub mod maps;
 pub mod marks;
+pub mod photos;
 pub mod plugins;
 mod recycle_bin;
 pub mod reminders;
@@ -79,7 +85,7 @@ use tower::ServiceExt;
 use tower_http::request_id::{MakeRequestUuid, RequestId, SetRequestIdLayer};
 use uuid::Uuid;
 
-pub use file_saves::SignatureImages;
+pub use file_saves::{FileOnItsWay, FilesOnTheirWay, RefusedFile, SignatureImages};
 pub use platform_storage::files::FileProtection;
 pub use platform_storage::keys::{DatabaseKey, DatabaseKeys, KeyError, MemoryKeys};
 
@@ -276,6 +282,9 @@ impl DeviceHost {
         )
         .with_client_ids()
         .with_own_recycle_bin(clock);
+        // Development builds alone: see the feature in Cargo.toml.
+        #[cfg(feature = "file-fields")]
+        let engine = engine.with_file_fields();
         let mut host = Self::new(
             engine,
             Member {
@@ -310,6 +319,11 @@ impl DeviceHost {
     pub(crate) fn with_files(mut self, files: file_saves::WorkspaceFiles) -> Self {
         Arc::make_mut(&mut self.0).files = Some(Arc::new(files));
         self
+    }
+
+    /// Whether this workspace keeps the files of its records.
+    pub(crate) fn keeps_files(&self) -> bool {
+        self.0.files.is_some() && self.0.mode == Mode::Standalone
     }
 
     /// How the device holds this workspace.

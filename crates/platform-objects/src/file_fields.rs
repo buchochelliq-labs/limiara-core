@@ -125,6 +125,11 @@ impl CleanImage {
             height,
         })
     }
+
+    /// The image as it will be stored.
+    pub fn original(&self) -> &[u8] {
+        &self.original
+    }
 }
 
 /// Where a photo came from.
@@ -161,9 +166,26 @@ pub struct FileTarget {
     field_id: Uuid,
     kind: FieldType,
     version: i64,
+    room: usize,
 }
 
 impl FileTarget {
+    /// The object, the record and the field, as the caller named them.
+    pub fn place(&self) -> (&str, &str, &str) {
+        (&self.object, &self.record, &self.field)
+    }
+
+    /// How many more files the field could take when this was asked for; a
+    /// signature can always be replaced.
+    pub fn room(&self) -> usize {
+        self.room
+    }
+
+    /// The refusal of one more file when there is no room.
+    pub fn full(&self) -> Option<ObjectError> {
+        (self.room == 0).then(|| too_many(&self.field))
+    }
+
     /// `Photos` or `Signature`.
     pub fn kind(&self) -> FieldType {
         self.kind
@@ -296,6 +318,14 @@ impl ObjectService {
             .file_field(tx.as_mut(), (object, record, field), Need::Change)
             .await?;
         tx.commit().await?;
+        let room = match found.field.field_type {
+            FieldType::Photos => {
+                let held = found.record.values.get(&found.field.api_name);
+                file_values::photos_max(&found.field)
+                    .saturating_sub(file_values::references(held).len())
+            }
+            _ => 1,
+        };
         Ok(FileTarget {
             object: object.to_owned(),
             record: record.to_owned(),
@@ -304,6 +334,7 @@ impl ObjectService {
             field_id: found.field.id,
             kind: found.field.field_type,
             version: found.record.version,
+            room,
         })
     }
 
@@ -696,6 +727,10 @@ fn refuse_signature(field: &FieldDefinition) -> Result<(), ObjectError> {
     }
 }
 
+fn too_many(field: &str) -> ObjectError {
+    ObjectError::invalid(field, TOO_MANY_FILES, "Remove a photo to add another.")
+}
+
 /// The field's photos as they are now, and one more.
 fn with_photo(
     field: &FieldDefinition,
@@ -707,11 +742,7 @@ fn with_photo(
         _ => Vec::new(),
     };
     if photos.len() >= file_values::photos_max(field) {
-        return Err(ObjectError::invalid(
-            field.api_name.clone(),
-            TOO_MANY_FILES,
-            "Remove a photo to add another.",
-        ));
+        return Err(too_many(&field.api_name));
     }
     photos.push(photo);
     Ok(Value::Array(photos))
@@ -744,6 +775,11 @@ impl AcceptedFile {
     /// The id the file will have.
     pub fn id(&self) -> Uuid {
         self.id
+    }
+
+    /// When it was added or signed.
+    pub fn at(&self) -> DateTime<Utc> {
+        self.at
     }
 
     /// The image on its way to the field, with nothing written yet.

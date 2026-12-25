@@ -4581,6 +4581,84 @@ async fn the_page_sends_only_a_signature_and_only_a_good_one() {
     on.phone.shut_down().await;
 }
 
+/// ADR 0055 §§4 and 7: a photo the app took, asked about before the camera
+/// opens and saved without the page.
+#[tokio::test]
+async fn a_photo_is_added_by_the_app_and_never_by_the_page() {
+    use platform_objects::{CleanImage, PhotoSource};
+    let on = WithFiles::new().await;
+    let record = on.note.rsplit('/').next().expect("record").to_owned();
+    let place = |field: &'static str| {
+        let (controller, record) = (on.controller.clone(), record.clone());
+        async move { controller.photo_place("custom:note", &record, field).await }
+    };
+    for (field, status, code) in [
+        ("custom:mark", 404, "resource.unavailable"),
+        ("custom:none", 404, "resource.unavailable"),
+    ] {
+        let refused = place(field).await.expect_err("refused");
+        assert_eq!((refused.status.as_u16(), refused.code()), (status, code));
+    }
+    let image = |content: &str| {
+        let jpeg = [&[0xFF, 0xD8, 0xFF][..], content.as_bytes()].concat();
+        CleanImage::photo(jpeg.clone(), jpeg, (4, 3)).expect("photo")
+    };
+    let open = place("custom:pictures").await.expect("place");
+    assert_eq!(open.room(), 20);
+    let first = on
+        .controller
+        .add_photo(&open, image("one"), PhotoSource::Camera)
+        .await
+        .expect("saved");
+    let shown = on
+        .bytes(&format!("/files/custom:pictures/{first}?size=preview"))
+        .await;
+    assert_eq!(shown.status(), 200);
+    assert_eq!(shown.headers()["content-type"], "image/jpeg");
+    let (_, note) = on.call("GET", "", None).await;
+    assert_eq!(note["custom:pictures"][0]["source"], "camera");
+
+    // The phone locks while the camera is open: the photo is kept, takes
+    // its place in the field, and is there after the unlock.
+    let open = place("custom:pictures").await.expect("place");
+    on.controller.suspend_local().await;
+    let locked = place("custom:pictures").await.expect_err("locked");
+    assert!(locked.body["kept"].is_null());
+    let kept = on
+        .controller
+        .add_photo(&open, image("two"), PhotoSource::Library)
+        .await
+        .expect_err("kept");
+    assert_eq!(kept.code(), "storage.workspace_locked");
+    let file = kept.body["kept"].as_str().expect("kept").to_owned();
+    let waiting = on.controller.files_on_their_way().waiting;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].file.to_string(), file);
+    on.controller.resume_local().await;
+    for _ in 0..500 {
+        if on.controller.files_on_their_way().waiting.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let (_, note) = on.call("GET", "", None).await;
+    assert_eq!(note["custom:pictures"][1]["id"], json!(file));
+    assert_eq!(place("custom:pictures").await.expect("place").room(), 18);
+
+    // A place asked for in a workspace that closed takes nothing in another.
+    let open = place("custom:pictures").await.expect("place");
+    on.controller.close_local().await;
+    let closed = on
+        .controller
+        .add_photo(&open, image("three"), PhotoSource::Camera)
+        .await
+        .expect_err("closed");
+    assert!(closed.body["kept"].is_null());
+    let none = place("custom:pictures").await.expect_err("nothing is open");
+    assert_eq!(none.code(), "files.unavailable");
+    on.phone.shut_down().await;
+}
+
 /// Until a decoder is there, no signature is taken at all.
 #[tokio::test]
 async fn without_a_decoder_no_signature_is_taken() {

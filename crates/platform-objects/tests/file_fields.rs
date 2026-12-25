@@ -302,8 +302,10 @@ async fn an_engine_as_released_creates_no_field_that_holds_files() {
     assert!(object.field("custom:more").is_none());
 }
 
-/// The feature that lets an engine create such a field is for tests: no
-/// crate or app depends on it outside its dev-dependencies.
+/// The feature that lets an engine create such a field is for tests, and for
+/// development builds of the app shell, which name it one by one: it is in no
+/// default, no dependency turns it on, and a release build with it does not
+/// compile.
 #[test]
 fn no_app_turns_file_fields_on() {
     fn manifests(directory: &Path, found: &mut Vec<PathBuf>) {
@@ -332,9 +334,24 @@ fn no_app_turns_file_fields_on() {
                 section = line.to_owned();
             } else if line.contains("file-fields") {
                 named += 1;
+                let feature = [
+                    ("platform-objects", "file-fields = []"),
+                    (
+                        "platform-device",
+                        "file-fields = [\"platform-objects/file-fields\"]",
+                    ),
+                    (
+                        "src-tauri",
+                        "development-file-fields = [\"platform-device/file-fields\"]",
+                    ),
+                ];
+                let of = path.parent().and_then(Path::file_name);
                 assert!(
                     section == "[dev-dependencies]"
-                        || (section == "[features]" && line == "file-fields = []"),
+                        || (section == "[features]"
+                            && feature.iter().any(|(owner, declared)| {
+                                of == Some(owner.as_ref()) && line == *declared
+                            })),
                     "{}: {section} {line}",
                     path.display()
                 );
@@ -342,6 +359,19 @@ fn no_app_turns_file_fields_on() {
         }
     }
     assert!(named >= 2, "the feature is still called that");
+    let device = std::fs::read_to_string(root.join("crates/platform-device/src/lib.rs"))
+        .expect("the device crate");
+    assert!(
+        device.contains(
+            "#[cfg(all(feature = \"file-fields\", not(debug_assertions)))]\ncompile_error!("
+        ),
+        "a release build with the feature does not compile"
+    );
+    let release = std::fs::read_to_string(root.join(".github/workflows/testflight.yml"))
+        .expect("the release workflow");
+    for word in ["file-fields", "--features", "--mode"] {
+        assert!(!release.contains(word), "a release names no such build");
+    }
 }
 
 #[tokio::test]

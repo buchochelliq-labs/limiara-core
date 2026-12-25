@@ -1112,6 +1112,10 @@ impl Controller {
         self.file_saves.set_signature_images(images);
     }
 
+    pub(crate) fn file_saves(&self) -> &Arc<crate::file_saves::FileSaves> {
+        &self.file_saves
+    }
+
     /// The wall clock local workspaces read for the times of their changes
     /// and for when their recycle bins are emptied. Set once, before a
     /// local workspace is opened; tests move it.

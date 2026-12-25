@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use tower_http::request_id::RequestId;
 use uuid::Uuid;
 
-pub use files::{FileKeeper, NotAdded, SignatureUpload};
+pub use files::{not_added, FileKeeper, NotAdded, SignatureUpload};
 pub use handlers::{
     add_app_card, app_contributions, create_personal_widget, dashboard_card, dashboard_layout,
     delete_personal_widget, draft_expiry_days, error_response, guided_create_contributions,
