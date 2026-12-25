@@ -3,6 +3,10 @@
 **Status:** experimental. Design: [ADR 0041](../adr/0041-field-service.md), slice 6.
 Plugin: `platform.fieldservice`, in `plugins/field-service`.
 
+This page is for administrators and for people who build on Limiara: what the
+plugin holds and how it behaves. To learn the app step by step, read
+[Using Limiara](../guide/using/index.md).
+
 Field Service runs the work a business does at its clients' sites: what
 clients ask for, the jobs agreed with them, the visits made to do the work
 and the steps to tick off on each visit. The plugin ships four objects:
@@ -114,29 +118,21 @@ may read requests sees them all.
 | Converted at | When the request was marked Converted. |
 | Converted job | The job the request became. |
 
-### New request, step by step
+### New request
 
-**New** on Requests opens New request, a short step-by-step form
-([ADR 0046](../adr/0046-guided-create.md)), with **Use the full form**
-always there instead:
-
-1. **Who is the customer?** Search Contacts' people and organisations by
-   name and pick one, or make a **New person** or **New organisation**
-   with the request. It becomes the request's Customer.
-2. **Where is the work?** The address, typed in.
-3. **What's needed?** The title, description, preferred date and time, and source.
-4. **Check and create**: each answer with **Change**, then the request is
-   made.
+**New** on Requests, Jobs and Visits opens a step-by-step form
+([ADR 0046](../adr/0046-guided-create.md)), with **Use the full form** always there
+instead;
+[From an enquiry to work](../guide/using/sales.md#note-a-request) shows it.
 
 The first step searches Contacts' people and organisations. On a server they
 come into service when the workspace's Contacts moves onto the object engine;
 on a device, whenever Contacts is on. Until then the step asks for the client's
-name and phone instead.
-Properties are not in Contacts yet, so the second step asks the request's
-address. People and organisations are an interim customer: when Contacts
-gains accounts and contacts ([ADR 0045](../adr/0045-customer-model.md)),
-the step searches those instead, and each request's Customer moves to its
-Reported by or Account.
+name and phone instead. Properties are not in Contacts yet, so the second step
+asks the request's address. People and organisations are an interim customer:
+when Contacts gains accounts and contacts
+([ADR 0045](../adr/0045-customer-model.md)), the step searches those instead,
+and each request's Customer moves to its Reported by or Account.
 
 ## Jobs
 
@@ -156,21 +152,17 @@ Everyone who may read jobs sees them all.
 
 A job that has visits cannot be deleted until its visits are.
 
-### New job, step by step
+### New job
 
-**New** on Jobs opens New job, with **Use the full form** always there
-instead:
+[Add a job and its visits](../guide/using/jobs-and-visits.md) shows the form.
+The job, a new customer and its first visit are made together, or none of them.
+Two things are not copied yet:
 
-1. **Who is the customer?** As in New request: pick one of Contacts'
-   people or organisations, or make a **New person** or **New
-   organisation**. It becomes the job's Customer. Until they are in
-   service, the step asks the client's name and phone.
-2. **Where is the work?** The site address, typed in or found.
-3. **What's the job?** The title, description and instructions.
-4. **Book the first visit?** Optional: tick it to give the visit's title,
-   scheduled start and end. The visit is made with the job, for it.
-5. **Check and create**: the job, and its first visit if you booked one,
-   are made together.
+- The customer chosen in the first step fills in **Customer**, not **Client name**
+  and **Client phone**. On my way's text reads those two, so without them no
+  message can be prepared.
+- The job's site address is not copied to the visit. Without its own address, a
+  visit has no **Navigate** on the Next visit card.
 
 ## Visits
 
@@ -213,10 +205,11 @@ see, the status is still saved and the card says no message could be
 prepared; on a synced phone it says so separately when the client's
 details are not on the device. If Messages does not open by itself, the
 card says the message is written and has an **Open Messages** button; if
-the message could not be prepared, **Prepare message** tries again. On my
-way does the same from the visit's own page as from My day. This has not
-yet been checked on an iPhone. On the web, and in the Android and desktop
-apps, On my way saves the status only.
+the message could not be prepared, **Prepare message** tries again. On a
+server workspace, On my way does the same from the visit's own page. A
+workspace kept on the device does not serve quick actions on a record's page,
+so there it is on Today only. This has not yet been checked on an iPhone. On
+the web, and in the Android and desktop apps, On my way saves the status only.
 
 Only someone who manages the workspace's objects can change the text,
 under **Messages** in the Object Manager, with details such as the
@@ -239,17 +232,10 @@ visit, whoever makes it:
 
 Administrators may turn a rule off and on again, and nothing else.
 
-### New visit, step by step
+### New visit
 
-**New** on Visits opens New visit:
-
-1. **Which job is it for?** Search jobs by title and pick one, or make a
-   **New job** with the visit: its title, client name and phone, and site
-   address.
-2. **When is it?** The scheduled start and end.
-3. **What and where?** The visit's title and address.
-4. **Check and create**: the visit, and a new job with it, are made
-   together.
+[Add another visit](../guide/using/jobs-and-visits.md#add-another-visit) shows the
+form. A **New job** made there asks for the client's name and phone.
 
 Visits declare their **scheduled start and end** as the times they are
 scheduled for ([ADR 0041 §4](../adr/0041-field-service.md#4-the-calendar-view)).
@@ -307,98 +293,73 @@ may see: a technician's Visits by status counts their own visits.
 
 ## Asking when you arrive
 
-In the iPhone app, Settings → Ask when I arrive lets you have the phone
-ask "Are you starting your next job?" when you reach the address of one
-of today's visits. It is off until you turn it on, on that phone only;
-nobody can turn it on for you.
+[A question when you arrive](../guide/using/your-day.md#a-question-when-you-arrive)
+says how to turn it on. How it behaves:
 
-- Arriving never starts a visit. Only your answer does, and Start then
-  works exactly as it does on the Next visit card, offline too. Not now,
-  dismissing or ignoring the question change nothing.
-- Your position stays on the phone. The phone itself watches a circle
-  around each address (150 metres unless you choose 50 to 500) and tells
-  the app only that you entered one. Nothing is stored or sent.
-- You are asked once at an address. After Not now, or if you ignore the
-  question, the phone asks again only when you have left and come back
-  after the visit's start.
-- On the lock screen the question names no client and no address, and
-  Start needs the phone unlocked. If two visits are due at one place, the
-  app asks which one, or none.
-- A visit needs coordinates on its address, or on its job's site address.
-- To be asked with the app closed, choose "Always" when the phone asks
-  about location. With "While Using the App" it asks only while the app
-  is open. Open the app at the start of the day: the phone watches the
-  visits the app last saw.
-- The circles are removed when you turn it off, sign out or close the
-  workspace, and when a visit is done, cancelled or no longer yours.
+- Only the member's answer starts a visit, through the same quick action as the
+  Next visit card, offline too.
+- The phone itself watches a circle around each address (150 metres unless the
+  member chooses 50 to 500) and tells the app only that it was entered. No
+  position is stored or sent.
+- The question comes from an hour before the visit's start until its end, or two
+  hours after the start when it has none. It is asked once at an address, and
+  again only when the member has left and come back after the start.
+- On the lock screen it names no client and no address, and Start needs the phone
+  unlocked. If two visits are due at one place, the app asks which one.
+- It needs coordinates on the visit's address or its job's site address. Address
+  lookup does not fill them in yet.
+- The circles are removed when the member turns it off, signs out or closes the
+  workspace, and when a visit is done, cancelled or no longer theirs.
 
 ## The visit in progress on the lock screen
 
-In the iPhone app (iOS 16.1 or later), Settings → Lock screen lets you
-have the phone show "Visit in progress" and the time since you started,
-on the lock screen and, on an iPhone that has one, in the Dynamic Island.
-It is off until you turn it on, for that workspace on that phone only;
-nobody can turn it on for you, and it works the same in a workspace that
-lives only on the phone.
+[The visit on your lock screen](../guide/using/your-day.md#the-visit-on-your-lock-screen)
+says how to turn it on. It needs iOS 16.1 or later. How it behaves:
 
-- It shows those words and the time, and nothing else: no client, no
-  address and no name of the visit. Anyone who sees the phone sees that
-  you are on a visit and since when.
-- It starts when you tap Start with the app open. A visit started
-  somewhere else appears when you next open the app.
-- Done ends it. So does turning it off, signing out, closing the
-  workspace, and the visit being cancelled, deleted or no longer yours.
-- With two visits in progress it shows the one started first, then the
-  other.
-- The phone stops showing it after eight hours. If the visit is still in
-  progress it comes back, counting from the same start, the next time you
-  open the app.
-- Tapping it opens the app at the Jobs home, after the phone is unlocked.
-- The same count is on the visit's own page in the app while it is in
-  progress. It is a display only, not time tracking.
-- If Live Activities are off for the app in the iPhone's Settings, the
-  switch says so; turn them on there first.
+- It shows "Visit in progress" and the time, never a client, an address or the
+  visit's name. Tapping it opens the Jobs home, after the phone is unlocked.
+- It starts when the member taps Start with the app open. A visit started
+  elsewhere appears when they next open the app.
+- Done ends it. So does turning it off, signing out, closing the workspace, and
+  the visit being cancelled, deleted or no longer theirs.
+- With two visits in progress it shows the one started first, then the other.
+- The phone stops showing it after eight hours. If the visit is still in progress
+  it comes back, counting from the same start, when the app next opens.
+- The same count is on the visit's own page in the app. It is a display only, not
+  time tracking.
+- If Live Activities are off for the app in the iPhone's Settings, the switch says
+  so; they are turned on there first.
 
 ## A reminder before the next visit
 
-In the iPhone app, Settings → Reminders lets you have the phone remind
-you before each of your own visits: "Your next job starts in 30 minutes".
-You pick 10, 15, 30, 45 or 60 minutes. It is off until you turn it on, for
-that workspace on that phone only; nobody can turn it on for you, and it
-works the same in a workspace that lives only on the phone.
+[A reminder before a visit](../guide/using/your-day.md#a-reminder-before-a-visit)
+says how to turn it on. How it behaves:
 
-- It says those words and nothing else: no client, no address and no name
-  of the visit. Tapping it opens the app, not the visit.
-- It comes for visits that are Scheduled or On the way. One you started,
-  finished, cancelled or moved is not reminded of at the old time.
-- A visit made or moved too close to its start gets no reminder. Two
-  visits at the same time get one.
-- The phone keeps the next eight, up to seven days ahead, from what the
-  app last saw. If the office moves a visit while the app is closed and
-  the phone cannot be woken, the reminder comes at the old time.
+- It says "Your next job starts in 30 minutes" and nothing else. Tapping it opens
+  the app, not the visit.
+- It comes for visits that are Scheduled or On the way. A visit made or moved too
+  close to its start gets none. Two at the same time get one.
+- The phone keeps the next eight, up to seven days ahead, from what the app last
+  saw. If the office moves a visit while the app is closed and the phone cannot be
+  woken, the reminder comes at the old time.
 - Turning it off, signing out or closing the workspace clears them all.
-- It can come through a Focus, if you let the app send time-sensitive
-  notifications in the phone's settings (iOS 15 or later).
+- It can come through a Focus, if the member lets the app send time-sensitive
+  notifications (iOS 15 or later).
 
 ## Today's visits on a map
 
-In the iPhone app, **Map** on the Today's visits card shows them on the
-phone's own map, with the list below it.
+[See the day on a map](../guide/using/your-day.md#see-the-day-on-a-map) shows it.
+How it behaves:
 
-- Pins are numbered in the order of your day, as in the list. The next
-  visit is solid; the others are outlined; Done ones are grey with a tick
-  and Cancelled ones grey with a dash.
-- Tap a pin, or the visit in the list, for its time, its client and address
-  where you may see them, **Directions** and **Open visit**.
-- A visit whose address has no map position is listed as such. Limiara does
-  not guess where it is.
-- **Show where I am** asks for your phone's permission the first time. Your
-  phone draws it on the map: Limiara never receives, stores or sends the
-  position the map shows. The map does not move to you, so you see it only when you are in the area
-  shown. **Hide where I am** takes it off again.
-- The picture of the map comes from Apple, which is asked for the area the
-  map shows. With no connection it may be blank; the list and the visits
-  still work.
+- Pins are numbered in the order of the day. The next visit is solid; the others
+  are outlined; Done ones are grey with a tick and Cancelled ones grey with a dash.
+- A visit whose address has no map position is only in the list. Limiara does not
+  guess where it is, and address lookup does not fill the position in yet.
+- **Show where I am** draws the member on the phone's own map. Limiara never
+  receives, stores or sends that position, and the map does not move to it.
+  **Hide where I am** takes it off again.
+- The picture of the map comes from Apple, which is asked for the area the map
+  shows. Without a connection the list still works.
 
 ## Not yet
 
@@ -408,9 +369,10 @@ take them from a plugin:
 - converting a request into a job in one step;
 - counts of a job's visits and its next visit's start, and setting a job to
   Scheduled when its first visit is made;
-- a visit's address filled from its job's site address;
+- a visit's address filled from its job's site address, and the client's name and
+  phone from the job's customer;
 - checklist items that follow their visit's sharing;
-- in the Jobs app, clients, and a map of more than today's visits;
+- clients in the Jobs app, and a map of more than today's visits;
 - areas and the Office and Technician role templates;
 - Portuguese labels;
 - signature and photos, which are being built ([ADR 0055](../adr/0055-photos-and-signatures.md)).
