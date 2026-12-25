@@ -7,7 +7,7 @@ win. For a small repair you do not need Sales: add a request or a job.
 
 | You have | Use |
 | --- | --- |
-| Someone who asked for a repair | A **Request**, in **Jobs** |
+| Someone who asked for a repair, before you agree to it | A **Request**, in **Jobs** |
 | Someone who might want something one day | A **Lead**, in **Sales** |
 | A bigger piece of work you are hoping to win | An **Opportunity**, in **Sales** |
 | Work you agreed to do | A **Job**, in **Jobs** |
@@ -33,8 +33,9 @@ If you say no, tap **Declined** and **Save**.
 1. In **Sales**, tap **Leads**, then **New lead**.
 2. Type a **Name**, a **Phone**, and what they want in **Description**. Tap
    **Save**.
-3. As you talk to them, tap a step at the top and the **Mark as** button:
-   **New**, **Working**, **Nurturing**.
+3. As you talk to them, tap the step they are at: **New**, **Working** or
+   **Nurturing**. That saves at once. The **Mark as** button does the same for the
+   next step, so use one or the other.
 4. At the end choose **Qualified** if it is real work, or **Unqualified** if not.
    The app shows the form first. Tap **Save**.
 

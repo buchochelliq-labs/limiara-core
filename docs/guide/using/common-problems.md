@@ -6,7 +6,9 @@ Find what you see on the screen, and what to do about it.
 
 **"Start the number with + and its country code"**
 
-Type +351 912 345 678, not 912 345 678.
+The app does not know which country the number is in. Go to **Settings**, then **Time
+zone**, and choose where you work. Or type the code: +351 912 345 678. A number from
+another country always needs its code.
 
 **"This field is required" or "Enter a value"**
 
@@ -58,6 +60,11 @@ The job has no **Client phone**. See
 
 Tick the steps marked **Required**, then tap **Confirm** again.
 
+**Yesterday's visit is gone from Today**
+
+Today shows only today. Find it in **Visits calendar** or **Visits**, and finish it or
+move it to another day.
+
 **The job still says Unscheduled**
 
 Jobs do not follow their visits yet. Open the job and mark it yourself.
@@ -85,8 +92,9 @@ The phone has no passcode. Set one in the iPhone's Settings.
 
 **"This workspace is already on this device"**
 
-You can restore only when it is not there. Check that the backup is newer than
-what you have, then delete the workspace and restore.
+You do not need to restore. Tap **Open** next to it: what is on the phone is
+normally newer than the backup. To go back to an older state on purpose, see
+[Go back to an older backup](backups.md#go-back-to-an-older-backup).
 
 **"The recovery key is wrong, or the file is not a backup"**
 
@@ -107,5 +115,6 @@ You can ignore it: there is nobody to share with.
 
 ## Still stuck?
 
-[Get help or report a problem](../../support/index.md). Do not send your
-customers' details or your recovery key.
+[Get help or report a problem](../../support/index.md). **What you write there is
+public.** Leave out your customers' names, numbers and addresses, pictures of the
+screen that show them, and your recovery key.

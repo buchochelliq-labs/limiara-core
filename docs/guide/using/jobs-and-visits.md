@@ -38,9 +38,17 @@ you want the message and directions on the day.
 4. **What and where?** Give the visit a title and an address.
 5. Tap **Create**.
 
-In a hurry? At step 2 tap **New job**. You can type the job's title, the client's
-name and phone, and the address there. The phone number is then in the right place
-for your message.
+## The quick way
+
+Is the customer waiting on the phone? Make the job and the visit in one go:
+
+1. Tap **New**, then **Visit**, then **New job**.
+2. Type the job's title, the client's name and phone, and the address.
+3. Fill in when, and the visit's own address. Tap **Create**.
+
+The phone number is then in the right place for your message. This does not save the
+person as a customer: they are not in **People**. Add them later if they will be
+back.
 
 ## Change the date
 
@@ -63,8 +71,11 @@ A job has its own steps: **Unscheduled**, **Scheduled**, **In progress**, **Done
 and **Cancelled**. **They do not follow the visits yet.** Booking or finishing a
 visit does not change the job.
 
-Open the job, tap a step, then the **Mark as** button. Until you mark a job as
-**Scheduled**, it stays in the **Unscheduled jobs** list on Today.
+Open the job and tap the step it is at. That saves at once. Or tap the **Mark as**
+button, which moves the job to the next step. **Use one or the other**: both together
+move it two steps.
+
+Until a job is **Scheduled**, it stays in the **Unscheduled jobs** list on Today.
 
 ## Good to know
 
@@ -72,7 +83,8 @@ Open the job, tap a step, then the **Mark as** button. Until you mark a job as
   **New** and choose it under **Unsaved drafts**.
 - The end must be after the start, or the app does not save.
 - A finished visit cannot be opened again. Add a new visit for more work.
-- A job that has visits cannot be deleted. Delete its visits first.
+- To delete a job, delete its visits first. To delete a visit, delete its checklist
+  steps first.
 - You cannot repeat a visit every week or every year yet. Add each one.
 - You cannot add photos or a signature yet.
 

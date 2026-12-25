@@ -47,9 +47,9 @@ If you tapped **Keep draft**, tap the circle with your initials at the top, then
 
 ## Good to know
 
-- Some things cannot be deleted while others need them. A job with visits is one.
-  From a list, the app may say that it "changed since the list was loaded". Open
-  the job and delete it there to see the real reason.
+- Some things cannot be deleted while others need them: a job with visits, or a
+  visit with checklist steps. Delete the visits or the steps first. From a list, the app may say that it "changed since the list was loaded". Open
+  it and delete it there to see the real reason.
 - Deleting a customer leaves their jobs in place, without the customer's name.
 - Deleting the whole workspace does not use the recycle bin. Only a backup brings
   it back. See [Back up and restore](backups.md).

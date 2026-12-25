@@ -120,7 +120,9 @@ may read requests sees them all.
 
 ### New request
 
-**New** on Requests opens a step-by-step form ([ADR 0046](../adr/0046-guided-create.md));
+**New** on Requests, Jobs and Visits opens a step-by-step form
+([ADR 0046](../adr/0046-guided-create.md)), with **Use the full form** always there
+instead;
 [From an enquiry to work](../guide/using/sales.md#note-a-request) shows it.
 
 The first step searches Contacts' people and organisations. On a server they
@@ -206,8 +208,8 @@ card says the message is written and has an **Open Messages** button; if
 the message could not be prepared, **Prepare message** tries again. On a
 server workspace, On my way does the same from the visit's own page. A
 workspace kept on the device does not serve quick actions on a record's page,
-so there it is on Today only. This has not yet been checked on an iPhone. On the web, and in the Android and desktop
-apps, On my way saves the status only.
+so there it is on Today only. This has not yet been checked on an iPhone. On
+the web, and in the Android and desktop apps, On my way saves the status only.
 
 Only someone who manages the workspace's objects can change the text,
 under **Messages** in the Object Manager, with details such as the
@@ -325,6 +327,8 @@ says how to turn it on. It needs iOS 16.1 or later. How it behaves:
   it comes back, counting from the same start, when the app next opens.
 - The same count is on the visit's own page in the app. It is a display only, not
   time tracking.
+- If Live Activities are off for the app in the iPhone's Settings, the switch says
+  so; they are turned on there first.
 
 ## A reminder before the next visit
 
@@ -353,6 +357,7 @@ How it behaves:
   guess where it is, and address lookup does not fill the position in yet.
 - **Show where I am** draws the member on the phone's own map. Limiara never
   receives, stores or sends that position, and the map does not move to it.
+  **Hide where I am** takes it off again.
 - The picture of the map comes from Apple, which is asked for the area the map
   shows. Without a connection the list still works.
 

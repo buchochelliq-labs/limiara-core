@@ -18,9 +18,11 @@ you add their first job or request.
 The person is saved when you finish the job and tap **Create**. Carry on with
 [Add a job and its visits](jobs-and-visits.md).
 
-::: warning Start every phone number with + and the country code
-Type +351 912 345 678, not 912 345 678. The app refuses a number without the
-country code. It may tell you only at the last step.
+::: tip Phone numbers
+Type the number as you usually do, such as 912 345 678. The app adds the code of
+the country you work in. A number from another country needs + and its code. If the
+app asks for a code every time, go to **Settings**, then **Time zone**, and choose
+where you work.
 :::
 
 ## The address

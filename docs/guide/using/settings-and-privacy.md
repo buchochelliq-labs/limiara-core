@@ -6,8 +6,7 @@ To open **Settings**, tap the menu and then **Settings**.
 
 ## What is sent, and when
 
-A workspace on your phone stays on your phone. These are the only times something
-from it goes elsewhere:
+A workspace on your phone stays on your phone, except when:
 
 | When you | What goes | To |
 | --- | --- | --- |
@@ -15,9 +14,15 @@ from it goes elsewhere:
 | Tap **Navigate**, **Directions** or **Open in Maps** | The address or its map position | Apple Maps |
 | Open the **Map** of today's visits | The area the map shows | Apple |
 | Send the **On my way** message | The message | Your customer, from your phone |
+| Tap **Add to Contacts** and save | That customer's name, number and other details | The iPhone's Contacts, and iCloud if yours sync there |
 | Make a backup | A locked copy | The folder or app you choose |
 | Turn on **Keep the key in iCloud Keychain** | The key to your backups | Your iCloud Keychain |
 | Tap **Export as spreadsheets** | A copy that anyone can read | The app you choose |
+
+If you back up the whole iPhone, to iCloud or a computer, that backup may hold
+Limiara's files too. They are locked. We worked this out from how the app stores
+them and have not tried it. Do not count on it to bring your work back: make
+[your own backups](backups.md).
 
 Speech is turned into text on the phone. No sound is sent or kept.
 

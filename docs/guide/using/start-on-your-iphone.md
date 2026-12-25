@@ -1,10 +1,19 @@
 # Start on your iPhone
 
-Set up a workspace on your phone, so you can start adding customers and jobs.
+Set up a workspace on your phone, so you can start adding customers and jobs. A
+workspace is your business in Limiara: all your customers, jobs and notes together.
 
-There is no page to download the app from yet.
-[Get started](../getting-started.md#use-it-without-a-server) says how to get it.
-Once it is on your phone, carry on here.
+## Get the app
+
+**Limiara is not in the App Store yet.** Today there are two ways to get it:
+
+- The people who make it add you as a tester. You then install it with Apple's
+  TestFlight app.
+- Someone who writes software builds it for you and puts it on your phone. They can
+  follow [Get started](../getting-started.md#use-it-without-a-server).
+
+If you know neither, it is too early for you. Once it is on your phone, carry on
+here.
 
 ## Create your workspace
 
@@ -30,7 +39,8 @@ The app opens in **Sales** the first time. For day-to-day work you want **Jobs**
    opens there.
 
 **Jobs** has five buttons at the bottom: **Today**, **Requests**, **Jobs**,
-**Visits** and **Visits calendar**. To see your customers, leads and tasks,
+**Visits** and **Visits calendar**. A request is something a customer asked for that
+you have not agreed to yet. A visit is one trip for a job. To see your customers, leads and tasks,
 choose **All features** in the same menu.
 
 ## What "kept on the phone" means
@@ -40,7 +50,8 @@ choose **All features** in the same menu.
 - Nobody else can see it, and we cannot get it back for you.
 - **If you lose the phone and have no backup, everything is gone.** A bar at the
   top says **There is no backup of this workspace** until you turn on automatic
-  backups. See [Back up and restore](backups.md).
+  backups. You can close the bar, but that does not make a backup. See
+  [Back up and restore](backups.md).
 
 ## Keep it locked
 

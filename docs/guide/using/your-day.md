@@ -28,7 +28,7 @@ and tells you why.
 
 | Box | What it shows |
 | --- | --- |
-| **Done today** | How many visits you finished, and how many yesterday. |
+| **Done today** | How many of today's visits are done, and how many of yesterday's. |
 | **Today's visits** | All of today's visits, in order. |
 | **Requests to assess** | How many requests are waiting for you. |
 | **Unscheduled jobs** | Jobs still marked **Unscheduled**. |
@@ -44,7 +44,7 @@ Tap **Map** next to **Today's visits**. Your visits have numbers, in the order o
 the day. Tap one for **Directions** or to open it.
 
 **Show where I am** puts you on the map too. The iPhone asks you first. Limiara
-does not keep or send your position.
+does not keep or send your position. **Hide where I am** takes you off again.
 
 ::: info An address needs a map position
 Limiara does not find the position from the address yet, even when you chose a
@@ -88,13 +88,17 @@ addresses.
 Go to **Settings**, then **Lock screen**, and tap **Turn on**. After you tap
 **Start**, the lock screen shows "Visit in progress" and the time since you
 started. It goes away when you tap **Done**, and after eight hours at the latest.
-It needs iOS 16.1 or later.
+It needs iOS 16.1 or later. If the app says that
+Live Activities are turned off, turn them on for Limiara in the iPhone's Settings.
 
 ## Good to know
 
 - None of the three shows a name or an address on the lock screen.
-- **On my way**, **Start** and **Done** are on Today. On the visit's own page, use
-  its steps and the **Mark as** button instead. That does not prepare a message.
-- Today shows your own visits for today. Tomorrow's are in **Visits calendar**.
+- **On my way**, **Start** and **Done** are on Today. On the visit's own page, tap
+  its step instead, or the **Mark as** button for the next one. Not both. That does
+  not prepare a message.
+- Today shows only your visits for today. A visit you did not finish yesterday is
+  not here any more. Find it in **Visits calendar** or **Visits**, and finish it or
+  move it. Tomorrow's are there too.
 - The time on the lock screen is only to look at. It is not a time sheet.
 - The map, the reminder, the question and the lock screen need the iPhone app.

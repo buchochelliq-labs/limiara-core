@@ -29,7 +29,7 @@ If Messages does not open, tap **Open Messages**.
 
 The message goes to the **Client phone** on the job. If the app says there is no
 phone number, open the job, tap **Edit** and add **Client name** and **Client
-phone**. Use the full number, such as +351 912 345 678. The visit is already
+phone**. The visit is already
 marked **On the way**, so for that visit write your own message.
 
 ## Change the message
@@ -45,7 +45,7 @@ marked **On the way**, so for that visit write your own message.
 - On a page with an address, tap **Open in Maps**.
 - In a list, tap **•••**, then **Directions to Address**.
 
-This gives the address, or its map position, to Apple Maps.
+All three do the same: they give the address, or its map position, to Apple Maps.
 
 ## Good to know
 

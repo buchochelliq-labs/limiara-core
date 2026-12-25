@@ -17,14 +17,17 @@ shows only the ways that make sense for it.
    **Move**.
 5. **New visit on this day** adds one.
 
-![The visits calendar for the week of 21 to 27 December, with Friday chosen and its three visits listed by time](./assets/calendar.png){width=320}
+![The visits calendar for the week of 28 December, with Monday chosen and its three visits listed by time](./assets/calendar.png){width=320}
 
 ## Table
 
 On a phone the table is a list. Tap a line to open it.
 
 Tap **•••** for the quick choices: call, directions, mark as done, reschedule or
-delete. You can also slide the line to the left or right to find them.
+delete. You can also slide the line to the left or right to find them. Slide it
+gently: all the way to the right starts a call, or directions if there is no number.
+
+**Mark as Done** on a visit cannot be undone.
 
 ![The list of visits, with the menu of one visit open: Directions, Mark as Done, Reschedule and Delete](./assets/visit-menu.png){width=320}
 

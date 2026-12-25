@@ -21,8 +21,7 @@ It goes under what is already there, with the date, the time and your name.
 
 You can also **Speak** when you add a job, a visit or a request. Say the name of
 each box before its answer: "First name Ana, last name Costa". Check what it
-heard, then tap **Fill in**. Say phone numbers with the country code, or type
-them.
+heard, then tap **Fill in**.
 
 The phone turns your speech into text by itself. Limiara keeps no recording and
 sends no sound anywhere.
@@ -34,13 +33,15 @@ sends no sound anywhere.
 3. Tap **Save**.
 
 For a task about one customer, open the customer and tap **New** next to **Tasks
-(Who)**. The task then shows on their page.
+(Who)**. For an organisation the list is called just **Tasks**. The task then shows
+on their page.
 
 When it is done, open it, tap **Edit** and set **Status** to **Completed**.
 
 ## Write down a call
 
-1. Open the customer and tap **New** next to **Tasks (Who)**.
+1. Open the customer and tap **New** next to **Tasks (Who)**, or **Tasks** for an
+   organisation.
 2. In **Subject**, say what it was about. Write the rest in **Description**.
 3. Set **Type** to **Call** and **Status** to **Completed**. Tap **Save**.
 

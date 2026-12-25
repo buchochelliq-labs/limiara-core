@@ -41,7 +41,9 @@ devices, signed in to the same Apple Account, can open the backup without the
 paper key. Keep the paper all the same.
 
 Lost the paper, but still have the phone? Tap **Make a new recovery key…** and
-write that one down. It opens only the backups you make from then on.
+write that one down. It opens only the backups made from then on; older ones still
+need the old key. Making a key does not make a backup, so tap **Export a backup**
+straight away.
 
 ## Make one backup by hand
 
@@ -53,7 +55,8 @@ automatic backups are on.
 
 ## If you lose the phone
 
-1. Install Limiara on your new iPhone.
+1. Get Limiara on your new iPhone. It is not in the App Store yet: see
+   [Get the app](start-on-your-iphone.md#get-the-app).
 2. On the first screen, tap **Restore from a backup**.
 3. Choose the newest file in your backup folder. The file names end with the date
    and time.
@@ -71,15 +74,36 @@ If you have no backup, the work cannot be brought back. Not by us either.
 
 ## Before you delete a workspace
 
-**Delete this workspace…** removes it from the phone for good. Check first that
-**Backups** shows a recent backup, and that you have the key.
+::: danger After this, only the paper key opens your backups
+Deleting removes the workspace from the phone for good. It also removes its key
+from the phone and from iCloud Keychain. If you cannot find the paper key, do not
+delete.
+:::
+
+Do these in order:
+
+1. Find the paper with the recovery key. No paper? Tap **Make a new recovery key…**
+   and write it down.
+2. Tap **Export a backup**, save it, and check in Files that it is there.
+3. Only then tap **Delete this workspace…**
 
 The question that follows always says "there is no backup", even when you have one.
-It cannot see backups you saved. Trust the date in **Backups**.
+It cannot see the backups you saved. The date in **Backups** is only about
+automatic ones.
+
+## Go back to an older backup
+
+You rarely need this. If the workspace is on your phone, just open it: it is
+normally newer than any backup.
+
+To go back on purpose, follow the three steps above, then restore the older file.
+**Everything you did after that backup is gone** from the workspace. It is only in
+the backup you exported in step 2.
 
 ## Good to know
 
-- To restore on the same phone, delete the workspace there first.
+- Do not count on the iPhone's own backup to bring your work back. It may hold
+  Limiara's locked files, but we have not tried whether they open again.
 - If the app says that a newer version made the backup, update the app.
 - **Export as spreadsheets…** makes files you can open on a computer or give to an
   accountant. Anyone can read them, and they cannot be restored.

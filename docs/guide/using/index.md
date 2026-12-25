@@ -4,6 +4,9 @@ This guide is for the people who do the work: a plumber, an electrician, a
 gardener, or a small firm. It shows how to keep your customers, jobs and visits
 on an iPhone, one task at a time.
 
+Your customers, jobs and notes together are called a **workspace**. You will see that
+word in the app.
+
 You do not need to read it all. Start with the first four pages. They take you
 from an empty app to a finished visit.
 
