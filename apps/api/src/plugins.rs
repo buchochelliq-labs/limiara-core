@@ -1189,7 +1189,10 @@ mod tests {
         let issue = |code| platform_objects::ValidationIssue::new("locales/pt", code, "refused");
         let other = issue("objects.name_invalid");
         let translation = issue("plugin.translation_unknown_key");
-        assert_eq!(refusal(&[other.clone()]).0, "plugin.objects_invalid");
+        assert_eq!(
+            refusal(std::slice::from_ref(&other)).0,
+            "plugin.objects_invalid"
+        );
         assert_eq!(
             refusal(&[other, translation]).0,
             "plugin.translation_unknown_key"
