@@ -1,5 +1,5 @@
 import type {DraftDocument, DraftRefusal, DraftStore} from './types';
-import {formatLocale} from '../i18n/format';
+import {activeText, formatLocale} from '../i18n';
 
 /** A write 1 second after the last change… */
 export const DRAFT_IDLE_MS = 1_000;
@@ -148,29 +148,29 @@ export class DraftAutosave {
 
 /** What the form footer says (ADR 0036 §8). */
 export function draftStatusText(state: DraftState | 'unavailable', formatTime: (at: number) => string = defaultTime): string {
-  if (state === 'unavailable') return 'Drafts are unavailable';
+  if (state === 'unavailable') return activeText('drafts.status.unavailable');
   switch (state.kind) {
     case 'idle': return '';
-    case 'saving': return 'Saving draft…';
-    case 'saved': return `Draft saved at ${formatTime(state.at)}`;
+    case 'saving': return activeText('drafts.status.saving');
+    case 'saved': return activeText('drafts.status.saved_at', {time: formatTime(state.at)});
     case 'failed': return refusalText(state.reason);
   }
 }
 
 export function refusalText(reason: DraftRefusal, maxDrafts = 50): string {
   switch (reason) {
-    case 'limit': return `Draft not saved: you have ${maxDrafts} drafts. Discard some from Drafts.`;
+    case 'limit': return activeText('drafts.status.limit', {max: maxDrafts});
     case 'too_large':
-    case 'quota': return 'Draft not saved: Too large to keep as a draft';
-    case 'other_tab': return 'This draft is open in another tab';
-    case 'failed': return 'Draft not saved: it could not be written';
+    case 'quota': return activeText('drafts.status.too_large');
+    case 'other_tab': return activeText('drafts.status.other_tab');
+    case 'failed': return activeText('drafts.status.failed');
   }
 }
 
 /** The part of the status a screen reader hears: only a change of state, not each save (ADR 0036 §8). */
 export function draftAnnouncement(state: DraftState | 'unavailable', maxDrafts = 50): string {
-  if (state === 'unavailable') return 'Drafts are unavailable';
-  if (state.kind === 'saved') return 'Draft saved';
+  if (state === 'unavailable') return activeText('drafts.status.unavailable');
+  if (state.kind === 'saved') return activeText('drafts.status.saved');
   if (state.kind === 'failed') return state.reason === 'limit' ? refusalText('limit', maxDrafts) : refusalText(state.reason);
   return '';
 }

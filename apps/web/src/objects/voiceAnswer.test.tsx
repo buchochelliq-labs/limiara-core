@@ -367,7 +367,7 @@ describe('a voice answer in European Portuguese', () => {
     await open(work(['name', 'ex.service:visit', 'ex.service:price', 'ex.service:kind', 'ex.service:urgent']), voice, 'pt-PT');
     expect(voice.asked).toContain('pt-PT');
     const mic = button('Falar');
-    expect(mic.getAttribute('aria-label')).toBe('Responder a What\'s needed? a falar');
+    expect(mic.getAttribute('aria-label')).toBe('Responder a What\'s needed? por voz');
     await click(mic);
     expect(text()).toContain('A ouvir neste telemóvel');
     await click(button('Concluído'));

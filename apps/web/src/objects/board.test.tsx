@@ -2,6 +2,7 @@
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {sourceText} from '../i18n';
 import {createFixtureObjectsClient, ObjectsApiError, type ObjectDescription, type ObjectRecord, type ObjectsClient} from './api';
 import {ObjectHome} from './ObjectPages';
 import {BOARD_PAGE, boardColumns, boardFieldOf, RecordBoard} from './RecordBoard';
@@ -237,6 +238,9 @@ describe('the board view (ADR 0037 §3)', () => {
     expect(cards('Open')).toEqual(['Apollo']);
     expect(text()).toContain('Apollo needs other values before it can move to Quoted.');
     expect(text()).toContain('A quoted project needs a code.');
+    vi.spyOn(client, 'updateRecord').mockRejectedValueOnce(new ObjectsApiError('invalid', 'validation.failed', [{field: 'custom:code', code: 'records.value_required', detail: 'Code is required'}]));
+    await moveWithMenu('Apollo', 'Quoted');
+    expect(text().replace(/[\u2068\u2069]/g, '')).toContain(`Code: ${sourceText('issue.records.value_required')}`);
     vi.spyOn(client, 'updateRecord').mockRejectedValueOnce(new ObjectsApiError('denied', 'records.denied'));
     await moveWithMenu('Apollo', 'Quoted');
     expect(cards('Open')).toEqual(['Apollo']);

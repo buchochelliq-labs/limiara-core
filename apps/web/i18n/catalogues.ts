@@ -23,6 +23,13 @@ export type CatalogueEntry = {
   parent: string | null;
   /** Holds only the messages that differ from its parent (`pt-PT` over `pt`). */
   overridesOnly?: boolean;
+  /**
+   * The day its weeks start on, where that is decided for the language
+   * rather than taken from CLDR (§7), counted as `Intl` does: 1 is Monday,
+   * 7 Sunday. Each catalogue states its own; none comes from its parent, so
+   * a regional catalogue keeps its region's week unless it says otherwise.
+   */
+  firstDayOfWeek?: number;
 };
 
 export type ReviewRecord = {
@@ -529,6 +536,9 @@ export function checkCatalogues(manifest: CatalogueManifest, catalogues: Record<
     } catch (error) {
       problems.push(`${manifest.source}: ${id} does not parse as ICU MessageFormat (${(error as Error).message})`);
     }
+  }
+  for (const [tag, {firstDayOfWeek: day}] of Object.entries(manifest.catalogues)) {
+    if (day !== undefined && !(Number.isInteger(day) && day >= 1 && day <= 7)) problems.push(`${tag}: firstDayOfWeek must be 1 (Monday) to 7 (Sunday)`);
   }
   for (const [tag, entry] of Object.entries(manifest.catalogues)) {
     if (tag === manifest.source) continue;

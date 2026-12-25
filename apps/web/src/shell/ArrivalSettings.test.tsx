@@ -123,11 +123,11 @@ describe('Settings → Ask when I arrive (ADR 0041 §13)', () => {
 
   it('reads in European Portuguese', async () => {
     await open(phone(off), ['pt-PT']);
-    for (let tries = 0; tries < 100 && !container.textContent?.includes('desligada'); tries += 1) {
+    for (let tries = 0; tries < 100 && !container.textContent?.includes('desativada'); tries += 1) {
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
     }
-    expect(container.textContent).toContain('A pergunta à chegada está desligada.');
-    await press('Ligar');
-    expect(container.textContent).toContain('A sua posição fica neste telemóvel.');
+    expect(container.textContent).toContain('A pergunta à chegada está desativada.');
+    await press('Ativar');
+    expect(container.textContent).toContain('A sua localização fica neste telemóvel.');
   });
 });

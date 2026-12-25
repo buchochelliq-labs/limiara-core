@@ -3,7 +3,9 @@ import {ArrowsOutCardinal, CaretLeft, CaretRight, Plus} from '@phosphor-icons/re
 import {Alert, Button, EmptyState, IconButton, Modal, Select, Skeleton, TextField} from '../components/ui';
 import {useResponsiveFormFactor} from '../hooks/useResponsiveFormFactor';
 import {canEditField, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectsClient} from './api';
-import {firstDayOfWeek, memberLocale, message, plural, usableLocale} from './calendarLocale';
+import {activeText, quote, useLanguage, useT, type MessageId, type MessageValues} from '../i18n';
+import {firstDayOfWeek, usableLocale} from './calendarLocale';
+import {fieldIssueMessage} from './issues';
 import {addDays, CALENDAR_MAX_ENTRIES, CALENDAR_MAX_PAGES, CALENDAR_PAGE, calendarEndOf, continues, dayKey, END_KEY, endsOn, entriesByDay, entryFromRow, firstHour, hoursCovered, inputValue, movedEnd, movedValue, nudgedEnd, parseDayKey, rangeQuery, resizedEnd, sameValue, shiftAnchor, slotValue, startOfDay, startOfWeek, timedLanes, timedPlace, valueFromInput, VALUE_KEY, viewRange, type CalendarEntry, type CalendarStatus, type CalendarView, type DayKey} from './calendarRange';
 
 /** Values a new record starts with; the same shape the record form takes as presets. */
@@ -30,7 +32,7 @@ type RecordCalendarProps = {
   onNew?: (presets: SlotPresets) => void;
   /** Today, for tests and previews; the member's clock otherwise. */
   today?: Date;
-  /** The locale names, formats and the first day of the week come from; the member's by default. */
+  /** The locale names, formats and the first day of the week come from; the member's format locale (ADR 0042 §7) by default. */
   locale?: string;
   /** Whose choices of field and range these are, so another workspace or member on this device keeps their own. */
   preferenceScope?: PreferenceScope;
@@ -46,6 +48,8 @@ export function preferenceKey(kind: 'view' | 'calendar', apiName: string, scope?
 }
 
 type Focus = {day: DayKey; hour?: number};
+
+const rangeNames: Record<WideView, MessageId> = {month: 'objects.calendar.month', week: 'objects.calendar.week', day: 'objects.calendar.day'};
 
 /** Date and time formats of one locale; the hour cycle (12 or 24 hours) is the locale's. */
 function formatsFor(locale: string) {
@@ -73,7 +77,7 @@ function formatsFor(locale: string) {
     time: format({hour: 'numeric', minute: '2-digit'}),
     shortDay: format({day: 'numeric', month: 'short'}),
     // Engines without formatRange show both days in the range message.
-    range: (start: Date, end: Date) => typeof shortRange.formatRange === 'function' ? shortRange.formatRange(start, end) : message(locale, 'range', {start: shortRange.format(start), end: shortRange.format(end)}),
+    range: (start: Date, end: Date) => typeof shortRange.formatRange === 'function' ? shortRange.formatRange(start, end) : activeText('objects.calendar.range', {start: shortRange.format(start), end: shortRange.format(end)}),
   };
 }
 
@@ -92,10 +96,13 @@ function formatsFor(locale: string) {
  * entry's length.
  */
 export function RecordCalendar({client, object, fields, search, status = 'active', onOpen, onNew, today: givenToday, locale: givenLocale, preferenceScope}: RecordCalendarProps) {
-  const locale = useMemo(() => usableLocale(givenLocale ?? memberLocale()), [givenLocale]);
-  const firstDay = useMemo(() => firstDayOfWeek(locale), [locale]);
+  const t = useT();
+  const {formatLocale, language} = useLanguage();
+  const locale = useMemo(() => usableLocale(givenLocale ?? formatLocale), [givenLocale, formatLocale]);
+  const firstDay = useMemo(() => givenLocale ? firstDayOfWeek(locale) : firstDayOfWeek(locale, language), [givenLocale, language, locale]);
   const formats = useMemo(() => formatsFor(locale), [locale]);
-  const t = (key: Parameters<typeof message>[1], values?: Record<string, string | number>) => message(locale, key, values);
+  // Days and times come from Intl and carry no outside text, so a phrase made of them alone needs no isolates.
+  const when = t.accessibleName;
   const compact = useResponsiveFormFactor() === 'compact';
   const storageKey = preferenceKey('calendar', object.apiName, preferenceScope);
   const stored = useMemo(() => storedCalendar(storageKey), [storageKey]);
@@ -187,18 +194,17 @@ export function RecordCalendar({client, object, fields, search, status = 'active
   const byDay = entriesByDay(entries, range.days);
   const title = view === 'month' ? formats.monthYear(anchor) : view === 'day' ? formats.fullDay(anchor) : formats.range(range.start, addDays(range.end, -1));
   const zone = zoneName();
-  const countText = (count: number) => plural(locale, 'entries', count);
   const dayLabel = (day: Date, count: number, hour?: number) => {
-    const values = {day: formats.longDay(day), hour: hour === undefined ? '' : formatHour(hour), entries: countText(count)};
-    if (hour === undefined) return count ? t('dayWithEntries', values) : values.day;
-    return t(count ? 'dayAtHourWithEntries' : 'dayAtHour', values);
+    const values = {day: formats.longDay(day), hour: hour === undefined ? '' : formatHour(hour), count};
+    if (hour === undefined) return count ? t.accessibleName('objects.calendar.day_entries', values) : values.day;
+    return t.accessibleName(count ? 'objects.calendar.day_hour_entries' : 'objects.calendar.day_hour', values);
   };
   const moment = (entry: CalendarEntry) => {
-    const start = entry.allDay ? formats.longDay(entry.at) : t('dayAt', {day: formats.longDay(entry.at), time: formats.time(entry.at)});
+    const start = entry.allDay ? formats.longDay(entry.at) : when('objects.calendar.day_at', {day: formats.longDay(entry.at), time: formats.time(entry.at)});
     if (!entry.end || entry.end.getTime() === entry.at.getTime()) return start;
     const sameDay = dayKey(entry.end) === entry.day;
-    if (entry.allDay) return sameDay ? start : t('untilDay', {start, end: formats.longDay(entry.end)});
-    return t('untilDay', {start, end: sameDay ? formats.time(entry.end) : t('dayAt', {day: formats.longDay(entry.end), time: formats.time(entry.end)})});
+    if (entry.allDay) return sameDay ? start : when('objects.calendar.until', {start, end: formats.longDay(entry.end)});
+    return when('objects.calendar.until', {start, end: sameDay ? formats.time(entry.end) : when('objects.calendar.day_at', {day: formats.longDay(entry.end), time: formats.time(entry.end)})});
   };
   /**
    * The entry's time as its label shows it on a day: the start, or the start
@@ -209,11 +215,11 @@ export function RecordCalendar({client, object, fields, search, status = 'active
     const later = entry.end && entry.end.getTime() !== entry.at.getTime() ? entry.end : undefined;
     if (later && day && continues(entry, day)) {
       const sameDay = dayKey(later) === dayKey(day);
-      return t('untilShort', {end: entry.allDay ? formats.shortDay(later) : sameDay ? formats.time(later) : `${formats.shortDay(later)} ${formats.time(later)}`});
+      return when('objects.calendar.until_short', {end: entry.allDay ? formats.shortDay(later) : sameDay ? formats.time(later) : when('objects.calendar.day_time', {day: formats.shortDay(later), time: formats.time(later)})});
     }
-    if (entry.allDay) return later && dayKey(later) !== entry.day ? t('untilShort', {end: formats.shortDay(later)}) : '';
+    if (entry.allDay) return later && dayKey(later) !== entry.day ? when('objects.calendar.until_short', {end: formats.shortDay(later)}) : '';
     if (!later) return formats.time(entry.at);
-    return t('timeRange', {start: formats.time(entry.at), end: dayKey(later) === entry.day ? formats.time(later) : `${formats.shortDay(later)} ${formats.time(later)}`});
+    return when('objects.calendar.range', {start: formats.time(entry.at), end: dayKey(later) === entry.day ? formats.time(later) : when('objects.calendar.day_time', {day: formats.shortDay(later), time: formats.time(later)})});
   };
   function formatHour(hour: number) { return formats.time(new Date(2000, 0, 1, hour)); }
 
@@ -229,7 +235,7 @@ export function RecordCalendar({client, object, fields, search, status = 'active
     // The end moves as far as the start, in the same update.
     const endValue = end ? movedEnd(field, entry.value, value, entry.endValue) : undefined;
     const optimistic = entryFromRow(field, {id: entry.id, name: entry.name, version: entry.version, [VALUE_KEY]: value, [END_KEY]: endValue});
-    if (!optimistic) return t('invalidDate');
+    if (!optimistic) return t('objects.calendar.invalid_date');
     setError('');
     setMoving(entry.id);
     replace(entry.id, optimistic);
@@ -242,11 +248,11 @@ export function RecordCalendar({client, object, fields, search, status = 'active
       const savedEnd = end ? saved.values[end.apiName] : undefined;
       const next = entryFromRow(field, {id: saved.id, name: saved.name, version: saved.version, [VALUE_KEY]: typeof savedValue === 'string' ? savedValue : value, [END_KEY]: typeof savedEnd === 'string' ? savedEnd : endValue}) ?? optimistic;
       settle(next);
-      setAnnouncement(t('moved', {name: next.name, when: moment(next)}));
+      setAnnouncement(t.accessibleName('objects.calendar.moved', {name: next.name, when: moment(next)}));
       return '';
     } catch (reason) {
       settle(entry);
-      const problem = moveProblem(locale, reason, entry.name, field.label);
+      const problem = moveProblem(t, reason, entry.name, object, field.label);
       if (!fromDialog) setError(problem);
       return problem;
     } finally {
@@ -272,10 +278,10 @@ export function RecordCalendar({client, object, fields, search, status = 'active
       const savedEnd = saved.values[end.apiName];
       const next = entryFromRow(field, {id: saved.id, name: saved.name, version: saved.version, [VALUE_KEY]: typeof savedValue === 'string' ? savedValue : entry.value, [END_KEY]: typeof savedEnd === 'string' ? savedEnd : endValue}) ?? optimistic;
       settle(next);
-      setAnnouncement(t('resized', {name: next.name, when: moment(next)}));
+      setAnnouncement(t.accessibleName('objects.calendar.resized', {name: next.name, when: moment(next)}));
     } catch (reason) {
       settle(entry);
-      setError(moveProblem(locale, reason, entry.name, end.label, 'resize'));
+      setError(moveProblem(t, reason, entry.name, object, end.label, 'resize'));
     } finally {
       setMoving(null);
     }
@@ -294,7 +300,7 @@ export function RecordCalendar({client, object, fields, search, status = 'active
   };
 
   const resizeHandle = (entry: CalendarEntry, day: Date, active: boolean) => <button type="button" className="record-calendar__resize" tabIndex={active ? 0 : -1} disabled={moving !== null}
-    aria-label={t('resizeEntry', {name: entry.name})} title={t('resizeHint')} aria-keyshortcuts="ArrowUp ArrowDown Enter Escape"
+    aria-label={t.accessibleName('objects.calendar.resize', {name: entry.name})} title={t('objects.calendar.resize_hint')} aria-keyshortcuts="ArrowUp ArrowDown Enter Escape"
     onPointerDown={event => {
       const cell = event.currentTarget.closest<HTMLElement>('td[data-hour]');
       if (event.button !== 0 || !cell || !entry.end) return;
@@ -421,12 +427,12 @@ export function RecordCalendar({client, object, fields, search, status = 'active
       {shownTime(entry, day) && <span className="record-calendar__time">{shownTime(entry, day)}</span>}
       <span className="record-calendar__name" dir="auto">{entry.name}</span>
     </button>
-    {editable && <IconButton className="record-calendar__move" variant="quiet" tabIndex={active ? 0 : -1} disabled={moving !== null} label={t('moveEntry', {name: entry.name})} icon={<ArrowsOutCardinal aria-hidden="true" />} onClick={() => setMoveDialog(entry)} />}
+    {editable && <IconButton className="record-calendar__move" variant="quiet" tabIndex={active ? 0 : -1} disabled={moving !== null} label={t.accessibleName('objects.calendar.move_entry', {name: entry.name})} icon={<ArrowsOutCardinal aria-hidden="true" />} onClick={() => setMoveDialog(entry)} />}
     {place && editable && saved(entry).end && endsOn(saved(entry), day) && resizeHandle(saved(entry), day, active)}
   </li>;
 
   const newButton = (day: Date, active: boolean, hour?: number) => creatable && <IconButton className="record-calendar__new" variant="quiet" tabIndex={active ? 0 : -1}
-    label={hour === undefined ? t('newOnDay', {object: object.label.toLowerCase(), day: formats.longDay(day)}) : t('newOnDayAtHour', {object: object.label.toLowerCase(), day: formats.longDay(day), hour: formatHour(hour)})}
+    label={hour === undefined ? t.accessibleName('objects.calendar.new_on_day', {object: object.label.toLowerCase(), day: formats.longDay(day)}) : t.accessibleName('objects.calendar.new_on_day_hour', {object: object.label.toLowerCase(), day: formats.longDay(day), hour: formatHour(hour)})}
     icon={<Plus aria-hidden="true" />} onClick={() => newAt(day, hour)} />;
 
   const cellProps = (day: Date, hour?: number) => {
@@ -463,7 +469,7 @@ export function RecordCalendar({client, object, fields, search, status = 'active
             {newButton(day, active)}
           </div>
           {list.length > 0 && <ul className="record-calendar__entries">{list.slice(0, extra > 0 ? MONTH_CELL_ENTRIES - 1 : MONTH_CELL_ENTRIES).map(entry => entryItem(entry, active, day))}</ul>}
-          {extra > 0 && <button type="button" className="record-calendar__more" tabIndex={active ? 0 : -1} aria-label={t('moreOnDay', {entries: countText(list.length), day: formats.longDay(day)})} onClick={() => { setWideView('day'); go(day); }}>{plural(locale, 'more', extra + 1)}</button>}
+          {extra > 0 && <button type="button" className="record-calendar__more" tabIndex={active ? 0 : -1} aria-label={t.accessibleName('objects.calendar.more_on_day', {count: list.length, day: formats.longDay(day)})} onClick={() => { setWideView('day'); go(day); }}>{t('objects.calendar.more', {count: extra + 1})}</button>}
         </td>;
       })}</tr>)}</tbody>
     </table>;
@@ -476,13 +482,13 @@ export function RecordCalendar({client, object, fields, search, status = 'active
     return <div className="record-calendar__scroll" ref={scrollRef} data-timed={timed || undefined}>
       <table ref={gridRef} className={`record-calendar__grid record-calendar__grid--${view}`} role="grid" aria-labelledby={titleId} onKeyDown={onGridKey} data-spans={lanes ? true : undefined}>
         <thead><tr>
-          <th scope="col" className="record-calendar__corner"><span className="sr-only">{timed ? t('time') : t('dayColumn')}</span></th>
+          <th scope="col" className="record-calendar__corner"><span className="sr-only">{t(timed ? 'objects.calendar.time' : 'objects.calendar.day')}</span></th>
           {range.days.map(day => <th key={dayKey(day)} scope="col" role="columnheader" aria-current={dayKey(day) === dayKey(today) ? 'date' : undefined}>
             <span className="record-calendar__weekday">{formats.weekdayShort(day)}</span> <span className="record-calendar__column-date">{formats.dayNumber(day)}</span>
           </th>)}
         </tr></thead>
         <tbody>{hours.map(hour => <tr key={hour ?? 'all'} data-hour={hour}>
-          <th scope="row" role="rowheader" className="record-calendar__hour">{hour === undefined ? t('allDay') : formatHour(hour)}</th>
+          <th scope="row" role="rowheader" className="record-calendar__hour">{hour === undefined ? t('objects.calendar.all_day') : formatHour(hour)}</th>
           {range.days.map(day => {
             const {active, props} = cellProps(day, hour);
             const list = (byDay.get(dayKey(day)) ?? []).filter(entry => hour === undefined || firstHour(entry, day) === hour);
@@ -502,7 +508,7 @@ export function RecordCalendar({client, object, fields, search, status = 'active
     const empty = load.status === 'ready' && entries.length === 0;
     const days = range.days.filter(day => dayKey(day) === selected || (!empty && (byDay.get(dayKey(day))?.length ?? 0) > 0));
     return <>
-      <div className="record-calendar__strip" role="group" aria-label={t('days')}>
+      <div className="record-calendar__strip" role="group" aria-label={t('objects.calendar.days')}>
         {range.days.map(day => {
           const key = dayKey(day);
           const count = byDay.get(key)?.length ?? 0;
@@ -515,15 +521,15 @@ export function RecordCalendar({client, object, fields, search, status = 'active
           </button>;
         })}
       </div>
-      {empty && <EmptyState title={t('emptyWeek', {objects})} description={emptyDescription()} />}
+      {empty && <EmptyState title={t.rich('objects.calendar.empty_week', {objects: quote(objects)})} description={emptyDescription()} />}
       <div className="record-calendar__agenda">
         {days.map(day => {
           const key = dayKey(day);
           const list = byDay.get(key) ?? [];
           return <section key={key} id={`agenda-${object.keyPrefix}-${key}`} className="record-calendar__agenda-day" aria-labelledby={`agenda-${object.keyPrefix}-${key}-title`} data-selected={key === selected || undefined}>
-            <h3 id={`agenda-${object.keyPrefix}-${key}-title`}>{formats.longDay(day)}{key === dayKey(today) && <span className="record-calendar__today-tag">{t('todayTag')}</span>}</h3>
-            {list.length === 0 ? <p className="record-calendar__nothing">{t('nothing')}</p> : <ul className="record-calendar__entries">{list.map(entry => entryItem(entry, true, day))}</ul>}
-            {creatable && key === selected && <Button size="small" variant="secondary" onClick={() => newAt(day)}>{t('newThisDay', {object: object.label.toLowerCase()})}</Button>}
+            <h3 id={`agenda-${object.keyPrefix}-${key}-title`}>{formats.longDay(day)}{key === dayKey(today) && <span className="record-calendar__today-tag">{t('objects.calendar.today')}</span>}</h3>
+            {list.length === 0 ? <p className="record-calendar__nothing">{t('objects.calendar.nothing')}</p> : <ul className="record-calendar__entries">{list.map(entry => entryItem(entry, true, day))}</ul>}
+            {creatable && key === selected && <Button size="small" variant="secondary" onClick={() => newAt(day)}><span>{t.rich('objects.calendar.new_this_day', {object: quote(object.label.toLowerCase())})}</span></Button>}
           </section>;
         })}
       </div>
@@ -531,45 +537,45 @@ export function RecordCalendar({client, object, fields, search, status = 'active
   };
 
   function emptyDescription() {
-    return creatable ? t('emptyCreate') : t('emptyRead', {objects: object.pluralLabel, field: field?.label.toLowerCase() ?? ''});
+    return creatable ? t('objects.calendar.empty_create') : t.rich('objects.calendar.empty_read', {objects: quote(object.pluralLabel), field: quote(field?.label.toLowerCase() ?? '')});
   }
 
   let body: ReactNode;
-  if (load.status === 'loading') body = <Skeleton label={t('loading', {objects, period: title})} lines={4} />;
-  else if (load.status === 'denied') body = <Alert variant="warning" title={t('deniedTitle')}>{t('denied', {objects})}</Alert>;
-  else if (load.status === 'local') body = <Alert variant="info" title={t('localTitle')}>{t('local')}</Alert>;
-  else if (load.status === 'unavailable') body = <div className="object-page__state"><Alert variant="danger" title={t('failedTitle')}>{t('failed')}</Alert><Button variant="secondary" onClick={() => setAttempt(value => value + 1)}>{t('retry')}</Button></div>;
+  if (load.status === 'loading') body = <Skeleton label={t.accessibleName('objects.calendar.loading', {objects, period: title})} lines={4} />;
+  else if (load.status === 'denied') body = <Alert variant="warning" title={t('objects.load.denied_title')}>{t.rich('objects.calendar.denied', {objects: quote(objects)})}</Alert>;
+  else if (load.status === 'local') body = <Alert variant="info" title={t('objects.calendar.local_title')}>{t('objects.calendar.local')}</Alert>;
+  else if (load.status === 'unavailable') body = <div className="object-page__state"><Alert variant="danger" title={t('objects.calendar.failed_title')}>{t('common.try_again_soon')}</Alert><Button variant="secondary" onClick={() => setAttempt(value => value + 1)}>{t('common.try_again')}</Button></div>;
   else body = <>
-    {load.value.truncated && <Alert variant="warning" title={t('truncatedTitle', {count: CALENDAR_MAX_ENTRIES, objects})}>{t('truncated')}</Alert>}
-    {view !== 'agenda' && entries.length === 0 && <div className="record-calendar__empty" role="status"><p>{t(view === 'month' ? 'emptyMonth' : view === 'week' ? 'emptyWeek' : 'emptyDay', {objects})}</p><p>{emptyDescription()}</p></div>}
+    {load.value.truncated && <Alert variant="warning" title={t.rich('objects.calendar.truncated_title', {count: CALENDAR_MAX_ENTRIES, objects: quote(objects)})}>{t('objects.calendar.truncated')}</Alert>}
+    {view !== 'agenda' && entries.length === 0 && <div className="record-calendar__empty" role="status"><p>{t.rich(view === 'month' ? 'objects.calendar.empty_month' : view === 'week' ? 'objects.calendar.empty_week' : 'objects.calendar.empty_day', {objects: quote(objects)})}</p><p>{emptyDescription()}</p></div>}
     {view === 'month' ? monthGrid() : view === 'agenda' ? agenda() : timeGrid()}
   </>;
 
-  const step = view === 'month' ? {previous: t('previousMonth'), next: t('nextMonth')} : view === 'day' ? {previous: t('previousDay'), next: t('nextDay')} : {previous: t('previousWeek'), next: t('nextWeek')};
-  return <section className="record-calendar" aria-label={t('region', {objects: object.pluralLabel, field: field.label.toLowerCase()})} data-view={view}>
+  const step = view === 'month' ? {previous: t('objects.calendar.previous_month'), next: t('objects.calendar.next_month')} : view === 'day' ? {previous: t('objects.calendar.previous_day'), next: t('objects.calendar.next_day')} : {previous: t('objects.calendar.previous_week'), next: t('objects.calendar.next_week')};
+  return <section className="record-calendar" aria-label={t.accessibleName('objects.calendar.region', {objects: object.pluralLabel, field: field.label.toLowerCase()})} data-view={view}>
     <div className="record-calendar__toolbar">
       <div className="record-calendar__nav">
-        <Button size="small" variant="secondary" onClick={() => go(today)}>{t('today')}</Button>
+        <Button size="small" variant="secondary" onClick={() => go(today)}>{t('objects.calendar.today')}</Button>
         {/* The arrows point the way the page reads; CSS mirrors them right to left. */}
         <IconButton className="record-calendar__step" label={step.previous} icon={<CaretLeft aria-hidden="true" />} onClick={() => go(shiftAnchor(view, anchor, -1))} />
         <IconButton className="record-calendar__step" label={step.next} icon={<CaretRight aria-hidden="true" />} onClick={() => go(shiftAnchor(view, anchor, 1))} />
         <h2 id={titleId} className="record-calendar__title" aria-live="polite">{title}</h2>
       </div>
       <div className="record-calendar__options">
-        {fields.length > 1 && <Select label={t('dateField')} value={field.apiName} onChange={event => chooseField(event.target.value)}>
+        {fields.length > 1 && <Select label={t('objects.calendar.date_field')} value={field.apiName} onChange={event => chooseField(event.target.value)}>
           {fields.map(item => <option key={item.apiName} value={item.apiName}>{item.label}</option>)}
         </Select>}
-        {!compact && <div className="object-view-switch" role="group" aria-label={t('rangeGroup')}>
-          {(['month', 'week', 'day'] as const).map(item => <Button key={item} type="button" size="small" variant={view === item ? 'secondary' : 'quiet'} aria-pressed={view === item} onClick={() => chooseView(item)}>{t(item)}</Button>)}
+        {!compact && <div className="object-view-switch" role="group" aria-label={t('objects.calendar.range_group')}>
+          {(['month', 'week', 'day'] as const).map(item => <Button key={item} type="button" size="small" variant={view === item ? 'secondary' : 'quiet'} aria-pressed={view === item} onClick={() => chooseView(item)}>{t(rangeNames[item])}</Button>)}
         </div>}
       </div>
     </div>
-    {field.type === 'date_time' && <p className="object-page__hint">{zone ? t('timeZone', {zone}) : t('timeZoneUnknown')}</p>}
-    {!editable && <p className="object-page__hint">{t('readOnly', {field: field.label})}</p>}
+    {field.type === 'date_time' && <p className="object-page__hint">{zone ? t.rich('objects.calendar.time_zone', {zone: quote(zone)}) : t('objects.calendar.time_zone_unknown')}</p>}
+    {!editable && <p className="object-page__hint">{t.rich('objects.calendar.read_only', {field: quote(field.label)})}</p>}
     <div className="sr-only" aria-live="polite">{announcement}</div>
     {error && <Alert variant="danger" title={error} />}
     {body}
-    {moveDialog && <MoveDialog locale={locale} field={field} end={end} entry={moveDialog} onClose={() => setMoveDialog(null)} onMove={async value => {
+    {moveDialog && <MoveDialog field={field} end={end} entry={moveDialog} onClose={() => setMoveDialog(null)} onMove={async value => {
       const problem = await move(moveDialog, value, true);
       if (!problem) setMoveDialog(null);
       return problem;
@@ -578,7 +584,8 @@ export function RecordCalendar({client, object, fields, search, status = 'active
 }
 
 /** The keyboard and touch way to move an entry: a date (and time) input, saved as one update. */
-function MoveDialog({locale, field, end, entry, onClose, onMove}: {locale: string; field: ObjectField; end?: ObjectField; entry: CalendarEntry; onClose: () => void; onMove: (value: string) => Promise<string>}) {
+function MoveDialog({field, end, entry, onClose, onMove}: {field: ObjectField; end?: ObjectField; entry: CalendarEntry; onClose: () => void; onMove: (value: string) => Promise<string>}) {
+  const t = useT();
   const shown = inputValue(field, entry);
   const [text, setText] = useState(shown);
   const [problem, setProblem] = useState('');
@@ -587,22 +594,22 @@ function MoveDialog({locale, field, end, entry, onClose, onMove}: {locale: strin
   const submit = async () => {
     // Unchanged, the entry keeps its value to the microsecond, and nothing is sent.
     const value = text === shown ? entry.value : valueFromInput(field, text, entry);
-    if (!value) { setProblem(message(locale, field.type === 'date' ? 'enterDate' : 'enterDateTime')); return; }
+    if (!value) { setProblem(t(field.type === 'date' ? 'objects.rows.enter_date' : 'objects.rows.enter_date_time')); return; }
     setSaving(true);
     setProblem('');
     const result = await onMove(value);
     // The dialog closes on success, so only a refusal updates it.
     if (result) { setProblem(result); setSaving(false); }
   };
-  return <Modal title={message(locale, 'moveTitle', {name: entry.name})} onClose={onClose} busy={saving}>
+  return <Modal title={t.rich('objects.calendar.move_title', {name: quote(entry.name)})} onClose={onClose} busy={saving}>
     <form className="object-form record-calendar__move-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
       {problem && <Alert variant="danger" title={problem} />}
       <TextField label={field.label} type={field.type === 'date' ? 'date' : 'datetime-local'} required value={text} onChange={event => setText(event.target.value)}
-        description={field.type === 'date_time' && zone ? message(locale, 'inputZone', {zone}) : undefined} />
-      {end && entry.end && <p className="object-page__hint">{message(locale, 'endMoves', {end: end.label})}</p>}
+        description={field.type === 'date_time' && zone ? t('objects.calendar.input_zone', {zone}) : undefined} />
+      {end && entry.end && <p className="object-page__hint">{t.rich('objects.calendar.end_moves', {end: quote(end.label)})}</p>}
       <div className="object-page__actions">
-        <Button type="submit" loading={saving}>{message(locale, 'move')}</Button>
-        <Button type="button" variant="secondary" disabled={saving} onClick={onClose}>{message(locale, 'cancel')}</Button>
+        <Button type="submit" loading={saving}>{t('objects.calendar.move')}</Button>
+        <Button type="button" variant="secondary" disabled={saving} onClick={onClose}>{t('common.cancel')}</Button>
       </div>
     </form>
   </Modal>;
@@ -625,15 +632,15 @@ function failedLoad(error: unknown): Load {
 }
 
 /** The API's reason a move was refused, in the member's words; validation details are the API's own. */
-export function moveProblem(locale: string, reason: unknown, name: string, fieldLabel: string, kind: 'move' | 'resize' = 'move'): string {
+export function moveProblem(t: (id: MessageId, values?: MessageValues) => string, reason: unknown, name: string, object: ObjectDescription, fieldLabel: string, kind: 'move' | 'resize' = 'move'): string {
   const resize = kind === 'resize';
   if (reason instanceof ObjectsApiError) {
-    if (reason.reason === 'conflict') return message(locale, resize ? 'resizeConflict' : 'conflict', {name});
-    if (reason.reason === 'invalid') return reason.issues.map(issue => issue.detail).filter(Boolean).join(' ') || message(locale, 'needsValues', {name, field: fieldLabel.toLowerCase()});
-    if (reason.reason === 'denied') return message(locale, resize ? 'resizeDenied' : 'moveDenied', {name});
+    if (reason.reason === 'conflict') return t(resize ? 'objects.calendar.resize_conflict' : 'objects.calendar.conflict', {name});
+    if (reason.reason === 'invalid') return reason.issues.map(issue => fieldIssueMessage(issue, object, t)).filter(Boolean).join(' ') || t('objects.calendar.needs_values', {name, field: fieldLabel.toLowerCase()});
+    if (reason.reason === 'denied') return t(resize ? 'objects.calendar.resize_denied' : 'objects.calendar.move_denied', {name});
   }
   // Any other error's text is the engine's or the network's, not words for the member.
-  return message(locale, resize ? 'resizeFailed' : 'moveFailed', {name});
+  return t(resize ? 'objects.calendar.resize_failed' : 'objects.calendar.move_failed', {name});
 }
 
 /** The field and range a member last chose for an object's calendar on this device; a convenience, so a storage failure means the defaults. */

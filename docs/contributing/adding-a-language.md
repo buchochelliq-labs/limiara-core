@@ -32,7 +32,9 @@ writes, in `apps/web/src/locales/`:
 - An entry in `catalogues.json`, falling back along its parent to English,
   listed in Settings → Language (unless `--not-selectable`), with both
   reviews pending at a placeholder hash, so a reviewer records the hashes
-  of what they reviewed.
+  of what they reviewed. The calendar's week starts on the first day of the
+  member's locale; where that is decided for the language instead, add
+  `firstDayOfWeek`, from 1 for Monday to 7 for Sunday (ADR 0042 §7).
 
 It then prints what the checks still report. A release build offers the
 language only once it is translated and reviewed; until then, development

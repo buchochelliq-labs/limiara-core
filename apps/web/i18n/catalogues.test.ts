@@ -85,6 +85,19 @@ describe('the shipped catalogues (ADR 0042 §3, §8)', () => {
     }
   });
 
+  it('start the week on Monday in Portuguese, and leave English to its locale (§7)', () => {
+    expect(manifest.catalogues.pt?.firstDayOfWeek).toBe(1);
+    expect(manifest.catalogues['pt-PT']?.firstDayOfWeek).toBe(1);
+    expect(manifest.catalogues.en).not.toHaveProperty('firstDayOfWeek');
+  });
+
+  it('refuse a first day of the week that is not Intl\'s 1 to 7', () => {
+    for (const firstDayOfWeek of [0, 8, 1.5, '1']) {
+      const changed = {...manifest, catalogues: {...manifest.catalogues, pt: {...manifest.catalogues.pt!, firstDayOfWeek: firstDayOfWeek as number}}};
+      expect(checkCatalogues(changed, catalogues)).toEqual(['pt: firstDayOfWeek must be 1 (Monday) to 7 (Sunday)']);
+    }
+  });
+
   it('list every critical message in English', () => {
     expect(manifest.critical.length).toBeGreaterThan(0);
     for (const id of manifest.critical) expect(catalogues.en).toHaveProperty([id]);
