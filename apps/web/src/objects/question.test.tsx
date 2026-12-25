@@ -95,4 +95,29 @@ describe('the second press of a double click on an answer', () => {
     expect(press(byId('behind'))).toBe(true);
     expect(behind).toHaveBeenCalledTimes(1);
   });
+
+  it('leaves a question asked right afterwards as answerable as any', () => {
+    open();
+    press(answer(0));
+    key(byId('ask'));
+    // In the same place: the rest of the double click answers nothing.
+    press(answer(0));
+    expect(answers.mock.calls).toEqual([['yes']]);
+    expect(container.querySelector('dialog')).not.toBeNull();
+    act(() => { vi.advanceTimersByTime(700); });
+    clock += 700;
+    press(answer(0));
+    expect(answers.mock.calls).toEqual([['yes'], ['yes']]);
+  });
+
+  it('is held back too when the page the question was on has gone', () => {
+    open();
+    press(answer(0));
+    act(() => { root.render(<button id="next" onClick={behind}>Next page</button>); });
+    press(byId('next'));
+    expect(behind).not.toHaveBeenCalled();
+    act(() => { vi.advanceTimersByTime(700); });
+    press(byId('next'));
+    expect(behind).toHaveBeenCalledTimes(1);
+  });
 });
