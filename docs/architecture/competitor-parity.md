@@ -1,5 +1,11 @@
 # Competitor parity check: customisation, privacy, and integrations
 
+::: info Background
+This page records research from an earlier stage. It is kept for the reasoning,
+not as a description of what Limiara does today. For that, see
+[How the parts fit together](index.md).
+:::
+
 For product interaction patterns, responsive behaviour, and the first Contacts
 screen/state inventory, see the [Contacts UX benchmark and interaction brief](../product/contacts-ux-benchmark.md).
 
