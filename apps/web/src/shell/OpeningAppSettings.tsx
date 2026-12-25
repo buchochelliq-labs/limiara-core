@@ -45,7 +45,7 @@ export function OpeningAppSettingsPage({opening, onNavigate, headingRef}: {openi
             <input type="radio" id={id} name="opening-app" value={app.id} checked={app.id === opening.opens.id} onChange={() => setResult(opening.onChoose(app) ? 'kept' : 'refused')} />
             <label htmlFor={id}><span className="appearance__text">
               <span className="appearance__name">{text.label(app)}</span>
-              {index === 0 && <span className="appearance__note">{t('settings.opening_app.default')}</span>}
+              {index === 0 && <>{' '}<span className="appearance__note">{t('settings.opening_app.default')}</span></>}
             </span></label>
           </div>;
         })}

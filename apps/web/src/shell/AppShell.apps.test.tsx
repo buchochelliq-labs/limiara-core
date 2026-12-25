@@ -240,7 +240,7 @@ describe('Settings → Open the app in', () => {
     expect(container?.querySelector('main h1')?.textContent).toBe('Open the app in');
     const group = container?.querySelector('main fieldset');
     expect(group?.querySelector('legend')?.textContent).toBe('App to open first');
-    expect(radios().map(radio => text(container?.querySelector(`label[for="${radio.id}"]`)))).toEqual(['ServiceDefault', 'Sales', 'All features']);
+    expect(radios().map(radio => text(container?.querySelector(`label[for="${radio.id}"]`)))).toEqual(['Service Default', 'Sales', 'All features']);
     // The choice made for this device in the app menu is what opens, so it is what is checked.
     expect(named('Sales')?.checked).toBe(true);
     await choose('Service');
@@ -269,6 +269,23 @@ describe('Settings → Open the app in', () => {
     await choose('Service');
     expect(container?.querySelector('main [role="alert"]')).toBeNull();
     expect(named('Service')?.checked).toBe(true);
+  });
+
+  it('says where the choice is kept: this browser, or this device in the app', async () => {
+    const {rerender} = await mount(model([sales, service]), route);
+    const note = () => text(container?.querySelector('main .appearance__note-line'));
+    expect(note()).toBe('Your choice is kept in this browser only, for this workspace. It replaces a default you chose in the app menu.');
+    device.inShell = true;
+    await rerender(route);
+    expect(note()).toBe('Your choice is kept on this device only, for this workspace. It replaces a default you chose in the app menu.');
+  });
+
+  it('names the browser tab and moves the focus to its heading when it opens from Settings', async () => {
+    const {rerender} = await mount(model([sales, service]), '/settings');
+    await rerender(route);
+    expect(document.title).toContain('Open the app in');
+    expect(document.activeElement?.textContent).toBe('Open the app in');
+    expect(document.activeElement?.tagName).toBe('H1');
   });
 
   it('never offers or checks an app the member can no longer use', async () => {

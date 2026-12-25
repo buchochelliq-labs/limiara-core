@@ -64,6 +64,33 @@ describe('apps in the shell (ADR 0041 §6)', () => {
     expect(defaultApp(apps, choices())?.id).toBe(jobs.id);
   });
 
+  it('forgets the choice for this device only once the new one is kept', () => {
+    writeAppChoice('device', scope, sales.id);
+    // Full storage refuses to write and still removes.
+    const kept = window.localStorage;
+    const full = vi.spyOn(window, 'localStorage', 'get').mockReturnValue({
+      getItem: (key: string) => kept.getItem(key),
+      removeItem: (key: string) => kept.removeItem(key),
+      setItem: () => { throw new Error('full'); },
+    } as unknown as Storage);
+    expect(writeOpeningApp(scope, jobs.id)).toBe(false);
+    full.mockRestore();
+    expect(readAppChoice('device', scope)).toBe(sales.id);
+  });
+
+  it('treats an app that opens the pages of a plugin that keeps its own like any other', () => {
+    const people = {id: 'objects.platform.contacts:person', kind: 'object' as const, label: 'People', route: '/contacts', object: 'platform.contacts:person'};
+    const organisations = {id: 'objects.platform.contacts:organisation', kind: 'object' as const, label: 'Organisations', route: '/contacts/organisations', object: 'platform.contacts:organisation'};
+    const own: AppContribution = {...jobs, items: [...jobs.items.slice(0, 1), people, organisations]};
+    const pages: NavigationContribution[] = [...navigation, {id: 'contacts', label: 'People', route: '/contacts'}, {id: 'contacts-organisations', label: 'Organisations', route: '/contacts/organisations'}];
+    const apps = shellApps([sales, own], pages);
+    expect(apps.map(app => app.id), 'every feature is in an app').toEqual([sales.id, jobs.id]);
+    expect(activeAppItem(apps[1], '/contacts/people/per1')).toBe(people);
+    expect(activeAppItem(apps[1], '/contacts/organisations/org1')).toBe(organisations);
+    // A saved link to the generic page still finds it.
+    expect(appForRoute(apps, apps[0], '/o/platform.contacts:person/per1')?.id).toBe(jobs.id);
+  });
+
   it('skips a stored default the member can no longer use', () => {
     const apps = shellApps([jobs], navigation.slice(2, 3));
     expect(defaultApp(apps, {device: sales.id, member: sales.id})?.id).toBe(jobs.id);
