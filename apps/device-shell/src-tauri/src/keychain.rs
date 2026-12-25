@@ -6,7 +6,8 @@
 //! - macOS and iOS: the Keychain.
 //! - Windows: the Credential Manager.
 //! - Linux: the kernel's keyring (keyutils), which keeps the secrets until
-//!   the member logs out. The next launch after that finds no session and
+//!   the member logs out, or where there is no login session, until they go
+//!   unused for as long as the kernel is set to keep them (three days). The next launch after that finds no session and
 //!   signs in again, starting a fresh replica. A Secret Service store that
 //!   survives logging out is a follow-up (docs/roadmap).
 //!
@@ -119,9 +120,16 @@ async fn off_runtime<T: Send + 'static>(
             .name("keyring".into())
             .spawn(move || {
                 // The first entry is what gives the thread its session
-                // keyring, and looks in another itself: it holds nothing.
+                // keyring, linked to the one that outlives the process, and
+                // looks in another itself. Without this one, which holds
+                // nothing, the first secret asked for after a restart is
+                // not found, and a new key is made in its place.
                 drop(keyring::Entry::new(SERVICE, "first"));
-                waiting.into_iter().for_each(|work| work());
+                for work in waiting {
+                    // A panic fails its own call, whose answer is dropped,
+                    // and not every call after it.
+                    drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)));
+                }
             })
             .ok()
             .map(|_| sender)
@@ -591,6 +599,30 @@ impl DatabaseKeys for Keychain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Also where the process has a session keyring that its threads share,
+    /// so that the tests against the keyring itself cannot tell.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn keyring_calls_share_one_thread_that_outlives_a_panic() {
+        let calls: Vec<_> = (0..16)
+            .map(|_| {
+                tokio::spawn(off_runtime(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    std::thread::current().id()
+                }))
+            })
+            .collect();
+        let mut threads = std::collections::HashSet::new();
+        for call in calls {
+            threads.insert(call.await.expect("joined").expect("answered"));
+        }
+        assert_eq!(threads.len(), 1);
+        let failed = off_runtime(|| -> () { panic!("a failing call") }).await;
+        assert!(failed.is_err());
+        let after = off_runtime(|| std::thread::current().id()).await;
+        assert!(threads.contains(&after.expect("still answering")));
+    }
 
     #[test]
     fn keys_round_trip_as_hex() {
