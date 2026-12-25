@@ -113,6 +113,51 @@ describe('the device settings for local workspaces', () => {
   });
 });
 
+describe('the reminder about backups', () => {
+  const words = () => (container.textContent ?? '').replace(/[\u2066-\u2069]/g, '');
+  const press = async (label: string) => {
+    await act(async () => {
+      [...container.querySelectorAll('button')].find(item => item.textContent === label)?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+  };
+  const open: DeviceStatus = {...signedOut, phase: 'local', workspace: 'Notebook', member: 'Ada', localId: 'l1'};
+  const listed = (lastBackupAt: string | null): LocalWorkspaceList => ({workspaces: [{...notebook, lastBackupAt}], canDelete: true, canExport: true, unavailable: null});
+  const show = async (fake: DeviceSessionClient) => {
+    fake.status = async () => open;
+    await act(async () => root.render(<DeviceGate client={fake}><p>workspace</p><DeviceMenuSection /><DeviceMenuExit /></DeviceGate>));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  };
+
+  it('goes once a backup is made by hand', async () => {
+    vi.setSystemTime(new Date('2026-12-25T12:00:00Z'));
+    await show(client([listed(null), listed('2026-12-25T12:00:00Z')]));
+    expect(words()).toContain('There is no backup of this workspace');
+    await press('Backups');
+    await press('Export a backup');
+    expect(words()).toContain('The backup was saved.');
+    expect(words()).not.toContain('There is no backup of this workspace');
+    expect(words()).not.toContain('The last backup of this workspace');
+  });
+
+  it('comes back with the date once that backup is a week old', async () => {
+    vi.setSystemTime(new Date('2026-12-25T12:00:00Z'));
+    await show(client([listed('2026-12-19T12:00:00Z')]));
+    expect(words()).not.toContain('The last backup of this workspace');
+    act(() => root.unmount());
+    root = createRoot(container);
+    await show(client([listed('2026-12-17T12:00:00Z')]));
+    expect(words()).toContain('The last backup of this workspace is from');
+  });
+
+  it('claims nothing while the device has not said', async () => {
+    const fake = client([]);
+    fake.localWorkspaces = async () => { throw new Error('locked'); };
+    await show(fake);
+    expect(words()).not.toContain('There is no backup');
+  });
+});
+
 describe('the features of a local workspace', () => {
   const click = (element: Element | null | undefined) => element?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
   const button = (label: string) => [...container.querySelectorAll('button')].find(item => item.textContent === label);

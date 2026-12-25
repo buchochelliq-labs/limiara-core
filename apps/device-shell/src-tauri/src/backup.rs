@@ -45,7 +45,7 @@
 use crate::local::{LocalRoutes, OwnerVerdict};
 use async_trait::async_trait;
 use http::{Method, Request, Response, StatusCode};
-use platform_device::app::LocalError;
+use platform_device::app::{BackupExport, LocalError};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -148,10 +148,7 @@ pub(crate) const ROUTES: [&str; 6] = [
 
 /// What an export makes, before it is shared.
 enum Made {
-    Backup {
-        path: PathBuf,
-        recovery_key: Option<String>,
-    },
+    Backup(BackupExport),
     Readable(PathBuf),
 }
 
@@ -270,10 +267,7 @@ impl LocalRoutes<'_> {
             self.controller
                 .export_backup(&directory)
                 .await
-                .map(|made| Made::Backup {
-                    path: made.path,
-                    recovery_key: made.recovery_key,
-                })
+                .map(Made::Backup)
         } else {
             self.controller
                 .export_readable(&directory)
@@ -288,7 +282,7 @@ impl LocalRoutes<'_> {
             }
         };
         let (path, recovery_key) = match &made {
-            Made::Backup { path, recovery_key } => (path.clone(), recovery_key.clone()),
+            Made::Backup(made) => (made.path.clone(), made.recovery_key.clone()),
             Made::Readable(path) => (path.clone(), None),
         };
         let shared = self.files.ports.share(&path).await;
@@ -299,6 +293,11 @@ impl LocalRoutes<'_> {
             Shared::Cancelled => ("cancelled", None),
             Shared::Unavailable(detail) => ("unavailable", Some(detail)),
         };
+        // The app says when the last backup was made. The member has this
+        // one whether or not that could be kept.
+        if let (Made::Backup(made), "shared") = (&made, outcome) {
+            let _ = self.controller.backup_saved(made).await;
+        }
         // A recovery key made here is answered whatever the sheet did: the
         // key is kept, and later backups need it.
         crate::json_response(

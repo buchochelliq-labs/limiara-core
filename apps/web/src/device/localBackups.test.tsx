@@ -293,6 +293,7 @@ describe('restoring a backup on the sign-in screen', () => {
     expect(device.restoreBackup).toHaveBeenLastCalledWith(KEY, true);
     expect(restored).toHaveBeenCalledWith({id: 'l1', name: 'Notebook'});
     expect(plain(container.textContent)).toContain('Restored “Notebook”. Open it from the list.');
+    expect(plain(container.textContent)).toContain('What each device chooses for itself is off: automatic backups, reminders, the question when you arrive and the lock screen. Once the workspace is open, turn them on again in Backups and in Settings.');
     expect(container.querySelector('#device-recovery-key')).toBeNull();
   });
 

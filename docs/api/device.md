@@ -48,7 +48,10 @@ workspaces. This is not part of the server's HTTP API: the app shell serves
 it to its own web view only, under `/api/device/local`:
 
 - `GET /api/device/local` lists them, `{"workspaces": [{"id", "name",
-  "owner_name", "created_at", "opened_at"}], "can_delete", "unavailable"}`:
+  "owner_name", "created_at", "opened_at", "last_backup_at"}], "can_delete",
+  "can_export", "unavailable"}`: `last_backup_at` is when the last backup the
+  device knows of was made, automatic or saved from the export sheet, and
+  `null` when it knows of none;
   `can_delete` is false where the device offers the app no owner check, and
   `unavailable` gives the reason when local workspaces cannot be used on
   this device (on iOS, when their directory could not be given complete
@@ -81,7 +84,9 @@ it to its own web view only, under `/api/device/local`:
   or the demonstration.
 - **Deleting:** deleting closes the workspace, deletes its files and
   destroys its key. The shell confirms with the member and asks for the
-  phone's own owner check first.
+  phone's own owner check first. Backups already made stay where they were
+  saved, but the device forgets their key, in iCloud Keychain too: restoring
+  one then needs its recovery key.
 - **Names:** workspace and owner names are 1 to 80 characters, without
   control characters or invisible formatting characters (zero-width and
   bidirectional controls), so a name cannot pass for another.

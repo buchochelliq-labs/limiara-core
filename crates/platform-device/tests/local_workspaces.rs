@@ -4872,6 +4872,68 @@ async fn a_standalone_workspace_lists_a_plugins_quick_actions_only_while_it_is_o
     phone.shut_down().await;
 }
 
+/// The question before a delete says when the last backup was made (ADR
+/// 0024, "Automatic backups"): the newest the device knows of, automatic or
+/// saved by hand. Deleting leaves the files in the folder.
+#[tokio::test]
+async fn a_local_workspace_knows_when_its_last_backup_was_made_and_deleting_leaves_them() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create");
+    define_and_save(&controller, created.id).await;
+    let last = || async {
+        let listed = controller.local_workspaces().await.expect("list");
+        listed.first().and_then(LocalWorkspace::last_backup_at)
+    };
+    assert_eq!(last().await, None);
+
+    // Made, but not saved anywhere yet: the member has no backup.
+    let exports = tempfile::tempdir().expect("dir");
+    let made = controller
+        .export_backup(exports.path())
+        .await
+        .expect("backup");
+    assert_eq!(last().await, None);
+    controller.backup_saved(&made).await.expect("kept");
+    let by_hand = last().await.expect("known");
+    assert!(by_hand <= chrono::Utc::now());
+
+    // An automatic one made later is the last one, also once they are off.
+    let folder = tempfile::tempdir().expect("folder");
+    controller
+        .choose_backup_folder(folder_of(folder.path()))
+        .await
+        .expect("chosen");
+    let automatic = last().await.expect("known");
+    assert!(automatic > by_hand);
+    controller.stop_backups().await.expect("off");
+    assert_eq!(last().await, Some(automatic));
+    // An older one kept late changes nothing.
+    controller.backup_saved(&made).await.expect("kept");
+    assert_eq!(last().await, Some(automatic));
+
+    controller.close_local().await;
+    controller.delete_local(created.id).await.expect("deleted");
+    assert_eq!(backups_in(folder.path()).len(), 1);
+    assert!(made.path.exists());
+    assert_eq!(
+        controller.backup_saved(&made).await,
+        Err(LocalError::NotFound)
+    );
+
+    // Restored, it knows the backup it came from, and nothing else.
+    let recovery = made.recovery_key.clone().expect("recovery key");
+    controller
+        .restore_backup(&made.path, Some(&recovery))
+        .await
+        .expect("restored");
+    assert_eq!(last().await, Some(by_hand));
+    phone.shut_down().await;
+}
+
 /// A new local workspace stores no time zone, so it runs in the phone's own
 /// one, and a phone number typed without its country code is read there.
 #[tokio::test]

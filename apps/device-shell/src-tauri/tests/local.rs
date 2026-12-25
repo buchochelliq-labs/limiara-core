@@ -697,6 +697,13 @@ fn backups_in(folder: &std::path::Path) -> Vec<String> {
     names
 }
 
+/// When the first listed workspace's last backup was made, as the list
+/// says it.
+async fn last_backup(shell: &Shell) -> Value {
+    let list = json_body(&send(shell, "GET", "/api/device/local", None).await);
+    list["workspaces"][0]["last_backup_at"].clone()
+}
+
 fn scratch_files(scratch: &std::path::Path) -> usize {
     std::fs::read_dir(scratch)
         .map(|entries| entries.count())
@@ -747,8 +754,17 @@ async fn a_backup_is_offered_after_the_owner_check_and_restores_with_its_recover
     assert_eq!(refused.status(), 403);
     assert!(sheets.shared().is_empty());
     owner.answer(OwnerVerdict::Passed);
+    // A sheet closed without saving made no backup the member has.
+    *sheets.share.lock().expect("share") = "cancelled";
+    let cancelled = send(&shell, "POST", "/api/device/local/backup", None).await;
+    assert_eq!(json_body(&cancelled)["outcome"], "cancelled");
+    assert_eq!(last_backup(&shell).await, Value::Null);
+    *sheets.share.lock().expect("share") = "shared";
     let backed_up = send(&shell, "POST", "/api/device/local/backup", None).await;
     assert_eq!(backed_up.status(), 200, "{}", json_body(&backed_up));
+    // The question before a delete says when the last one was made.
+    let made_at = last_backup(&shell).await;
+    assert!(made_at.is_string(), "{made_at}");
     let backed_up = json_body(&backed_up);
     assert_eq!(backed_up["outcome"], "shared");
     assert_eq!(backed_up["recovery_key"], Value::Null);
@@ -793,6 +809,8 @@ async fn a_backup_is_offered_after_the_owner_check_and_restores_with_its_recover
     let list = json_body(&send(&shell, "GET", "/api/device/local", None).await);
     assert_eq!(list["workspaces"][0]["id"], id.as_str());
     assert_eq!(list["can_export"], true);
+    // The backup it came from is still the last one made.
+    assert_eq!(list["workspaces"][0]["last_backup_at"], made_at);
 
     // The member's file is only read.
     assert!(backup.exists());
@@ -962,6 +980,10 @@ async fn automatic_backups_are_turned_on_after_the_owner_check_and_follow_the_wo
     assert_eq!(chosen["auto_backup"]["folder_name"], "Backups");
     assert!(chosen["auto_backup"]["last_backup_at"].is_string());
     assert_eq!(chosen["auto_backup"]["failure"], Value::Null);
+    assert_eq!(
+        last_backup(&shell).await,
+        chosen["auto_backup"]["last_backup_at"]
+    );
     assert!(!chosen.to_string().contains(&*folder.to_string_lossy()));
     assert_eq!(backups_in(&folder).len(), 1);
     let session = json_body(&send(&shell, "GET", "/api/device/session", None).await);

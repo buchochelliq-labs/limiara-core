@@ -1386,6 +1386,17 @@ follow in the shell and the web app.
     the last backup failed and whether backups stopped.
   - "There is no backup of this workspace" is no longer shown once
     automatic backups are on.
+    *(Amended 2026-12-25: nor after a backup saved from the export sheet.
+    The workspace's entry in the list keeps when that was, never in a
+    backup's own manifest, and a restored workspace takes the time its
+    backup was made. After 7 days the reminder comes back and says when the
+    last backup was. The question before a delete says it too, and that
+    backups stay where they were saved but need their recovery key, since
+    deleting forgets the key here.)*
+  - *(2026-12-25)* After a restore the app says that what each device
+    chooses for itself is off (automatic backups, reminders, the question
+    on arriving, the lock screen) and where to turn it on. It turns nothing
+    on by itself.
   - While a local workspace is open, the app reads the status again when
     it comes back to the foreground, and once a minute, since the device
     makes backups on its own.

@@ -222,6 +222,23 @@ pub struct LocalWorkspace {
     /// none until they turn one on. Not in a backup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reminders: Option<ReminderSettings>,
+    /// When the member last saved a backup of it from the export sheet, or
+    /// when the backup it was restored from was made. Not in a backup's
+    /// manifest, which says when it was made itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exported_at: Option<DateTime<Utc>>,
+}
+
+impl LocalWorkspace {
+    /// When its last backup was made, automatic or by hand; `None` when
+    /// this device knows of none.
+    pub fn last_backup_at(&self) -> Option<DateTime<Utc>> {
+        let automatic = self
+            .auto_backup
+            .as_ref()
+            .and_then(|auto| auto.last_backup_at);
+        automatic.max(self.exported_at)
+    }
 }
 
 /// The keychain entry that lists the device's local workspaces, apart
@@ -3045,6 +3062,7 @@ impl Controller {
             arrival: None,
             activity: None,
             reminders: None,
+            exported_at: None,
         };
         // The key first: a workspace in the list always had one made.
         self.services
@@ -3859,8 +3877,9 @@ impl Controller {
                 (Some(recovery_key), stored)
             }
         };
+        let made_at = Utc::now();
         let path = match self
-            .copy_backup(&workspace, &stored, directory, false)
+            .copy_backup(&workspace, &stored, directory, false, made_at)
             .await
         {
             Ok(path) => path,
@@ -3873,20 +3892,40 @@ impl Controller {
                 return Err(error);
             }
         };
-        Ok(BackupExport { path, recovery_key })
+        Ok(BackupExport {
+            path,
+            recovery_key,
+            workspace: workspace.id,
+            made_at,
+        })
+    }
+
+    /// Keeps when `backup` was made, once the export sheet says that the
+    /// member saved it: a backup nobody kept is none. The workspace may
+    /// have been closed while the sheet was open.
+    pub async fn backup_saved(&self, backup: &BackupExport) -> Result<(), LocalError> {
+        let _open = self.local_open.lock().await;
+        let mut workspaces = self.read_local_list().await?;
+        let entry = workspaces
+            .iter_mut()
+            .find(|local| local.id == backup.workspace)
+            .ok_or(LocalError::NotFound)?;
+        entry.exported_at = entry.exported_at.max(Some(backup.made_at));
+        self.save_local_list(&workspaces).await
     }
 
     /// Copies the workspace's file into `directory` as a backup under
     /// `stored`, and answers the backup's path. An `automatic` backup is
-    /// named apart from a manual export, so only automatic ones rotate.
+    /// named apart from a manual export, so only automatic ones rotate. It
+    /// says that it was made at `now`.
     async fn copy_backup(
         &self,
         workspace: &LocalWorkspace,
         stored: &crate::backup::StoredBackupKey,
         directory: &std::path::Path,
         automatic: bool,
+        now: DateTime<Utc>,
     ) -> Result<std::path::PathBuf, LocalError> {
-        let now = Utc::now();
         let name = if automatic {
             crate::backup::automatic_backup_file_name(stored, now)
         } else {
@@ -3905,6 +3944,7 @@ impl Controller {
                 arrival: None,
                 activity: None,
                 reminders: None,
+                exported_at: None,
                 ..workspace.clone()
             },
         };
@@ -4067,7 +4107,9 @@ impl Controller {
         let scratch = self
             .backup_scratch
             .join(Uuid::new_v4().simple().to_string());
-        let copied = self.copy_backup(workspace, &stored, &scratch, true).await;
+        let copied = self
+            .copy_backup(workspace, &stored, &scratch, true, Utc::now())
+            .await;
         let named = copied.ok().and_then(|path| {
             let name = path.file_name()?.to_str()?.to_owned();
             Some((path, name))
@@ -4264,6 +4306,9 @@ impl Controller {
         workspace.opened_at = None;
         // A folder is this device's own choice, never a backup's.
         workspace.auto_backup = None;
+        // The backup it comes from is one it has; a clock set ahead when
+        // it was made does not make it newer than now.
+        workspace.exported_at = Some(manifest.made_at.min(Utc::now()));
         let id = workspace.id;
         let mut workspaces = self.read_local_list().await?;
         let replica = self
@@ -4339,6 +4384,9 @@ pub struct BackupExport {
     /// The recovery key made with the workspace's first backup, to be shown
     /// once; `None` when the workspace already had one.
     pub recovery_key: Option<String>,
+    /// The workspace it is of, and when it was made.
+    workspace: Uuid,
+    made_at: DateTime<Utc>,
 }
 
 impl fmt::Debug for BackupExport {

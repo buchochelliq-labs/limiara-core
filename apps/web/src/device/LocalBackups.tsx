@@ -1,6 +1,6 @@
 import React, {useState, type FormEvent} from 'react';
 import {Alert, Button} from '../components/ui';
-import {DeviceSessionError, type AutoBackupStatus, type DeviceSessionClient, type ExportOutcome, type RestoredWorkspace} from './session';
+import {DeviceSessionError, type AutoBackupStatus, type DeviceSessionClient, type DeviceStatus, type LocalWorkspaceList, type ExportOutcome, type RestoredWorkspace} from './session';
 import {activeText, useT} from '../i18n';
 import {formatLocale} from '../i18n/format';
 
@@ -32,6 +32,29 @@ export function autoBackupProblem(status: AutoBackupStatus | null): string | und
       ? activeText('device.backup.stopped')
       : activeText('device.backup.last_failed', {when: when(failure.at)});
   }
+}
+
+/**
+ * When the last backup of a local workspace was made, by hand or on its own,
+ * as far as the device knows: null when it knows of none, and undefined
+ * while it has not said.
+ */
+export function lastBackupOf(id: string | null, status: DeviceStatus, locals: LocalWorkspaceList | undefined): string | null | undefined {
+  const listed = locals?.workspaces.find(local => local.id === id);
+  // The open workspace's own status is read more often than the list.
+  const automatic = status.localId === id ? status.autoBackup?.lastBackupAt ?? null : null;
+  const manual = listed?.lastBackupAt ?? null;
+  if (automatic && manual) return Date.parse(automatic) > Date.parse(manual) ? automatic : manual;
+  return automatic ?? manual ?? (listed ? null : undefined);
+}
+
+/** A backup this old no longer stands for the workspace: the reminder says when it was made. */
+const RECENT_BACKUP_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Whether to remind the member about backups: there is none, or the last one is a week old. Nothing is claimed until the device has said. */
+export function backupIsDue(last: string | null | undefined, now = Date.now()): boolean {
+  if (last === undefined) return false;
+  return last === null || now - Date.parse(last) >= RECENT_BACKUP_MS;
 }
 
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1) + (text.endsWith('.') ? '' : '.');
@@ -89,13 +112,15 @@ type AfterKey = 'export' | 'folder' | 'share' | null;
  * spreadsheets, and a new recovery key. Each but turning automatic backups off asks for the device's owner
  * check; the system's own sheets let the member choose where files go.
  */
-export function LocalBackups({actions, canAsk, autoBackup, onAutoBackupChanged, keySharing, onKeySharingChanged, onDone, onKeyShown}: {
+export function LocalBackups({actions, canAsk, autoBackup, onAutoBackupChanged, onBackedUp, keySharing, onKeySharingChanged, onDone, onKeyShown}: {
   actions: BackupActions;
   canAsk: boolean;
   /** The workspace's automatic backups, as the device last said. */
   autoBackup?: AutoBackupStatus | null;
   /** Told after automatic backups were turned on, changed or off, so the bar reads them again. */
   onAutoBackupChanged?: () => void;
+  /** Told after a backup was exported, so the screen reads when the last one was made. */
+  onBackedUp?: () => void;
   /** Whether the backup key is in iCloud Keychain; null or absent where the device cannot keep it there. */
   keySharing?: boolean | null;
   /** Told after the backup key was put in iCloud Keychain or removed, so the screen reads it again. */
@@ -139,6 +164,7 @@ export function LocalBackups({actions, canAsk, autoBackup, onAutoBackupChanged, 
   const exportBackup = () => act(async () => {
     const outcome = await actions.exportBackup();
     setMessage(outcomeMessage('backup', outcome));
+    onBackedUp?.();
     if (outcome.recoveryKey) showKey(outcome.recoveryKey);
   });
   const exportReadable = () => act(async () => setMessage(outcomeMessage('export', await actions.exportReadable())));
@@ -316,7 +342,7 @@ export function RestoreBackup({actions, disabled, onRestored}: {actions: BackupA
   };
 
   return <div className="device-gate__restore">
-    {message && <p role="status">{message}</p>}
+    {message && <div role="status"><p>{message}</p><p>{t('device.restore.own_choices')}</p></div>}
     {!needsKey && <>
       {error && <p className="device-gate__error" role="alert">{error}</p>}
       <Button variant="secondary" loading={busy} disabled={disabled} onClick={() => void restore(false)}>{t('device.restore.start')}</Button>
