@@ -104,6 +104,13 @@ workspaces"):
 Set `LIMIARA_FOOTPRINT_RECORDS` to measure another size. In the normal test
 run the same test fills 300 records, so it keeps working.
 
+Photos and signatures (ADR 0055) are in no released app yet. A development
+build shows them when the web app is built with
+`pnpm --filter web build:development` and the shell with
+`--features development-file-fields`, which compiles in debug builds only.
+`ui-tests/` drives them in the simulator, by the names VoiceOver reads
+(`scripts/test-device-ios.sh`).
+
 After `cargo tauri ios init`, `bash ../../../scripts/ios-settings-bundle.sh`
 (from `apps/device-shell/src-tauri`) adds the app's page in the Settings app
 (`Settings.bundle`) to the generated project and runs XcodeGen again,

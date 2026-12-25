@@ -1,0 +1,2 @@
+/* Why the app asks (ADR 0055 §7), as in Info.ios.plist. */
+"NSCameraUsageDescription" = "Limiara uses the camera when you take a photo for a record. The photo stays in your workspace and is not added to your library.";

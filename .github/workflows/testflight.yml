@@ -251,8 +251,10 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Set :aps-environment production' "$entitlements"
           # The app's own icon, in place of Tauri's stock one.
           bash ../../../scripts/ios-app-icon.sh
-          # The app's page in the Settings app (ADR 0024).
-          bash ../../../scripts/ios-settings-bundle.sh
+          # The app's page in the Settings app (ADR 0024), and with preview
+          # languages the permission reasons in them.
+          LIMIARA_PREVIEW_LANGUAGES=${{ github.event_name == 'workflow_dispatch' && '1' || '' }} \
+            bash ../../../scripts/ios-settings-bundle.sh
           # The widget extension that draws the activity in progress
           # (ADR 0054), as a second target signed by the same team.
           bash ../../../scripts/ios-activity-extension.sh

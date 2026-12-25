@@ -65,6 +65,13 @@ jobs:
       - run: cargo install tauri-cli --version "^2.9" --locked
       - run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - run: bash scripts/test-device-ios.sh
+      # What the photo screens looked like, and what VoiceOver would read.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: photo-ui-tests
+          path: target/ios/ui-tests.xcresult
+          if-no-files-found: ignore
       # The local workspace measurement, for comparing runs over time.
       - uses: actions/upload-artifact@v4
         if: always()

@@ -13,6 +13,10 @@
 # the workflows copied in (`aps-environment`, so a TestFlight build has no
 # push). The file is kept as it was before XcodeGen ran.
 #
+# A build that previews languages (LIMIARA_PREVIEW_LANGUAGES=1, ADR 0042
+# §10) also takes the reasons for its permissions in them, from purposes/.
+# No other build holds them: their translations are not reviewed.
+#
 # Run from apps/device-shell/src-tauri, after `cargo tauri ios init`.
 set -Eeuo pipefail
 
@@ -28,6 +32,12 @@ sources="${folders[0]}"
 plutil -lint Settings.bundle/Root.plist >/dev/null
 rm -rf "$sources/Settings.bundle"
 cp -R Settings.bundle "$sources/Settings.bundle"
+for language in purposes/*.lproj; do
+  rm -rf "$sources/$(basename "$language")"
+  [[ "${LIMIARA_PREVIEW_LANGUAGES:-}" == 1 ]] || continue
+  plutil -lint "$language/InfoPlist.strings" >/dev/null
+  cp -R "$language" "$sources/"
+done
 kept=$(mktemp -d)
 trap 'rm -rf "$kept"' EXIT
 entitlements=()

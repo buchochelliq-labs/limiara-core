@@ -19,6 +19,9 @@
 # 5. Delivers a simulated push through the controller's wake (ADR 0030 §5),
 #    and a simulated route through the route probe (ADR 0034 §9): the web
 #    shell's route message reaches the probe's Swift half.
+# 6. Takes a photo through the shell and checks what was stored, then drives
+#    the photo picker and the signature screen by the names VoiceOver reads
+#    (ADR 0055, slice 3; apps/device-shell/ui-tests).
 set -Eeuo pipefail
 
 repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -131,7 +134,8 @@ python3 scripts/local-workspace-energy.py "$footprint_marks" "$footprint_rusage"
   scripts/battery-model.json "$footprint_energy" >>"$summary"
 
 log "packaging the app shell for the simulator"
-pnpm --filter web build
+# The build that shows photos and signatures (ADR 0055): never a release.
+pnpm --filter web build:development
 (
   cd apps/device-shell/src-tauri
   [[ -d gen/apple ]] || cargo tauri ios init --ci
@@ -141,11 +145,12 @@ pnpm --filter web build
   [[ -n "$entitlements" ]] || { echo "the generated iOS project has no entitlements file" >&2; exit 1; }
   cp Entitlements.ios.plist "$entitlements"
   bash ../../../scripts/ios-app-icon.sh
-  bash ../../../scripts/ios-settings-bundle.sh
+  # With the permission reasons in the languages a build can preview.
+  LIMIARA_PREVIEW_LANGUAGES=1 bash ../../../scripts/ios-settings-bundle.sh
   # The widget extension that draws the activity in progress (ADR 0054):
   # this build is the first place its Swift is compiled.
   bash ../../../scripts/ios-activity-extension.sh
-  cargo tauri ios build --ci --debug --target aarch64-sim
+  cargo tauri ios build --ci --debug --target aarch64-sim --features development-file-fields
 )
 app=$(find apps/device-shell/src-tauri/gen/apple/build -type d -name '*.app' -path '*sim*' | head -n 1)
 [[ -n "$app" ]] || app=$(find apps/device-shell/src-tauri/gen/apple -type d -name '*.app' | head -n 1)
@@ -156,6 +161,13 @@ plutil -lint "$app/Settings.bundle/Root.plist" >/dev/null ||
   { echo "the app has no Settings bundle" >&2; exit 1; }
 /usr/libexec/PlistBuddy -c 'Print :NSFaceIDUsageDescription' "$app/Info.plist" >/dev/null ||
   { echo "the app's Info.plist has no Face ID usage description" >&2; exit 1; }
+# The camera's reason is the committed one, and in Portuguese as well.
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :NSCameraUsageDescription' "$app/Info.plist")" == "$(/usr/libexec/PlistBuddy -c 'Print :NSCameraUsageDescription' apps/device-shell/src-tauri/Info.ios.plist)" ]] ||
+  { echo "the app's Info.plist does not have the committed camera usage description" >&2; exit 1; }
+for language in en pt-PT; do
+  plutil -extract NSCameraUsageDescription raw "$app/$language.lproj/InfoPlist.strings" >/dev/null ||
+    { echo "the app has no camera usage description in $language" >&2; exit 1; }
+done
 # The privacy manifest: the committed file, at the top of the app.
 # Compared as XML: Xcode may rewrite a property list as binary when it
 # copies it into the app.
@@ -238,6 +250,28 @@ fi
 services=$(xcrun simctl spawn "$simulator" launchctl list)
 grep -q "$bundle_id" <<<"$services" || { echo "the app exited after the push" >&2; exit 1; }
 
+log "taking a photo through the shell"
+# A debug build makes a local workspace with a photo field when this file
+# appears, and takes a photo into it as the page would. The simulator has no
+# camera, so the plugin makes a picture up: 4032 by 3024 turned on its side,
+# with a place, a camera and a comment in it. The probe checks what was
+# stored and says its sizes.
+photo_trail="$container/tmp/device-route-probe.log"
+touch "$container/tmp/simulate-photo"
+photo_log=""
+for _ in $(seq 1 90); do
+  sleep 1
+  photo_log=$(cat "$photo_trail" 2>/dev/null || true)
+  grep -Eq "simulated a photo:|the simulated photo failed" <<<"$photo_log" && break
+done
+photo_line=$(grep -E "simulated a photo:|the simulated photo failed" <<<"$photo_log" | tail -n 1 || true)
+echo "${photo_line:-(none: the photo was not taken)}"
+grep -Eq "simulated a photo: [0-9]+ by [0-9]+ in [0-9]+ bytes, preview [0-9]+ bytes, no metadata" <<<"$photo_line" ||
+  { echo "the photo was not taken, reduced and cleaned" >&2; exit 1; }
+echo "Photo in the simulator (a made-up picture, not a real one): ${photo_line#*simulated a photo: }." >>"$summary"
+[[ -z "$(find "$container" -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.heic' \) -print -quit)" ]] ||
+  { echo "a photo was left on the disk as an ordinary file" >&2; exit 1; }
+
 log "delivering a simulated route"
 # The route probe (route-probe/, ADR 0034 §9) is a debug-build test plugin
 # that declares `device.route_context`. A debug build reports a record
@@ -263,6 +297,18 @@ grep -Eq '^route: record [a-z0-9_.]+:[a-z0-9_]+ [0-9a-z]{18}$' <<<"$route_log" |
 services=$(xcrun simctl spawn "$simulator" launchctl list)
 grep -q "$bundle_id" <<<"$services" || { echo "the app exited after the route" >&2; exit 1; }
 
+log "choosing a photo and signing, by the names VoiceOver reads"
+# UI tests in a project of their own: they start the installed app by its
+# identifier, so the generated project is left alone.
+xcodegen generate --spec apps/device-shell/ui-tests/project.yml --project "$work_root"
+rm -rf "$work_root/ui-tests.xcresult"
+xcodebuild test -project "$work_root/DeviceShellUITests.xcodeproj" -scheme DeviceShellUITests \
+  -destination "id=$simulator" -derivedDataPath "$work_root/ui-tests" \
+  -resultBundlePath "$work_root/ui-tests.xcresult" CODE_SIGN_IDENTITY=- ||
+  { echo "the photo screens failed their checks; the result bundle has pictures of them" >&2; exit 1; }
+[[ -z "$(find "$container" -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.heic' \) -print -quit)" ]] ||
+  { echo "a chosen photo was left on the disk" >&2; exit 1; }
+
 app_size=$(du -sk "$app" | awk '{print $1}')
 binary_size=$(du -k "$app/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")" | awk '{print $1}')
 {
@@ -276,4 +322,4 @@ binary_size=$(du -k "$app/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutabl
   echo
   echo "ADR 0024's budget is for release device builds; a debug simulator build is an upper bound."
 } >>"$summary"
-log "iOS build, simulator tests, app launch, simulated push and route passed"
+log "iOS build, simulator tests, app launch, simulated push, photo and route, and the photo screens passed"

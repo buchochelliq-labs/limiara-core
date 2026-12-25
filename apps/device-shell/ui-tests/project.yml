@@ -1,0 +1,26 @@
+# The app's own screens, driven from outside (ADR 0055, slice 3): run by
+# scripts/test-device-ios.sh, which generates the project under target/ios.
+# There is no app target: the tests start the installed app by its
+# identifier.
+name: DeviceShellUITests
+options:
+  bundleIdPrefix: app.limiara.shell
+targets:
+  DeviceShellUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.limiara.shell.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+schemes:
+  DeviceShellUITests:
+    build:
+      targets:
+        DeviceShellUITests: [test]
+    test:
+      targets: [DeviceShellUITests]

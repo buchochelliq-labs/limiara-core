@@ -98,7 +98,8 @@ export function SignScreen({label, back, title, date, about, suggestedName = '',
   };
 
   return <FullScreen name={label} back={back} onBack={() => { if (!saving) onClose(); }}>
-    <form className="sign-screen" onSubmit={event => { event.preventDefault(); void save(); }}>
+    {/* Return in the name puts the keyboard away; only the button saves. */}
+    <form className="sign-screen" onSubmit={event => { event.preventDefault(); if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); }}>
       <h2>{label}</h2>
       <p>{quote(title)}{date && <> · {date}</>}</p>
       {about && <p className="sign-screen__about">{about}</p>}
@@ -112,7 +113,7 @@ export function SignScreen({label, back, title, date, about, suggestedName = '',
       {!ready && <p id={hintId} className="sign-screen__next">{t('files.sign.what_next')}</p>}
       <div className="file-actions">
         <Button type="button" variant="secondary" aria-disabled={saving || undefined} onClick={clear}>{t('files.sign.clear')}</Button>
-        <Button type="submit" disabled={!ready} aria-disabled={saving || undefined} aria-busy={saving || undefined} aria-describedby={ready ? undefined : hintId}>{t('files.sign.save')}</Button>
+        <Button type="button" onClick={() => void save()} disabled={!ready} aria-disabled={saving || undefined} aria-busy={saving || undefined} aria-describedby={ready ? undefined : hintId}>{t('files.sign.save')}</Button>
       </div>
     </form>
   </FullScreen>;
