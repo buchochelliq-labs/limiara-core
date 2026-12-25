@@ -18,16 +18,16 @@
 //! **The sweep** ([`RecordFiles::sweep`]) deletes the files no key opens.
 //!
 //! Nothing here checks who may read or change a record: the engine does,
-//! before it calls. No field uses files yet (ADR 0055, slice 2).
+//! before it calls ([`crate::file_fields`]).
 
 use crate::service::ARCHIVE_DELETED;
 use crate::{ObjectError, ObjectStore, ObjectTx};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use platform_storage::files::{
-    new_file_id, open, seal, EnteredFiles, FileError, FileKey, FileName, FileNote, FileStore,
-    FileVariant,
+    new_file_id, open, seal, EnteredFiles, FileKey, FileName, FileNote, FileStore,
 };
+pub use platform_storage::files::{FileError, FileVariant};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -102,6 +102,12 @@ enum Stage {
 impl PendingFile {
     pub fn id(&self) -> Uuid {
         self.file.id
+    }
+
+    /// Says it was added at the engine's own time.
+    pub(crate) fn added_at(mut self, at: DateTime<Utc>) -> Self {
+        self.file.added_at = at;
+        self
     }
 
     fn refusal(&self) -> Option<ObjectError> {
@@ -189,6 +195,18 @@ impl RecordFiles {
         original: Vec<u8>,
         preview: Option<Vec<u8>>,
     ) -> Result<PendingFile, FileError> {
+        self.prepare_as(new_file_id()?, record_id, field_id, original, preview)
+    }
+
+    /// [`Self::prepare`], under an id [`new_file_id`] gave.
+    pub(crate) fn prepare_as(
+        &self,
+        id: Uuid,
+        record_id: Uuid,
+        field_id: Uuid,
+        original: Vec<u8>,
+        preview: Option<Vec<u8>>,
+    ) -> Result<PendingFile, FileError> {
         let too_large = |content: &[u8], variant: FileVariant| content.len() > variant.max_bytes();
         if too_large(&original, FileVariant::Original)
             || preview
@@ -197,7 +215,6 @@ impl RecordFiles {
         {
             return Err(FileError::TooLarge);
         }
-        let id = new_file_id()?;
         let key = FileKey::generate()?;
         Ok(PendingFile {
             file: RecordFile {
@@ -333,7 +350,8 @@ impl RecordFiles {
     }
 
     /// Deletes the files no key opens, and erases those whose record is
-    /// gone (ADR 0055 §4). Run at each opening and once a day. A failure
+    /// gone (ADR 0055 §4). Run at each opening, at each
+    /// unlock and once a day. A failure
     /// deletes nothing more and is tried again next time.
     pub async fn sweep(&self, markers: Markers) -> Result<Swept, RecordFileError> {
         self.sweep_watched(markers, &Unwatched).await
@@ -382,6 +400,15 @@ impl RecordFiles {
             swept.forgotten = tx.forget_erased_files().await?;
             tx.commit().await?;
         }
+        if swept != Swept::default() {
+            tracing::info!(
+                deleted = swept.deleted,
+                erased = swept.erased,
+                failed = swept.failed,
+                forgotten = swept.forgotten,
+                "files swept"
+            );
+        }
         Ok(swept)
     }
 }
@@ -405,11 +432,13 @@ impl WatchSweep for Unwatched {}
 
 /// The conflicts a save of a record answers that another try of the same save
 /// would meet again: a unique value another record holds, and a record or
-/// its master in the recycle bin.
-const FINAL_CONFLICTS: [&str; 3] = [
+/// its master in the recycle bin. And a signature that would replace another
+/// than the member was asked about, which must not be tried until it can.
+const FINAL_CONFLICTS: [&str; 4] = [
     "records.duplicate_value",
     ARCHIVE_DELETED,
     "records.master_deleted",
+    crate::file_fields::SIGNATURE_CHANGED,
 ];
 
 /// The refusal, to give again on another try, if a save was refused for good
@@ -1176,30 +1205,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn erasing_removed_files_finds_them_by_index() {
+    async fn files_that_wait_to_be_erased_are_found_by_index() {
         let device = Device::new().await;
         let pool = device.databases.pool(device.workspace).await.expect("pool");
-        let plan: Vec<String> = sqlx::query_as::<_, (i64, i64, i64, String)>(&format!(
-            "EXPLAIN QUERY PLAN {}",
-            crate::store::sqlite::ERASE_REMOVED
-        ))
-        .bind(device.workspace.to_string())
-        .bind("2000-01-01T00:00:00.000000Z")
-        .bind(10_i64)
-        .fetch_all(&pool)
-        .await
-        .expect("plan")
-        .into_iter()
-        .map(|(_, _, _, step)| step)
-        .collect();
-        let plan = plan.join("; ");
-        assert!(
-            plan.contains("record_files_removed_idx (tenant_id=? AND removed_at<?)"),
-            "{plan}"
-        );
-        assert!(
-            plan.contains("record_files_field_idx (tenant_id=? AND field_id=?)"),
-            "{plan}"
-        );
+        for read in [
+            crate::store::sqlite::erase_removed_sql(),
+            crate::store::sqlite::waiting_files_sql(),
+        ] {
+            let read = format!("EXPLAIN QUERY PLAN {read}");
+            let mut query = sqlx::query_as::<_, (i64, i64, i64, String)>(&read)
+                .bind(device.workspace.to_string())
+                .bind("2000-01-01T00:00:00.000000Z");
+            if read.contains("?3") {
+                query = query.bind(10_i64);
+            }
+            let steps = query.fetch_all(&pool).await.expect("plan");
+            let steps: Vec<String> = steps.into_iter().map(|(_, _, _, step)| step).collect();
+            let plan = steps.join("; ");
+            for index in [
+                "record_files_removed_idx (tenant_id=? AND removed_at<?)",
+                "record_files_field_idx (tenant_id=? AND field_id=?)",
+            ] {
+                assert!(plan.contains(index), "{plan}");
+            }
+            // What the bin holds is worked out once, not for each file.
+            assert!(!plan.contains("CORRELATED LIST SUBQUERY"), "{plan}");
+        }
     }
 }

@@ -95,7 +95,8 @@ as it was shown in the request's language changes nothing.
 Field types are `text`, `long_text`, `email`, `phone`, `url`, `number`,
 `currency`, `percent`, `boolean`, `date`, `date_time`, `picklist`,
 `multi_picklist`, `lookup`, `formula`, `master_detail`, `rollup`,
-`related_to`, `text_list` and `address`. A field may be `required`, `unique` (text,
+`related_to`, `text_list` and `address`; `photos` and `signature` are
+[not offered yet](record-files.md). A field may be `required`, `unique` (text,
 email, phone, URL and number types; case-insensitive), `indexed` (for filters
 and sorting) and `searchable` (text types and addresses). Text fields take a `max_length` from 1 to
 255 (255 by default), long text from 1 to 131,072, and email fields from 1
@@ -2222,7 +2223,9 @@ changes; fields with `track_history` also keep their old and new values
 newest first with `kind` (`created`, `changed`, `deleted`, `undeleted`,
 `archived`, `unarchived`, or `updated` for a change recorded without its
 fields, as history migrated from Contacts' timeline is),
-`field`, `old_value`, `new_value`, `changed_at` and `changed_by`; owner
+`field`, `old_value`, `new_value`, `version` (the record's version the
+change made, or `null` for entries written before it was kept), `changed_at`
+and `changed_by`; owner
 changes also carry `old_user` and `new_user`. `related` names lookup values
 the caller can see, and `cursor` and `limit` (1 to 200) page through older
 entries. History follows record visibility, includes records in the recycle

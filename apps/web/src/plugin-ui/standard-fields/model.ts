@@ -1,5 +1,6 @@
 import standardFieldDocument from '../../../../../docs/architecture/standard-record-fields.json';
 import type {CallerSafeFieldDescriptor} from '../contracts';
+import {activeText} from '../../i18n/LanguageProvider';
 import {formatLocale} from '../../i18n/format';
 
 /**
@@ -41,7 +42,7 @@ export function userReference(value: unknown): UserReference | null {
 /** How a member reference reads on a record: their name, or that they have left the workspace. */
 export function formatUserReference(user: UserReference | null): string {
   if (!user) return '';
-  return user.name ?? 'Former member';
+  return user.name ?? activeText('common.former_member');
 }
 
 /** A record timestamp in the viewer's locale and time zone. */

@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use platform_audit::AuditEvent;
 use platform_events::EventEnvelope;
 use plugin_contract::languages::Language;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -336,6 +336,14 @@ pub trait ObjectTx: Send {
     async fn delete_shares(&mut self, record_id: Uuid) -> Result<u64, ObjectError>;
     /// Appends history entries (ADR 0017); history is never changed.
     async fn append_history(&mut self, entries: &[HistoryEntry]) -> Result<(), ObjectError>;
+    /// The fields a record's history says changed after version `after`, in
+    /// order of their names. Entries that do not say their version are not
+    /// among them.
+    async fn fields_changed_after(
+        &mut self,
+        record_id: Uuid,
+        after: i64,
+    ) -> Result<Vec<String>, ObjectError>;
     /// A record's history, newest first, strictly before `before`, fetching
     /// one more than `limit` so the service knows whether more follow.
     async fn record_history(
@@ -345,7 +353,20 @@ pub trait ObjectTx: Send {
         limit: u16,
     ) -> Result<Vec<HistoryEntry>, ObjectError>;
     /// Appends activity entries, one per write; activity is never changed.
-    async fn append_activity(&mut self, entries: &[RecordActivity]) -> Result<(), ObjectError>;
+    /// `unrecorded` names the fields the write changed that its history does
+    /// not tell of, `None` when that is not known.
+    async fn append_activity(
+        &mut self,
+        entries: &[RecordActivity],
+        unrecorded: Option<&[String]>,
+    ) -> Result<(), ObjectError>;
+    /// The fields changed after version `after` by a write whose history
+    /// does not tell of it; `None` when a write does not say.
+    async fn unrecorded_after(
+        &mut self,
+        record_id: Uuid,
+        after: i64,
+    ) -> Result<Option<BTreeSet<String>>, ObjectError>;
     /// A record's activity, newest version first, strictly before
     /// `before` (version, id), fetching one more than `limit`.
     async fn record_activity(
@@ -772,7 +793,8 @@ pub trait ObjectTx: Send {
     ) -> Result<Vec<FieldDefinition>, ObjectError>;
     /// Removes what a replica holds of one field's values (ADR 0024 §4):
     /// from the object's records, their merge bases, held conflicts,
-    /// queued changes (the values and the field's name), history entries,
+    /// queued changes (the values and the field's name), history entries, the
+    /// lists of what history did not record,
     /// cleared lookups, the ids its lookups waited for and the form and
     /// kept drafts of the object. Index
     /// rows go with `drop_field_index`. The unsent changes that go with it
@@ -883,7 +905,7 @@ pub trait ObjectTx: Send {
     /// junction record ties its two masters. A detail comes back only with
     /// its master, and a master is restored with its details, so none goes
     /// without the others.
-    async fn held_in_bin(&mut self) -> Result<std::collections::BTreeSet<Uuid>, ObjectError>;
+    async fn held_in_bin(&mut self) -> Result<BTreeSet<Uuid>, ObjectError>;
     /// The masters and details of these records in the bin, as far as they
     /// matter to [`Self::held_in_bin`]: those also in the bin, and those
     /// hidden.
@@ -1264,6 +1286,11 @@ pub trait ObjectTx: Send {
     // Only a workspace whose database is on this device keeps files so far.
     // The defaults are a store without them: it takes none and has none.
 
+    /// Whether this store keeps files, and so fields that hold them.
+    fn keeps_files(&self) -> bool {
+        false
+    }
+
     /// Ties a sealed file to its record and field, with its key.
     async fn add_record_file(&mut self, _file: &RecordFile) -> Result<(), ObjectError> {
         Err(ObjectError::Conflict(FILES_UNAVAILABLE))
@@ -1283,6 +1310,24 @@ pub trait ObjectTx: Send {
     ) -> Result<bool, ObjectError> {
         Ok(false)
     }
+    /// Keeps the reference a record held to a file it no longer holds, until
+    /// the file is held again or erased ([`ObjectTx::set_file_removed`]).
+    async fn keep_file_reference(
+        &mut self,
+        _id: Uuid,
+        _reference: &serde_json::Value,
+    ) -> Result<(), ObjectError> {
+        Ok(())
+    }
+    /// The references kept of the files a record's field no longer holds and
+    /// that are not erased, with when it stopped, the last first.
+    async fn removed_files(
+        &mut self,
+        _record_id: Uuid,
+        _field_id: Uuid,
+    ) -> Result<Vec<(serde_json::Value, chrono::DateTime<chrono::Utc>)>, ObjectError> {
+        Ok(Vec::new())
+    }
     /// Which of `ids` still hold a key, so may be read.
     async fn keyed_files(&mut self, _ids: &[Uuid]) -> Result<Vec<Uuid>, ObjectError> {
         Ok(Vec::new())
@@ -1296,13 +1341,38 @@ pub trait ObjectTx: Send {
     /// Erases up to `limit` files whose record stopped holding them, or
     /// whose field or object was deleted, before `before`. Those of an
     /// object or a field out of service, as while its plugin is turned off,
-    /// are passed over. Returns how many were erased.
+    /// are passed over, and so are those of a record the bin holds for one
+    /// ([`ObjectTx::held_in_bin`]). Returns how many were erased.
     async fn erase_removed_files(
         &mut self,
         _before: chrono::DateTime<chrono::Utc>,
         _limit: u32,
     ) -> Result<u64, ObjectError> {
         Ok(0)
+    }
+    /// The files [`ObjectTx::erase_removed_files`] would erase, counted by
+    /// object and in order of its label; with no `before`, all that wait,
+    /// however short a time.
+    async fn waiting_files(
+        &mut self,
+        _before: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<Vec<crate::RemovalFiles>, ObjectError> {
+        Ok(Vec::new())
+    }
+    /// How many files deleting this field, or the object without one, would
+    /// add to [`waiting_files`](Self::waiting_files). Files that wait
+    /// already, of suspended fields and of records the purge passes over
+    /// ([`held_in_bin`](Self::held_in_bin)) are not among them.
+    async fn count_field_files(
+        &mut self,
+        _object_id: Uuid,
+        _field_id: Option<Uuid>,
+    ) -> Result<u64, ObjectError> {
+        Ok(0)
+    }
+    /// How many files this transaction has erased so far.
+    fn files_erased(&self) -> u64 {
+        0
     }
     /// Erases the files whose record is gone. Returns how many.
     async fn erase_files_without_record(&mut self) -> Result<u64, ObjectError> {

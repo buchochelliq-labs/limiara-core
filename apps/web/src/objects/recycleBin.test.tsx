@@ -958,7 +958,7 @@ describe('what a row and a message say', () => {
   it('promises no 15 days in a workspace kept only on this device', async () => {
     for (const [language, intro, empty] of [
       ['en-GB', 'Everything deleted in this workspace that you can see. Each record shows the day it is kept until, once it has one.', 'Deleted records stay here, and each shows the day it is kept until, once it has one.'],
-      ['pt-PT', 'Tudo o que foi eliminado neste espaço de trabalho e que pode ver. Cada registo indica até que dia é guardado, assim que o tiver.', 'Os registos eliminados ficam aqui, e cada um indica até que dia é guardado, assim que o tiver.'],
+      ['pt-PT', 'Tudo o que foi eliminado neste espaço de trabalho e que pode ver. Cada registo indica até que dia fica guardado, quando esse dia já estiver definido.', 'Os registos eliminados ficam aqui, e cada um indica até que dia fica guardado, quando esse dia já estiver definido.'],
     ] as const) {
       await show(workspace([row('a', 'One', 24, {keptUntil: null, keptReason: 'no_removal_date'})]), {language, deviceOnly: true});
       expect(words(container.querySelector('.page-header p'))).toBe(intro);

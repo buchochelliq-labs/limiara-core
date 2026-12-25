@@ -17,6 +17,7 @@ use platform_device::capabilities::PluginDeclaration;
 use platform_device::{DatabaseKey, DatabaseKeys, KeyError, MemoryKeys};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::future::Future as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -3313,8 +3314,13 @@ async fn removal(controller: &Controller, workspace: Uuid) -> Value {
 }
 
 async fn told(controller: &Controller, workspace: Uuid, bins: Value) -> Value {
+    told_files(controller, workspace, bins, json!([])).await
+}
+
+async fn told_files(controller: &Controller, workspace: Uuid, bins: Value, files: Value) -> Value {
     let path = format!("/api/v1/workspaces/{workspace}/recycle-bin/told");
-    let (status, body) = call(controller, "POST", &path, Some(json!({"bins": bins}))).await;
+    let body = json!({"bins": bins, "files": files});
+    let (status, body) = call(controller, "POST", &path, Some(body)).await;
     assert_eq!(status, 200, "{body}");
     body
 }
@@ -3333,6 +3339,19 @@ async fn in_the_bin(controller: &Controller, workspace: Uuid) -> usize {
     let (status, body) = call(controller, "GET", &path, None).await;
     assert_eq!(status, 200, "{body}");
     body["data"].as_array().expect("records").len()
+}
+
+/// Waits until the opening's own pass is over: it is the first to read the
+/// clock, and holds the workspace until it is done.
+async fn opening_pass(controller: &Controller, clock: &TestClock) {
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while clock.1.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the opening checks the clock");
+    controller.empty_recycle_bins().await.expect("pass");
 }
 
 /// Three weeks of using the app every week, so the clock never jumps.
@@ -3613,16 +3632,7 @@ async fn a_locked_phone_empties_no_recycle_bin() {
         .create_local("Notebook", "Ada")
         .await
         .expect("created");
-    // The opening's own pass is over: it is the first to read the clock, and
-    // holds the workspace until it is done.
-    tokio::time::timeout(std::time::Duration::from_secs(20), async {
-        while clock.1.load(std::sync::atomic::Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the opening checks the clock");
-    controller.empty_recycle_bins().await.expect("pass");
+    opening_pass(&controller, &clock).await;
     let record = define_and_save(&controller, local.id).await;
     delete_note(&controller, local.id, &record).await;
     told(&controller, local.id, json!(["custom:note"])).await;
@@ -3806,13 +3816,24 @@ async fn emptying_the_bins_takes_the_files_of_what_goes() {
     // Undated, then dated and not there yet.
     three_weeks_and_a_day(&controller, &clock, local.id).await;
     controller.empty_recycle_bins().await.expect("pass");
-    told(&controller, local.id, json!(["custom:note"])).await;
+    // A page that does not name the removed file sets no date.
+    let status = told(&controller, local.id, json!(["custom:note"])).await;
+    assert_eq!(status["set"], false, "{status}");
+    assert_eq!(
+        status["files"],
+        json!([{"object": "custom:note", "plural_label": "Notes", "files": 1}])
+    );
+    let bins = json!(["custom:note"]);
+    let status = told_files(&controller, local.id, bins.clone(), bins).await;
+    assert_eq!(status["set"], true, "{status}");
     clock.pass(7);
     controller.empty_recycle_bins().await.expect("pass");
     assert!(going.iter().all(|path| path.exists()), "{going:?}");
 
     three_weeks_and_a_day(&controller, &clock, local.id).await;
-    controller.empty_recycle_bins().await.expect("pass");
+    let pass = controller.empty_recycle_bins().await.expect("pass");
+    let pass = pass.expect("a workspace is open");
+    assert_eq!((pass.purged, pass.files), (1, 2));
     assert_eq!(in_the_bin(&controller, local.id).await, 0);
     assert!(going.iter().all(|path| !path.exists()), "{going:?}");
     assert!(staying.iter().all(|path| path.exists()));
@@ -4023,4 +4044,736 @@ async fn deleting_for_good_that_was_cut_short_is_backed_up() {
     assert_eq!(backups_in(folder.path()).len(), 2);
     controller.close_local().await;
     phone.shut_down().await;
+}
+
+/// A purge batch cut short while it commits can have removed records without
+/// saying so. The close that cuts it short then backs the workspace up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_purge_cut_short_after_it_committed_is_backed_up() {
+    // A pass can also finish in the step that commits; another one is tried.
+    for _ in 0..10 {
+        let phone = Phone::new();
+        let controller = phone.launch().await;
+        let clock = TestClock::new();
+        controller.set_wall_clock(clock.clone());
+        let local = controller
+            .create_local("Notebook", "Ada")
+            .await
+            .expect("created");
+        opening_pass(&controller, &clock).await;
+        let record = define_and_save(&controller, local.id).await;
+        delete_note(&controller, local.id, &record).await;
+        told(&controller, local.id, json!(["custom:note"])).await;
+        three_weeks_and_a_day(&controller, &clock, local.id).await;
+        controller.new_recovery_key().await.expect("key");
+        let folder = tempfile::tempdir().expect("folder");
+        controller
+            .choose_backup_folder(folder_of(folder.path()))
+            .await
+            .expect("chosen");
+        assert_eq!(backups_in(folder.path()).len(), 1);
+
+        // The pass goes on only when polled, until its commit was made.
+        let databases = beside(&phone, local.id);
+        let pool = databases.pool(local.id).await.expect("pool");
+        let mut pass = Box::pin(controller.empty_recycle_bins());
+        let mut left = 1_i64;
+        let mut finished = false;
+        while left > 0 && !finished {
+            finished = std::future::poll_fn(|context| {
+                std::task::Poll::Ready(pass.as_mut().poll(context).is_ready())
+            })
+            .await;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            left = sqlx::query_scalar("SELECT count(*) FROM records")
+                .fetch_one(&pool)
+                .await
+                .expect("count");
+        }
+        assert_eq!(left, 0);
+        databases.close_all().await;
+        if finished {
+            drop(pass);
+            phone.shut_down().await;
+            continue;
+        }
+        let close = {
+            let controller = controller.clone();
+            tokio::spawn(async move { controller.close_local().await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let cut = pass.await.expect("cut short").expect("it was open");
+        assert_eq!((cut.purged, cut.complete), (0, false));
+        close.await.expect("closed");
+        phone.shut_down().await;
+        assert_eq!(backups_in(folder.path()).len(), 2);
+        return;
+    }
+    panic!("no pass was cut short after its commit");
+}
+
+/// A pass that erases only files, and removes no record, is a change to back
+/// up too.
+#[tokio::test]
+async fn a_purge_of_files_alone_is_backed_up() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let clock = TestClock::new();
+    controller.set_wall_clock(clock.clone());
+    let local = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("created");
+    let live = define_and_save(&controller, local.id).await;
+    controller.new_recovery_key().await.expect("key");
+    let folder = tempfile::tempdir().expect("folder");
+    controller
+        .choose_backup_folder(folder_of(folder.path()))
+        .await
+        .expect("chosen");
+    opening_pass(&controller, &clock).await;
+    controller.close_local().await;
+    let file = add_sealed(&phone, &clock, local.id, &live, true).await;
+    clock.1.store(0, std::sync::atomic::Ordering::SeqCst);
+    controller.open_local(local.id).await.expect("open");
+    opening_pass(&controller, &clock).await;
+    let status = told_files(&controller, local.id, json!([]), json!(["custom:note"])).await;
+    assert_eq!(status["set"], true, "{status}");
+    three_weeks_and_a_day(&controller, &clock, local.id).await;
+    assert_eq!(backups_in(folder.path()).len(), 1);
+
+    let pass = controller.empty_recycle_bins().await.expect("pass");
+    let pass = pass.expect("a workspace is open");
+    assert_eq!((pass.purged, pass.files), (0, 1));
+    assert!(file.iter().all(|path| !path.exists()));
+    controller
+        .auto_backup(platform_device::auto_backup::BackupTrigger::Background)
+        .await
+        .expect("background");
+    assert_eq!(backups_in(folder.path()).len(), 2);
+    controller.close_local().await;
+    phone.shut_down().await;
+}
+
+/// Deleting another workspace closes nothing of the open one, so neither its
+/// purge nor the member's own emptying of its bin stops for that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deleting_another_workspace_does_not_end_the_open_ones_purge() {
+    for by_member in [false, true] {
+        let phone = Phone::new();
+        let controller = phone.launch().await;
+        let clock = TestClock::new();
+        controller.set_wall_clock(clock.clone());
+        let other = controller
+            .create_local("Old", "Ada")
+            .await
+            .expect("created");
+        opening_pass(&controller, &clock).await;
+        controller.close_local().await;
+        clock.1.store(0, std::sync::atomic::Ordering::SeqCst);
+        let local = controller
+            .create_local("Notebook", "Ada")
+            .await
+            .expect("created");
+        opening_pass(&controller, &clock).await;
+        let record = define_and_save(&controller, local.id).await;
+        delete_note(&controller, local.id, &record).await;
+        told(&controller, local.id, json!(["custom:note"])).await;
+        three_weeks_and_a_day(&controller, &clock, local.id).await;
+        let empty = format!("/api/v1/workspaces/{}/recycle-bin/empty", local.id);
+        let (status, asked) = call(&controller, "GET", &empty, None).await;
+        assert_eq!((status, &asked["count"]), (200, &json!(1)), "{asked}");
+
+        let databases = beside(&phone, local.id);
+        let write = databases.begin(local.id).await.expect("write");
+        let purge = {
+            let controller = controller.clone();
+            tokio::spawn(async move {
+                if by_member {
+                    let batch = json!({
+                        "cutoff": asked["cutoff"],
+                        "count": 1,
+                        "fingerprint": asked["fingerprint"],
+                    });
+                    let (status, done) = call(&controller, "POST", &empty, Some(batch)).await;
+                    assert_eq!((status, &done["deleted"]), (200, &json!(1)), "{done}");
+                } else {
+                    let pass = controller.empty_recycle_bins().await.expect("pass");
+                    let pass = pass.expect("a workspace is open");
+                    assert!(pass.complete && pass.purged == 1, "{pass:?}");
+                }
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let delete = {
+            let controller = controller.clone();
+            tokio::spawn(async move { controller.delete_local(other.id).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        drop(write);
+        databases.close_all().await;
+        purge.await.expect("the purge went on");
+        delete.await.expect("task").expect("deleted");
+        assert_eq!(in_the_bin(&controller, local.id).await, 0);
+        controller.close_local().await;
+        phone.shut_down().await;
+    }
+}
+
+/// A purge the lock cut short can leave files no key opens: the unlock
+/// sweeps them, and does not wait for the next day (ADR 0055 §4).
+#[tokio::test]
+async fn an_unlock_sweeps_files_no_row_knows() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let local = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("created");
+    controller.close_local().await;
+    let folder = sealed_folder(&phone, local.id);
+    std::fs::create_dir(&folder).expect("folder");
+    let at_opening = folder.join(Uuid::now_v7().to_string());
+    std::fs::write(&at_opening, "sealed").expect("left behind");
+    controller.open_local(local.id).await.expect("open");
+    until("the opening's sweep", || !at_opening.exists()).await;
+
+    for _ in 0..2 {
+        controller.suspend_local().await;
+        let left = folder.join(Uuid::now_v7().to_string());
+        std::fs::write(&left, "sealed").expect("left behind");
+        controller.resume_local().await;
+        until("the unlock's sweep", || !left.exists()).await;
+    }
+    controller.close_local().await;
+    phone.shut_down().await;
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+/// Stands in for the decoder: takes what says it is good, and makes other
+/// bytes of it.
+struct TestImages;
+
+impl platform_device::SignatureImages for TestImages {
+    fn clean(
+        &self,
+        image: &[u8],
+    ) -> Result<platform_objects::CleanImage, platform_objects::ImageRefused> {
+        let content = image
+            .strip_prefix(PNG)
+            .filter(|content| content.starts_with(b"good"))
+            .ok_or(platform_objects::ImageRefused)?;
+        platform_objects::CleanImage::signature([PNG, b"clean ", content].concat(), (4, 3))
+    }
+}
+
+/// Protects the folder, and runs what the test asks for first: this is when
+/// an image is about to be sealed.
+#[derive(Default)]
+struct Meanwhile(
+    Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Whether it then fails to protect it.
+    Mutex<bool>,
+);
+
+#[async_trait]
+impl platform_device::FileProtection for Meanwhile {
+    async fn protect(&self, _: &Path) -> bool {
+        let first = self.0.lock().expect("meanwhile").take();
+        if let Some(first) = first {
+            first();
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        }
+        !*self.1.lock().expect("refused")
+    }
+}
+
+/// A local workspace whose notes hold photos and a signature, which only a
+/// test's engine can create, and a note in it.
+struct WithFiles {
+    phone: Phone,
+    controller: Arc<Controller>,
+    meanwhile: Arc<Meanwhile>,
+    workspace: Uuid,
+    /// The path of the note's record.
+    note: String,
+}
+
+impl WithFiles {
+    async fn new() -> Self {
+        use platform_objects::{MutationContext, ObjectCaller, ObjectService};
+        let phone = Phone::new();
+        let controller = phone.launch().await;
+        let meanwhile = Arc::new(Meanwhile::default());
+        controller.set_file_protection(meanwhile.clone());
+        controller.set_signature_images(Arc::new(TestImages));
+        let local = controller
+            .create_local("Notebook", "Ada")
+            .await
+            .expect("created");
+        let record = define_and_save(&controller, local.id).await;
+        let object = format!("/api/v1/workspaces/{}/objects/custom:note", local.id);
+        let (_, defined) = call(&controller, "GET", &object, None).await;
+        let tracked = json!({"expected_version": defined["version"], "track_history": true});
+        let (status, body) = call(&controller, "PATCH", &object, Some(tracked)).await;
+        assert_eq!(status, 200, "{body}");
+        controller.close_local().await;
+        let databases = beside(&phone, local.id);
+        let engine = ObjectService::new(
+            Arc::new(platform_objects::store::SqliteObjectStore::new(
+                databases.clone(),
+            )),
+            ObjectCaller::new(
+                local.id,
+                local.owner_id,
+                BTreeSet::from([platform_objects::OBJECTS_MANAGE_PERMISSION.to_owned()]),
+                vec![local.role_id],
+            ),
+        )
+        .with_file_fields();
+        for (name, kind) in [("pictures", "photos"), ("mark", "signature")] {
+            let field = json!({"name": name, "label": name, "field_type": kind});
+            engine
+                .create_field(
+                    "custom:note",
+                    serde_json::from_value(field).expect("field"),
+                    MutationContext::new(Uuid::now_v7()),
+                )
+                .await
+                .expect("field");
+        }
+        databases.close_all().await;
+        controller.open_local(local.id).await.expect("open");
+        Self {
+            note: format!(
+                "/api/v1/workspaces/{}/objects/custom:note/records/{record}",
+                local.id
+            ),
+            phone,
+            controller,
+            meanwhile,
+            workspace: local.id,
+        }
+    }
+
+    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        call(
+            &self.controller,
+            method,
+            &format!("{}{path}", self.note),
+            body,
+        )
+        .await
+    }
+
+    async fn sign(&self, content: &str, replaces: Option<&str>) -> (u16, Value) {
+        let mut body = signature(&[PNG, content.as_bytes()].concat());
+        if let Some(replaces) = replaces {
+            body["replaces"] = json!(replaces);
+        }
+        self.call("POST", "/files/custom:mark", Some(body)).await
+    }
+
+    async fn bytes(&self, path: &str) -> http::Response<Vec<u8>> {
+        let request = http::Request::builder()
+            .method("GET")
+            .uri(format!("{}{path}", self.note))
+            .body(Vec::new())
+            .expect("request");
+        let bridge = self.controller.bridge().expect("open");
+        bridge.handle(request).await
+    }
+
+    /// The id of the signature the note holds.
+    async fn mark(&self) -> Option<String> {
+        let (status, note) = self.call("GET", "", None).await;
+        assert_eq!(status, 200, "{note}");
+        note["custom:mark"]["id"].as_str().map(str::to_owned)
+    }
+
+    async fn signed(&self) -> String {
+        for _ in 0..500 {
+            if let Some(mark) = self.mark().await {
+                return mark;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the signature was not saved");
+    }
+
+    fn sealed(&self) -> usize {
+        std::fs::read_dir(sealed_folder(&self.phone, self.workspace))
+            .map_or(0, |entries| entries.count())
+    }
+}
+
+fn signature(image: &[u8]) -> Value {
+    use base64::Engine as _;
+    let image = base64::engine::general_purpose::STANDARD.encode(image);
+    json!({"image": image, "signer": "Maria"})
+}
+
+/// ADR 0055 §§6 to 8: a signature through the routes.
+#[tokio::test]
+async fn a_signature_is_added_shown_replaced_and_followed_through_the_routes() {
+    let on = WithFiles::new().await;
+    let (status, added) = on.sign("good one", None).await;
+    assert_eq!(status, 201, "{added}");
+    let first = added["id"].as_str().expect("id").to_owned();
+    assert_eq!(on.mark().await.as_deref(), Some(first.as_str()));
+    for size in ["", "?size=preview"] {
+        let shown = on.bytes(&format!("/files/custom:mark/{first}{size}")).await;
+        assert_eq!(shown.status(), 200);
+        assert_eq!(shown.body(), &[PNG, b"clean good one"].concat());
+        for (name, value) in [
+            ("content-type", "image/png"),
+            ("x-content-type-options", "nosniff"),
+            ("cache-control", "no-store"),
+        ] {
+            assert_eq!(shown.headers()[name], value);
+        }
+    }
+    let (_, changes) = on.call("GET", "/files/custom:mark/changes", None).await;
+    assert_eq!(
+        changes,
+        json!({"signature": first, "tracked": true, "fields": [], "unrecorded": false})
+    );
+    let (_, history) = on.call("GET", "/history", None).await;
+    assert_eq!(history["data"][0]["version"], 2, "{history}");
+
+    // Another goes in its place only as asked.
+    let (status, refused) = on.sign("good two", None).await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (409, &json!("records.signature_changed"))
+    );
+    assert_eq!(refused["kept"], Value::Null, "it is gone for good");
+    let (status, added) = on.sign("good two", Some(&first)).await;
+    assert_eq!(status, 201, "{added}");
+    let missing = on.bytes(&format!("/files/custom:mark/{first}")).await;
+    assert_eq!(missing.status(), 404, "the record holds another");
+    let (_, removed) = on.call("GET", "/files/custom:mark/removed", None).await;
+    assert_eq!(removed["data"][0]["file"]["id"], json!(first));
+    assert_eq!(removed["data"][0]["file"]["signer"], "Maria");
+    let shown = on
+        .bytes(&format!("/files/custom:mark/removed/{first}"))
+        .await;
+    assert_eq!(shown.status(), 200);
+    for (method, path) in [("POST", "/restore"), ("DELETE", "")] {
+        let path = format!("/files/custom:mark/removed/{first}{path}");
+        let (status, refused) = on.call(method, &path, None).await;
+        assert_eq!(
+            (status, &refused["code"]),
+            (409, &json!("files.signature_not_restored"))
+        );
+    }
+
+    // A file that does not open says so and fails nothing else.
+    let second = on.mark().await.expect("second");
+    std::fs::write(
+        sealed_folder(&on.phone, on.workspace).join(&second),
+        "changed",
+    )
+    .expect("damaged");
+    let damaged = on.bytes(&format!("/files/custom:mark/{second}")).await;
+    let body: Value = serde_json::from_slice(damaged.body()).expect("problem");
+    assert_eq!(
+        (damaged.status().as_u16(), &body["code"]),
+        (404, &json!("files.damaged"))
+    );
+    assert_eq!(on.mark().await, Some(second.clone()));
+
+    // While the phone is locked nothing is shown.
+    on.controller.suspend_local().await;
+    let locked = on.bytes(&format!("/files/custom:mark/{second}")).await;
+    let body: Value = serde_json::from_slice(locked.body()).expect("problem");
+    assert_eq!(
+        (locked.status().as_u16(), &body["code"]),
+        (409, &json!("storage.workspace_locked"))
+    );
+    on.controller.resume_local().await;
+
+    // The readable export does not carry files yet, and names none.
+    let exports = tempfile::tempdir().expect("dir");
+    let exported = on
+        .controller
+        .export_readable(exports.path())
+        .await
+        .expect("export");
+    let text = String::from_utf8_lossy(&std::fs::read(&exported).expect("zip")).into_owned();
+    for secret in [second.as_str(), "Maria"] {
+        assert!(!text.contains(secret), "{secret}");
+    }
+    on.phone.shut_down().await;
+}
+
+/// ADR 0055 §6: what the page may send, and what it may not.
+#[tokio::test]
+async fn the_page_sends_only_a_signature_and_only_a_good_one() {
+    let on = WithFiles::new().await;
+    let good = signature(&[PNG, b"good"].concat());
+    let (status, refused) = on
+        .call("POST", "/files/custom:pictures", Some(good.clone()))
+        .await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (403, &json!("files.added_by_app_only"))
+    );
+    for path in ["/files/custom:none", "/files/name", "/files/mark"] {
+        let (status, refused) = on.call("POST", path, Some(good.clone())).await;
+        assert_eq!(
+            (status, &refused["code"]),
+            (404, &json!("resource.unavailable"))
+        );
+    }
+    let with = |key: &str, value: Value| {
+        let mut body = good.clone();
+        body[key] = value;
+        body
+    };
+    let large = signature(&[PNG, b"good", &vec![0; 200 * 1024]].concat());
+    for (body, code) in [
+        (signature(b"<svg onload='x()'/>"), "files.image_invalid"),
+        (signature(PNG), "files.image_invalid"),
+        (large, "files.image_invalid"),
+        (with("image", json!("not base64")), "files.image_invalid"),
+        (with("signer", json!(" ")), "records.file_text_invalid"),
+        (
+            with("signer", json!("a\u{0}b")),
+            "records.file_text_invalid",
+        ),
+        (
+            with("signed_at", json!("2020-01-01T00:00:00Z")),
+            "request.invalid",
+        ),
+        (with("replaces", json!("../x")), "request.invalid"),
+        (with("shown_version", json!("1")), "request.invalid"),
+        (
+            with("shown_version", json!(0)),
+            "records.shown_version_invalid",
+        ),
+        (
+            with("shown_version", json!(99)),
+            "records.shown_version_invalid",
+        ),
+        (json!([]), "request.invalid"),
+    ] {
+        let (status, refused) = on.call("POST", "/files/custom:mark", Some(body)).await;
+        assert_eq!(
+            (status, &refused["errors"][0]["code"]),
+            (400, &json!(code)),
+            "{refused}"
+        );
+    }
+    for path in [
+        "/files/custom:mark/none",
+        "/files/custom:mark/..%2f..%2fx",
+        "/files/custom:mark/removed/none",
+    ] {
+        let answer = on.bytes(path).await;
+        assert_eq!(answer.status(), 404, "{path}");
+    }
+    let wrong = format!("/files/custom:mark/{}?size=huge", Uuid::now_v7());
+    assert_eq!(on.bytes(&wrong).await.status(), 400);
+    assert_eq!(on.mark().await, None);
+    assert_eq!(on.sealed(), 0, "nothing was written");
+    on.phone.shut_down().await;
+}
+
+/// Until a decoder is there, no signature is taken at all.
+#[tokio::test]
+async fn without_a_decoder_no_signature_is_taken() {
+    let on = WithFiles::new().await;
+    on.phone.shut_down().await;
+    let controller = on.phone.launch().await;
+    controller.set_file_protection(Arc::new(Protected));
+    controller.open_local(on.workspace).await.expect("open");
+    let (status, refused) = call(
+        &controller,
+        "POST",
+        &format!("{}/files/custom:mark", on.note),
+        Some(signature(&[PNG, b"good"].concat())),
+    )
+    .await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (409, &json!("files.unavailable"))
+    );
+    on.phone.shut_down().await;
+}
+
+/// ADR 0055 §4: the phone locks once the image is being sealed and before
+/// it is saved. The image is kept, and saved after the unlock.
+#[tokio::test]
+async fn a_lock_between_the_seal_and_the_save_keeps_the_image_and_saves_it_after() {
+    let on = WithFiles::new().await;
+    let locking = on.controller.clone();
+    *on.meanwhile.0.lock().expect("meanwhile") = Some(Box::new(move || {
+        tokio::spawn(async move { locking.suspend_local().await });
+    }));
+    let (status, kept) = on.sign("good", None).await;
+    assert_eq!(
+        (status, &kept["code"]),
+        (409, &json!("storage.workspace_locked")),
+        "{kept}"
+    );
+    let file = kept["kept"].as_str().expect("it is kept").to_owned();
+    assert!(
+        sealed_folder(&on.phone, on.workspace).join(&file).exists(),
+        "it was sealed before the lock"
+    );
+    on.controller.resume_local().await;
+    assert_eq!(on.signed().await, file);
+    let shown = on.bytes(&format!("/files/custom:mark/{file}")).await;
+    assert_eq!(shown.body(), &[PNG, b"clean good"].concat());
+    on.phone.shut_down().await;
+}
+
+/// The same lock, and the member closes the workspace before unlocking: the
+/// image is saved when it is opened again. Deleting it drops the image.
+#[tokio::test]
+async fn an_image_that_waits_outlives_closing_the_workspace() {
+    let on = WithFiles::new().await;
+    let locking = on.controller.clone();
+    *on.meanwhile.0.lock().expect("meanwhile") = Some(Box::new(move || {
+        tokio::spawn(async move { locking.suspend_local().await });
+    }));
+    let (_, kept) = on.sign("good", None).await;
+    let file = kept["kept"].as_str().expect("it is kept").to_owned();
+    on.controller.close_local().await;
+    on.controller.resume_local().await;
+    on.controller.open_local(on.workspace).await.expect("open");
+    assert_eq!(on.signed().await, file);
+    on.phone.shut_down().await;
+}
+
+/// Signatures saved one after another while the unlocks ask for sweeps: no
+/// sweep takes one, since both use the open workspace's own files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sweep_of_the_open_workspace_takes_no_signature_being_saved() {
+    let on = WithFiles::new().await;
+    let controller = on.controller.clone();
+    let sweeping = tokio::spawn(async move {
+        loop {
+            controller.resume_local().await;
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    });
+    let mut last: Option<String> = None;
+    let mut all = Vec::new();
+    for _ in 0..25 {
+        let (status, added) = on.sign("good", last.as_deref()).await;
+        assert_eq!(status, 201, "{added}");
+        let id = added["id"].as_str().expect("id").to_owned();
+        all.push(id.clone());
+        last = Some(id);
+    }
+    sweeping.abort();
+    let _ = sweeping.await;
+    let last = all.pop().expect("one");
+    let shown = on.bytes(&format!("/files/custom:mark/{last}")).await;
+    assert_eq!(shown.status(), 200);
+    for file in all {
+        let shown = on
+            .bytes(&format!("/files/custom:mark/removed/{file}"))
+            .await;
+        assert_eq!(shown.status(), 200, "one of those replaced");
+    }
+    on.phone.shut_down().await;
+}
+
+/// The shell could not protect the folder: nothing is written there, and the
+/// image is kept until it can be.
+#[tokio::test]
+async fn an_image_waits_for_a_folder_that_could_not_be_protected() {
+    let on = WithFiles::new().await;
+    *on.meanwhile.1.lock().expect("refused") = true;
+    let (status, kept) = on.sign("good", None).await;
+    assert_eq!(
+        (status, &kept["code"]),
+        (503, &json!("files.unprotected")),
+        "{kept}"
+    );
+    assert_eq!(on.sealed(), 0);
+    *on.meanwhile.1.lock().expect("refused") = false;
+    on.controller.resume_local().await;
+    assert_eq!(on.signed().await, kept["kept"].as_str().expect("kept"));
+    on.phone.shut_down().await;
+}
+
+/// The same, held still: the image is sealed and its row is refused, as
+/// when storage fails, while a sweep goes through the folder. The sweep
+/// leaves it, and it is saved once storage works again.
+#[tokio::test]
+async fn a_sweep_leaves_a_sealed_image_that_waits_for_its_row() {
+    let on = WithFiles::new().await;
+    let databases = beside(&on.phone, on.workspace);
+    let pool = databases.pool(on.workspace).await.expect("pool");
+    let run = |sql: &'static str| {
+        let pool = pool.clone();
+        async move { sqlx::query(sql).execute(&pool).await.expect("trigger") }
+    };
+    run("CREATE TRIGGER no_files BEFORE INSERT ON record_files \
+         BEGIN SELECT RAISE(ABORT, 'storage failed'); END")
+    .await;
+    let (status, kept) = on.sign("good", None).await;
+    assert_eq!(status, 503, "{kept}");
+    let file = kept["kept"].as_str().expect("it is kept").to_owned();
+    let folder = sealed_folder(&on.phone, on.workspace);
+    assert!(folder.join(&file).exists());
+    for _ in 0..3 {
+        let left = folder.join(Uuid::now_v7().to_string());
+        std::fs::write(&left, "sealed").expect("left behind");
+        on.controller.resume_local().await;
+        until("the sweep", || !left.exists()).await;
+    }
+    assert!(folder.join(&file).exists(), "a sweep took the image");
+    run("DROP TRIGGER no_files").await;
+    drop(pool);
+    databases.close_all().await;
+    on.controller.resume_local().await;
+    assert_eq!(on.signed().await, file);
+    let shown = on.bytes(&format!("/files/custom:mark/{file}")).await;
+    assert_eq!(shown.status(), 200);
+    on.phone.shut_down().await;
+}
+
+/// ADR 0055 §5: with fields that hold files, what the notice counts, what
+/// the list of removed files says and what the purge takes are the same.
+#[tokio::test]
+async fn the_notice_the_list_and_the_purge_agree_on_a_replaced_signature() {
+    let on = WithFiles::new().await;
+    let clock = TestClock::new();
+    on.controller.set_wall_clock(clock.clone());
+    // The clock is read as a workspace opens.
+    on.controller.close_local().await;
+    on.controller.open_local(on.workspace).await.expect("open");
+    let (_, added) = on.sign("good one", None).await;
+    let first = added["id"].as_str().expect("id").to_owned();
+    on.sign("good two", Some(&first)).await;
+    let status = removal(&on.controller, on.workspace).await;
+    assert_eq!(status["files"][0]["files"], 1, "{status}");
+    let list = || async { on.call("GET", "/files/custom:mark/removed", None).await.1 };
+    assert_eq!(list().await["data"][0]["erased_from"], Value::Null);
+    let status = told_files(
+        &on.controller,
+        on.workspace,
+        json!([]),
+        json!(["custom:note"]),
+    )
+    .await;
+    assert_eq!(status["set"], true, "{status}");
+    assert!(list().await["data"][0]["erased_from"].is_string());
+    assert_eq!(on.sealed(), 2);
+    for _ in 0..23 {
+        clock.pass(1);
+        on.controller.empty_recycle_bins().await.expect("pass");
+    }
+    assert_eq!(list().await["data"], json!([]));
+    assert_eq!(on.sealed(), 1, "only the one it holds");
+    let held = on.mark().await.expect("held");
+    let shown = on.bytes(&format!("/files/custom:mark/{held}")).await;
+    assert_eq!(shown.status(), 200);
+    on.phone.shut_down().await;
 }

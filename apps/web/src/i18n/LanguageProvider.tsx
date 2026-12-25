@@ -59,6 +59,24 @@ export function sourceText(id: MessageId, values?: MessageValues): string {
   return formatText(sourceIntl, id, values);
 }
 
+let activeIntl = sourceIntl;
+
+/**
+ * A message in the language the shell shows, for code that has no `t`
+ * because it runs outside React's context, such as the data helpers that
+ * write a field's value as text. Like `formatLocale`, the provider keeps
+ * it current and every render after a language change reads the new one,
+ * so do not keep its result in state or in a module constant.
+ */
+export function activeText(id: MessageId, values?: MessageValues): string {
+  return formatText(activeIntl, id, values);
+}
+
+/** `activeText` for a name that is never drawn, such as an `aria-label`: without isolation marks. */
+export function activeAccessibleName(id: MessageId, values?: MessageValues): string {
+  return formatAccessibleName(activeIntl, id, values);
+}
+
 const LanguageContext = React.createContext<LanguageState>({
   intl: sourceIntl,
   language: sourceLanguage,
@@ -160,6 +178,12 @@ export function LanguageProvider({children, initial, workspaceDefault = null, pr
   const intl = useMemo(() => createShellIntl(shown.language, shown.messages, formatLocale), [shown, formatLocale]);
   setActiveFormatLocale(formatLocale);
   setRequestLanguage(shown.language);
+  activeIntl = intl;
+  // Without a provider, `activeText` is the source's again, as `useT` is.
+  useLayoutEffect(() => {
+    activeIntl = intl;
+    return () => { if (activeIntl === intl) activeIntl = sourceIntl; };
+  }, [intl]);
 
   useLayoutEffect(() => {
     const root = document.documentElement;

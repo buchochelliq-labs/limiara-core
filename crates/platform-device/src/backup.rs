@@ -623,11 +623,14 @@ async fn fill_readable(
                         record.updated_at.to_rfc3339(),
                     ]
                     .into_iter()
-                    .chain(
-                        fields
-                            .iter()
-                            .map(|field| cell_text(record.values.get(&field.api_name))),
-                    ),
+                    .chain(fields.iter().map(|field| {
+                        match field.field_type.holds_files() {
+                            // The export does not carry the files yet,
+                            // so it names none (ADR 0055 §9).
+                            true => String::new(),
+                            false => cell_text(record.values.get(&field.api_name)),
+                        }
+                    })),
                 ));
             }
             match page.next_cursor {

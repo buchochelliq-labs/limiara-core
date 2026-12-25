@@ -1,7 +1,7 @@
 //! The bridge's routes for when a local workspace's recycle bins start
 //! being emptied (ADR 0055 §5).
 //!
-//! - `GET .../recycle-bin`: the removal date, and the bins to name.
+//! - `GET .../recycle-bin`: the removal date, and the bins and files to name.
 //! - `POST .../recycle-bin/told`: the page showed the notice in front, or
 //!   had none to show; `dismissed` when the member closed it.
 //!
@@ -12,8 +12,9 @@ use crate::{offline, problem, DeviceHost, Mode};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::{Extension, Json};
 use platform_objects::{ObjectError, RemovalStatus};
+use platform_objects_http::Caller;
 use serde::Deserialize;
 
 /// More bins than a workspace has objects.
@@ -25,6 +26,10 @@ const BINS_MAX: usize = 10_000;
 pub(crate) struct Told {
     /// The API names of the objects whose bins the notice named.
     bins: Vec<String>,
+    /// The API names of the objects whose files it named. A page that does
+    /// not know of them leaves them out, and then sets no date while any wait.
+    #[serde(default)]
+    files: Vec<String>,
     #[serde(default)]
     dismissed: bool,
 }
@@ -49,15 +54,19 @@ fn not_here() -> Response {
     )
 }
 
-pub(crate) async fn status(State(host): State<DeviceHost>) -> Response {
+pub(crate) async fn status(
+    State(host): State<DeviceHost>,
+    Extension(caller): Extension<Caller>,
+) -> Response {
     if host.mode() != Mode::Standalone {
         return not_here();
     }
-    answer(host.engine().removal_status().await)
+    answer(host.speaking(&caller).removal_status().await)
 }
 
 pub(crate) async fn told(
     State(host): State<DeviceHost>,
+    Extension(caller): Extension<Caller>,
     body: Result<Json<Told>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     if host.mode() != Mode::Standalone {
@@ -66,16 +75,20 @@ pub(crate) async fn told(
     let Ok(Json(told)) = body else {
         return invalid();
     };
-    if told.bins.len() > BINS_MAX {
+    if told.bins.len() > BINS_MAX || told.files.len() > BINS_MAX {
         return invalid();
     }
-    answer(host.engine().removal_told(&told.bins, told.dismissed).await)
+    answer(
+        host.speaking(&caller)
+            .removal_told(&told.bins, &told.files, told.dismissed)
+            .await,
+    )
 }
 
 fn invalid() -> Response {
     problem(
         StatusCode::BAD_REQUEST,
         "recycle_bin.told_invalid",
-        "bins lists object names, and dismissed is true or false",
+        "bins and files list object names, and dismissed is true or false",
     )
 }

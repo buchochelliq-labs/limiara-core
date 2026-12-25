@@ -63,8 +63,10 @@ fn the_error_codes_and_their_sentences_match_the_bridge() {
 #[test]
 fn the_enumerations_match_the_bridge() {
     let contract = contract();
+    // Those that hold files are never offered (ADR 0055 §1).
     let field_types: Vec<String> = FieldType::ALL
         .iter()
+        .filter(|kind| !kind.holds_files())
         .map(|kind| {
             serde_json::to_value(kind)
                 .expect("json")

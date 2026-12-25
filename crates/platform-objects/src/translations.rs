@@ -101,6 +101,14 @@ impl LabelBook {
         self.texts.get(&(kind.to_owned(), target))
     }
 
+    /// The plural label of the object `api_name`, read without the rest of
+    /// its definition.
+    pub(crate) fn plural(&self, api_name: &str, label: &mut String) {
+        if let Some(texts) = self.of("object", api_name.to_owned()) {
+            say(texts, "plural_label", label);
+        }
+    }
+
     pub(crate) fn object(&self, object: &mut ObjectDefinition) {
         if let Some(texts) = self.of("object", object.api_name.clone()) {
             say(texts, "label", &mut object.label);

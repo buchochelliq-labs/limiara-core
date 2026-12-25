@@ -4,9 +4,11 @@
 
 Accepted (2026-12-24). Issues #198, #331, #37. The product owner
 approved the screens and the points under [As decided](#as-decided).
-Of slice 1, the file port and storage are built, with the changes under
-[As built](#as-built-slice-1); no field or route uses them yet. The recycle
-bin's purge on the phone and its notice are the rest of that slice.
+Slice 1 is built: the file port and storage, and the recycle bin's purge on
+the phone with its notice, with the changes under
+[As built, slice 1](#as-built-slice-1). Slice 2 is built too: the two field
+types with their routes, as [As built, slice 2](#as-built-slice-2) says. No
+released app can create such a field yet.
 
 Chosen by the product owner: photos and a customer's signature on a visit,
 on the iPhone first, for one person offline with no server, and behaving
@@ -157,7 +159,7 @@ quick photos never conflict.
 
 **Orphans.** A crash between 1 and 2 leaves a file with no row, which
 nothing can open, since its key was never stored. The sweep runs at each
-opening and once a day, in this order, so that a photo saved meanwhile is
+opening, at each unlock and once a day, in this order, so that a photo saved meanwhile is
 never taken for an orphan:
 
 1. it lists the files in the directory;
@@ -661,10 +663,106 @@ it left open:
 - **The purge gives way to a lock, a close and a delete of the workspace:**
   the batch under way is undone rather than waited for, and the next pass
   does it again. The sweep stops at the lock, and is stopped before the
-  files close.
+  files close. A batch cut short while it commits may have been committed,
+  so the next automatic backup is made as after a change. Deleting another
+  workspace than the open one ends no batch: it waits for it.
+- **The sweep also runs at each unlock,** since a lock can cut the purge short
+  between taking the keys and deleting the files.
+- **A record the bin holds for a plugin that is off keeps all its files,** also
+  those it stopped holding, or of a deleted field, more than 15 days before.
+  The purge's rule for the record decides for its files.
+- **The notice names files too.** Files that a record stopped holding, and
+  those of a deleted field or object, are counted for each object, in a list
+  of their own beside the records in the bins. Their record can be one of
+  those. No date is set until the page reports that it
+  named them. A page that does not know of them sets none while any wait.
+  The erasing and the count read the same query.
+- **Before a field or an object is deleted** the engine can say how many files
+  that would newly leave to be erased, to those who may delete it and may read
+  the field. It leaves out files that wait already, and those a plugin that
+  is off keeps. The
+  Object Manager does not ask yet: it deletes a field at the first tap, with
+  no question to put the number in.
+- **Erased files are counted and logged,** by number only: no id, name or path.
 - **A backup copy is asked itself whether it holds a file's key,** before it
   is committed, since the purge and the sweep can erase the last one while
   the copy is made. A file saved meanwhile refuses the copy too.
+
+## As built, slice 2
+
+Where the field types differ from the text above, or settle what it left
+open:
+
+- **What keeps them out of a released app** is a feature of the engine's
+  crate, `file-fields`, which gives a method that only tests call. A test
+  reads every manifest and refuses it outside `dev-dependencies`. Without
+  it, on PostgreSQL and in a replica the engine refuses the types.
+- **A field cannot be required.** A file is added to a record that is there
+  already, so a required one could never be saved the first time. A rule can
+  ask for one later.
+- **The limit is the field's `max_length`,** 1 to 50, and 20 when it has none.
+- **What an ordinary save sends is read for its ids and captions only.** The
+  engine copies the rest of each reference from what the field holds, and
+  refuses one that says otherwise.
+- **An image belongs to the app, not to the request.** From the moment it is
+  accepted, the open workspace's keeper holds it, with the sweep's note,
+  until it is saved or refused. A page that goes away, a lock and a close all
+  leave it there. It is tried again as the workspace opens, at each unlock
+  and each hour, in the order the images came, always through the open
+  workspace's own files. Deleting the workspace drops it. At most 20 of a
+  workspace wait, and 40 of all. A signature's image is made again within the
+  same task, one at a time, and has its place from the start: cut short, it is
+  made again from what came.
+  They are in memory: ending the app loses them, as §7 accepts.
+- **What makes an image again may hang** and cannot be stopped then. A try
+  waits 5 seconds for it, and 10 for its turn, and the answer says that the
+  image is kept. The others go on without it. Each image has one such thread
+  at most and all of them three; with three hanging, signatures wait until the
+  app restarts and photos are still saved. What a slow one makes in the end is
+  taken by the next retry. One retry runs at a time.
+- **The answer says when an image is kept,** with its id, so that the page
+  does not send it a second time.
+- **Replacing a signature names the one it replaces.** A second tap, or an
+  image that waited, is otherwise refused and deleted, and never takes the
+  place of a signature the member was not asked about.
+- **A signature keeps two versions:** the one it was saved as, and the one the
+  record had when it was signed. "Changed after signing" starts at the
+  second, so an edit made while the image waited is shown, and so is what
+  an automation changed in the very save that added it. The page can say which
+  version was on the screen, and one the record never had is refused; when it
+  does not, it is the version at the time of the request.
+- **Changes that history did not record are said to be there.** History can be
+  turned off, for the object or a field, and on again. Each write therefore
+  keeps with its activity entry the names of the fields it changed that no
+  history entry tells of, and the answer says `unrecorded` when a later write
+  has one the member may read. It does not name them, and when only a field
+  the member may not read changed, it says nothing, as with that field's
+  history. A field that never keeps history counts too, and so does a
+  roll-up. The question also answers whether the object tracks history now.
+- **A signature's own history is always kept,** also while the object keeps
+  none, so that adding, replacing or removing one always leaves its entry.
+- **"Changed after signing" leaves out** the signature field itself, fields
+  deleted since, notes that were turned off and those the member may not read.
+- **An assistant does nothing with files:** it is refused adding one, putting
+  one back and deleting one now.
+- **A form shows neither type,** so no save of a form sends a reference and no
+  draft keeps one, until slice 3 brings the photo list and the signature screen.
+- **A removed file's row keeps the reference** the record held, caption or
+  signer included, so that "Removed photos" can show it. It goes with the
+  key.
+- **A signature is neither put back nor deleted now.** It stays to be seen
+  until its day. The text above says the first; the second follows from it,
+  since a member could otherwise hide a signature they replaced.
+- **"Delete now" is audited** as an act of its own, `records.record.file_erased`,
+  with the file's id. It is no change of the record.
+- **No signature is taken yet.** The route is there, but what decodes and
+  makes the image again comes with slice 3; without it the answer is
+  `files.unavailable`. What arrives is never stored as it came.
+- **The readable export leaves the cell empty** until slice 4 names files in
+  it.
+- **The notice still counts by object,** as in slice 1, for whoever may see it:
+  it says how many files go, also those of a field that member may not
+  read, and names no field.
 
 ## Alternatives considered
 

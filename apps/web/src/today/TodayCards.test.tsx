@@ -1124,7 +1124,7 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
       await act(async () => { root?.render(<LanguageProvider preferred={['pt-PT']}><TodayCards cards={[card('next_visit', 'next')]} client={none} describe={describeVisit} userName={userName} onNavigate={vi.fn()} layouts={unserved()} /></LanguageProvider>); });
       for (let index = 0; index < 400 && !next()?.textContent?.includes('Navegar'); index += 1) await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
       await press('On my way');
-      expect(plain(notice()?.querySelector('p')?.textContent)).toBe('Guardado. Não foi possível preparar a mensagem: não há um número de telefone, que possa ver, para onde a enviar.');
+      expect(plain(notice()?.querySelector('p')?.textContent)).toBe('Guardado. Não foi possível preparar a mensagem: não tem acesso a nenhum número de telefone para onde a enviar.');
     });
   });
 

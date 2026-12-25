@@ -7,6 +7,7 @@
 //! request extension after its own authentication.
 
 mod bin_removal;
+mod files;
 mod handlers;
 mod language;
 mod themes;
@@ -22,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use tower_http::request_id::RequestId;
 use uuid::Uuid;
 
+pub use files::{FileKeeper, NotAdded, SignatureUpload};
 pub use handlers::{
     add_app_card, app_contributions, create_personal_widget, dashboard_card, dashboard_layout,
     delete_personal_widget, draft_expiry_days, error_response, guided_create_contributions,
@@ -98,6 +100,12 @@ pub trait ObjectsHost: Clone + Send + Sync + 'static {
     /// syncs from it.
     fn sends_access_version(&self) -> bool {
         true
+    }
+
+    /// Where this host keeps the files of records (ADR 0055 §7); `None` when
+    /// it keeps none, as a server and a device's replica do.
+    fn files(&self) -> Option<std::sync::Arc<dyn FileKeeper>> {
+        None
     }
 
     /// The permissions roles in the workspace can be given, by id with
@@ -442,6 +450,30 @@ pub fn routes<H: ObjectsHost>() -> Router<H> {
         .route(
             "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/history",
             get(handlers::record_history::<H>),
+        )
+        .route(
+            "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/files/:field",
+            post(files::add_file::<H>),
+        )
+        .route(
+            "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/files/:field/changes",
+            get(files::changed_after_signing::<H>),
+        )
+        .route(
+            "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/files/:field/removed",
+            get(files::list_removed_files::<H>),
+        )
+        .route(
+            "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/files/:field/removed/:file",
+            get(files::get_removed_file::<H>).delete(files::erase_removed_file::<H>),
+        )
+        .route(
+            "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/files/:field/removed/:file/restore",
+            post(files::restore_file::<H>),
+        )
+        .route(
+            "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/files/:field/:file",
+            get(files::get_file::<H>),
         )
         .route(
             "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/activity",

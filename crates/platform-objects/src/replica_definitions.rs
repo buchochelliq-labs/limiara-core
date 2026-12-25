@@ -838,6 +838,10 @@ async fn put_field(
         .object_by_id(object_id)
         .await?
         .ok_or(ObjectError::Invariant)?;
+    // A device takes no files from a server yet (ADR 0055 §11).
+    if remote.field_type.holds_files() {
+        return Ok(FieldPut::Unchanged);
+    }
     // The field by name, a retired one included: its name stays taken, so
     // one the server describes again is brought back, not added.
     let retired = match object.field(&remote.api_name) {

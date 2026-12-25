@@ -138,6 +138,25 @@ async fn a_phone_only_workspace_names_everything_in_the_language_asked() {
         assert_eq!(visit["label"], "Visit");
     }
 
+    // The notice of what leaves the recycle bin names the bins.
+    let leads = "/objects/platform.sales:lead/records";
+    let lead = world
+        .answer("POST", leads, None, Some(json!({"name": "Inês Alves"})))
+        .await;
+    assert_eq!(lead.status(), 201);
+    let lead: Value = serde_json::from_slice(lead.body()).expect("json");
+    let path = format!(
+        "{leads}/{}?expected_version={}",
+        lead["id"].as_str().expect("id"),
+        lead["version"]
+    );
+    let deleted = world.answer("DELETE", &path, None, None).await;
+    assert_eq!(deleted.status(), 200);
+    let bins = world.get("/recycle-bin", "pt-PT").await;
+    assert_eq!(bins["bins"][0]["plural_label"], "Potenciais clientes");
+    let bins = world.get("/recycle-bin", "en").await;
+    assert_eq!(bins["bins"][0]["plural_label"], "Leads");
+
     // A draft kept in one language is given back in the one asked.
     let draft = Uuid::now_v7();
     let saved = world

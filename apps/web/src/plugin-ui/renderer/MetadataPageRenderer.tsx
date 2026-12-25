@@ -4,6 +4,7 @@ import {defaultHostRegistry} from './hostComponents';
 import {MetadataInteractionBoundary, type MetadataFormMode, type MetadataInteractionAdapter, type MetadataInteractionRuntime, type MetadataValues} from './interactions';
 import type {HostComponentRegistry, HostRenderContext} from './registry';
 import './renderer.css';
+import {activeText, useT} from '../../i18n';
 import {formatLocale} from '../../i18n/format';
 
 export type ResolvedUiPage = ResolvedPage;
@@ -68,8 +69,8 @@ class NodeErrorBoundary extends React.Component<BoundaryProps, {failed: boolean}
 
 function fallbackContent(diagnostic: RenderDiagnostic, development: boolean) {
   return <section className="meta-component-fallback" data-failure-category={diagnostic.category} data-metadata-node={diagnostic.nodeId} role={diagnostic.category === 'render-failure' ? 'alert' : 'status'}>
-    <strong>This content is unavailable.</strong>
-    <span>The rest of the page is still available.</span>
+    <strong>{activeText('page_parts.unavailable_title')}</strong>
+    <span>{activeText('page_parts.unavailable')}</span>
     {development && <details><summary>Component diagnostic</summary><dl><dt>Page</dt><dd>{diagnostic.pageId}</dd><dt>Node</dt><dd>{diagnostic.nodeId}</dd><dt>Component</dt><dd>{diagnostic.componentId}</dd>{diagnostic.sourceDefinition && <><dt>Source</dt><dd>{diagnostic.sourceDefinition}</dd></>}<dt>Reason</dt><dd>{diagnostic.message}</dd></dl></details>}
   </section>;
 }
@@ -179,6 +180,8 @@ export function MetadataPageRenderer({
   recordId,
   etag,
 }: RendererProps) {
+  // The host's own words come from `activeText`: subscribing here redraws them when the language changes.
+  useT();
   const containerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!focusOnRender) return;

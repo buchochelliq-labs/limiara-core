@@ -1247,6 +1247,12 @@ impl ObjectTx for PostgresObjectTx {
 
     async fn insert_field(&mut self, field: &FieldDefinition) -> Result<(), ObjectError> {
         self.spoken.check_writes_source()?;
+        // A server has no file store yet (ADR 0055 §11).
+        if field.field_type.holds_files() {
+            return Err(ObjectError::Conflict(
+                crate::record_files::FILES_UNAVAILABLE,
+            ));
+        }
         sqlx::query(
             "INSERT INTO field_definitions (tenant_id, id, object_id, api_name, label, description, \
                field_type, origin, required, unique_value, indexed, searchable, max_length, scale, \
@@ -1977,8 +1983,8 @@ impl ObjectTx for PostgresObjectTx {
             sqlx::query(
                 "INSERT INTO record_history (tenant_id, id, record_id, object_id, kind, field, \
                    old_value, new_value, changed_at, changed_by, correlation_id, source_kind, \
-                   source_detail) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+                   source_detail, version) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
             )
             .bind(self.tenant_id)
             .bind(entry.id)
@@ -1993,18 +1999,41 @@ impl ObjectTx for PostgresObjectTx {
             .bind(entry.correlation_id)
             .bind(entry.source.map(|source| source.kind.as_str()))
             .bind(entry.source.as_ref().and_then(MutationSource::detail_str))
+            .bind(entry.version)
             .execute(&mut *self.tx)
             .await?;
         }
         Ok(())
     }
 
-    async fn append_activity(&mut self, entries: &[RecordActivity]) -> Result<(), ObjectError> {
+    async fn fields_changed_after(
+        &mut self,
+        record_id: Uuid,
+        after: i64,
+    ) -> Result<Vec<String>, ObjectError> {
+        Ok(sqlx::query_scalar(
+            "SELECT DISTINCT field FROM record_history \
+             WHERE tenant_id = $1 AND record_id = $2 AND version > $3 \
+               AND field IS NOT NULL ORDER BY field",
+        )
+        .bind(self.tenant_id)
+        .bind(record_id)
+        .bind(after)
+        .fetch_all(&mut *self.tx)
+        .await?)
+    }
+
+    async fn append_activity(
+        &mut self,
+        entries: &[RecordActivity],
+        unrecorded: Option<&[String]>,
+    ) -> Result<(), ObjectError> {
         for entry in entries {
             sqlx::query(
                 "INSERT INTO record_activity (tenant_id, id, record_id, object_id, kind, version, \
-                   changed_at, changed_by, correlation_id, source_kind, source_detail) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+                   changed_at, changed_by, correlation_id, source_kind, source_detail, \
+                   unrecorded) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
             )
             .bind(self.tenant_id)
             .bind(entry.id)
@@ -2017,10 +2046,34 @@ impl ObjectTx for PostgresObjectTx {
             .bind(entry.correlation_id)
             .bind(entry.source.map(|source| source.kind.as_str()))
             .bind(entry.source.as_ref().and_then(MutationSource::detail_str))
+            .bind(unrecorded)
             .execute(&mut *self.tx)
             .await?;
         }
         Ok(())
+    }
+
+    async fn unrecorded_after(
+        &mut self,
+        record_id: Uuid,
+        after: i64,
+    ) -> Result<Option<BTreeSet<String>>, ObjectError> {
+        let rows: Vec<Option<Vec<String>>> = sqlx::query_scalar(
+            "SELECT unrecorded FROM record_activity \
+             WHERE tenant_id = $1 AND record_id = $2 AND version > $3 \
+               AND (unrecorded IS NULL OR unrecorded <> '{}')",
+        )
+        .bind(self.tenant_id)
+        .bind(record_id)
+        .bind(after)
+        .fetch_all(&mut *self.tx)
+        .await?;
+        let mut fields = BTreeSet::new();
+        for row in rows {
+            let Some(row) = row else { return Ok(None) };
+            fields.extend(row);
+        }
+        Ok(Some(fields))
     }
 
     async fn record_activity(
@@ -2074,7 +2127,7 @@ impl ObjectTx for PostgresObjectTx {
     ) -> Result<Vec<HistoryEntry>, ObjectError> {
         let mut sql: QueryBuilder<Postgres> = QueryBuilder::new(
             "SELECT id, record_id, object_id, kind, field, old_value, new_value, changed_at, \
-             changed_by, correlation_id, source_kind, source_detail FROM record_history \
+             changed_by, correlation_id, source_kind, source_detail, version FROM record_history \
              WHERE tenant_id = ",
         );
         sql.push_bind(self.tenant_id)
@@ -2107,6 +2160,7 @@ impl ObjectTx for PostgresObjectTx {
                         row.try_get::<Option<&str>, _>("source_kind")?,
                         row.try_get::<Option<&str>, _>("source_detail")?,
                     ),
+                    version: row.try_get("version")?,
                 })
             })
             .collect()
