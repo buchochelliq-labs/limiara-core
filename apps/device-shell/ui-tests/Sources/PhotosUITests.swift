@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// Photos and a signature on a record, found by the names VoiceOver reads
@@ -17,7 +18,9 @@ final class PhotosUITests: XCTestCase {
         let all = starting("All features", in: app.buttons)
         let samples = starting("Samples", in: app.links)
         let sample = starting("First sample", in: app.links)
+        mustBeDrawn("the app's first screen")
         tap("Open Photo check", until: menu.exists)
+        mustBeDrawn("the workspace")
         // Made without an app of its own, so in "All features" only: the
         // menu offers that one, and its home lists every object.
         tap(menu, "Open navigation", scrolls: false, until: all.exists)
@@ -26,7 +29,9 @@ final class PhotosUITests: XCTestCase {
         tap(sample, "First sample", until: thing("Photo 1 of 1").exists)
 
         // The library, which asks for no permission: the picker is there at once.
+        mustBeDrawn("the record")
         tap("Choose photos", until: libraryPhotos.firstMatch.exists)
+        mustBeDrawn("the photo picker")
         chooseOnePhoto()
         let count = photosOnRecord(moreThan: 1)
         see("Photo \(count) of \(count)")
@@ -177,6 +182,41 @@ final class PhotosUITests: XCTestCase {
             pause(0.3)
         }
         return false
+    }
+
+    /// A screen can be read by VoiceOver's names and still be drawn blank,
+    /// and then iOS gives the picker no taps. So what is read is looked at as
+    /// well, once a screen has come.
+    private func mustBeDrawn(_ what: String) {
+        if !becomes(30, { Self.isDrawn(XCUIScreen.main.screenshot().image) }) {
+            fail("\(what) is there and drawn blank")
+        }
+    }
+
+    /// Whether anything is drawn below the status bar: one pixel in a hundred
+    /// is unlike the colour most of them have.
+    private static func isDrawn(_ picture: UIImage) -> Bool {
+        let (width, height) = (100, 200)
+        guard let image = picture.cgImage,
+            let canvas = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return false }
+        canvas.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let data = canvas.data else { return false }
+        let pixels = data.bindMemory(to: UInt8.self, capacity: width * height * 4)
+        // The rows start at the top; the status bar and the home indicator
+        // are the system's, drawn whatever the app does.
+        var counts: [Int: Int] = [:]
+        for row in height / 10 ..< height * 9 / 10 {
+            for column in 0 ..< width {
+                let at = (row * width + column) * 4
+                let shade = (Int(pixels[at]) >> 4) << 8 | (Int(pixels[at + 1]) >> 4) << 4 | Int(pixels[at + 2]) >> 4
+                counts[shade, default: 0] += 1
+            }
+        }
+        let all = counts.values.reduce(0, +)
+        return all - (counts.values.max() ?? 0) > all / 100
     }
 
     /// A name as it is heard: the marks that keep a value's direction to
