@@ -453,6 +453,17 @@ export type ActionMessageTemplate = {action: string; label: string; version: num
 type ApiActionMessage = {action?: {name?: unknown; label?: unknown; version?: unknown; message?: {body?: unknown; defaults?: unknown} | null}; merge_fields?: unknown; max_template_length?: unknown; max_length?: unknown; can_edit?: unknown; stale?: unknown; merge_fields_truncated?: unknown};
 const mergeKinds: ReadonlySet<string> = new Set(['member_first_name', 'member_name', 'workspace_name', 'field']);
 /** A template of the documented shape, or null. */
+/** A number to dial, and whose it is when the member may read a name for it. */
+export type RecordCall = {number: string; name?: string};
+
+/** Whom a record's Call dials; `null` when nobody, or when the answer is not of the documented shape. */
+export function recordCallFromApi(value: unknown): RecordCall | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const {number, name} = value as {number?: unknown; name?: unknown};
+  if (typeof number !== 'string' || !number) return null;
+  return {number, ...(typeof name === 'string' && name.trim() ? {name} : {})};
+}
+
 export function actionMessageFromApi(value: ApiActionMessage): ActionMessageTemplate | null {
   const action = value.action;
   if (!action || typeof action.name !== 'string' || typeof action.label !== 'string' || typeof action.version !== 'number' || !action.message) return null;
@@ -583,6 +594,8 @@ export type ObjectsClient = {
   setPermission(apiName: string, roleId: string, access: ObjectAccess): Promise<ObjectAccess>;
   listRecords(apiName: string, query: RecordListQuery, signal?: AbortSignal): Promise<RecordPage>;
   getRecord(apiName: string, id: string, signal?: AbortSignal): Promise<ObjectRecord>;
+  /** Whom the record's Call dials, when a plugin says so for its object (ADR 0041 §8). */
+  recordCall?(apiName: string, id: string, signal?: AbortSignal): Promise<{declared: boolean; call: RecordCall | null}>;
   createRecord(apiName: string, values: Record<string, unknown>): Promise<ObjectRecord>;
   updateRecord(apiName: string, id: string, version: number, values: Record<string, unknown>): Promise<ObjectRecord>;
   /**
@@ -912,6 +925,10 @@ export function createObjectsApiClient(workspaceId: string, fetcher: typeof fetc
     },
     async getRecord(apiName, id, signal) {
       return recordFromApi(await request<ApiRecord>(`${object(apiName)}/records/${encodeURIComponent(id)}`, {signal}));
+    },
+    async recordCall(apiName, id, signal) {
+      const body = await request<{declared?: unknown; call?: unknown} | null>(`${object(apiName)}/records/${encodeURIComponent(id)}/call`, {signal, cache: 'no-store'});
+      return {declared: body?.declared === true, call: recordCallFromApi(body?.call)};
     },
     async createRecord(apiName, values) {
       return recordFromApi(await request<ApiRecord>(`${object(apiName)}/records`, {method: 'POST', json: values}));

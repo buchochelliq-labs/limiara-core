@@ -261,7 +261,8 @@ describe('a next card\'s quick actions and checklist (ADR 0041 §8)', () => {
 
   it('offers no action without the version, nor one of another shape, and at most three', () => {
     const called = (call: unknown) => { const read = cardBodyFromApi({presentation: 'next', record: record('vis1', {call})}, 'next'); return read.presentation === 'next' ? read.record?.call : undefined; };
-    expect([called('+351912345678'), called(912345678), called('')]).toEqual(['+351912345678', undefined, undefined]);
+    const whose = {number: '+351912345678', name: 'Maria Silva'};
+    expect([called(whose), called({number: '+351912345678', name: 7}), called({number: 912345678}), called('+351912345678')]).toEqual([whose, {number: '+351912345678'}, undefined, undefined]);
     const unversioned = cardBodyFromApi({presentation: 'next', record: record('vis1'), actions}, 'next');
     expect(unversioned).toEqual({presentation: 'next', record: record('vis1')});
     const odd = cardBodyFromApi({presentation: 'next', record: record('vis1', {version: 1}), actions: [

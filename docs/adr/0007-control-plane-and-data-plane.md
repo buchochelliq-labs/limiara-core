@@ -1,4 +1,8 @@
-# 0007-control-plane-and-data-plane: control-plane-and-data-plane
+# 0007: Control plane and data plane
+
+## Status
+
+The data plane is built and runs on its own. No control plane is in this repository.
 
 ## Context
 Phase 0/1 needs a secure vertical slice without premature distributed-system complexity.

@@ -1142,19 +1142,39 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
   });
 
   it('offers Call beside Navigate when the card has a number, as a link to the dialler', async () => {
-    const called: CardBody = {...before, record: {...before.record!, call: '+351912345678'}};
+    const called: CardBody = {...before, record: {...before.record!, call: {number: '+351912345678', name: 'Maria Silva'}}};
     await mount([card('next_visit', 'next')], host([called]));
-    expect(buttons()).toEqual(['Navigate', 'Call', 'On my way', 'Start']);
+    expect(buttons().map(plain)).toEqual(['Navigate', 'Call Maria Silva', 'On my way', 'Start']);
     const call = next()?.querySelector<HTMLAnchorElement>('a.today-action--call');
     expect(call?.getAttribute('href')).toBe('tel:+351912345678');
     expect(call?.hasAttribute('target')).toBe(false);
     // Navigate stays the one strong button.
     expect(Array.from(next()?.querySelectorAll('.today-next__actions .ui-button--primary') ?? []).map(button => button.textContent)).toEqual(['Navigate']);
+  });
+
+  it('says whose number Call dials, and shows it when it is not whom the card names', async () => {
+    const through = [{key: 'client_name', label: 'Client name', type: 'text', value: 'João Pereira'}];
+    const dial = async (call: {number: string; name?: string}) => {
+      await mount([card('next_visit', 'next')], host([{...before, record: {...before.record!, through, call}}]));
+      const link = next()?.querySelector<HTMLAnchorElement>('a.today-action--call');
+      const said = [plain(link?.textContent), link?.getAttribute('aria-label')];
+      act(() => root?.unmount());
+      container?.remove();
+      return said;
+    };
+    expect(await dial({number: '+351914222333', name: 'João Pereira'})).toEqual(['Call', 'Call João Pereira']);
+    expect(await dial({number: '+351912345678', name: 'Maria Silva'})).toEqual(['Call Maria Silva', 'Call Maria Silva']);
+    // Nobody's name to give: the number itself.
+    expect(await dial({number: '+351912345678'})).toEqual(['Call +351912345678', 'Call +351912345678']);
+  });
+
+  it('offers Call alone, with neither an address nor an action, and nothing without a number', async () => {
+    const bare = (number: string): CardBody => ({presentation: 'next', record: {id: 'vis9', name: 'Visit', route: null, fields: [], call: {number}}});
+    await mount([card('next_visit', 'next')], host([bare('+351912345678')]));
+    expect(next()?.querySelector('.today-next__actions a')?.getAttribute('href')).toBe('tel:+351912345678');
     act(() => root?.unmount());
     container?.remove();
-    // Neither an address nor an action: Call alone, and nothing without a number.
-    const bare: CardBody = {presentation: 'next', record: {id: 'vis9', name: 'Visit', route: null, fields: [], call: 'none'}};
-    await mount([card('next_visit', 'next')], host([bare]));
+    await mount([card('next_visit', 'next')], host([bare('none')]));
     expect(next()?.querySelector('.today-next__actions')).toBeNull();
   });
 

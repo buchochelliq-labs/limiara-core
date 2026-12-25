@@ -10,12 +10,13 @@
 //! - an object or an address field they cannot read answers `NotFound`;
 //! - a record whose own address is empty is where the address its map falls
 //!   back to is ([`PlaceAddress`]), its job's for a visit. Its own always
-//!   wins, also one without coordinates: the other may be another place;
+//!   wins, also one without coordinates: the other may be another place.
+//!   Each place says which of the two it is at;
 //! - coordinates are the ones saved with the address. An address without
 //!   them has no place: nothing is looked up or guessed from its text.
 
 use crate::model::FieldType;
-use crate::record_paths::Followed;
+use crate::record_paths::Reads;
 use crate::service::ObjectService;
 use crate::ObjectError;
 use serde_json::Value;
@@ -27,6 +28,9 @@ pub struct RecordPlace {
     /// The record's public id.
     pub record: String,
     pub name: String,
+    /// The address it is at, or would be: the one its map falls back to
+    /// only while the record's own is empty.
+    pub path: AddressPath,
     /// Latitude and longitude, in degrees.
     pub at: Option<(f64, f64)>,
 }
@@ -41,41 +45,93 @@ impl fmt::Debug for RecordPlace {
     }
 }
 
-/// Between a record's own address field and the path of the one that stands
-/// in for it, in the key a card's map gives and
-/// [`ObjectService::record_places`] is handed back. No field's name holds
-/// it.
-const FALLBACK: char = '|';
-
-/// The address a map places a record at: the record's own field and, while
-/// that is empty, the field a path (`crate::record_paths`) leads to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PlaceAddress<'a> {
-    pub(crate) own: &'a str,
-    pub(crate) fallback: Option<&'a str>,
+/// Which address of a record: a field of its own, or one of the record a
+/// lookup of it points at. By API names.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AddressPath {
+    pub through: Option<String>,
+    pub field: String,
 }
 
-impl<'a> PlaceAddress<'a> {
-    /// Reads a key: a field's API name, and optionally `|` and a path.
-    fn parse(key: &'a str) -> Self {
+impl AddressPath {
+    pub fn own(field: impl Into<String>) -> Self {
+        Self {
+            through: None,
+            field: field.into(),
+        }
+    }
+
+    /// One text for the path. No API name holds a `>`.
+    pub fn key(&self) -> String {
+        match &self.through {
+            Some(lookup) => format!("{lookup}>{}", self.field),
+            None => self.field.clone(),
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        match key.split_once('>') {
+            Some((lookup, field)) => Self {
+                through: Some(lookup.to_owned()),
+                field: field.to_owned(),
+            },
+            None => Self::own(key),
+        }
+    }
+
+    /// `<field>` or `<lookup>.<field>`, as a manifest names them by short
+    /// names, for the plugin `plugin`.
+    pub(crate) fn declared(plugin: &str, path: &str) -> Self {
+        let name = |short: &str| format!("{plugin}:{short}");
+        match path.split_once('.') {
+            Some((lookup, field)) => Self {
+                through: Some(name(lookup)),
+                field: name(field),
+            },
+            None => Self::own(name(path)),
+        }
+    }
+}
+
+/// Between a record's own address and the one that stands in for it, each
+/// an [`AddressPath::key`], in the key a card's map gives and
+/// [`ObjectService::record_places`] is handed back. No API name holds it.
+const FALLBACK: char = '|';
+
+/// The address a map places a record at: a field of its own and, while that
+/// is empty, the one that stands in for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PlaceAddress {
+    pub(crate) own: String,
+    pub(crate) fallback: Option<AddressPath>,
+}
+
+impl PlaceAddress {
+    fn parse(key: &str) -> Self {
         match key.split_once(FALLBACK) {
             Some((own, fallback)) => Self {
-                own,
-                fallback: Some(fallback),
+                own: own.to_owned(),
+                fallback: Some(AddressPath::from_key(fallback)),
             },
             None => Self {
-                own: key,
+                own: key.to_owned(),
                 fallback: None,
             },
         }
     }
 
     /// The key [`Self::parse`] reads. Pages hand it back as it is.
-    pub(crate) fn key(self) -> String {
-        match self.fallback {
-            Some(fallback) => format!("{}{FALLBACK}{fallback}", self.own),
-            None => self.own.to_owned(),
+    pub(crate) fn key(&self) -> String {
+        match &self.fallback {
+            Some(fallback) => format!("{}{FALLBACK}{}", self.own, fallback.key()),
+            None => self.own.clone(),
         }
+    }
+
+    pub(crate) fn paths(self) -> Vec<AddressPath> {
+        std::iter::once(AddressPath::own(self.own))
+            .chain(self.fallback)
+            .collect()
     }
 }
 
@@ -91,14 +147,6 @@ pub(crate) fn coordinates(value: Option<&Value>) -> Option<(f64, f64)> {
     .then_some((latitude, longitude))
 }
 
-/// Errors that mean the record is not the member's to see, not a fault.
-fn not_for_member(error: &ObjectError) -> bool {
-    matches!(
-        error,
-        ObjectError::Validation(_) | ObjectError::NotFound | ObjectError::PermissionDenied
-    )
-}
-
 impl ObjectService {
     /// The records `ids` of `object_name` that the member can open, in the
     /// order given, each at the coordinates its address holds: `address` is
@@ -109,67 +157,60 @@ impl ObjectService {
         address: &str,
         ids: &[String],
     ) -> Result<Vec<RecordPlace>, ObjectError> {
-        let PlaceAddress {
-            own: address_field,
-            fallback,
-        } = PlaceAddress::parse(address);
-        {
-            let mut tx = self.begin().await?;
-            let access = self.access(tx.as_mut()).await?;
-            let object = tx
-                .object_by_api_name(object_name)
-                .await?
-                .filter(|object| object.is_active() && access.for_object(object.id).read)
-                .ok_or(ObjectError::NotFound)?;
-            let hidden = self.hidden_fields(tx.as_mut(), &access, &object).await?;
-            object
-                .field(address_field)
-                .filter(|field| {
-                    field.is_active()
-                        && field.field_type == FieldType::Address
-                        && !hidden.contains(address_field)
-                })
-                .ok_or(ObjectError::NotFound)?;
-            tx.commit().await?;
-        }
+        let address = PlaceAddress::parse(address);
+        let mut reads = Reads::default();
+        let described = self
+            .described(&mut reads, object_name)
+            .await?
+            .ok_or(ObjectError::NotFound)?;
+        described
+            .object
+            .field(&address.own)
+            .filter(|field| {
+                field.is_active()
+                    && field.field_type == FieldType::Address
+                    && described
+                        .access
+                        .get(&field.api_name)
+                        .is_some_and(|access| access.read)
+            })
+            .ok_or(ObjectError::NotFound)?;
+        let paths = address.paths();
         let mut places = Vec::with_capacity(ids.len());
         for id in ids {
-            match self.get_record(object_name, id, false).await {
-                Ok(record) => {
-                    let own = record
-                        .values
-                        .get(address_field)
-                        .filter(|value| !value.is_null());
-                    let at = match (own, fallback) {
-                        (None, Some(path)) => coordinates(
-                            self.fallback_address(object_name, id, path).await?.as_ref(),
-                        ),
-                        (own, _) => coordinates(own),
-                    };
-                    places.push(RecordPlace {
-                        at,
-                        record: record.public_id,
-                        name: record.name,
-                    });
-                }
-                Err(error) if not_for_member(&error) => {}
+            let record = match self.readable(&mut reads, object_name, id).await {
+                Ok(Some(record)) => record,
+                Ok(None) | Err(ObjectError::Validation(_)) => continue,
                 Err(error) => return Err(error),
-            }
+            };
+            let Some((path, at)) = self.first_address(&mut reads, &record, &paths).await? else {
+                continue;
+            };
+            places.push(RecordPlace {
+                record: record.record.public_id.clone(),
+                name: record.record.name.clone(),
+                at: coordinates(at.as_ref()),
+                path,
+            });
         }
         Ok(places)
     }
+}
 
-    /// The address `path` leads to from the record, as the member reads it.
-    async fn fallback_address(
-        &self,
-        object_name: &str,
-        id: &str,
-        path: &str,
-    ) -> Result<Option<Value>, ObjectError> {
-        let Some(record) = self.readable(object_name, id).await? else {
-            return Ok(None);
-        };
-        self.path_address(&record, &mut Followed::default(), path)
-            .await
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_maps_address_reads_back_from_its_key() {
+        let fallback = AddressPath::declared("example.work", "job.site");
+        assert_eq!(fallback.key(), "example.work:job>example.work:site");
+        for fallback in [None, Some(fallback)] {
+            let address = PlaceAddress {
+                own: "example.work:place".to_owned(),
+                fallback,
+            };
+            assert_eq!(PlaceAddress::parse(&address.key()), address);
+        }
     }
 }

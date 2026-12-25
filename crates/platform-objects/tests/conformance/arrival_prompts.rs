@@ -1,7 +1,7 @@
 //! Arrival prompts on every backend (ADR 0041 §13): what a device may ask
 //! its member about on arriving is read as that member, names only their
-//! own records of today that the prompt's action would run on, and only
-//! where an address holds coordinates they may read.
+//! own records of today that the prompt's action would run on, and only at
+//! the address their card shows, where they may read its coordinates.
 
 use super::field_service::field_service;
 use super::{body, caller, context, service, ADMIN_PERMISSIONS};
@@ -138,14 +138,11 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         Some(address("Rua das Flores 12", Some((38.7101, -9.1427)))),
     )
     .await;
-    // Its own address has none: the job's site address is where.
-    visit(
-        &ana,
-        "Job's address",
-        &placed,
-        Some(address("Rua sem ponto", None)),
-    )
-    .await;
+    // It has none of its own: the job's site address is where.
+    visit(&ana, "Job's address", &placed, None).await;
+    // Its own has no coordinates: the job's, which its card does not show,
+    // is another place.
+    visit(&ana, "Vague", &placed, Some(address("Rua sem ponto", None))).await;
     // No coordinates anywhere: never asked about.
     visit(&ana, "Nowhere", &unplaced, None).await;
     // Ben's visit is not Ana's.
@@ -246,36 +243,30 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert!(asked(&ana, &plugins).await.candidates.is_empty());
 
     // A site address Ana may not read is never where she is asked.
-    let another = visit(
-        &ana,
-        "Hidden place",
-        &placed,
-        Some(address("Rua sem ponto", None)),
-    )
-    .await;
+    let another = visit(&ana, "Hidden place", &placed, None).await;
     assert_eq!(names(&asked(&ana, &plugins).await), ["Hidden place"]);
-    let mut hiding = field_service();
-    hiding.permissions.push(plugin_contract::PermissionDecl {
-        id: "platform.fieldservice.site_address.read".to_owned(),
-        description: "Read a job's site address".to_owned(),
-    });
-    hiding
-        .objects
-        .iter_mut()
-        .find(|object| object.name == "job")
-        .and_then(|object| {
-            object
-                .fields
-                .iter_mut()
-                .find(|field| field.name == "site_address")
-        })
-        .expect("site address")
-        .read_permission = Some("platform.fieldservice.site_address.read".to_owned());
-    installer
-        .install_plugin_objects(&hiding, context())
-        .await
-        .expect("site address hidden");
-    assert!(asked(&ana, &plugins).await.candidates.is_empty());
+    // Nor is her visit's own that she may not read: that it is empty, and
+    // the job's stands in for it, is not hers to know.
+    for (object, name) in [("job", "site_address"), ("visit", "address")] {
+        let mut hiding = field_service();
+        let id = format!("platform.fieldservice.{name}.read");
+        hiding.permissions.push(plugin_contract::PermissionDecl {
+            id: id.clone(),
+            description: "Read an address".to_owned(),
+        });
+        hiding
+            .objects
+            .iter_mut()
+            .find(|decl| decl.name == object)
+            .and_then(|decl| decl.fields.iter_mut().find(|field| field.name == name))
+            .expect("the address")
+            .read_permission = Some(id);
+        installer
+            .install_plugin_objects(&hiding, context())
+            .await
+            .expect("address hidden");
+        assert!(asked(&ana, &plugins).await.candidates.is_empty(), "{name}");
+    }
     installer
         .install_plugin_objects(&manifest, context())
         .await

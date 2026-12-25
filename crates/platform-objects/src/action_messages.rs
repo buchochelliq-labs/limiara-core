@@ -17,8 +17,9 @@
 //! written. It reads the record, and those its references lead to
 //! (`crate::record_paths`), *as the member*: a field they cannot read is
 //! left empty, a record they cannot read gives nothing, and the number is
-//! only ever a phone field
-//! they can read. The engine has no masked values today; when it gains
+//! only ever a phone field they can read. Whoever it greets is the one whose
+//! number it goes to, and no one else: a customer without a number is not
+//! greeted at the number of the contact typed on the job. The engine has no masked values today; when it gains
 //! them, a masked value is left out here as a hidden one is. What comes
 //! back is the number, reduced to a leading `+` and digits, and the merged
 //! text, with control, format and bidirectional characters removed and cut
@@ -27,7 +28,7 @@
 
 use crate::address::is_refused_char;
 use crate::events::Change;
-use crate::record_paths::{find_path, Followed, PathField};
+use crate::record_paths::{find_path, PathField, Readable, Reads};
 use crate::service::{MutationContext, ObjectService};
 use crate::{
     FieldDefinition, FieldType, ObjectDefinition, ObjectError, ObjectTx, QuickAction,
@@ -35,12 +36,13 @@ use crate::{
 };
 use chrono::Utc;
 use plugin_contract::messages::{
-    parse_message_template, template_fields, ActionMessageDecl, TemplatePart, MAX_MESSAGE_CHARS,
-    MAX_MESSAGE_LOCALES, MAX_MESSAGE_PREFER, MAX_MESSAGE_TO, MESSAGE_FALLBACK_LOCALE,
+    parse_message_template, template_fields, ActionMessageDecl, RecipientNameDecl, TemplatePart,
+    MAX_MESSAGE_CHARS, MAX_MESSAGE_LOCALES, MAX_MESSAGE_TO, MESSAGE_FALLBACK_LOCALE,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 /// A template that cannot be read, or holds characters it may not.
@@ -67,10 +69,10 @@ pub struct ActionMessage {
     /// Phone fields tried in order: a field of the action's record, or of
     /// a record its references lead to (`crate::record_paths`).
     pub to: Vec<String>,
-    /// For a merge field of the record (its path after `record.`), the
-    /// paths read before it, the first with a text winning.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub prefer: BTreeMap<String, Vec<String>>,
+    /// Whose each number of `to` is, in the same order; empty when the
+    /// message does not say, and then every merge field reads as written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<RecipientNameDecl>,
     /// The plugin's starting text, by language.
     pub defaults: BTreeMap<String, String>,
     /// The workspace's own text; `None` uses the starting text in the
@@ -106,13 +108,13 @@ impl ActionMessage {
             .map(String::as_str)
     }
 
-    /// The paths read before the merge field `path` of `object`'s record.
-    fn preferred(&self, object: &ObjectDefinition, path: &str) -> &[String] {
+    /// Whether the merge field `path` of `object`'s record names one of the
+    /// people the message may be to, and so whoever it is to.
+    fn names_recipient(&self, object: &ObjectDefinition, path: &str) -> bool {
         let path = short_path(object, path);
-        self.prefer
+        self.names
             .iter()
-            .find(|(key, _)| short_path(object, key) == path)
-            .map_or(&[], |(_, paths)| paths)
+            .any(|named| short_path(object, &named.name) == path)
     }
 }
 
@@ -299,14 +301,19 @@ fn continues(c: char) -> bool {
 }
 
 /// A merged message: plain, and at most [`MAX_MESSAGE_CHARS`] characters.
-/// A longer one is cut at the end of a word when one ends near the limit,
-/// and never between a character and the marks or joiner that follow it.
 fn finish(text: &str) -> String {
-    let tidy: Vec<char> = plain(text).chars().collect();
-    if tidy.len() <= MAX_MESSAGE_CHARS {
-        return tidy.into_iter().collect();
+    shortened(&plain(text), MAX_MESSAGE_CHARS)
+}
+
+/// `text` in at most `limit` characters. A longer one is cut at the end of
+/// a word when one ends near the limit, and never between a character and
+/// the marks or joiner that follow it.
+fn shortened(text: &str, limit: usize) -> String {
+    let tidy: Vec<char> = text.chars().collect();
+    if tidy.len() <= limit {
+        return text.to_owned();
     }
-    let mut end = MAX_MESSAGE_CHARS;
+    let mut end = limit;
     // Never part a character from what continues it.
     while end > 0 && (continues(tidy[end]) || joiner(tidy[end - 1])) {
         end -= 1;
@@ -342,7 +349,7 @@ pub(crate) fn declared_message(
 ) -> ActionMessage {
     ActionMessage {
         to: declared.to.clone(),
-        prefer: declared.prefer.clone(),
+        names: declared.names.clone(),
         defaults: declared.template.clone(),
         body: current.and_then(|message| message.body.clone()),
     }
@@ -459,27 +466,22 @@ pub(crate) async fn message_issues(
             ));
         }
     }
-    if message.prefer.len() > MAX_MESSAGE_PREFER
-        || message
-            .prefer
-            .values()
-            .any(|paths| paths.is_empty() || paths.len() > MAX_MESSAGE_TO)
-    {
+    if !message.names.is_empty() && message.names.len() != message.to.len() {
         issues.push(ValidationIssue::new(
-            "message.prefer",
+            "message.names",
             MESSAGE_FIELD_UNKNOWN,
-            format!("prefer 1 to {MAX_MESSAGE_TO} fields to each of at most {MAX_MESSAGE_PREFER}"),
+            "say whose each number is, in their order",
         ));
     }
-    let preferring: Vec<&String> = message
-        .prefer
+    let names: Vec<&String> = message
+        .names
         .iter()
-        .flat_map(|(key, paths)| std::iter::once(key).chain(paths))
+        .flat_map(|named| std::iter::once(&named.name).chain(&named.first))
         .collect();
-    for path in preferring {
+    for path in names {
         if find_path(tx, object, path, true, merges).await? == PathField::Unknown {
             issues.push(ValidationIssue::new(
-                "message.prefer",
+                "message.names",
                 MESSAGE_FIELD_UNKNOWN,
                 format!("{path} is not a field this message can use"),
             ));
@@ -510,34 +512,90 @@ pub(crate) async fn message_issues(
     Ok(issues)
 }
 
-/// A template's parts with each merge field's value in place, and whether
-/// every merge field had one. An optional part is left out when one of its
-/// merge fields has none.
-fn merged(parts: &[TemplatePart], values: &BTreeMap<String, String>) -> (String, bool) {
-    let mut text = String::new();
-    let mut complete = true;
-    for part in parts {
-        match part {
-            TemplatePart::Text(literal) => text.push_str(literal),
-            TemplatePart::Field { path, first_word } => {
-                let value = values.get(path).map(String::as_str).unwrap_or_default();
-                let value = if *first_word {
-                    value.split(' ').next().unwrap_or_default()
-                } else {
-                    value
-                };
-                complete &= !value.is_empty();
-                text.push_str(value);
-            }
-            TemplatePart::Optional(held) => {
-                let (held, whole) = merged(held, values);
-                if whole {
-                    text.push_str(&held);
+/// Whoever a message is to.
+#[derive(Default)]
+struct Recipient {
+    /// Their whole name; empty when the member may not read it.
+    name: String,
+    /// How they are called; `None` when it cannot be told.
+    called: Option<String>,
+}
+
+/// What a template's merge fields say.
+#[derive(Default)]
+struct Merge {
+    values: BTreeMap<String, String>,
+    /// Merge fields that name whoever the message is to.
+    naming: std::collections::BTreeSet<String>,
+    recipient: Recipient,
+}
+
+impl Merge {
+    /// What a merge field shows. A person is called by their first name and
+    /// an organisation by its whole one. Where that cannot be told, an
+    /// optional part goes without, while a text that names them come what
+    /// may keeps the first word of their name.
+    fn shown(&self, path: &str, first_word: bool, optional: bool) -> &str {
+        if self.naming.contains(path) {
+            let name = self.recipient.name.as_str();
+            return match (&self.recipient.called, first_word) {
+                (_, false) => name,
+                (Some(called), true) => called,
+                (None, true) if optional => "",
+                (None, true) => name.split(' ').next().unwrap_or_default(),
+            };
+        }
+        let value = self.values.get(path).map(String::as_str);
+        let value = value.unwrap_or_default();
+        if first_word {
+            value.split(' ').next().unwrap_or_default()
+        } else {
+            value
+        }
+    }
+
+    /// A template's parts with each merge field's value in place, and
+    /// whether every merge field had one. An optional part is left out when
+    /// one of its merge fields has none.
+    fn merged(&self, parts: &[TemplatePart], optional: bool) -> (String, bool) {
+        let mut text = String::new();
+        let mut complete = true;
+        for part in parts {
+            match part {
+                TemplatePart::Text(literal) => text.push_str(literal),
+                TemplatePart::Field { path, first_word } => {
+                    let value = self.shown(path, *first_word, optional);
+                    complete &= !value.is_empty();
+                    text.push_str(value);
+                }
+                TemplatePart::Optional(held) => {
+                    let (held, whole) = self.merged(held, true);
+                    if whole {
+                        text.push_str(&held);
+                    }
                 }
             }
         }
+        (text, complete)
     }
-    (text, complete)
+
+    /// The message: plain, and within the limit. A long name gives way
+    /// before what the message says.
+    fn written(mut self, parts: &[TemplatePart]) -> String {
+        let text = plain(&self.merged(parts, false).0);
+        let over = text.chars().count().saturating_sub(MAX_MESSAGE_CHARS);
+        if over > 0 {
+            let recipient = &mut self.recipient;
+            for name in std::iter::once(&mut recipient.name).chain(&mut recipient.called) {
+                let length = name.chars().count();
+                if length > over {
+                    *name = shortened(name, length - over);
+                }
+            }
+            return finish(&self.merged(parts, false).0);
+        }
+        text
+    }
 }
 
 impl ObjectService {
@@ -562,17 +620,14 @@ impl ObjectService {
             .find(|action| action.name == action_name && action.kind == QuickActionKind::Update)
             .ok_or(ObjectError::NotFound)?;
         let message = action.message.as_ref().ok_or(ObjectError::NotFound)?;
+        // Each record a path leads to, read once, as the member.
+        let mut reads = Reads::default();
         let record = self
-            .readable(api_name, public_id)
+            .readable(&mut reads, api_name, public_id)
             .await?
             .ok_or(ObjectError::NotFound)?;
-        // Each record a path leads to, read once, as the member.
-        let mut followed = Followed::default();
-        let Some(to) = self
-            .first_number(&record, &mut followed, &message.to)
-            .await?
-        else {
-            return Ok(if followed.unread() {
+        let Some((place, to)) = self.first_number(&mut reads, &record, &message.to).await? else {
+            return Ok(if reads.unread() {
                 PreparedMessage::Unread
             } else {
                 PreparedMessage::NoNumber
@@ -594,9 +649,12 @@ impl ObjectService {
             .filter(|name| !name.is_empty());
         // Every merge field's value, read once, as plain text: a value is
         // text, never template, so braces in it are not read again.
-        let mut values: BTreeMap<String, String> = BTreeMap::new();
+        let mut merge = Merge::default();
+        if let Some(named) = message.names.get(place) {
+            merge.recipient = self.recipient(&mut reads, &record, named).await?;
+        }
         for path in template_fields(&parts) {
-            if values.contains_key(path) {
+            if merge.values.contains_key(path) || merge.naming.contains(path) {
                 continue;
             }
             let value = match path {
@@ -607,29 +665,52 @@ impl ObjectService {
                     .map(str::to_owned),
                 "workspace.name" => workspace.clone(),
                 other => match other.strip_prefix("record.") {
+                    Some(rest) if message.names_recipient(record.object(), rest) => {
+                        merge.naming.insert(path.to_owned());
+                        continue;
+                    }
                     Some(rest) => {
-                        let preferred = message.preferred(&record.object, rest);
-                        match self
-                            .first_path_text(&record, &mut followed, preferred, merges)
+                        self.path_text(&mut reads, &record, rest, true, merges)
                             .await?
-                        {
-                            Some(text) => Some(text),
-                            None => {
-                                self.path_text(&record, &mut followed, rest, true, merges)
-                                    .await?
-                            }
-                        }
                     }
                     None => None,
                 },
             };
-            values.insert(path.to_owned(), plain(value.as_deref().unwrap_or_default()));
+            merge
+                .values
+                .insert(path.to_owned(), plain(value.as_deref().unwrap_or_default()));
         }
-        let body = finish(&merged(&parts, &values).0);
+        let body = merge.written(&parts);
         if body.is_empty() {
             return Ok(PreparedMessage::Unprepared);
         }
         Ok(PreparedMessage::Ready { to, body })
+    }
+
+    /// Whoever has the number a message goes to, as the member reads them.
+    async fn recipient(
+        &self,
+        reads: &mut Reads,
+        record: &Arc<Readable>,
+        named: &RecipientNameDecl,
+    ) -> Result<Recipient, ObjectError> {
+        let name = self
+            .path_text(reads, record, &named.name, true, merges)
+            .await?;
+        let name = plain(name.as_deref().unwrap_or_default());
+        let called = match &named.first {
+            Some(first) => match self.path_exists(reads, record, first).await? {
+                Some(true) => self
+                    .path_text(reads, record, first, false, merges)
+                    .await?
+                    .map(|first| plain(&first)),
+                // Not a person: nothing says a first name of it.
+                Some(false) => Some(name.clone()),
+                None => None,
+            },
+            None => None,
+        };
+        Ok(Recipient { name, called })
     }
 
     /// The messages an object's actions prepare, each with the merge
@@ -714,7 +795,7 @@ impl ObjectService {
                 .as_ref()
                 .and_then(|message| message.body.as_deref());
             let stale = match body.map(parse_message_template) {
-                Some(Ok(parts)) => unknown_fields(tx.as_mut(), &object, &parts, true).await?,
+                Some(Ok(parts)) => unknown_fields(tx.as_mut(), &object, &parts, false).await?,
                 _ => Vec::new(),
             };
             templates.push(ActionMessageTemplate {
@@ -812,7 +893,11 @@ impl ObjectService {
             values.insert(path.to_owned(), value.unwrap_or_default());
         }
         tx.commit().await?;
-        let written = finish(&merged(&parts, &values).0);
+        let merge = Merge {
+            values,
+            ..Merge::default()
+        };
+        let written = merge.written(&parts);
         Ok((!written.is_empty()).then_some(written))
     }
 
@@ -966,6 +1051,34 @@ mod tests {
     }
 
     #[test]
+    fn a_long_name_gives_way_before_the_message() {
+        let parts = parse_message_template("Hi[[ {{record.client|first_word}}]]. I am on my way.")
+            .expect("a template");
+        let naming = |name: &str, called: Option<&str>| Merge {
+            naming: ["record.client".to_owned()].into(),
+            recipient: Recipient {
+                name: name.to_owned(),
+                called: called.map(str::to_owned),
+            },
+            ..Merge::default()
+        };
+        let long = "Hotel ".repeat(60);
+        let text = naming(&long, Some(&long)).written(&parts);
+        assert!(text.chars().count() <= MAX_MESSAGE_CHARS, "{text}");
+        assert!(text.ends_with("Hotel. I am on my way."), "{text}");
+        let whole = naming("The Grand Hotel", Some("The Grand Hotel")).written(&parts);
+        assert_eq!(whole, "Hi The Grand Hotel. I am on my way.");
+        // Who it is cannot be told: the greeting goes without a name.
+        assert_eq!(
+            naming("The Grand Hotel", None).written(&parts),
+            "Hi. I am on my way."
+        );
+        // A text that names them come what may says the first word.
+        let always = parse_message_template("Hi {{record.client|first_word}}.").expect("template");
+        assert_eq!(naming("Ana Silva", None).written(&always), "Hi Ana.");
+    }
+
+    #[test]
     fn a_stored_message_tolerates_fields_it_does_not_know() {
         let message: ActionMessage = serde_json::from_str(
             r#"{"to": ["custom:phone"], "defaults": {"en": "Hi"}, "body": null, "later": {"x": 1}}"#,
@@ -979,7 +1092,7 @@ mod tests {
     fn a_template_follows_the_members_language() {
         let mut message = ActionMessage {
             to: vec!["custom:phone".into()],
-            prefer: BTreeMap::new(),
+            names: Vec::new(),
             defaults: BTreeMap::from([
                 ("en".to_owned(), "On my way".to_owned()),
                 ("pt-PT".to_owned(), "A caminho".to_owned()),

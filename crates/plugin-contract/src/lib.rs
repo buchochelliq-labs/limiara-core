@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 pub mod apps;
 pub mod arrival;
+pub mod calls;
 pub mod cards;
 pub mod guided;
 pub mod messages;
@@ -13,12 +14,13 @@ pub mod ui;
 
 pub use apps::{AppDecl, AppItem, AppItemDecl, AppPageDecl, AppViewDecl};
 pub use arrival::ArrivalPromptDecl;
+pub use calls::{CallNumberDecl, RecordCallDecl};
 pub use cards::{CardCompareDecl, CardPresentation, CardRef, CardTargetDecl, DashboardCardDecl};
 pub use guided::{
     CreateOptionDecl, CreateRecordDecl, GuidedCreateDecl, GuidedStepDecl, GuidedStepKind,
     StepRelationshipDecl,
 };
-pub use progress::ProgressActivityDecl;
+pub use progress::{EarlierStateDecl, ProgressActivityDecl};
 pub use reminders::ReminderDecl;
 pub use reports::{ReportChartDecl, ReportDecl};
 
@@ -353,6 +355,10 @@ pub struct Manifest {
     /// homes of apps, answered for each member by the kernel.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dashboard_cards: Vec<DashboardCardDecl>,
+    /// Who the Call button of a record of one of the plugin's objects dials
+    /// (ADR 0041 §8), on its page and on a `next` card that shows it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub record_calls: Vec<RecordCallDecl>,
     /// Guided creates the plugin declares (ADR 0046): step-by-step
     /// journeys that make one of its objects and the records around it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -433,6 +439,11 @@ pub enum ManifestError {
     InvalidApp { app: String, reason: &'static str },
     #[error("invalid dashboard card {card}: {reason}")]
     InvalidDashboardCard { card: String, reason: &'static str },
+    #[error("invalid record calls for {object}: {reason}")]
+    InvalidRecordCall {
+        object: String,
+        reason: &'static str,
+    },
     #[error("invalid guided create {guided_create}: {reason}")]
     InvalidGuidedCreate {
         guided_create: String,
@@ -524,6 +535,12 @@ impl Manifest {
         cards::validate_cards(&self.dashboard_cards, &scope).map_err(|issue| {
             ManifestError::InvalidDashboardCard {
                 card: issue.card,
+                reason: issue.reason,
+            }
+        })?;
+        calls::validate_record_calls(&self.record_calls, &scope).map_err(|issue| {
+            ManifestError::InvalidRecordCall {
+                object: issue.object,
                 reason: issue.reason,
             }
         })?;
@@ -2101,6 +2118,7 @@ delete_behaviour = "restrict""#,
         assert_eq!(
             automations("visit"),
             [
+                ("set_off_at_on_the_way", "set_off_at"),
                 ("started_at_on_start", "started_at"),
                 ("finished_at_on_done", "finished_at")
             ]
@@ -3698,7 +3716,6 @@ presentation = "next"
 query = "SELECT name FROM example.work:visit WHERE owner = $me"
 through = { lookup = "site", fields = ["client"], prefer = { client = ["customer.name", "parent.client"] } }
 address_fallback = "site.place"
-call = ["site.customer.telephone", "site.phone"]
 
 [[dashboard_cards]]
 name = "sites"
@@ -3707,12 +3724,21 @@ presentation = "list"
 query = "SELECT name, example.work:client, example.work:parent FROM example.work:site"
 fields = ["example.work:client", "example.work:parent"]
 prefer = { "example.work:client" = ["customer.name"] }
+
+[[record_calls]]
+object = "visit"
+numbers = [
+  { phone = "site.customer.telephone", name = "site.customer.name" },
+  { phone = "site.phone", name = "site.client" },
+]
 "#;
         let manifest =
             |cards: &str| objects_manifest("example.work", &format!("{VISIT_WORK}{cards}"));
         let parsed = manifest(CARDS).expect("valid paths");
         let next = &parsed.dashboard_cards[0];
-        assert_eq!(next.call, ["site.customer.telephone", "site.phone"]);
+        let numbers = &parsed.record_calls[0].numbers;
+        assert_eq!(numbers[0].phone, "site.customer.telephone");
+        assert_eq!(numbers[1].name.as_deref(), Some("site.client"));
         assert_eq!(next.address_fallback.as_deref(), Some("site.place"));
         assert_eq!(
             parsed.dashboard_cards[1].prefer["example.work:client"],
@@ -3725,7 +3751,14 @@ prefer = { "example.work:client" = ["customer.name"] }
                 other => panic!("expected a card error, got {other:?}"),
             }
         };
-        // A number to call: phone fields, and only on a next card.
+        // Whom a record's Call dials: phone fields, with a text for a name.
+        let calls = |from: &str, to: &str| {
+            assert!(CARDS.contains(from), "{from}");
+            match manifest(&CARDS.replacen(from, to, 1)) {
+                Err(ManifestError::InvalidRecordCall { reason, .. }) => reason,
+                other => panic!("expected a call error, got {other:?}"),
+            }
+        };
         for path in [
             "site.client",
             "site.nope",
@@ -3735,19 +3768,22 @@ prefer = { "example.work:client" = ["customer.name"] }
             "site.parent.parent.phone",
             "site.Customer.telephone",
         ] {
-            let reason = refused("\"site.phone\"]", &format!("\"{path}\"]"));
-            assert!(reason.contains("phone fields"), "{path}: {reason}");
+            let reason = calls("\"site.phone\"", &format!("\"{path}\""));
+            assert!(reason.contains("phone field"), "{path}: {reason}");
         }
-        assert!(refused(
-            "\"site.phone\"]",
-            "\"site.phone\", \"site.phone\", \"site.phone\", \"site.phone\"]"
-        )
-        .contains("1 to 4"));
-        assert!(refused(
-            "prefer = { \"example.work:client\" = [\"customer.name\"] }",
-            "call = [\"phone\"]"
-        )
-        .contains("only a next card"));
+        for path in ["site.place", "site.parent", "nope", "a.b.c.name"] {
+            let reason = calls("name = \"site.client\"", &format!("name = \"{path}\""));
+            assert!(reason.contains("text field"), "{path}: {reason}");
+        }
+        let one = "{ phone = \"site.phone\", name = \"site.client\" },";
+        assert!(calls(one, &one.repeat(4)).contains("1 to 4"));
+        assert!(
+            calls("object = \"visit\"\nnumbers", "object = \"nope\"\nnumbers")
+                .contains("own objects")
+        );
+        let again =
+            "[[record_calls]]\nobject = \"visit\"\nnumbers = [{ phone = \"site.phone\" }]\n";
+        assert!(calls("[[record_calls]]", &format!("{again}[[record_calls]]")).contains("once"));
         // The address: one of a looked-up record's address fields, on a
         // card that shows one.
         for path in ["place", "site.client", "site.parent.place", "nope.place"] {
@@ -4527,6 +4563,99 @@ en = "Show the task in progress on the lock screen"
             Manifest::parse_toml(&base_manifest(&three)),
             Err(ManifestError::InvalidProgressActivity { reason, .. }) if reason.contains("at most 2")
         ));
+    }
+
+    #[test]
+    fn a_progress_activity_may_name_the_state_before_it() {
+        const ACTIVITY: &str = r#"
+[[objects]]
+name = "task"
+label = "Task"
+plural_label = "Tasks"
+key_prefix = "tsk"
+
+[[objects.fields]]
+name = "picked_up_at"
+label = "Picked up at"
+field_type = "date_time"
+indexed = true
+
+[[objects.fields]]
+name = "started_at"
+label = "Started at"
+field_type = "date_time"
+
+[[objects.fields]]
+name = "status"
+label = "Status"
+field_type = "picklist"
+options = [{ value = "open", label = "Open", default = true }, { value = "picked_up", label = "Picked up" }, { value = "started", label = "Started" }]
+
+[[objects.fields]]
+name = "size"
+label = "Size"
+field_type = "picklist"
+options = [{ value = "picked_up", label = "Small", default = true }]
+
+[[progress_activities]]
+name = "task_in_progress"
+object = "task"
+when = { field = "status", values = ["started"] }
+since = "started_at"
+
+[progress_activities.label]
+en = "Task in progress"
+
+[progress_activities.setting]
+en = "Show the task you picked up or started on the lock screen"
+
+[progress_activities.earlier]
+when = { field = "status", values = ["picked_up"] }
+since = "picked_up_at"
+
+[progress_activities.earlier.label]
+en = "Task picked up"
+"#;
+        let parsed = Manifest::parse_toml(&base_manifest(ACTIVITY)).expect("both states");
+        let earlier = parsed.progress_activities[0]
+            .earlier
+            .as_ref()
+            .expect("the state before");
+        assert_eq!(earlier.since, "picked_up_at");
+        assert_eq!(earlier.when.values, ["picked_up"]);
+        assert_eq!(earlier.label["en"], "Task picked up");
+        // Stored and read back as declared; without one, nothing is added.
+        let json = serde_json::to_value(&parsed).expect("json");
+        let again: Manifest = serde_json::from_value(json).expect("read back");
+        assert_eq!(again.progress_activities, parsed.progress_activities);
+        let alone = &ACTIVITY[..ACTIVITY
+            .find("[progress_activities.earlier]")
+            .expect("the state before")];
+        let alone = Manifest::parse_toml(&base_manifest(alone)).expect("one state");
+        let json = serde_json::to_value(&alone).expect("json");
+        assert!(json["progress_activities"][0].get("earlier").is_none());
+
+        let start = ACTIVITY
+            .find("[progress_activities.earlier]")
+            .expect("the state before");
+        let refused = |from: &str, to: &str| {
+            let (before, block) = ACTIVITY.split_at(start);
+            assert!(block.contains(from), "{from}");
+            let toml = format!("{before}{}", block.replacen(from, to, 1));
+            match Manifest::parse_toml(&base_manifest(&toml)) {
+                Err(ManifestError::InvalidProgressActivity { reason, .. }) => reason,
+                other => panic!("expected a refusal for {to}, got {other:?}"),
+            }
+        };
+        assert!(refused("[\"picked_up\"]", "[\"gone\"]").contains("1 to 50"));
+        // One record is in one of the two, never in both.
+        assert!(refused("[\"picked_up\"]", "[\"started\"]").contains("in one state"));
+        assert!(refused("field = \"status\"", "field = \"size\"").contains("same picklist"));
+        assert!(refused("\"picked_up_at\"", "\"status\"").contains("date-and-time"));
+        // The last to enter it is asked for first, which needs the index.
+        assert!(refused("\"picked_up_at\"", "\"started_at\"").contains("indexed"));
+        assert!(refused("en = \"Task picked up\"", "en = \"For {client}\"").contains("no argument"));
+        assert!(refused("en = \"Task picked up\"", "de = \"Aufgabe\"").contains("given in en"));
     }
 
     #[test]

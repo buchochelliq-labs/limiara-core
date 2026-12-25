@@ -60,6 +60,7 @@ pub mod progress_activities;
 pub mod push;
 pub mod query;
 pub mod quick_actions;
+pub mod record_calls;
 pub mod record_files;
 mod record_paths;
 pub mod record_places;

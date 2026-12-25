@@ -1099,7 +1099,10 @@ function NextRecord({record, actions, checklist, client, work, onNavigate, onCha
   const address = readAddress(record.address);
   const maps = address ? mapsWebUrl(address) : null;
   const directions = address ? mapsDirectionsUrl(address) : null;
-  const call = telHref(record.call);
+  const call = telHref(record.call?.number);
+  // Whose number it is: said to everyone, and shown when it is nobody the card names.
+  const callee = record.call?.name ?? record.call?.number ?? '';
+  const calleeShown = callee === record.name || record.through?.some(field => field.text === callee) === true;
   const object = record.route ? routeObject(record.route) : undefined;
   const version = record.version;
   // Only what this host can run, on a record whose version the card read.
@@ -1218,7 +1221,7 @@ function NextRecord({record, actions, checklist, client, work, onNavigate, onCha
     {(directions || maps || call || offered.length > 0) && <div className={`today-next__actions${offered.length > 0 ? ' today-next__actions--quick' : ''}`}>
       {(directions || call) && <div className="today-next__go">
         {directions && <a className="ui-button ui-button--primary ui-button--medium today-action today-action--navigate" href={directions} target="_blank" rel="noopener noreferrer" aria-describedby={newTabId}><span><NavigationArrow aria-hidden="true" weight="fill" />{t(offered.length > 0 ? 'today.card.navigate' : 'today.card.directions')}</span></a>}
-        {call && <a className="ui-button ui-button--secondary ui-button--medium today-action today-action--call" href={call}><span><Phone aria-hidden="true" weight="bold" />{t('objects.record.call')}</span></a>}
+        {call && <a className="ui-button ui-button--secondary ui-button--medium today-action today-action--call" href={call} aria-label={t.accessibleName('objects.record.call_name', {name: callee})}><span><Phone aria-hidden="true" weight="bold" />{calleeShown ? t('objects.record.call') : t('objects.record.call_name', {name: callee})}</span></a>}
       </div>}
       {maps && offered.length === 0 && <a className="ui-button ui-button--secondary ui-button--medium today-action" href={maps} target="_blank" rel="noopener noreferrer" aria-describedby={newTabId}><span><MapPin aria-hidden="true" />{t('today.card.open_in_maps')}</span></a>}
       {(directions || maps) && <span id={newTabId} hidden>{t('today.card.new_tab')}</span>}

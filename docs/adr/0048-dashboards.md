@@ -2,7 +2,8 @@
 
 ## Status
 
-Proposed (2026-12-21). A design decision only: nothing in it is built yet.
+Built in part (proposed 2026-12-21): personal arrangement and widgets (#463,
+#466); dashboards beyond an app's Today are not built.
 Builds on ADR 0027 (saved reports), ADR 0041 §5 (Today, built from
 cards), ADR 0019 (the record query language), ADR 0017 (field history),
 ADR 0016 (sharing), ADR 0011 (the platform UX direction and its

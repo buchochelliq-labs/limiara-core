@@ -22,8 +22,7 @@
 //!   its address and, for "what to do now", up to three of its object's
 //!   update quick actions the card names (`actions`), each shown while it
 //!   is offered on the record; optionally with up to three fields of the
-//!   record one of its lookups points at (`through`), a number to call
-//!   (`call`), and a checklist
+//!   record one of its lookups points at (`through`), and a checklist
 //!   (`checklist`): the records of another of the plugin's objects that
 //!   point at it, ticked through one of their boolean fields;
 //! - `report`: one of the plugin's `[[reports]]`.
@@ -132,11 +131,6 @@ pub struct DashboardCardDecl {
     /// field>`, the address shown for a record whose own is empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address_fallback: Option<String>,
-    /// For `next` only: phone fields tried in order, each a path from the
-    /// record. The first that holds a number the member may read is the
-    /// one the card's Call button dials; with none there is no button.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub call: Vec<String>,
 }
 
 /// How a `list` card's records are shown on a map, on a device that has
@@ -459,9 +453,6 @@ pub fn validate_cards(
         if card.map.is_some() && card.presentation != CardPresentation::List {
             return Err(issue("only a list card has a map"));
         }
-        if card.presentation != CardPresentation::Next && !card.call.is_empty() {
-            return Err(issue("only a next card has a number to call"));
-        }
         if card.presentation != CardPresentation::List && !card.prefer.is_empty() {
             return Err(issue("only a list card prefers other fields to its own"));
         }
@@ -760,7 +751,7 @@ fn looked_up<'a>(
 /// may read as `allowed` says. What the manifest declares is checked here;
 /// past a reference to another plugin's objects, only the path's shape and
 /// length can be, and the engine reads nothing where there is no field.
-fn path_leads(
+pub(crate) fn path_leads(
     object: &crate::ObjectDecl,
     path: &str,
     scope: &AppScope<'_>,
@@ -793,7 +784,7 @@ fn path_leads(
 }
 
 /// Whether a field is the plain text a card shows as written.
-fn plain_text(field_type: ObjectFieldType) -> bool {
+pub(crate) fn plain_text(field_type: ObjectFieldType) -> bool {
     matches!(
         field_type,
         ObjectFieldType::Text
@@ -831,14 +822,14 @@ fn check_preferred(
     Ok(())
 }
 
-/// A card's paths from its own record: those preferred to its fields, the
-/// address it falls back to and the numbers it may call.
+/// A card's paths from its own record: those preferred to its fields and the
+/// address it falls back to.
 fn check_paths(
     card: &DashboardCardDecl,
     outline: &QueryOutline,
     scope: &AppScope<'_>,
 ) -> Result<(), &'static str> {
-    if card.prefer.is_empty() && card.address_fallback.is_none() && card.call.is_empty() {
+    if card.prefer.is_empty() && card.address_fallback.is_none() {
         return Ok(());
     }
     let Some(object) = own_object(outline, scope) else {
@@ -868,17 +859,6 @@ fn check_paths(
                 "a card's address falls back to <lookup>.<address field> of one of the plugin's objects",
             );
         }
-    }
-    if card.call.len() > MAX_CARD_PATHS
-        || !card.call.iter().all(|path| {
-            path_leads(object, path, scope, false, |field_type| {
-                field_type == ObjectFieldType::Phone
-            })
-        })
-    {
-        return Err(
-            "a card calls 1 to 4 phone fields: <field> or a path through at most two references",
-        );
     }
     Ok(())
 }

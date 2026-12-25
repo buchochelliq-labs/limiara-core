@@ -727,6 +727,7 @@ async fn field_service_suite() {
     for (action, expected) in [
         ("objects.quick_action.renamed", 1),
         ("objects.validation_rule.renamed", 1),
+        ("objects.automation.renamed", report.renamed_automations),
     ] {
         let count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM audit_log WHERE tenant_id = $1 AND action = $2 \
@@ -739,16 +740,21 @@ async fn field_service_suite() {
         .expect("audit");
         assert_eq!(count, expected, "{action}");
     }
-    let skipped: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM audit_log WHERE tenant_id = $1 \
-         AND action = 'objects.validation_rule.skipped' \
-         AND metadata->>'plugin' = 'platform.fieldservice' AND metadata ? 'reason'",
-    )
-    .bind(tenant)
-    .fetch_one(&migrator)
-    .await
-    .expect("audit");
-    assert_eq!(skipped, report.skipped);
+    for (action, expected) in [
+        ("objects.validation_rule.skipped", report.skipped),
+        ("objects.automation.skipped", report.skipped_automations),
+    ] {
+        let skipped: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_log WHERE tenant_id = $1 AND action = $2 \
+             AND metadata->>'plugin' = 'platform.fieldservice' AND metadata ? 'reason'",
+        )
+        .bind(tenant)
+        .bind(action)
+        .fetch_one(&migrator)
+        .await
+        .expect("audit");
+        assert_eq!(skipped, expected, "{action}");
+    }
     assert_eq!(report.renamed, 2);
 }
 
@@ -3410,3 +3416,47 @@ fn postgres_store_keeps_what_a_plugin_turned_off_meanwhile_ties_when_emptying() 
         conformance::bin_removal_meanwhile::turned_off(store, tenant).await;
     });
 }
+
+/// Each rule of who a record is for and where it is, in its own workspace.
+macro_rules! who_and_where {
+    ($($rule:ident),* $(,)?) => {
+        mod who_and_where {
+            use super::*;
+            $(
+                #[test]
+                #[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+                fn $rule() {
+                    conformance::on_large_stack(|| async {
+                        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+                        let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+                        let tenant = Uuid::now_v7();
+                        sqlx::query(
+                            "INSERT INTO tenants (id, display_name) VALUES ($1, 'Who and where')",
+                        )
+                        .bind(tenant)
+                        .execute(&migrator)
+                        .await
+                        .expect("tenant");
+                        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+                        conformance::who_and_where::$rule(store, tenant).await;
+                    });
+                }
+            )*
+        }
+    };
+}
+
+who_and_where!(
+    one_person_everywhere,
+    a_name_goes_with_its_number,
+    how_each_is_greeted,
+    a_private_customer,
+    a_second_address_field,
+    which_address,
+    contacts_suspended,
+    a_third_reference,
+    digits_in_a_text,
+    an_object_taken_out,
+    a_long_text_is_cut,
+    a_day_reads_each_record_once,
+);

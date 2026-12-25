@@ -1082,6 +1082,7 @@ impl MapHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use platform_objects::record_places::AddressPath;
 
     fn asked(record: &str, detail: &str) -> AskedPin {
         AskedPin {
@@ -1104,6 +1105,7 @@ mod tests {
         RecordPlace {
             record: record.to_owned(),
             name: name.to_owned(),
+            path: AddressPath::own("example.work:place"),
             at,
         }
     }

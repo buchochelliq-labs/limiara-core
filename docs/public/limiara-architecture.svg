@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 560" role="img" aria-labelledby="title description">
+  <title id="title">How the parts of Limiara fit together</title>
+  <desc id="description">On the left, two clients: the web app in a browser, and the device app, which contains the same web app, the object engine and an encrypted database. Both talk to the API server on the right. The device app syncs records with it. The API server holds the object engine and the plugins, and reads and writes PostgreSQL. The worker takes events and background work from PostgreSQL and publishes events to NATS JetStream. People sign in through an identity provider. A workspace kept only on a device uses the device app alone.</desc>
+  <style>
+    .panel { fill: #ffffff; stroke: #16423c; stroke-width: 2; }
+    .group { fill: #f5f2e8; stroke: #16423c; stroke-width: 2; }
+    text { fill: #172521; font: 16px system-ui, sans-serif; text-anchor: middle; }
+    .name { font-weight: 700; font-size: 18px; }
+    .small { font-size: 14px; }
+    path.line { fill: none; stroke: #b55b39; stroke-width: 3; marker-end: url(#arrow); }
+    path.both { marker-start: url(#arrow); }
+  </style>
+  <defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse"><path d="M0,0 L8,4 L0,8 z" fill="#b55b39"/></marker></defs>
+  <rect width="960" height="560" rx="12" fill="#fffdf7"/>
+
+  <rect class="group" x="30" y="30" width="280" height="90" rx="14"/>
+  <text class="name" x="170" y="68">Browser</text>
+  <text x="170" y="95">Web app</text>
+
+  <rect class="group" x="30" y="190" width="280" height="250" rx="14"/>
+  <text class="name" x="170" y="222">Device app</text>
+  <rect class="panel" x="55" y="240" width="230" height="44" rx="8"/>
+  <text x="170" y="268">The same web app</text>
+  <rect class="panel" x="55" y="296" width="230" height="56" rx="8"/>
+  <text x="170" y="320">Object engine</text><text class="small" x="170" y="341">same rules and access</text>
+  <rect class="panel" x="55" y="364" width="230" height="56" rx="8"/>
+  <text x="170" y="388">Encrypted SQLite</text><text class="small" x="170" y="409">key in the device's keychain</text>
+  <text class="small" x="170" y="468">A local workspace needs</text>
+  <text class="small" x="170" y="487">nothing outside this box.</text>
+
+  <rect class="group" x="450" y="30" width="220" height="80" rx="14"/>
+  <text class="name" x="560" y="64">Identity provider</text>
+  <text class="small" x="560" y="89">your own, through OIDC</text>
+
+  <rect class="group" x="450" y="190" width="220" height="210" rx="14"/>
+  <text class="name" x="560" y="222">API server</text>
+  <rect class="panel" x="475" y="240" width="170" height="44" rx="8"/>
+  <text x="560" y="268">Object engine</text>
+  <rect class="panel" x="475" y="296" width="170" height="84" rx="8"/>
+  <text x="560" y="322">Plugins</text><text class="small" x="560" y="345">Contacts, Sales,</text><text class="small" x="560" y="364">Field Service…</text>
+
+  <rect class="group" x="760" y="240" width="170" height="90" rx="14"/>
+  <text class="name" x="845" y="280">PostgreSQL</text>
+  <text class="small" x="845" y="305">the server's records</text>
+
+  <rect class="group" x="760" y="430" width="170" height="90" rx="14"/>
+  <text class="name" x="845" y="466">Worker</text>
+  <text class="small" x="845" y="491">background work</text>
+
+  <rect class="group" x="450" y="430" width="220" height="90" rx="14"/>
+  <text class="name" x="560" y="466">NATS JetStream</text>
+  <text class="small" x="560" y="491">events for other systems</text>
+
+  <path class="line" d="M314 75 H380 V230 H444"/>
+  <path class="line both" d="M316 320 H444"/>
+  <text class="small" x="381" y="310">sync</text>
+  <path class="line" d="M560 186 V116"/>
+  <text class="small" x="600" y="156">sign-in</text>
+  <path class="line both" d="M676 285 H754"/>
+  <path class="line both" d="M845 336 V424"/>
+  <path class="line both" d="M754 475 H676"/>
+</svg>

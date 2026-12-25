@@ -184,16 +184,10 @@ Not declared, and to check when a build exists:
 
 The widget extension has no manifest of its own: it calls none of these APIs.
 
-## What only a real run can confirm
+## What the runs have confirmed
 
-The workflow cannot be exercised without the Apple account, so the first run confirms:
+The workflow has built, signed, checked and uploaded the app many times since November 2026; the run of 25 December 2026 (commit `da1480c`) did so with the widget extension, the privacy manifest and the time-sensitive entitlement in place. So automatic signing makes the certificate and both profiles, the release checks pass, and App Store Connect accepts the upload.
 
-- that automatic signing can create the distribution certificate and both profiles, the app's and the widget extension's, with the API key, or that the manual secrets match each other;
-- that the build signs the app with the extension inside it. Tauri builds without signing when it has an API key and signs the app itself before the export; the extension is signed ad hoc by a build phase of its own so that step does not stop at unsigned code inside the app, and the export then signs both for distribution. None of this has run yet;
-- that the privacy manifest lands at the top of the app (CI's simulator build checks this first) and that App Store Connect asks for no further API declaration;
-- that App Store Connect accepts an app whose extension needs a newer iOS (16.1) than the app itself;
-- that automatic signing makes a profile with Time Sensitive Notifications once the App ID has it, and that Apple asks for no approval of its own;
-- that the exported app carries `aps-environment` set to `production`, the time-sensitive entitlement and the expected versions, which `scripts/check-ios-release-build.sh` checks before the upload;
-- that `altool` accepts the upload and App Store Connect processes the build.
+A run does not show how Apple's processing and review end, or how the app behaves on a phone. Look in App Store Connect for the first, and try the build for the second. The roadmap lists what is still to be checked on an iPhone.
 
 If a run fails, its log shows the failing step; no secret value appears in it.

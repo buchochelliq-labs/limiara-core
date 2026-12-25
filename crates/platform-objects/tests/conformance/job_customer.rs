@@ -95,6 +95,14 @@ fn said(name: &str) -> String {
     format!("Hi {name}, this is Rui from Tuga. I am on my way.")
 }
 
+/// Whoever is typed on a job may be a person or a business: greeted without
+/// a name.
+const SAID: &str = "Hi, this is Rui from Tuga. I am on my way.";
+
+fn call(number: &str, name: &str) -> Value {
+    json!({"number": number, "name": name})
+}
+
 pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let office_id = Uuid::now_v7();
     let office = service(&store, caller(tenant, office_id, &ADMIN_PERMISSIONS, &[]));
@@ -198,7 +206,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     .await;
     let ana = member(technician);
     let typed_visit = visit(&ana, &typed, 9, Value::Null).await;
-    let to_typed = Ok(("+351912345678".to_owned(), said("Maria")));
+    let to_typed = Ok(("+351912345678".to_owned(), SAID.to_owned()));
     assert_eq!(message(&ana, &typed_visit, "en").await, to_typed);
 
     // A text of the workspace's own names a customer's details only once
@@ -250,7 +258,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert_eq!(message(&ana, &typed_visit, "en").await, to_typed);
     let shown = next(&ana, &plugins).await;
     assert_eq!(client(&shown), Some("Maria Silva"));
-    assert_eq!(shown["call"], json!("+351912345678"));
+    assert_eq!(shown["call"], call("+351912345678", "Maria Silva"));
     assert!(shown.get("address").is_none(), "neither has one");
 
     // --- A person picked from Contacts: nothing typed on the job ------------
@@ -288,7 +296,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let shown = next(&bea, &plugins).await;
     assert_eq!(client(&shown), Some("João Pereira"));
     assert_eq!(shown["through"][1]["value"], json!("Ring twice"));
-    assert_eq!(shown["call"], json!("+351914222333"));
+    assert_eq!(shown["call"], call("+351914222333", "João Pereira"));
     // The visit has no address of its own: it takes its job's.
     assert_eq!(shown["address"]["line1"], json!("Rua Garrett 45"));
 
@@ -300,7 +308,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let to_person = Ok(("+351961000999".to_owned(), said("João")));
     assert_eq!(message(&bea, &first, "en").await, to_person);
     let shown = next(&bea, &plugins).await;
-    assert_eq!(shown["call"], json!("+351961000999"));
+    assert_eq!(shown["call"], call("+351961000999", "João Pereira"));
     assert_eq!(shown["address"]["line1"], json!("Rua Augusta 1"));
     // Nothing was copied onto the job or the visit.
     let stored = office
@@ -375,9 +383,9 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     );
     let shown = next(&carla, &plugins).await;
     assert_eq!(client(&shown), Some("Acme"));
-    assert_eq!(shown["call"], json!("+351210000111"));
+    assert_eq!(shown["call"], call("+351210000111", "Acme"));
 
-    // --- Both: the customer's first, and what they lack from the job -------
+    // --- Both: the customer's first, then the contact typed on the job -------
     let both = create(
         JOB,
         json!({
@@ -393,9 +401,12 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert_eq!(message(&dinis, &both_visit, "en").await, to_person);
     assert_eq!(client(&next(&dinis, &plugins).await), Some("João Pereira"));
     let person = change(PERSON, person, json!({TELEPHONE: null})).await;
-    let on_the_job = Ok(("+351912000000".to_owned(), said("João")));
+    let on_the_job = Ok(("+351912000000".to_owned(), SAID.to_owned()));
     assert_eq!(message(&dinis, &both_visit, "en").await, on_the_job);
-    assert_eq!(next(&dinis, &plugins).await["call"], json!("+351912000000"));
+    assert_eq!(
+        next(&dinis, &plugins).await["call"],
+        call("+351912000000", "Old name")
+    );
     // No number anywhere: no message, and nothing to call.
     assert_eq!(
         message(&bea, &first, "en").await,
@@ -431,10 +442,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert!(!shown.to_string().contains("Pereira"), "{shown}");
     assert_eq!(shown["address"]["line1"], json!("Rua Augusta 1"));
     let evas_both = visit(&eva, &both, 11, Value::Null).await;
-    assert_eq!(
-        message(&eva, &evas_both, "en").await,
-        Ok(("+351912000000".to_owned(), said("Old")))
-    );
+    assert_eq!(message(&eva, &evas_both, "en").await, on_the_job);
 
     // --- Today's visits, on the list and on the map -------------------------
     let vague = json!({"line1": "Rua sem ponto", "locality": "Lisboa", "country": "PT"});

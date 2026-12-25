@@ -465,7 +465,7 @@ does not (dry run, copy, catch-up, verification, rollback, cutover):
   client account's name.
 - Until then the cards and On my way's message read the interim customer's
   name and number first, and a visit without an address reads its job's
-  (ADR 0041 §8, Field Service 0.1.16). They read and copy nothing, so this
+  (ADR 0041 §8, Field Service 0.1.18). They read and copy nothing, so this
   model has no values of theirs to move: it changes the paths the manifest
   names, and a visit then keeps its own copy of the address (§6).
 - Interim (2026-12-21): until this model lands, a request has a related-to

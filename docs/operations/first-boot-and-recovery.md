@@ -9,10 +9,19 @@ bash scripts/integration-stack.sh status
 bash scripts/integration-stack.sh down
 ```
 
+The script names its Compose project `limiara-integration`. Set the same name
+once in your shell, or the plain `docker compose` commands on this page look at
+another, empty project:
+
+```bash
+export COMPOSE_PROJECT_NAME=limiara-integration
+```
+
 Use `reset` instead of `down` to delete the named PostgreSQL, JetStream, and
 Keycloak volumes. Set `LIMIARA_COMPOSE_PROJECT` to run isolated stacks in
 parallel. The checked-in fixture provides two workspaces, two member users,
-different workspace role assignments, and the discovered Contacts plugin. All
+different workspace role assignments, and the five plugins of this repository, of which none is on until you
+[turn it on](../admin/plugins.md). All
 fixture credentials are local-only: `member`, `operator`, and `nonmember` use
 `local-password`.
 

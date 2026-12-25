@@ -26,7 +26,7 @@ pub use files::{FileKeeper, NotAdded, SignatureUpload};
 pub use handlers::{
     add_app_card, app_contributions, create_personal_widget, dashboard_card, dashboard_layout,
     delete_personal_widget, draft_expiry_days, error_response, guided_create_contributions,
-    personal_widgets, put_dashboard_layout, remove_app_card, reset_dashboard_layout,
+    personal_widgets, put_dashboard_layout, record_call, remove_app_card, reset_dashboard_layout,
     ui_contributions, update_personal_widget, workspace_default_theme, AddAppCard,
 };
 pub use themes::{theme_contributions, themes_revision_part};

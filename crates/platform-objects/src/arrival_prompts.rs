@@ -14,22 +14,24 @@
 //!   declaring plugin's own update action, offered on the record now, one
 //!   the member may complete, on a record they may edit. A record that is
 //!   done, cancelled or no longer theirs is therefore never asked about.
-//! - **Only coordinates the member may read.** The first of the prompt's
-//!   address fields that is readable and holds coordinates; a hidden field
-//!   is skipped, and so is a record a lookup points at that the member
-//!   cannot open.
+//! - **Only the address its card shows.** The first of the prompt's
+//!   address fields that is not empty, as a card and a map read it. When
+//!   the member may not read that one, or it holds no coordinates, nothing
+//!   is asked: the next may be another place.
 //!
 //! Nothing is written, and nothing here knows where the device is.
 
 use crate::model::{FieldType, ObjectDefinition};
 use crate::query::QueryRequest;
-use crate::record_places::coordinates;
+use crate::record_paths::{Described, Readable, Reads};
+use crate::record_places::{coordinates, AddressPath};
 use crate::service::ObjectService;
 use crate::{ObjectError, QuickActionKind, Record};
 use chrono::{DateTime, Utc};
 use plugin_contract::{ArrivalPromptDecl, Manifest};
 use serde_json::Value;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 /// The most records one prompt answers: far more than a member's day
 /// holds, and a bound on what one answer reads.
@@ -89,6 +91,8 @@ struct Plan {
     starts: String,
     ends: Option<String>,
     action: String,
+    /// The object as the member reads it.
+    described: Arc<Described>,
 }
 
 impl ObjectService {
@@ -139,6 +143,7 @@ impl ObjectService {
             };
             let hidden = self.hidden_fields(tx.as_mut(), &access, &object).await?;
             tx.commit().await?;
+            let described = Arc::new(Described::hiding(object.clone(), &hidden));
             Plan {
                 id: name(&decl.name),
                 plugin: manifest.id.clone(),
@@ -147,6 +152,7 @@ impl ObjectService {
                 starts: name(&decl.starts),
                 ends: decl.ends.as_deref().map(name),
                 action: decl.action.clone(),
+                described,
             }
         };
         let date_time = |key: &str| {
@@ -178,6 +184,7 @@ impl ObjectService {
             })
             .await?
             .rows;
+        let mut reads = Reads::default();
         let mut candidates = Vec::new();
         for row in rows {
             let Some(id) = row.get("id").and_then(Value::as_str) else {
@@ -188,7 +195,7 @@ impl ObjectService {
             };
             let ends = plan.ends.as_ref().and_then(|ends| instant(row.get(ends)));
             if let Some(candidate) = self
-                .arrival_candidate(&plan, decl, id, starts, ends)
+                .arrival_candidate(&mut reads, &plan, decl, id, starts, ends)
                 .await?
             {
                 candidates.push(candidate);
@@ -201,6 +208,7 @@ impl ObjectService {
     /// member now and it has coordinates they may read.
     async fn arrival_candidate(
         &self,
+        reads: &mut Reads,
         plan: &Plan,
         decl: &ArrivalPromptDecl,
         id: &str,
@@ -218,21 +226,29 @@ impl ObjectService {
         if !rights.edit || !self.arrival_action_runs(plan, &record).await? {
             return Ok(None);
         }
-        let mut place = None;
-        for path in &decl.address {
-            place = self.arrival_coordinates(plan, &record, path).await?;
-            if place.is_some() {
-                break;
-            }
-        }
-        let Some((latitude, longitude)) = place else {
+        // The address its card shows, and no other: when that one is hidden
+        // from the member or has no coordinates, nothing is asked.
+        let paths: Vec<AddressPath> = decl
+            .address
+            .iter()
+            .map(|path| AddressPath::declared(&plan.plugin, path))
+            .collect();
+        let here = Arc::new(Readable {
+            record,
+            described: plan.described.clone(),
+        });
+        let found = self.first_address(reads, &here, &paths).await?;
+        let Some((latitude, longitude)) =
+            found.and_then(|(_, address)| coordinates(address.as_ref()))
+        else {
             return Ok(None);
         };
+        let record = &here.record;
         Ok(Some(ArrivalCandidate {
             prompt: plan.id.clone(),
             object: plan.object.api_name.clone(),
-            record: record.public_id,
-            name: record.name,
+            record: record.public_id.clone(),
+            name: record.name.clone(),
             version: record.version,
             action: plan.action.clone(),
             starts,
@@ -258,67 +274,6 @@ impl ObjectService {
                 && crate::quick_actions::offered_on(action, record)
                 && crate::quick_actions::completable(&access, &plan.object, action)
         }))
-    }
-
-    /// The coordinates `path` holds for `record`, as the member reads
-    /// them: a field of the record, or of the record its lookup points at.
-    async fn arrival_coordinates(
-        &self,
-        plan: &Plan,
-        record: &Record,
-        path: &str,
-    ) -> Result<Option<(f64, f64)>, ObjectError> {
-        let own = |short: &str| format!("{}:{short}", plan.plugin);
-        let readable_address = |object: &ObjectDefinition, hidden: &BTreeSet<String>, key: &str| {
-            object.field(key).is_some_and(|field| {
-                field.is_active() && field.field_type == FieldType::Address && !hidden.contains(key)
-            })
-        };
-        let Some((lookup, field)) = path.split_once('.') else {
-            let key = own(path);
-            if !readable_address(&plan.object, &plan.hidden, &key) {
-                return Ok(None);
-            }
-            return Ok(coordinates(record.values.get(&key)));
-        };
-        let lookup = own(lookup);
-        if plan.hidden.contains(&lookup) {
-            return Ok(None);
-        }
-        let Some(reference) = plan
-            .object
-            .field(&lookup)
-            .filter(|field| field.is_active() && field.field_type == FieldType::Lookup)
-            .and_then(|field| field.reference_object_id)
-        else {
-            return Ok(None);
-        };
-        let Some(target_id) = record.values.get(&lookup).and_then(Value::as_str) else {
-            return Ok(None);
-        };
-        let (target, hidden) = {
-            let mut tx = self.begin().await?;
-            let access = self.access(tx.as_mut()).await?;
-            let Some(target) = tx
-                .object_by_id(reference)
-                .await?
-                .filter(|target| target.is_active() && access.for_object(target.id).read)
-            else {
-                return Ok(None);
-            };
-            let hidden = self.hidden_fields(tx.as_mut(), &access, &target).await?;
-            tx.commit().await?;
-            (target, hidden)
-        };
-        let key = own(field);
-        if !readable_address(&target, &hidden, &key) {
-            return Ok(None);
-        }
-        match self.get_record(&target.api_name, target_id, false).await {
-            Ok(found) => Ok(coordinates(found.values.get(&key))),
-            Err(error) if not_for_member(&error) => Ok(None),
-            Err(error) => Err(error),
-        }
     }
 }
 

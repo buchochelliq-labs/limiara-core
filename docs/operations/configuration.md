@@ -77,6 +77,22 @@ lease must be longer than `platform.database.statement_timeout_ms`. The worker a
 and bulk jobs (ADR 0023 §2) through it; without it, those jobs wait and the worker logs that they will
 not run.
 
+## Device sign-in
+
+`platform.devices` decides whether the app may sign members in and keep a copy
+of the workspace ([ADR 0029](../adr/0029-device-sign-in.md)).
+
+- `redirect_uris` (default empty): the return address of each app you allow.
+  Empty turns device sign-in off. This repository's apps use
+  `app.limiara.shell:/callback` on phones and
+  `http://127.0.0.1:47185/callback` on desktops.
+- `offline_limit_seconds` (default 1,209,600, which is 14 days): how long a
+  device may go without reaching the server before it locks its copy.
+
+The app calls `/oauth/`, `/auth/` and `/api/` at the workspace's address. The
+web container's nginx configuration forwards only the last two, so a
+deployment that lets devices sign in must forward `/oauth/` to the API too.
+
 ## Push notifications
 
 `platform.devices.push` configures the worker's "workspace changed"

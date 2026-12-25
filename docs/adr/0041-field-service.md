@@ -2,7 +2,8 @@
 
 ## Status
 
-Proposed (2026-12-07). Builds on ADR 0005 (UI composition and extension
+Built in part (proposed 2026-12-07): `plugins/field-service` and the "as built"
+notes below (#358, #360, #364, #367, #379) say what is in. Builds on ADR 0005 (UI composition and extension
 security), ADR 0011 (the shell, Home and the `dashboard-card` slot),
 ADR 0015 (metadata-driven objects), ADR 0019 (the query language),
 ADR 0024 (Limiara on the device, §6 local-only capabilities), ADR 0030
@@ -483,7 +484,9 @@ trip to the client.
   where a visit is");
 - status, the path field: scheduled, on the way, in progress; done
   (positive), cancelled (negative);
-- `started_at`, `finished_at` (`date_time`), completion notes;
+- `started_at`, `finished_at` (`date_time`), completion notes, and
+  `set_off_at`, when the member was last on their way (added 2026-12-25,
+  [ADR 0054](0054-notifications-the-phone-writes.md#when-the-member-set-off));
 - signature and photos once the file field (#198) exists: photos as a
   file field, the signature as an image drawn on the device with a
   first-party component, with the signer's name.
@@ -535,7 +538,7 @@ in order of start, with a `next` card on top.
   the card shows the checklist and **Done**. (Amended with My day part A:
   the three actions were first drawn full width, one under another; side
   by side keeps the card within one phone screen.)
-- **Who a job is for, and where a visit is** (Field Service 0.1.16). New
+- **Who a job is for, and where a visit is** (Field Service 0.1.18). New
   job links the customer picked from Contacts and leaves the job's typed
   client fields empty, and its first visit has a name and times only. The
   card, the message of §9 and the map now read both when they are shown,
@@ -545,7 +548,23 @@ in order of start, with a `next` card on top.
     Contacts is the one used, and no second copy of a client's details is
     kept, exported or left behind when Contacts erases a person. The typed
     ones serve jobs without a customer and those whose customer has no
-    number.
+    number the member may read.
+  - *A name goes with its number.* Whoever has the number is the one
+    greeted and the one Call names. When the customer has no number and
+    the job's typed contact has one, the message says "Hi, …" to them, not
+    "Hi João"; Call reads "Call Maria Silva" to a screen reader always,
+    and in print too when she is not the client the card shows. With no
+    name the member may read, Call shows the number.
+  - *One rule for Call* on the Next visit card and at the top of a
+    visit's, a job's and a request's page: `[[record_calls]]` in the
+    manifest names each object's numbers, and whose each is, once, and
+    `GET .../records/{id}/call` answers it as the member. For an object no
+    plugin declares it for, the page does what it did before: the record's
+    own first phone, or else that of the first of up to three records it
+    points to that has one, and it looks no further than those. The phone
+    icon on a row of a list still dials that row's own phone field, and
+    its menu names the field: a list does not ask about each of its
+    records.
   - *The address* is the visit's own or, while that is empty, the job's
     site address. Copying it when the visit is made was the first plan; a
     copy would not reach the visits that already exist, would go stale when
@@ -556,13 +575,22 @@ in order of start, with a `next` card on top.
     show. A visit that must keep its address has its own typed.
   - *What the member may not read stays unread.* A visit whose own address
     is hidden from them shows none, since showing the job's would say that
-    the visit has none, or would be the wrong place. A client name hidden
-    on the job is not shown from the customer either.
+    the visit has none, or would be the wrong place; that holds whatever
+    other address fields the workspace added to the visit. A job's client
+    name hidden from them is not shown on a card from the customer either,
+    since the card shows that field. The message, and Call, use the
+    customer's own name, which the member may read in Contacts: hiding the
+    typed name on the job does not hide the customer's. A customer the
+    member may not open, for sharing or permission, gives neither name nor
+    number.
   - In the engine these are paths, for any plugin: a field, or one through
     at most two references, a related-to field among them, followed only to
-    the objects its allowlist names. A card declares `prefer`,
-    `address_fallback` and `call`, a message `to` and `prefer`; none names
-    Contacts in the platform ([Plugin objects](../plugins/objects.md#dashboard-cards)).
+    the objects its allowlist names. A card declares `prefer` and
+    `address_fallback`, an object's `record_calls` its `numbers`, and a
+    message `to` and `names`; none names Contacts in the platform
+    ([Plugin objects](../plugins/objects.md#dashboard-cards)). One answer
+    reads each object and record once, as its one member, and keeps
+    nothing for the next.
   - ADR 0045's model replaces the interim customer and gives a visit its
     own copy of its property's address (its §6); this rule serves until
     then, and still serves a visit without one.
@@ -829,9 +857,15 @@ per language (see [Plugin objects](../plugins/objects.md#messages)).
 - **Merge fields** are <span v-pre>`{{member.first_name}}`</span>, <span v-pre>`{{member.name}}`</span>,
   <span v-pre>`{{workspace.name}}`</span>, <span v-pre>`{{record.<field>}}`</span> and, one reference away,
   <span v-pre>`{{record.<reference>.<field>}}`</span>, each optionally `|first_word`. The
-  message may prefer other fields to one of them, so
-  <span v-pre>`{{record.job.client_name}}`</span> gives the name of the job's customer when
-  it has one, in the workspace's own text too. A
+  message says whose each of its numbers is, so
+  <span v-pre>`{{record.job.client_name}}`</span> gives the name of whoever it is going
+  to (§8), in the workspace's own text too. `|first_word` of them is how
+  they are called: a person's first name, as Contacts has it, and an
+  organisation's whole name ("Hi The Grand Hotel"), shortened only when
+  the message would pass its limit. A client typed on a job may be
+  either, and nothing says which: they are greeted without a name. A text
+  of the workspace's own that names them outside `[[ ]]` keeps the first
+  word, as it was written to. A
   namespaced field on a referenced record
   (<span v-pre>`{{record.client.example.loyalty:tier}}`</span>) is read by the
   definitions, not by its dots. The engine has no masked field level yet:
@@ -1058,7 +1092,8 @@ Android are not offered.
 - **Limits.** The map shows what the card lists, at most ten records. A
   visit without an address of its own is placed at its job's site address
   (§8); one whose own has no coordinates has no pin, though its job's may
-  have them. The Swift is compiled by CI
+  have them. The arrival prompt (§13) asks at that same address and no
+  other, so the phone never watches a place the card does not show. The Swift is compiled by CI
   only, and has not yet run on an iPhone.
 
 ### 11. The map view on the web
@@ -1241,6 +1276,11 @@ written but not yet run on an iPhone).
   language. So "Start job" is the plugin's text, not the shell's or the
   web catalogue's (a change from ADR 0042 §6, which put it in a native
   string catalogue), and no migration was needed.
+- **Where it asks** is the address the visit's card shows (§8): the
+  visit's own or, only while that is empty and the member may read that it
+  is, the job's. A visit whose own address has no coordinates, or is
+  hidden from the member, is not asked about (Field Service 0.1.18; until
+  then the job's coordinates were used).
 - **Granted per workspace** means the workspace enabled a plugin that
   declares a prompt (ADR 0040 §1). A local workspace has it as a signed-in
   one does ([ADR 0054](0054-notifications-the-phone-writes.md) §2).
@@ -1462,7 +1502,8 @@ These come after the field service plugin and My day:
   the widget, it ends on sign-out, wipe and a locked lease.
   *(2026-12-23: designed in
   [ADR 0054](0054-notifications-the-phone-writes.md), with a reminder
-  before the next visit; the client's name there is deferred.)*
+  before the next visit; the client's name there is deferred.
+  2026-12-25: it also shows "On the way" after On my way.)*
 - **A next-visit widget**, from the replica, through a native plugin with
   `device.replica_changes`. The widget's snapshot (the next visit's
   client, time and locality) is a copy outside the replica's protection,

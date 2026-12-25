@@ -199,6 +199,12 @@ async fn main() -> anyhow::Result<()> {
             "/api/v1/workspaces/:workspace_id/dashboard-cards/:card_id",
             get(dashboard_card),
         )
+        // Who a record's Call button dials (ADR 0041 §8), which the active
+        // plugins declare.
+        .route(
+            "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/call",
+            get(record_call),
+        )
         // Reports administrators add to an app's Today (ADR 0041 §5).
         .route(
             "/api/v1/workspaces/:workspace_id/apps/:app_id/cards",
@@ -532,6 +538,20 @@ async fn dashboard_card(
     let manifests: Vec<&plugin_contract::Manifest> =
         principal.activation.active_manifests().collect();
     platform_objects_http::dashboard_card(&state, &caller, &manifests, &card_id, true, false).await
+}
+
+/// Who a record's Call button dials (ADR 0041 §8), by what the workspace's
+/// active plugins declare for its object, answered as the member.
+async fn record_call(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Path((workspace_id, object, record)): Path<(Uuid, String, String)>,
+    Extension(principal): Extension<auth::WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
+) -> axum::response::Response {
+    debug_assert_eq!(principal.workspace.tenant_id, workspace_id);
+    let manifests: Vec<&plugin_contract::Manifest> =
+        principal.activation.active_manifests().collect();
+    platform_objects_http::record_call(&state, &caller, &manifests, &object, &record).await
 }
 
 /// Adds a report to an app of the workspace's active plugins.

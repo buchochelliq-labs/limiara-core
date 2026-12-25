@@ -103,15 +103,59 @@ describe('the page call target', () => {
     expect(seen).toEqual({href: 'tel:+351210000000', name: 'Rua das Flores', own: false});
   });
 
-  it('calls a visit\'s job\'s customer when the job has no number of its own', async () => {
-    const visit = object('custom:visit', [field('custom:job', 'lookup', {referenceObject: 'custom:job'})]);
-    const at = record('v1', 'Boiler visit', {'custom:job': 'j1'}, {related: {j1: 'Boiler'}});
-    const linked = record('j1', 'Boiler', {'custom:customer': 'p1'}, {related: {p1: 'Ana Costa'}, relatedObjects: {p1: 'custom:person'}});
-    await render(client({j1: linked, p1: record('p1', 'Ana Costa', {'custom:mobile': '+351 912 000 000'})}), visit, at);
-    expect(seen).toEqual({href: 'tel:+351912000000', name: 'Ana Costa', own: false});
-    // One they may not read is passed over.
-    await render(client({j1: linked, p1: 'forbidden'}), visit, record('v2', 'Other visit', {'custom:job': 'j1'}, {related: {j1: 'Boiler'}}));
+  it('looks at no more related records than the limit, and not behind them', async () => {
+    const many = object('custom:job', Array.from({length: 5}, (_, index) => field(`custom:l${index}`, 'lookup', {referenceObject: 'custom:job'})));
+    const values = Object.fromEntries(Array.from({length: 5}, (_, index) => [`custom:l${index}`, `s${index}`]));
+    const behind = record('s0', 'Boiler', {'custom:customer': 'p1'}, {relatedObjects: {p1: 'custom:person'}});
+    const api = client({s0: behind, p1: record('p1', 'Ana Costa', {'custom:mobile': '+351 912 000 000'})});
+    await render(api, many, record('j1', 'Boiler', values));
+    expect(vi.mocked(api.getRecord).mock.calls.map(([, id]) => id)).toEqual(['s0', 's1', 's2']);
     expect(seen).toBeNull();
+  });
+
+  describe('of an object whose plugin says whom to call', () => {
+    const declared: ObjectDescription = {...object('platform.work:job', [field('platform.work:phone', 'phone')]), origin: 'plugin'};
+    const typed = (id: string) => record(id, 'Boiler', {'platform.work:phone': '+351 912 345 678'});
+    const asking = (recordCall: ObjectsClient['recordCall']) => ({...client({}), recordCall: vi.fn(recordCall)}) as ObjectsClient;
+
+    it('calls whom the engine answers, never the number typed on the record', async () => {
+      const api = asking(async () => ({declared: true, call: {number: '+351914222333', name: 'João Pereira'}}));
+      await render(api, declared, typed('j1'));
+      expect(seen).toEqual({href: 'tel:+351914222333', name: 'João Pereira', own: false});
+      expect(vi.mocked(api.recordCall!).mock.calls[0]?.slice(0, 2)).toEqual(['platform.work:job', 'j1']);
+      // One without a name says the number.
+      await render(asking(async () => ({declared: true, call: {number: '+351914222333'}})), declared, typed('j1'));
+      expect(seen).toEqual({href: 'tel:+351914222333', name: '+351914222333', own: false});
+    });
+
+    it('offers none while it asks, when it answers none, and when it cannot answer', async () => {
+      await render(asking(() => new Promise(() => undefined)), declared, typed('j1'));
+      expect(seen).toBeNull();
+      await render(asking(async () => ({declared: true, call: null})), declared, typed('j1'));
+      expect(seen).toBeNull();
+      await render(asking(async () => { throw new ObjectsApiError('unavailable'); }), declared, typed('j1'));
+      expect(seen).toBeNull();
+    });
+
+    it('calls the record\'s own number when none is declared, and asks once for its object', async () => {
+      const own = {href: 'tel:+351912345678', name: 'Boiler', own: true};
+      const api = asking(async () => ({declared: false, call: null}));
+      await render(api, declared, typed('j1'));
+      expect(seen).toEqual(own);
+      await render(api, declared, typed('j2'));
+      expect(seen).toEqual(own);
+      expect(api.recordCall).toHaveBeenCalledTimes(1);
+      // A server from before the route.
+      await render(asking(async () => { throw new ObjectsApiError('missing'); }), declared, typed('j1'));
+      expect(seen).toEqual(own);
+    });
+
+    it('does not ask about an object the workspace made', async () => {
+      const api = asking(async () => ({declared: false, call: null}));
+      await render(api, person, record('p1', 'Ana Costa', {'custom:mobile': '+351 912 000 000'}));
+      expect(seen?.own).toBe(true);
+      expect(api.recordCall).not.toHaveBeenCalled();
+    });
   });
 
   it('offers nothing when no related record has a phone', async () => {

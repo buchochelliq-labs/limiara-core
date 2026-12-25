@@ -6,7 +6,7 @@
 
 use super::field_service::field_service;
 use super::{body, caller, context, service, ADMIN_PERMISSIONS};
-use platform_objects::record_places::RecordPlace;
+use platform_objects::record_places::{AddressPath, RecordPlace};
 use platform_objects::*;
 use plugin_contract::Manifest;
 use serde_json::{json, Value};
@@ -145,7 +145,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             "object": VISIT,
             // Its own address, or else its job's (`job_customer`): a key
             // the page hands back as it is.
-            "address": format!("{ADDRESS}|job.site_address"),
+            "address": format!("{ADDRESS}|{PLUGIN}:job>{PLUGIN}:site_address"),
             "starts": field("scheduled_start"),
             "ends": field("scheduled_end"),
             "status": field("status"),
@@ -196,6 +196,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let place = |record: &Record, at| RecordPlace {
         record: record.public_id.clone(),
         name: record.name.clone(),
+        path: AddressPath::own(ADDRESS),
         at,
     };
     assert_eq!(

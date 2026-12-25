@@ -1362,6 +1362,7 @@
   "settings.lock_screen.on": "On",
   "settings.lock_screen.off": "Off",
   "settings.lock_screen.shows": "The lock screen shows \"{label}\" and the time since it started.",
+  "settings.lock_screen.shows_earlier": "The lock screen shows \"{label}\" and the time since you set off.",
   "settings.lock_screen.turn_on": "Turn on",
   "settings.lock_screen.turn_off": "Turn off",
   "settings.lock_screen.turn_on_named": "Turn on: {setting}",

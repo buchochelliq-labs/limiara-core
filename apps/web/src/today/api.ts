@@ -8,7 +8,7 @@
 import {within} from '../shell/within';
 import {isLocalRoute} from '../shell/data';
 import type {AppCardPresentation} from '../shell/types';
-import {ObjectsApiError, preparedMessageFromApi, problemError, reportCharts, type PreparedMessage, type QueryColumn, type ReportChart} from '../objects/api';
+import {ObjectsApiError, preparedMessageFromApi, problemError, recordCallFromApi, reportCharts, type PreparedMessage, type QueryColumn, type RecordCall, type ReportChart} from '../objects/api';
 
 export {preparedMessageFromApi, type PreparedMessage} from '../objects/api';
 
@@ -40,8 +40,8 @@ export type CardRecord = {
   version?: number;
   /** For `next`: fields of the record one of its lookups points at, as the member reads them. */
   through?: CardThroughField[];
-  /** For `next`: the phone number the card's Call dials, one the member can read. */
-  call?: string;
+  /** For `next`: whom the card's Call dials, as the record's own page does. */
+  call?: RecordCall;
   /** For a `list` with a map: when the record starts and ends, and how far along it is. */
   map?: CardRecordOnMap;
 };
@@ -154,6 +154,7 @@ function throughFromApi(value: unknown): CardThroughField[] {
 function recordFromApi(value: unknown): CardRecord | undefined {
   if (!isRecord(value) || !isKey(value.id)) return undefined;
   const through = throughFromApi(value.through);
+  const call = recordCallFromApi(value.call);
   const fields = Array.isArray(value.fields) ? value.fields.map(fieldFromApi).filter((field): field is CardField => field !== undefined).slice(0, MAX_CARD_FIELDS) : [];
   return {
     id: value.id,
@@ -163,7 +164,7 @@ function recordFromApi(value: unknown): CardRecord | undefined {
     ...(value.address !== undefined && value.address !== null ? {address: value.address} : {}),
     ...(Number.isSafeInteger(value.version) ? {version: value.version as number} : {}),
     ...(through.length ? {through} : {}),
-    ...(isKey(value.call) ? {call: value.call} : {}),
+    ...(call ? {call} : {}),
     ...(isRecord(value.map) ? {map: {starts: value.map.starts ?? null, ends: value.map.ends ?? null, status: value.map.status ?? null}} : {}),
   };
 }
