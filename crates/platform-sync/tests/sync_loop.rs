@@ -3856,6 +3856,104 @@ async fn pinned_visits_with_their_jobs_and_checklists_are_kept_on_the_device() {
     assert_eq!(world.sync().await.pinned, 0);
 }
 
+/// The server is asked about 1,000 records at a time, so an account and
+/// its contacts can be in different requests.
+#[tokio::test]
+async fn an_overtaken_restore_is_told_once_across_revocation_requests() {
+    let world = World::new().await;
+    let mut account = field("account", FieldType::MasterDetail);
+    account.reference_object = Some(ACCOUNT.into());
+    world
+        .admin
+        .create_field(CONTACT, account, context())
+        .await
+        .expect("master-detail");
+    let member = &world.member;
+    let acme = world.create(member, ACCOUNT, json!({"name": "Acme"})).await;
+    for name in ["One", "Two"] {
+        let values = json!({"name": name, "custom:account": acme.public_id});
+        world.create(member, CONTACT, values).await;
+    }
+    world.sync().await;
+    let device = world.device();
+    device
+        .delete_record(ACCOUNT, &acme.public_id, acme.version, context())
+        .await
+        .expect("deleted here");
+    world.sync().await;
+
+    // Offline, the member restores the account, and its contacts with it.
+    let held = device
+        .get_record(ACCOUNT, &acme.public_id, true)
+        .await
+        .expect("in the bin here");
+    device
+        .undelete_record(ACCOUNT, &acme.public_id, held.version, context())
+        .await
+        .expect("restored here");
+    let queued = device.push_queue().await.expect("queue").operations;
+    assert_eq!(queued.len(), 3, "{queued:?}");
+
+    // Accounts the server does not know fill the first request, so the
+    // contacts, which come after them, open the second.
+    let manifest = device.replica_manifest().await.expect("manifest");
+    let ahead: usize = manifest
+        .iter()
+        .filter(|(object, _)| object.as_str() < CONTACT)
+        .map(|(_, ids)| ids.len())
+        .sum();
+    for number in ahead..1_000 {
+        let filler = platform_objects::RemoteRecord {
+            public_id: format!("filler-{number}"),
+            name: "Filler".into(),
+            notes: None,
+            owner_id: acme.owner_id,
+            values: acme.values.clone().into_iter().collect(),
+            version: 1,
+            created_at: acme.created_at,
+            created_by: None,
+            updated_at: acme.updated_at,
+            updated_by: None,
+            touched_at: acme.touched_at,
+            archived_at: None,
+            deleted_at: None,
+            deleted_by: None,
+        };
+        device
+            .apply_remote(ACCOUNT, &filler, None)
+            .await
+            .expect("held here");
+    }
+
+    // Meanwhile an administrator deletes the account for good.
+    let admin = ObjectService::new(
+        world.store.clone(),
+        world.admin.caller().clone().in_person(),
+    );
+    let chosen = platform_objects::BinDeletion {
+        record: platform_objects::BinChoice {
+            object: ACCOUNT.into(),
+            public_id: acme.public_id.clone(),
+            version: world.on_server(ACCOUNT, &acme.public_id).await.version,
+        },
+        linked: 2,
+    };
+    let done = admin
+        .delete_from_bin(&[chosen], context())
+        .await
+        .expect("deleted for good");
+    assert_eq!(done.deleted, 3, "{done:?}");
+
+    world.client.reconnected();
+    world.sync().await;
+    world.client.reconnected();
+    world.sync().await;
+    let left = device.replica_manifest().await.expect("manifest");
+    assert_eq!((left.get(ACCOUNT), left.get(CONTACT)), (None, None));
+    let notices = device.local_draft_notices().await.expect("notices");
+    assert_eq!(notices.unrestored, 1);
+}
+
 #[tokio::test]
 async fn a_pinned_visit_the_member_loses_still_leaves_the_device() {
     let world = World::new().await;
