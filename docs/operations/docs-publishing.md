@@ -41,7 +41,7 @@ The Zensical build of the same pages (`apps/docs-zensical`, under evaluation in 
 
 The site is never indexed. GitHub Pages sends no custom headers and serves the site under `/limiara-core/`, where `robots.txt` is not read, so `scripts/prepare_deployment.py` adds `<meta name="robots" content="noindex, nofollow">` to every page's `<head>`, removes `robots.txt`, and writes `deployment.json`; the sitemap stays because the theme's instant navigation loads it, and it lists only the Pages URLs. The build sets `ZENSICAL_SITE_URL` to the Pages address, so the 404 page and the canonical links carry the `/limiara-core/` prefix. Do not give the Pages site a custom domain while it is under evaluation.
 
-To activate it, once: in **Settings → Pages**, set **Source** to **GitHub Actions**. Until then a deploy fails at its first step and nothing is published. Then run `docs-zensical-deploy` manually with `source_ref=main`, open the Pages address, and check that `deployment.json` says `zensical`, `github-pages` and the commit, and that a page's source carries the `noindex` tag.
+The site is on: pushes to `main` deploy it. A copy of the repository activates its own once: in **Settings → Pages**, set **Source** to **GitHub Actions**. Until then a deploy fails at its first step and nothing is published. Then run `docs-zensical-deploy` manually with `source_ref=main`, open the Pages address, and check that `deployment.json` says `zensical`, `github-pages` and the commit, and that a page's source carries the `noindex` tag.
 
 To take it down, turn GitHub Pages off in **Settings → Pages**; to stop deploying without taking it down, disable the `docs-zensical-publish` workflow under **Actions**.
 

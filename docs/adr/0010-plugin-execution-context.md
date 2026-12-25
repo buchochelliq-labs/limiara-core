@@ -1,4 +1,8 @@
-# 0010-plugin-execution-context: plugin-execution-context
+# 0010: Plugin execution context
+
+## Status
+
+Built: migration `0012_plugin_execution_context.sql` and Contacts migration `0005`.
 
 ## Context
 

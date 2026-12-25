@@ -1,4 +1,8 @@
-# 0001-modular-monolith-first: modular-monolith-first
+# 0001: Modular monolith first
+
+## Status
+
+Built: one API server, with the worker beside it.
 
 ## Context
 Phase 0/1 needs a secure vertical slice without premature distributed-system complexity.

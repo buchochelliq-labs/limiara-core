@@ -129,10 +129,10 @@ again**. The cards are offered through the UI contributions and answered
 by `GET /api/v1/workspaces/{id}/dashboard-cards/{card id}`.
 
 Last week's number on New leads this week is counted the same way, so it
-holds only leads you may see. **Customise** above the cards lets you
-reorder and hide them for yourself on this device, and **Reset to the
-app's order** undoes it. If you manage reports, its **Reports for
-everyone** adds a report shared with the workspace to Sales' Today for
+holds only leads you may see. **Edit widgets** lets you
+move, resize and remove cards for yourself, and **Add widget** brings one back
+or makes your own. If you manage reports, **Reports for
+everyone** there adds a report shared with the workspace to Sales' Today for
 every member who can run it, or takes one off; the report is kept.
 
 ## Activities
@@ -146,8 +146,8 @@ may take either out of Activities' lists; they are not added back. See
 
 ## Not yet
 
-Leads and opportunities stand alone for now. Their links to accounts and
-contacts arrive when Contacts moves onto the object engine. Converting a
+Leads and opportunities stand alone for now. They do not link to people
+and organisations in Contacts yet. Converting a
 qualified lead into an account, contact and opportunity, contact roles on
 opportunities, products and quotes,
 multiple currencies and forecasts follow in later slices of [ADR 0037](../adr/0037-sales-pipeline.md).

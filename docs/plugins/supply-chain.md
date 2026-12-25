@@ -15,7 +15,7 @@ Core out-of-box plugins, such as `platform.contacts`, are privileged because ope
 
 Core out-of-box plugins must declare complete `[supply_chain]` metadata in the plugin manifest. The manifest parser rejects a plugin marked `distribution = "core-oob"` unless it includes source repository, source revision, build provenance, artifact digest, artifact path, signature, and SBOM references. The artifact path is relative to the plugin package and cannot traverse outside it. For the currently linked native plugin it identifies the checked-in link descriptor; later packaging can point at the loadable component without changing the verification contract. The registry reads that exact file and persists the verified SHA-256 digest. This makes the trust decision explicit and keeps the Contacts plugin from being silently treated as an unverified local artifact.
 
-The current Gate 1 registry enforces identity reservation, trusted repository
+The registry today enforces identity reservation, trusted repository
 and provenance references, source revision shape, dependency validity, and the
 loaded-artifact SHA-256 check. Signature transparency, automated SBOM policy,
 and capability-diff approval remain later controls. The complete target is:

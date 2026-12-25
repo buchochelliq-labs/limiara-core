@@ -54,7 +54,8 @@ answered as them; the Next visit card always comes first:
 | Unscheduled jobs | Up to ten jobs with no visit scheduled yet, oldest first; its heading opens the Unscheduled jobs report. |
 
 Visits stay private to their owner, so the visit cards hold only your own.
-"Today" is the day in UTC until workspaces have a time zone. A member who
+"Today" is the day in the workspace's time zone, set in **Settings → Time
+zone**. A member who
 reads only visits sees the three visit cards; a local workspace on a phone
 answers all five over its own data, without the report link.
 
@@ -78,14 +79,17 @@ Under Done today's number you see yesterday's, with an arrow and how many
 more or fewer, for example "+3, 2 yesterday"; a screen reader hears "3
 more than yesterday (2)". It counts the same way: only your own visits.
 
-**Customise**, above the cards, lets you move cards up or down and hide or
-show them; **Reset to the app's order** puts them back. Next visit always
-stays first, though you may hide it. Your arrangement is yours alone and
-kept in this browser on this device, for this workspace and app; a card
+**Edit widgets** lets you move, resize and remove cards, and **Add widget**
+brings a removed one back or makes one of your own: a count, a list or the next
+record. Next visit always
+stays first, though you may remove it. Your arrangement is yours alone and
+kept in the workspace, so it follows you to another browser; on a phone that
+syncs with a server it is kept on the phone, and widgets of your own are made on
+the web. A card
 you can no longer use disappears from it, and a new card the app gains
 appears at the end.
 
-If you manage reports, **Customise** also has **Reports for everyone**:
+If you manage reports, **Add widget** also has **Reports for everyone**:
 pick a report shared with the workspace and choose **Add for everyone** to
 put it on this app's Today, after the app's own cards, for every member who
 can run it, up to ten per app. Each one is marked **For everyone** in the
@@ -124,9 +128,10 @@ always there instead:
 4. **Check and create**: each answer with **Change**, then the request is
    made.
 
-Until Contacts' people and organisations are in service in the workspace
-(after its move of Contacts onto the object engine; always in a workspace
-on a device), the first step asks the client's name and phone instead.
+The first step searches Contacts' people and organisations. On a server they
+come into service when the workspace's Contacts moves onto the object engine;
+on a device, whenever Contacts is on. Until then the step asks for the client's
+name and phone instead.
 Properties are not in Contacts yet, so the second step asks the request's
 address. People and organisations are an interim customer: when Contacts
 gains accounts and contacts ([ADR 0045](../adr/0045-customer-model.md)),
@@ -400,18 +405,12 @@ phone's own map, with the list below it.
 These parts of ADR 0041 §7 follow in later slices, as the engine learns to
 take them from a plugin:
 
-- links to Contacts' people and organisations, once Contacts moves onto the
-  object engine; until then requests and jobs keep the client's name and
-  phone, and New request asks for them;
 - converting a request into a job in one step;
-- checks that a visit ends after it starts, and that Done needs every
-  required checklist item done (administrators can add the first as a
-  validation rule themselves);
 - counts of a job's visits and its next visit's start, and setting a job to
   Scheduled when its first visit is made;
 - a visit's address filled from its job's site address;
 - checklist items that follow their visit's sharing;
-- in the Jobs app, quick actions on the next visit, clients (once Contacts is a dependency) and a map of more than today's visits;
+- in the Jobs app, clients, and a map of more than today's visits;
 - areas and the Office and Technician role templates;
 - Portuguese labels;
-- signature and photos, once the file field exists.
+- signature and photos, which are being built ([ADR 0055](../adr/0055-photos-and-signatures.md)).

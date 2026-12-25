@@ -2,7 +2,9 @@
 
 ## Status
 
-Proposed. Issue #148 tracks the work.
+Built (issue #148): `docs/architecture/standard-record-fields.json` and Contacts
+migrations `0008_record_stamps.sql` and `0009_recycle_bin.sql`; every engine
+object has the fields.
 
 ## Context
 
