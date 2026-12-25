@@ -1206,10 +1206,9 @@ otherwise. A package may give them in other languages, one file each, in
 `locales/<language>.toml` next to `plugin.toml` (ADR 0042 §4). The language
 is one Limiara ships or its parent: `pt` serves every Portuguese, and a
 `pt-PT` file would only add what differs. The keys are the manifest's own
-API names:
+API names. In `locales/pt.toml`:
 
 ```toml
-# locales/pt.toml
 description = "Pedidos, trabalhos e visitas"
 
 [objects.job]
