@@ -235,7 +235,7 @@ describe('Settings → Reminders (ADR 0054 §7)', () => {
     await open(client, ['pt-PT']);
     await until(() => container.querySelector('h1')?.textContent === 'Lembretes');
     expect(client.state).toHaveBeenCalledWith('pt-PT', expect.anything());
-    expect(said()).toContain('A notificação diz «Your next task is due in 30 minutes»');
+    expect(said()).toContain('A notificação diz “Your next task is due in 30 minutes”');
     expect(container.querySelector('option')?.textContent).toBe('10 minutos');
     expect(said()).not.toMatch(/settings\.reminders\./);
   });

@@ -169,7 +169,7 @@ describe('contacts in Portuguese', () => {
     expect(validatePerson({full_name: '', email: 'x', telephone: '12'})).toEqual({
       full_name: 'Introduza o nome completo da pessoa.',
       email: 'Introduza um endereço de e-mail válido.',
-      telephone: 'Introduza um número de telefone com, pelo menos, 7 dígitos.',
+      telephone: 'Introduza um número de telefone com, pelo menos, 7 algarismos.',
     });
     expect(activeText('contacts.people.count', {count: 1})).toBe('1 pessoa');
     expect(activeText('contacts.people.count', {count: 3})).toBe('3 pessoas');
@@ -230,7 +230,7 @@ describe('the device’s pages in Portuguese', () => {
     } as unknown as EnergyClient;
     await show(<BatteryReports client={client} canShare onDone={noop} />);
     expect(shown()).toContain('42,5 s');
-    expect(shown()).toContain('Diagnóstico: 1 bloqueio, 2 falhas.');
+    expect(shown()).toContain('Diagnóstico: 1 vez em que deixou de responder, 2 encerramentos inesperados.');
     expect(shown()).toContain('tem 1 dia deste telemóvel. Último envio:');
     expect(shown()).toContain('Envio de alterações');
     expect(leftInEnglish()).toEqual([]);

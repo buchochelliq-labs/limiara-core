@@ -425,7 +425,7 @@
   "shell.help": "Help",
   "shell.home.features_enabled": "{count, plural, one {# feature enabled} other {# features enabled}} in {workspace}.",
   "shell.home.features_enabled_here": "{count, plural, one {# feature enabled} other {# features enabled}} in this workspace.",
-  "shell.home.greeting": "{part, select, morning {Good morning} afternoon {Good afternoon} other {Good evening}}, {name}",
+  "shell.home.greeting": "{part, select, morning {Good morning} afternoon {Good afternoon} early_evening {Good evening} other {Good evening}}, {name}",
   "shell.home.no_features.ask_admin": "No features are enabled for this workspace yet. Ask a workspace administrator to set some up.",
   "shell.home.no_features.create_object": "Create an object in the Object Manager to start keeping records here.",
   "shell.home.no_features.open_object_manager": "Open the Object Manager",

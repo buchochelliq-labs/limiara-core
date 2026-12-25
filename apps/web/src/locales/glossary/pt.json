@@ -53,9 +53,9 @@
     {"source": "share", "translation": "partilhar", "note": "\"Partilha\" for the noun and the panel."},
     {"source": "history", "translation": "histórico"},
     {"source": "activity", "translation": "atividade", "note": "A record’s activity timeline."},
-    {"source": "archive / unarchive", "translation": "arquivar / desarquivar", "note": "Reversible; not eliminar."},
+    {"source": "archive / unarchive", "translation": "arquivar / desarquivar", "note": "Reversible; not eliminar. Unarchive is always desarquivar, never restaurar, which is for the recycle bin."},
     {"source": "recycle bin", "translation": "reciclagem", "note": "\"Mover para a reciclagem\". Not lixo or lixeira."},
-    {"source": "path (a record’s stages)", "translation": "percurso", "note": "The stages are etapas."},
+    {"source": "path (a record’s stages)", "translation": "etapas", "note": "One stage is uma etapa. Not percurso."},
     {"source": "automation", "translation": "automatização"},
     {"source": "calendar", "translation": "calendário"},
     {"source": "board", "translation": "quadro", "note": "A list’s view by stage."},
@@ -70,6 +70,8 @@
     {"source": "encrypted", "translation": "encriptado"},
     {"source": "iCloud Keychain", "translation": "Porta-chaves em iCloud", "note": "Apple’s own name in European Portuguese."},
     {"source": "processor time", "translation": "tempo de processador"},
-    {"source": "draft: unsaved", "translation": "rascunho por guardar"}
+    {"source": "draft: unsaved", "translation": "rascunho por guardar"},
+    {"source": "arrangement of fields", "translation": "disposição dos campos", "note": "\"Disposição\" alone once the fields are named. Not organização, which is an organisation."},
+    {"source": "lookup (field)", "translation": "campo de referência", "note": "A field that points to another record."}
   ]
 }
