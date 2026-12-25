@@ -1,4 +1,5 @@
 import {formatLocale} from '../../i18n/format';
+import {activeText} from '../../i18n/LanguageProvider';
 // Fields that other plugins add to a host record (ADR 0012).
 //
 // The kernel extension service decides which fields exist for the caller and
@@ -68,7 +69,7 @@ export function formatExtensionValue(field: ExtensionField, value: unknown, loca
   if (value === null || value === undefined || value === '') return '';
   switch (field.fieldType) {
     case 'boolean':
-      return value === true ? 'Yes' : value === false ? 'No' : '';
+      return value === true ? activeText('common.yes') : value === false ? activeText('common.no') : '';
     case 'choice':
       return field.options.find(option => option.value === value)?.label ?? String(value);
     case 'number':
@@ -123,9 +124,9 @@ const resourceFieldTypes = {text: 'text', number: 'number', boolean: 'boolean', 
  */
 export function extensionResourceField(field: ExtensionField) {
   const options = field.fieldType === 'choice'
-    ? [{value: '', label: 'Not set'}, ...field.options]
+    ? [{value: '', label: activeText('objects.not_set')}, ...field.options]
     : field.fieldType === 'boolean'
-      ? [{value: '', label: 'Not set'}, {value: 'true', label: 'Yes'}, {value: 'false', label: 'No'}]
+      ? [{value: '', label: activeText('objects.not_set')}, {value: 'true', label: activeText('common.yes')}, {value: 'false', label: activeText('common.no')}]
       : undefined;
   return {
     api_name: field.id,

@@ -9,12 +9,19 @@ export const TEXT_LIST_MAX_CHARS = 80;
 export type DraftValue = string | boolean | string[];
 
 /**
+ * What a form never shows: computed fields, and those that hold files, whose
+ * references only the engine writes. So no form sends one, and no draft of
+ * a form keeps one (ADR 0055 §4, ADR 0036 §7).
+ */
+const notInForms = new Set<string>(['formula', 'rollup', 'photos', 'signature']);
+
+/**
  * Fields a form shows: stored fields the member may read, since formula
  * fields are computed (ADR 0021). Those the member may not change are shown
  * read-only and never sent (G5).
  */
 export function editableFields(object: ObjectDescription) {
-  return object.fields.filter(field => field.type !== 'formula' && field.type !== 'rollup' && canReadField(field));
+  return object.fields.filter(field => !notInForms.has(field.type) && canReadField(field));
 }
 
 /**

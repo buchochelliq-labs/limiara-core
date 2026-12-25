@@ -36,6 +36,38 @@ const shot = async (page, name) => {
   await page.screenshot({path: join(screenshots, `${name}.png`), fullPage: true});
 };
 
+/** Asks with `button`, says no, sees that it is still offered, then asks again and says yes with three quick presses. */
+const deleteAsked = async (button, title, confirm) => {
+  const question = button.page().getByRole('alertdialog', {name: title});
+  for (const [answer, count] of [['Cancel', 1], [confirm, 3]]) {
+    await button.click();
+    await question.waitFor();
+    // Answers count only once the question has been there for a moment.
+    await button.page().waitForTimeout(700);
+    await button.page().evaluate(() => {
+      window.pressedBehind = [];
+      window.hearBehind = event => { if (!event.target.closest?.('dialog')) window.pressedBehind.push(`${event.type} ${event.target.outerHTML.slice(0, 80)}`); };
+      for (const type of ['pointerdown', 'mousedown', 'click']) document.addEventListener(type, window.hearBehind, true);
+    });
+    const {mouse} = button.page();
+    const box = await question.getByRole('button', {name: answer}).boundingBox();
+    await mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    for (let clickCount = 1; clickCount <= count; clickCount += 1) {
+      if (clickCount > 1) await button.page().waitForTimeout(150);
+      await mouse.down({clickCount});
+      await mouse.up({clickCount});
+    }
+    await question.waitFor({state: 'detached'});
+    const behind = await button.page().evaluate(() => {
+      for (const type of ['pointerdown', 'mousedown', 'click']) document.removeEventListener(type, window.hearBehind, true);
+      return window.pressedBehind;
+    });
+    if (behind.length) throw new Error(`a later press of a triple click reached the page behind: ${behind.join(', ')}`);
+    if (answer === 'Cancel') await button.waitFor();
+  }
+  await button.waitFor({state: 'detached'});
+};
+
 const browser = await chromium.launch();
 let failed = false;
 let page;
@@ -322,7 +354,7 @@ try {
   await page.getByText('Codes cannot start with X-').first().waitFor();
   await shot(page, '12-rule-blocks-save');
   await page.goto(`${origin}/settings/objects/${encodeURIComponent('custom:project')}`);
-  await page.getByRole('button', {name: 'Delete no_x_codes'}).click();
+  await deleteAsked(page.getByRole('button', {name: 'Delete no_x_codes'}), 'Delete the rule “no_x_codes”?', 'Delete rule');
   await page.getByText('No validation rules yet.').waitFor();
 
   step('formula fields: an administrator adds one and the record page shows its value (ADR 0021)');
@@ -362,7 +394,7 @@ try {
   await page.getByText(/^AUTO-/).first().waitFor();
   await shot(page, '15-automation-ran');
   await page.goto(`${origin}/settings/objects/${encodeURIComponent('custom:project')}`);
-  await page.getByRole('button', {name: 'Delete default_code'}).click();
+  await deleteAsked(page.getByRole('button', {name: 'Delete default_code'}), 'Delete the automation “default_code”?', 'Delete automation');
   await page.getByText('No automations yet.').waitFor();
 
   step('quick actions: an administrator adds an update action and a member runs it from a record (ADR 0032)');
@@ -436,6 +468,12 @@ try {
   await page.getByRole('region', {name: 'Details'}).getByText('Won', {exact: true}).waitFor();
   await page.getByRole('link', {name: 'Analytical Engines'}).waitFor();
 
+  step('quick actions: deleting one asks first, and what it made stays (ADR 0032 §5)');
+  await page.goto(`${origin}/settings/objects/${encodeURIComponent('custom:client')}`);
+  await deleteAsked(page.getByRole('button', {name: 'Delete Start project'}), 'Delete the quick action “Start project”?', 'Delete quick action');
+  await page.goto(`${origin}/o/custom:project`);
+  await page.getByRole('link', {name: 'Quick project'}).waitFor();
+
   step('the Object Manager creates an object and a field');
   await page.goto(`${origin}/settings`);
   await page.getByRole('link', {name: /Object Manager/}).click();
@@ -498,6 +536,27 @@ try {
   await allowlist.waitFor({state: 'detached'});
   await page.getByText('Regarding now points at one object.').first().waitFor();
   await page.getByText('Related to (custom:client)').waitFor();
+
+  step('deleting a field asks first, and Cancel keeps it (ADR 0055 §5)');
+  const deleteDueOn = page.getByRole('button', {name: 'Delete Due on', exact: true});
+  const fieldQuestion = page.getByRole('alertdialog', {name: 'Delete the field “Due on”?'});
+  await deleteDueOn.click();
+  await fieldQuestion.waitFor();
+  // A server keeps no files, so it speaks of none.
+  if (await fieldQuestion.getByText(/file/).count()) throw new Error('a field without files must not speak of any');
+  await shot(page, '22b-delete-field');
+  // Answers count only once the question has been there for a moment.
+  await page.waitForTimeout(700);
+  await fieldQuestion.getByRole('button', {name: 'Cancel'}).click();
+  await fieldQuestion.waitFor({state: 'detached'});
+  await page.getByRole('cell', {name: 'custom:due_on'}).waitFor();
+  await deleteDueOn.click();
+  await fieldQuestion.waitFor();
+  await page.waitForTimeout(700);
+  await fieldQuestion.getByRole('button', {name: 'Delete field'}).click();
+  // The drawn name has direction marks around it, which the text here leaves out.
+  await page.getByText(/was deleted\. Its values no longer show on records\./).first().waitFor();
+  await page.getByRole('cell', {name: 'custom:due_on'}).waitFor({state: 'detached'});
 
   step('picklist values, the path and the board: Status closes as Won, at desktop and phone widths (ADR 0037 §1 to §3)');
   await page.goto(`${origin}/settings/objects/${encodeURIComponent('custom:project')}`);

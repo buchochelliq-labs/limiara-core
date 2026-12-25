@@ -1,4 +1,5 @@
 import React, {useEffect, useMemo, useState} from 'react';
+import {activeAccessibleName, activeText, useT} from '../i18n';
 import {CheckCircle} from '@phosphor-icons/react';
 import {Alert, Button} from '../components/ui';
 import {useResponsiveFormFactor} from '../hooks/useResponsiveFormFactor';
@@ -105,15 +106,15 @@ export function validatePerson(values: MetadataValues, extensionFields: readonly
   for (const field of extensionFields) {
     const entry = text(values[field.id]).trim();
     if (!field.writable || !entry) continue;
-    if (field.fieldType === 'number' && !Number.isFinite(Number(entry))) errors[field.id] = `Enter a number for ${field.label}.`;
-    if (field.fieldType === 'text' && field.maxLength !== null && entry.length > field.maxLength) errors[field.id] = `${field.label} must be ${field.maxLength} characters or fewer.`;
+    if (field.fieldType === 'number' && !Number.isFinite(Number(entry))) errors[field.id] = activeText('contacts.person.number', {field: field.label});
+    if (field.fieldType === 'text' && field.maxLength !== null && entry.length > field.maxLength) errors[field.id] = activeText('contacts.person.too_long', {field: field.label, max: field.maxLength});
   }
   const fullName = text(values.full_name);
   const email = text(values.email);
   const telephone = text(values.telephone);
-  if (!fullName.trim()) errors.full_name = 'Enter the person’s full name.';
-  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errors.email = 'Enter a valid email address.';
-  if (telephone && telephone.replace(/[^0-9]/g, '').length < 7) errors.telephone = 'Enter a phone number with at least 7 digits.';
+  if (!fullName.trim()) errors.full_name = activeText('contacts.person.name_needed');
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errors.email = activeText('contacts.person.email_invalid');
+  if (telephone && telephone.replace(/[^0-9]/g, '').length < 7) errors.telephone = activeText('contacts.person.phone_short');
   return errors;
 }
 
@@ -123,17 +124,16 @@ export function validatePerson(values: MetadataValues, extensionFields: readonly
  * values through `latest` so the person can review them.
  */
 export async function mapPersonWriteError(error: unknown, mode: 'create' | 'edit', latest?: () => Promise<{values: MetadataValues; etag: string}>): Promise<MetadataActionResult> {
-  const verb = mode === 'edit' ? 'edit' : 'add';
-  if (!(error instanceof ContactsApiError)) return {status: 'failure', category: 'network', message: 'The person could not be saved. Check your connection and try again.'};
+  if (!(error instanceof ContactsApiError)) return {status: 'failure', category: 'network', message: activeText('contacts.person.save_failed')};
   if (error.status === 400 && error.code === 'validation.failed') {
     if (error.errors.some(issue => issue.code.includes('duplicate'))) {
-      return {status: 'failure', category: 'duplicate', message: 'A person with a similar name and email may already exist. Review the details before saving again.'};
+      return {status: 'failure', category: 'duplicate', message: activeText('contacts.person.duplicate')};
     }
-    const fieldErrors = Object.fromEntries(error.errors.filter(issue => issue.field).map(issue => [issue.field, issue.detail || 'Check this value.']));
-    return {status: 'validation', fieldErrors, formError: Object.keys(fieldErrors).length ? undefined : error.detail || 'Check the highlighted fields and try again.'};
+    const fieldErrors = Object.fromEntries(error.errors.filter(issue => issue.field).map(issue => [issue.field, issue.detail || activeText('contacts.person.check_value')]));
+    return {status: 'validation', fieldErrors, formError: Object.keys(fieldErrors).length ? undefined : error.detail || activeText('page_parts.form.check_fields')};
   }
-  if (error.status === 401 || error.status === 403) return {status: 'failure', category: 'denied', message: `You do not have permission to ${verb} people in this workspace.`};
-  if (error.status === 404) return {status: 'failure', category: 'unavailable', message: 'This person may have been archived or removed. Return to people and try again.'};
+  if (error.status === 401 || error.status === 403) return {status: 'failure', category: 'denied', message: activeText('contacts.person.write_denied', {mode})};
+  if (error.status === 404) return {status: 'failure', category: 'unavailable', message: activeText('contacts.person.gone')};
   if (error.status === 409) {
     try {
       const current = await latest?.();
@@ -141,9 +141,9 @@ export async function mapPersonWriteError(error: unknown, mode: 'create' | 'edit
     } catch {
       // The latest version could not be read; fall through to a retryable failure.
     }
-    return {status: 'failure', category: 'network', message: 'This person changed since you opened it, and the latest version could not be loaded. Try again.'};
+    return {status: 'failure', category: 'network', message: activeText('contacts.person.changed_no_latest')};
   }
-  return {status: 'failure', category: 'network', message: 'The person could not be saved. Check your connection and try again.'};
+  return {status: 'failure', category: 'network', message: activeText('contacts.person.save_failed')};
 }
 
 type RecordLoad =
@@ -174,10 +174,11 @@ type PersonFormProps = {
 };
 
 function unavailable(onNavigate: (route: string) => void, title: string, description: string) {
-  return <div className="content-canvas person-form-page person-form-missing"><Alert variant="warning" title={title}>{description}</Alert><Button variant="secondary" onClick={() => onNavigate('/contacts')}>Return to people</Button></div>;
+  return <div className="content-canvas person-form-page person-form-missing"><Alert variant="warning" title={title}>{description}</Alert><Button variant="secondary" onClick={() => onNavigate('/contacts')}>{activeText('contacts.people.return')}</Button></div>;
 }
 
 export function PersonForm({onNavigate, client, personId, permissions = defaultPermissions, pluginEnabled = true, formFactor}: PersonFormProps) {
+  const t = useT();
   const responsiveFormFactor = useResponsiveFormFactor();
   const effectiveFormFactor = formFactor ?? responsiveFormFactor;
   const mode = personId ? 'edit' : 'create';
@@ -199,7 +200,8 @@ export function PersonForm({onNavigate, client, personId, permissions = defaultP
 
   const person = load.status === 'ready' ? load.record : undefined;
   const initialValues = useMemo(() => personValues(person, customNames, extensionFields), [customNames, extensionFields, person]);
-  const metadata = useMemo(() => pluginEnabled ? resolveContactsPersonForm(mode, permissions, {organisations: organisations ?? [], permissions, configuredCustomFields: customNames, extensions: extensionLoad.set}) : null, [customNames, extensionLoad.set, mode, organisations, permissions, pluginEnabled]);
+  // `t` is new with each language, and the resolved form holds words.
+  const metadata = useMemo(() => pluginEnabled ? resolveContactsPersonForm(mode, permissions, {organisations: organisations ?? [], permissions, configuredCustomFields: customNames, extensions: extensionLoad.set}) : null, [customNames, extensionLoad.set, mode, organisations, permissions, pluginEnabled, t]);
   const [saved, setSaved] = useState<PersonRecord | null>(null);
   const returnRoute = person ? `/contacts/people/${encodeURIComponent(person.id)}` : '/contacts';
   const initialEtag = person ? `${person.version}` : undefined;
@@ -224,35 +226,35 @@ export function PersonForm({onNavigate, client, personId, permissions = defaultP
     navigate: () => onNavigate(returnRoute),
   }), [client, customNames, extensionFields, mode, onNavigate, person, personId, returnRoute]);
 
-  if (mode === 'edit' && load.status === 'missing') return unavailable(onNavigate, 'Person not found', 'This person may have been archived, removed, or belong to another workspace.');
-  if (mode === 'edit' && load.status === 'denied') return unavailable(onNavigate, 'Person unavailable', 'You do not have permission to edit this person.');
-  if (mode === 'edit' && load.status === 'error') return unavailable(onNavigate, 'Person could not be loaded', 'Check your connection and try again.');
-  if (!metadata) return unavailable(onNavigate, 'Person form unavailable', 'The Contacts plugin is disabled or you do not have permission to use this form.');
-  if (fields === null || organisations === null) return unavailable(onNavigate, 'Person form could not be loaded', 'The workspace fields or organisations could not be read. Check your connection and try again.');
+  if (mode === 'edit' && load.status === 'missing') return unavailable(onNavigate, activeText('contacts.person.not_found'), activeText('contacts.person.not_found_help'));
+  if (mode === 'edit' && load.status === 'denied') return unavailable(onNavigate, activeText('contacts.person.unavailable'), activeText('contacts.person.edit_denied'));
+  if (mode === 'edit' && load.status === 'error') return unavailable(onNavigate, activeText('contacts.person.load_failed'), activeText('fields.arrange.load_failed'));
+  if (!metadata) return unavailable(onNavigate, activeText('contacts.person.form_unavailable'), activeText('contacts.person.form_unavailable_help'));
+  if (fields === null || organisations === null) return unavailable(onNavigate, activeText('contacts.person.form_failed'), activeText('contacts.person.form_failed_help'));
   // The renderer owns the typed values, so it mounts only once the record and
   // the catalogues it depends on are known; a later catalogue load must not
   // reset what the person has typed.
-  if (fields === undefined || organisations === undefined || extensionLoad.status === 'loading' || (mode === 'edit' && (load.status === 'loading' || !person))) return <div className="content-canvas person-form-page person-form-missing" role="status" aria-live="polite"><p>Loading person details…</p></div>;
-  if (person?.archived) return unavailable(onNavigate, 'Archived person', 'This record is read-only until it is restored.');
+  if (fields === undefined || organisations === undefined || extensionLoad.status === 'loading' || (mode === 'edit' && (load.status === 'loading' || !person))) return <div className="content-canvas person-form-page person-form-missing" role="status" aria-live="polite"><p>{activeText('contacts.person.loading_details')}</p></div>;
+  if (person?.archived) return unavailable(onNavigate, activeText('contacts.person.archived_title'), activeText('contacts.person.archived_help'));
 
   if (saved) {
     return <div className="content-canvas person-form-page person-form-success" role="status">
       <CheckCircle aria-hidden="true" weight="fill" />
-      <p className="app-eyebrow">{mode === 'edit' ? 'Changes saved' : 'Person added'}</p>
+      <p className="app-eyebrow">{mode === 'edit' ? activeText('contacts.person.changes_saved') : activeText('contacts.person.added')}</p>
       <h1>{saved.name}</h1>
-      <p>{mode === 'edit' ? 'The latest details are saved for this workspace.' : 'The new person is ready in this workspace.'}</p>
+      <p>{mode === 'edit' ? activeText('contacts.person.changes_saved_help') : activeText('contacts.person.added_help')}</p>
       <div className="person-form-success__actions">
-        <Button onClick={() => onNavigate(`/contacts/people/${encodeURIComponent(saved.id)}`)}>{mode === 'edit' ? 'Return to person' : 'Open person'}</Button>
-        <Button variant="secondary" onClick={() => onNavigate('/contacts')}>Return to people</Button>
+        <Button onClick={() => onNavigate(`/contacts/people/${encodeURIComponent(saved.id)}`)}>{mode === 'edit' ? activeText('contacts.person.return') : activeText('contacts.person.open')}</Button>
+        <Button variant="secondary" onClick={() => onNavigate('/contacts')}>{activeText('contacts.people.return')}</Button>
       </div>
     </div>;
   }
 
   const messages = {
-    'person.page.title': mode === 'edit' ? `Edit ${person?.name}` : 'Add person',
-    'person.page.description': mode === 'edit' ? 'Update the details your team uses while preserving safe concurrency.' : 'Start with the details your team needs to recognise and contact this person.',
-    'person.form.label': mode === 'edit' ? `Edit ${person?.name}` : 'Add person',
-    'person.guidance.version': mode === 'edit' ? `You are editing version ${person?.version}. Conflicts will not silently overwrite newer work.` : 'You can add more fields after the record is created.',
+    'person.page.title': mode === 'edit' ? activeText('shell.title.edit', {name: person?.name ?? ''}) : activeText('shell.title.add_person'),
+    'person.page.description': mode === 'edit' ? activeText('contacts.person.edit_intro') : activeText('contacts.person.add_intro'),
+    'person.form.label': mode === 'edit' ? activeAccessibleName('shell.title.edit', {name: person?.name ?? ''}) : activeText('shell.title.add_person'),
+    'person.guidance.version': mode === 'edit' ? activeText('contacts.person.version_guidance', {version: person?.version ?? 0}) : activeText('contacts.person.add_guidance'),
   };
 
   return <div className="content-canvas person-form-page person-metadata-page">

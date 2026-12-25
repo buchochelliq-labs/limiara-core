@@ -890,7 +890,7 @@ fn personal_widget_payload(widget: &crate::PersonalWidget) -> Value {
     })
 }
 
-fn record_target(record: &Record) -> String {
+pub(crate) fn record_target(record: &Record) -> String {
     format!("record:{}", record.public_id)
 }
 

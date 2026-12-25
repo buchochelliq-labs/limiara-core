@@ -70,6 +70,7 @@ can read returns `403 auth.permission_denied`.
 | `POST /objects/{api_name}/fields` | Create a field |
 | `PATCH /objects/{api_name}/fields/{field}` | Change a field; send `expected_version` |
 | `DELETE /objects/{api_name}/fields/{field}?expected_version=` | Retire a field; its values disappear from records |
+| `GET /objects/{api_name}/fields/{field}/delete/preview` | What to tell the member before that: `{"files": 3, "quick_actions": 1}`, how many [files](record-files.md) would be erased after 15 days, and how many quick actions deleted with the field |
 | `GET /objects/{api_name}/permissions` | Every workspace role with its access to the object |
 | `PUT /objects/{api_name}/permissions/{role_id}` | Set a role's access: `read`, `create`, `edit`, `delete`, `view_all`, `modify_all`, `customise` |
 | `GET /field-permissions` | The permissions a field may name, with their descriptions, for the Object Manager's pickers; needs `objects.manage` |
@@ -77,7 +78,8 @@ can read returns `403 auth.permission_denied`.
 Field types are `text`, `long_text`, `email`, `phone`, `url`, `number`,
 `currency`, `percent`, `boolean`, `date`, `date_time`, `picklist`,
 `multi_picklist`, `lookup`, `formula`, `master_detail`, `rollup`,
-`related_to`, `text_list` and `address`. A field may be `required`, `unique` (text,
+`related_to`, `text_list` and `address`; `photos` and `signature` are
+[not offered yet](record-files.md). A field may be `required`, `unique` (text,
 email, phone, URL and number types; case-insensitive), `indexed` (for filters
 and sorting) and `searchable` (text types and addresses). Text fields take a `max_length` from 1 to
 255 (255 by default), long text from 1 to 131,072, and email fields from 1
@@ -1294,6 +1296,12 @@ remove one with `PATCH` / `DELETE …/validation-rules/{name}` and
 - Rules read lookup targets whatever the saving member can see.
 - Deleting a field an active rule needs fails with
   `409 objects.field_in_use`.
+- Deleting a rule is for good. Later saves are not checked against it, and
+  records already saved stay as they are. A device that syncs with a server
+  checks its own copy of the rules, so it goes on applying this one until its
+  next sync. A plugin's own rule cannot be
+  deleted (`409 objects.plugin_owned`). The Object Manager asks before it
+  deletes a rule.
 
 ## Quick actions
 
@@ -1435,6 +1443,12 @@ nothing: running it uses the normal record create and update APIs.
   allowlist, and deleting an object deletes its own actions. Each change publishes
   its quick-action event in the same transaction and moves the workspace
   `metadata_version`, including the related actions a plugin adds.
+- Deleting an action is for good, and records it changed or made stay as they
+  are. A synced device goes on offering it until its next sync. The Object
+  Manager asks before it deletes an action.
+- `GET .../fields/{field}/delete/preview` counts, in `quick_actions`, the
+  actions a deletion would delete. It leaves out those on objects the caller
+  may not customise.
 - A synced device takes each object's actions from this `GET` with its
   other definitions (ADR 0032 §5, #236) and keeps only those it can run
   offline: their `fields` and `presets` are fields the device holds on
@@ -2142,6 +2156,11 @@ change or remove one with `expected_version`.
   100 saves per change.
 - Deleting a field an active automation needs fails with
   `409 objects.field_in_use`.
+- Deleting an automation is for good. What it already did stays, its `jobs`
+  and `runs` can no longer be read, and a job still waiting is cancelled when
+  it comes up; one already running may still finish. A synced device goes on running
+  its copy of a before-save automation until its next sync. The Object
+  Manager asks before it deletes an automation.
 - Records that after-save actions save carry `automation_id` in their
   events and audit entries.
 - `timing: "async"` runs the actions in the background shortly after the
@@ -2204,7 +2223,9 @@ changes; fields with `track_history` also keep their old and new values
 newest first with `kind` (`created`, `changed`, `deleted`, `undeleted`,
 `archived`, `unarchived`, or `updated` for a change recorded without its
 fields, as history migrated from Contacts' timeline is),
-`field`, `old_value`, `new_value`, `changed_at` and `changed_by`; owner
+`field`, `old_value`, `new_value`, `version` (the record's version the
+change made, or `null` for entries written before it was kept), `changed_at`
+and `changed_by`; owner
 changes also carry `old_user` and `new_user`. `related` names lookup values
 the caller can see, and `cursor` and `limit` (1 to 200) page through older
 entries. History follows record visibility, includes records in the recycle

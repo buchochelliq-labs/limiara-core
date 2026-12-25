@@ -36,6 +36,9 @@ pub enum Type {
     /// A multi-select picklist or text list value; only `INCLUDES` and
     /// `ISBLANK` take it.
     Multi,
+    /// The files of a photos or signature field (ADR 0055 §1): only
+    /// `ISBLANK`, of the value or its `PRIORVALUE`, and `ISCHANGED` take it.
+    Files,
     /// The type of `NULL`, which matches any other.
     Null,
 }
@@ -49,6 +52,7 @@ impl Type {
             Self::Date => "a date",
             Self::DateTime => "a date-time",
             Self::Multi => "a list of values",
+            Self::Files => "photos or a signature",
             Self::Null => "NULL",
         }
     }
@@ -66,6 +70,9 @@ pub enum Value {
     /// A text list's values (ADR 0035 G7), which `INCLUDES` compares
     /// without case.
     Tags(Vec<String>),
+    /// What a photos or signature field holds, only to tell whether it is
+    /// blank or changed. It never becomes a formula's result.
+    Files(String),
 }
 
 impl Value {
@@ -96,6 +103,7 @@ impl Value {
             Self::Multi(items) | Self::Tags(items) => {
                 Json::Array(items.iter().cloned().map(Json::String).collect())
             }
+            Self::Files(_) => Json::Null,
         }
     }
 }
@@ -485,6 +493,9 @@ pub fn compile(
 ) -> Result<Formula, FormulaError> {
     let expr = parse::parse(text)?;
     let (node, ty) = catalog.check(&expr)?;
+    if ty == Type::Files {
+        return Err(FormulaError::new(1, check::FILES_ONLY));
+    }
     if let Some(expected) = expected {
         if ty != expected && ty != Type::Null {
             return Err(FormulaError::new(
@@ -596,6 +607,7 @@ fn json_value(value: Option<&Json>, field_type: FieldType) -> Value {
             line if line.is_empty() => Value::Null,
             line => Value::Text(line),
         },
+        FieldType::Photos | FieldType::Signature => Value::Files(value.to_string()),
         _ => value
             .as_str()
             .map_or(Value::Null, |text| Value::Text(text.to_owned())),
@@ -638,6 +650,7 @@ fn as_text(value: &Value) -> String {
         Value::Date(date) => date.format("%Y-%m-%d").to_string(),
         Value::DateTime(time) => time.to_rfc3339_opts(SecondsFormat::Secs, true),
         Value::Multi(items) | Value::Tags(items) => items.join(";"),
+        Value::Files(_) => String::new(),
     }
 }
 

@@ -1,4 +1,5 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
+import {useT} from '../i18n';
 import type {MetadataInteractionAdapter} from '../plugin-ui/renderer/interactions';
 import {MetadataPageRenderer} from '../plugin-ui/renderer/MetadataPageRenderer';
 import {responsiveQueries, useResponsiveFormFactor} from '../hooks/useResponsiveFormFactor';
@@ -31,6 +32,7 @@ export function buildOrganisationDirectoryUrl(query: OrganisationDirectoryQuery,
 type Props = {search?: string; onNavigate: (route: string) => void; callerPermissions?: ReadonlySet<string>; pluginEnabled?: boolean; configuredFields?: ReadonlySet<string>; formFactor?: 'wide' | 'compact'};
 
 export function OrganisationDirectory({search, onNavigate, callerPermissions = permissions, pluginEnabled = true, configuredFields, formFactor}: Props) {
+  const t = useT();
   const initial = useMemo(() => readOrganisationDirectoryLocation(search), [search]);
   const [query, setQuery] = useState(initial.query);
   const [state, setState] = useState(initial.state);
@@ -48,14 +50,14 @@ export function OrganisationDirectory({search, onNavigate, callerPermissions = p
     setState(next.state);
   }, [search]);
 
-  useEffect(() => { document.title = 'Organisations - Limiara'; }, []);
+  useEffect(() => { document.title = t('shell.document_title', {page: t('shell.title.organisations')}); }, [t]);
   useEffect(() => {
     if (!effectiveCompact || !query.selected || previousSelected.current === query.selected) { previousSelected.current = query.selected; return; }
     previousSelected.current = query.selected;
     requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-metadata-node="organisation-preview"]')?.focus());
   }, [effectiveCompact, query.selected]);
 
-  const resolved = useMemo(() => resolveContactsOrganisationDirectory({query: effectiveQuery, state, pluginEnabled, permissions: callerPermissions, configuredFields}), [callerPermissions, configuredFields, effectiveQuery, pluginEnabled, state]);
+  const resolved = useMemo(() => resolveContactsOrganisationDirectory({query: effectiveQuery, state, pluginEnabled, permissions: callerPermissions, configuredFields}), [callerPermissions, configuredFields, effectiveQuery, pluginEnabled, state, t]);
   const commit = (next: OrganisationDirectoryQuery) => {
     const safe = customAvailable ? next : {...next, status: 'All' as const};
     setQuery(safe);

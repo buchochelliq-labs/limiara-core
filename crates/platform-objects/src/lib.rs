@@ -42,6 +42,8 @@ pub mod device_pins;
 pub mod drafts;
 pub mod events;
 pub mod field_security;
+pub mod file_fields;
+pub mod file_values;
 pub mod formula;
 pub mod formula_fields;
 pub mod guided_creates;
@@ -113,6 +115,10 @@ pub use drafts::{
     DRAFT_EXPIRY_DAYS_MIN,
 };
 pub use field_security::{FieldAccess, FieldSecurity, FIELD_NOT_WRITABLE};
+pub use file_fields::{
+    AcceptedFile, ChangedAfterSigning, CleanImage, FileDetails, FileSave, FileTarget, ImageRefused,
+    PhotoSource, RemovedFile, Unprepared,
+};
 pub use guided_creates::{
     PluginGuidedCreateIssue, ResolvedCreateOption, ResolvedCreateRecord, ResolvedGuidedCreate,
     ResolvedGuidedStep, ResolvedRelationship, ResolvedSet,
@@ -156,7 +162,7 @@ pub use replica_observer::{
 };
 pub use reports::{CreateReport, Report, ReportChart, ReportVisibility, UpdateReport};
 pub use search::{SearchGroup, SearchHit, SearchRequest};
-pub use service::{FieldRules, MutationContext, ObjectService};
+pub use service::{FieldDeletionPreview, FieldRules, MutationContext, ObjectService};
 pub use sharing::{GranteeKind, RecordRights, RecordShare, ShareAccess, Visibility};
 pub use source::{Assistant, MutationSource, SourceDetail, SourceKind};
 pub use store::{ObjectStore, ObjectTx, RollupQuery};
