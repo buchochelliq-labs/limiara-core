@@ -25,7 +25,7 @@ Anyone may change these, and nobody can change them for you.
 | **Language** | The language of the app in this browser or device | Everywhere |
 | **Appearance** | Your theme, and light or dark | Everywhere |
 | **Ask when I arrive** | Asks whether you are starting when you reach a visit | iPhone, off by default |
-| **Lock screen** | Shows the visit in progress on the lock screen | iPhone, off by default |
+| **Lock screen** | Shows the visit you are on the way to or working on, on the lock screen | iPhone, off by default |
 | **Reminders** | Reminds you before the next visit | iPhone, off by default |
 | **Battery use** | Shows what the app costs, and lets you share a daily summary with your administrators | iPhone, sharing off by default |
 

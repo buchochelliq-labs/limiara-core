@@ -63,8 +63,8 @@ there.
 - pick a customer from your Contacts, or save one to them where the
   workspace allows it;
 - address suggestions, and today's visits on a map;
-- a reminder before the next visit, a question when you arrive, and the visit
-  in progress on the lock screen. Each is off until you turn it on.
+- a reminder before the next visit, a question when you arrive, and, on
+  the lock screen, the visit you are on the way to or working on. Each is off until you turn it on.
 
 **For whoever sets it up:** objects, fields, rules, automations and access.
 See the [administrator's guide](../admin/index.md).
