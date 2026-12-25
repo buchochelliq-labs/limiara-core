@@ -1,4 +1,5 @@
 import personDetailDocument from '../../../../plugins/contacts/ui/pages/person-detail.json';
+import {activeText} from '../i18n';
 import type {CollectionItem, ExtensionContribution, PageDefinition, ResolvedPage, UiNode} from '../plugin-ui/contracts';
 import {applicableInsideContributions, composeInsideContributions} from '../plugin-ui/compose';
 import type {ActivityEntry, PersonRecord} from './api';
@@ -16,12 +17,12 @@ function allowed(permission: string | undefined, permissions: ReadonlySet<string
 
 function stateRoot(state: Exclude<PersonDetailState, 'ready' | 'archived' | 'version-changed'>): UiNode {
   const states = {
-    loading: ['loading', 'Loading person', 'Contact details are loading.'],
-    missing: ['unavailable', 'Person not found', 'This person may have been archived, removed, or belong to another workspace.'],
-    denied: ['denied', 'Person unavailable', 'You do not have permission to view this person.'],
-    error: ['error', 'Person could not be loaded', 'Check your connection and try again.'],
-    disabled: ['unavailable', 'Person unavailable', 'The Contacts plugin is disabled for this workspace.'],
-    'workspace-changed': ['unavailable', 'Person unavailable', 'This person belongs to a different workspace. Return to people to continue.'],
+    loading: ['loading', activeText('contacts.person.loading'), activeText('contacts.person.details_loading')],
+    missing: ['unavailable', activeText('contacts.person.not_found'), activeText('contacts.person.not_found_help')],
+    denied: ['denied', activeText('contacts.person.unavailable'), activeText('contacts.person.view_denied')],
+    error: ['error', activeText('contacts.person.load_failed'), activeText('fields.arrange.load_failed')],
+    disabled: ['unavailable', activeText('contacts.person.unavailable'), activeText('contacts.plugin_disabled')],
+    'workspace-changed': ['unavailable', activeText('contacts.person.unavailable'), activeText('contacts.person.other_workspace')],
   } as const;
   const [variant, title, description] = states[state];
   return {id: `person-${state}`, component: 'platform.ui.state', props: {variant, title, description}};
@@ -74,17 +75,17 @@ export function resolveContactsPersonDetail(options: {
   const record = mayExposeRecord && person ? {
     id: person.id,
     title: person.name,
-    description: [person.role, person.organisation].filter(Boolean).join(' at ') || undefined,
+    description: person.role && person.organisation ? activeText('contacts.person.role_at', {role: person.role, organisation: person.organisation}) : person.role || person.organisation || undefined,
     archived,
     values: personRecordValues(person, fields),
   } : undefined;
-  const organisation: CollectionItem[] = mayExposeRecord && person?.organisationId ? [{id: person.organisationId, title: person.organisation, description: 'Organisation'}] : [];
+  const organisation: CollectionItem[] = mayExposeRecord && person?.organisationId ? [{id: person.organisationId, title: person.organisation, description: activeText('contacts.organisation')}] : [];
   const stage = mayExposeRecord && fieldIds.has('relationship_type__c') && typeof person?.customFields.relationship_type__c === 'string' ? person.customFields.relationship_type__c : '';
   const activityItems: CollectionItem[] = mayExposeRecord ? activity.map(entry => ({
     id: entry.id,
     title: activityTitle(entry.action),
-    description: `Version ${entry.version}`,
-    values: {occurred_at: entry.occurredAt, actor: entry.actorId ? 'A team member' : ''},
+    description: activeText('contacts.activity.version', {version: entry.version}),
+    values: {occurred_at: entry.occurredAt, actor: entry.actorId ? activeText('contacts.activity.member') : ''},
   })) : [];
   const page: ResolvedPage = {
     page_id: definition.id,
@@ -102,11 +103,11 @@ export function resolveContactsPersonDetail(options: {
 }
 
 function activityTitle(action: string) {
-  if (action === 'created') return 'Person created';
-  if (action === 'updated') return 'Person updated';
-  if (action === 'archived') return 'Person archived';
-  if (action === 'unarchived') return 'Person restored from the archive';
-  if (action === 'deleted') return 'Person moved to the recycle bin';
-  if (action === 'undeleted') return 'Person restored from the recycle bin';
+  if (action === 'created') return activeText('contacts.activity.created');
+  if (action === 'updated') return activeText('contacts.activity.updated');
+  if (action === 'archived') return activeText('contacts.activity.archived');
+  if (action === 'unarchived') return activeText('contacts.activity.unarchived');
+  if (action === 'deleted') return activeText('contacts.activity.deleted');
+  if (action === 'undeleted') return activeText('contacts.activity.undeleted');
   return action.replace(/[-_]/g, ' ').replace(/^./, first => first.toUpperCase());
 }

@@ -1,2 +1,2 @@
 /* Draft, not reviewed: only builds that preview languages hold it (ADR 0042 §10). */
-"NSCameraUsageDescription" = "O Limiara usa a câmara quando tira uma fotografia para um registo. A fotografia fica no seu espaço de trabalho e não é acrescentada à sua fototeca.";
+"NSCameraUsageDescription" = "O Limiara usa a câmara quando tira uma fotografia para um registo. A fotografia fica no seu espaço de trabalho e não é adicionada à sua fototeca.";

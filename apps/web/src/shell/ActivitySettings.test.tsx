@@ -189,11 +189,11 @@ describe('Settings → Lock screen (ADR 0054 §7)', () => {
     await until(() => container.querySelector('h1')?.textContent === 'Ecrã bloqueado');
     expect(client.state).toHaveBeenCalledWith('pt-PT', expect.anything());
     expect(container.querySelector('h1')?.textContent).toBe('Ecrã bloqueado');
-    expect(said()).toContain('O ecrã bloqueado mostra «Task in progress» e o tempo decorrido desde o início.');
-    expect(container.textContent).toContain('Ninguém a pode ligar por si.');
-    await press('Ligar');
+    expect(said()).toContain('O ecrã bloqueado mostra “Task in progress” e o tempo decorrido desde o início.');
+    expect(container.textContent).toContain('Ninguém a pode ativar por si.');
+    await press('Ativar');
     expect(client.change).toHaveBeenCalledWith({activity: 'example.plugin:in_progress', enabled: true, language: 'pt-PT'});
-    expect(status()).toBe('Ligado');
+    expect(status()).toBe('Ativado');
   });
 });
 

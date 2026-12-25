@@ -54,9 +54,11 @@ ledger_count=$("${compose[@]}" exec --no-TTY postgres \
 api_port=$("${compose[@]}" port api 8080 | awk -F: '{print $NF}')
 api_base="http://127.0.0.1:${api_port}"
 login_headers=$(curl --silent --dump-header - --output /dev/null "$api_base/auth/oidc/login")
-printf '%s' "$login_headers" | grep -q '^HTTP/.* 307 '
-printf '%s' "$login_headers" | grep -q 'code_challenge_method=S256'
-printf '%s' "$login_headers" | grep -q 'state='
+# Searched as text and not through a pipe: `grep -q` stops at its first match,
+# and with pipefail a command still writing to it then fails the check.
+grep -q '^HTTP/.* 307 ' <<<"$login_headers"
+grep -q 'code_challenge_method=S256' <<<"$login_headers"
+grep -q 'state=' <<<"$login_headers"
 [[ "$(curl --silent --output /dev/null --write-out '%{http_code}' "$api_base/auth/oidc/callback?code=invalid&state=invalid")" == "401" ]]
 member_token="compose-member-session-token"
 member_hash=$(printf '%s' "$member_token" | sha256sum | awk '{print $1}')
@@ -224,9 +226,9 @@ curl --fail --silent --header "Cookie: platform_session=$member_token" \
   "$web_base/api/v1/workspaces/018f0000-0000-7000-8000-000000000001/ui/contributions" |
   node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{if(!JSON.parse(s).navigation.some(n=>n.id==="contacts"))process.exit(1)})'
 [[ "$(curl --silent --output /dev/null --write-out '%{http_code}' "$web_base/auth/oidc/callback?code=invalid&state=invalid")" == "401" ]]
-curl --silent --dump-header - --output /dev/null --header "x-request-id: 018f0000-0000-7000-8000-0000000004aa" \
-  --header "Cookie: platform_session=$member_token" "$web_base/api/v1/me" |
-  tr -d '\r' | grep --ignore-case --quiet '^x-request-id: 018f0000-0000-7000-8000-0000000004aa$'
+proxied_headers=$(curl --silent --dump-header - --output /dev/null --header "x-request-id: 018f0000-0000-7000-8000-0000000004aa" \
+  --header "Cookie: platform_session=$member_token" "$web_base/api/v1/me" | tr -d '\r')
+grep --ignore-case --quiet '^x-request-id: 018f0000-0000-7000-8000-0000000004aa$' <<<"$proxied_headers"
 
 "${compose[@]}" exec --no-TTY postgres \
   psql --username platform_bootstrap --dbname platform --tuples-only --no-align \

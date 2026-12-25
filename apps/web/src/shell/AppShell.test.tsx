@@ -130,7 +130,7 @@ describe('plugin-aware application shell', () => {
 
   it('renders a deep-linked person editing route inside the shell', () => {
     const markup = render('ready', '/contacts/people/maya-patel/edit');
-    expect(markup).toContain('>Edit Maya Patel</h1>');
+    expect(markup.replace(/[\u2068\u2069]/g, '')).toContain('>Edit Maya Patel</h1>');
     expect(markup).toContain('Save changes');
     expect(markup).toContain('maya@northstar.example');
   });

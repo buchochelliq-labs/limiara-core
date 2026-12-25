@@ -1,5 +1,8 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState, type RefObject} from 'react';
 import {Alert, Button, EmptyState, Skeleton} from '../components/ui';
+import {activeText, useT} from '../i18n';
+import {formatLocale} from '../i18n/format';
+import {actionName} from '../device/actionNames';
 import {duration} from '../device/BatteryReports';
 import {SharedEnergyApiError, type SharedDay, type SharedDevice, type SharedEnergyClient} from './energy';
 import '../objects/objects.css';
@@ -17,21 +20,14 @@ export type DeviceEnergyLoad =
   | {status: 'denied'}
   | {status: 'unavailable'};
 
-const platformNames: Record<string, string> = {ios: 'iPhone or iPad', android: 'Android'};
-
-function actionName(name: string): string {
-  const words = name.replace(/_/g, ' ');
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
-
-function count(value: number): string {
-  return new Intl.NumberFormat().format(value);
+function platformName(platform: string): string | null {
+  return platform === 'ios' ? activeText('device_energy.platform.ios') : platform === 'android' ? 'Android' : null;
 }
 
 function dayLabel(day: string): string {
   const [year, month, date] = day.split('-').map(Number);
   const value = new Date(year ?? 0, (month ?? 1) - 1, date ?? 1);
-  return Number.isNaN(value.getTime()) ? day : value.toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'});
+  return Number.isNaN(value.getTime()) ? day : value.toLocaleDateString(formatLocale(), {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'});
 }
 
 /** A device as the table heads it: what the response carries, and its position when it carries no name. */
@@ -41,12 +37,12 @@ function columns(rows: SharedDay[]): Column[] {
   const seen = new Map<string, Column>();
   for (const row of rows) {
     if (seen.has(row.device.id)) continue;
-    const label = row.device.name ?? `Device ${seen.size + 1}`;
+    const label = row.device.name ?? activeText('device_energy.unnamed', {number: seen.size + 1});
     const detail = [
-      row.device.member ? (row.device.member.name ?? 'Former member') : null,
-      row.model || platformNames[row.device.platform] || null,
+      row.device.member ? (row.device.member.name ?? activeText('common.former_member')) : null,
+      row.model || platformName(row.device.platform),
       row.osVersion || null,
-      row.appVersion ? `app ${row.appVersion}` : null,
+      row.appVersion ? activeText('device_energy.app', {version: row.appVersion}) : null,
     ].filter((part): part is string => Boolean(part)).join(' · ');
     seen.set(row.device.id, {device: row.device, label, detail});
   }
@@ -90,11 +86,12 @@ function DeviceHead({column}: {column: Column}) {
 }
 
 function ActionTable({rows, devices}: {rows: SharedDay[]; devices: Column[]}) {
+  const t = useT();
   const actions = byAction(rows);
-  if (actions.length === 0) return <p className="device-battery__hint">No marked actions ran on the days shared.</p>;
+  if (actions.length === 0) return <p className="device-battery__hint">{t('device_energy.actions.none')}</p>;
   return <div className="object-table-wrap"><table className="object-table">
-    <caption>Each action’s runs and processor time on each device over the days shown, busiest action first</caption>
-    <thead><tr><th scope="col">Action</th>{devices.map(column => <DeviceHead key={column.device.id} column={column} />)}</tr></thead>
+    <caption>{t('device_energy.actions.caption')}</caption>
+    <thead><tr><th scope="col">{t('device_energy.action')}</th>{devices.map(column => <DeviceHead key={column.device.id} column={column} />)}</tr></thead>
     <tbody>{actions.map(action => <tr key={action.name}>
       <th scope="row">{actionName(action.name)}</th>
       {devices.map(column => {
@@ -102,8 +99,8 @@ function ActionTable({rows, devices}: {rows: SharedDay[]; devices: Column[]}) {
         if (!totals) return <td key={column.device.id}>—</td>;
         const average = totals.count > 0 ? totals.weightedSeconds / totals.count : 0;
         return <td key={column.device.id}>
-          {count(totals.count)} {totals.count === 1 ? 'run' : 'runs'}, {duration(totals.cpuSeconds)} processor time
-          {average > 0 && <><br /><small>{duration(average)} each on average</small></>}
+          {t('device_energy.cell.runs', {count: totals.count, time: duration(totals.cpuSeconds)})}
+          {average > 0 && <><br /><small>{t('device_energy.cell.average', {time: duration(average)})}</small></>}
         </td>;
       })}
     </tr>)}</tbody>
@@ -111,9 +108,10 @@ function ActionTable({rows, devices}: {rows: SharedDay[]; devices: Column[]}) {
 }
 
 function DayTable({rows, devices}: {rows: SharedDay[]; devices: Column[]}) {
+  const t = useT();
   return <div className="object-table-wrap"><table className="object-table">
-    <caption>Each device’s processor time and time on screen, by day, newest first</caption>
-    <thead><tr><th scope="col">Day</th>{devices.map(column => <DeviceHead key={column.device.id} column={column} />)}</tr></thead>
+    <caption>{t('device_energy.days.caption')}</caption>
+    <thead><tr><th scope="col">{t('device_energy.day')}</th>{devices.map(column => <DeviceHead key={column.device.id} column={column} />)}</tr></thead>
     <tbody>{byDay(rows).map(entry => <tr key={entry.day}>
       <th scope="row">{dayLabel(entry.day)}</th>
       {devices.map(column => {
@@ -121,8 +119,8 @@ function DayTable({rows, devices}: {rows: SharedDay[]; devices: Column[]}) {
         if (!row) return <td key={column.device.id}>—</td>;
         const runs = row.actions.reduce((sum, action) => sum + action.count, 0);
         return <td key={column.device.id}>
-          {duration(row.totals.cpuSeconds)} processor time
-          <br /><small>{duration(row.totals.foregroundSeconds)} on screen · {count(runs)} marked {runs === 1 ? 'action' : 'actions'}</small>
+          {t('device_energy.cell.processor', {time: duration(row.totals.cpuSeconds)})}
+          <br /><small>{t('device_energy.cell.screen', {time: duration(row.totals.foregroundSeconds), count: runs})}</small>
         </td>;
       })}
     </tr>)}</tbody>
@@ -145,33 +143,35 @@ export function DeviceEnergyView({load, period, view, headingRef, onNavigate, on
   onMore: () => void;
 }) {
   const rows = load.status === 'ready' ? load.rows : [];
-  const devices = useMemo(() => columns(rows), [rows]);
+  const t = useT();
+  // `t` is new with each language, and an unnamed device's heading holds words.
+  const devices = useMemo(() => columns(rows), [rows, t]);
   return <div className="content-canvas object-page">
     <header className="page-header"><div>
-      <p className="page-header__breadcrumb"><a href="/settings" onClick={event => { event.preventDefault(); onNavigate('/settings'); }}>Settings</a></p>
-      <h1 ref={headingRef} tabIndex={-1}>Battery use by device</h1>
-      <p>Daily battery summaries that members chose to share from their phones: what the app’s actions cost on each device. Members can stop sharing at any time, which deletes what their phone sent.</p>
+      <p className="page-header__breadcrumb"><a href="/settings" onClick={event => { event.preventDefault(); onNavigate('/settings'); }}>{t('settings.title')}</a></p>
+      <h1 ref={headingRef} tabIndex={-1}>{t('settings.device_energy.title')}</h1>
+      <p>{t('device_energy.intro')}</p>
     </div></header>
-    {load.status === 'denied' && <Alert variant="warning" title="You cannot see the battery use devices shared">Ask an administrator for the permission to read devices’ battery use.</Alert>}
-    {load.status !== 'denied' && <div className="device-energy__controls" role="group" aria-label="What to compare">
-      <label htmlFor="device-energy-period">Period</label>
+    {load.status === 'denied' && <Alert variant="warning" title={t('device_energy.denied_title')}>{t('device_energy.denied')}</Alert>}
+    {load.status !== 'denied' && <div className="device-energy__controls" role="group" aria-label={t('device_energy.controls')}>
+      <label htmlFor="device-energy-period">{t('device_energy.period')}</label>
       <select id="device-energy-period" value={period} onChange={event => onPeriod(Number(event.target.value) as Period)}>
-        {periods.map(days => <option key={days} value={days}>Last {days} days</option>)}
+        {periods.map(days => <option key={days} value={days}>{t('device_energy.last_days', {days})}</option>)}
       </select>
-      <label htmlFor="device-energy-view">Compare</label>
+      <label htmlFor="device-energy-view">{t('device_energy.compare')}</label>
       <select id="device-energy-view" value={view} onChange={event => onView(event.target.value === 'day' ? 'day' : 'action')}>
-        <option value="action">Per action</option>
-        <option value="day">Per day</option>
+        <option value="action">{t('device_energy.per_action')}</option>
+        <option value="day">{t('device_energy.per_day')}</option>
       </select>
     </div>}
-    {load.status === 'loading' && <Skeleton label="Loading the battery use devices shared" lines={4} />}
-    {load.status === 'unavailable' && <div className="object-page__state"><Alert variant="danger" title="The battery use devices shared could not be loaded">Try again in a moment.</Alert><Button variant="secondary" onClick={onRetry}>Try again</Button></div>}
-    {load.status === 'ready' && rows.length === 0 && <EmptyState title="No device has shared its battery use" description="A member turns sharing on in the app, under Battery use; each phone then sends one summary a day." />}
+    {load.status === 'loading' && <Skeleton label={t('device_energy.loading')} lines={4} />}
+    {load.status === 'unavailable' && <div className="object-page__state"><Alert variant="danger" title={t('device_energy.failed')}>{t('common.try_again_soon')}</Alert><Button variant="secondary" onClick={onRetry}>{t('common.try_again')}</Button></div>}
+    {load.status === 'ready' && rows.length === 0 && <EmptyState title={t('device_energy.empty_title')} description={t('device_energy.empty')} />}
     {load.status === 'ready' && rows.length > 0 && <>
-      <p className="device-battery__hint" role="status">{count(rows.length)} daily {rows.length === 1 ? 'summary' : 'summaries'} from {count(devices.length)} {devices.length === 1 ? 'device' : 'devices'}{load.next ? ' so far' : ''}.</p>
+      <p className="device-battery__hint" role="status">{t(load.next ? 'device_energy.count_so_far' : 'device_energy.count', {rows: rows.length, devices: devices.length})}</p>
       {view === 'action' ? <ActionTable rows={rows} devices={devices} /> : <DayTable rows={rows} devices={devices} />}
-      {load.moreFailed && <Alert variant="danger" title="More days could not be loaded">Try again in a moment.</Alert>}
-      {load.next && <Button variant="secondary" loading={load.loadingMore} onClick={onMore}>Load more days</Button>}
+      {load.moreFailed && <Alert variant="danger" title={t('device_energy.more_failed')}>{t('common.try_again_soon')}</Alert>}
+      {load.next && <Button variant="secondary" loading={load.loadingMore} onClick={onMore}>{t('device_energy.more')}</Button>}
     </>}
   </div>;
 }
@@ -184,6 +184,7 @@ export function DeviceEnergyPage({client, canRead, onNavigate, headingRef}: {
   onNavigate: (route: string) => void;
   headingRef?: RefObject<HTMLHeadingElement | null>;
 }) {
+  const t = useT();
   const [load, setLoad] = useState<DeviceEnergyLoad>(canRead ? {status: 'loading'} : {status: 'denied'});
   const [period, setPeriod] = useState<Period>(30);
   const [view, setView] = useState<View>('action');
@@ -192,7 +193,7 @@ export function DeviceEnergyPage({client, canRead, onNavigate, headingRef}: {
   // more days asked for under it, so its rows and cursor never land in another query's results.
   const query = useRef<AbortController>(undefined);
 
-  useEffect(() => { document.title = 'Battery use by device - Limiara'; }, []);
+  useEffect(() => { document.title = t('shell.document_title', {page: t('settings.device_energy.title')}); }, [t]);
 
   useEffect(() => {
     if (!canRead) {

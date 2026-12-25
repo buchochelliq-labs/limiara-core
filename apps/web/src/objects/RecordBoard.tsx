@@ -7,7 +7,7 @@ import {BOARD_PAGE, boardColumns, canMoveCards, cardFieldsOf, columnTotal, moves
 import {pageOf} from './boardGesture';
 import {BoardMoveMenu} from './BoardMoveMenu';
 import {BoardUndoToast} from './BoardUndoToast';
-import {issueMessage} from './issues';
+import {fieldIssueMessage} from './issues';
 import {useBoardDrag} from './useBoardDrag';
 import './RecordBoard.css';
 
@@ -117,7 +117,7 @@ export function RecordBoard({client, object, field, search, status = 'active', o
     const values = {record: record.name, stage: labelOf(to)};
     if (reason instanceof ObjectsApiError) {
       if (reason.reason === 'conflict') return {text: t('board.problem.conflict', values), details: [], reload: true};
-      if (reason.reason === 'invalid') return {text: t('board.problem.invalid', values), details: reason.issues.map(issue => issueMessage(issue, t)).filter(Boolean)};
+      if (reason.reason === 'invalid') return {text: t('board.problem.invalid', values), details: reason.issues.map(issue => fieldIssueMessage(issue, object, t)).filter(Boolean)};
       if (reason.reason === 'denied') return {text: t('board.problem.denied', values), details: []};
       return {text: t('board.problem.other', {...values, reason: reason.message}), details: []};
     }

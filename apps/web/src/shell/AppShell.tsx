@@ -225,9 +225,10 @@ function ShellNavigation({model, route, search = '', app, offersBin, onNavigate,
   </nav>;
 }
 
-function partOfDay(now: Date): 'morning' | 'afternoon' | 'evening' {
+/** Languages turn to their evening greeting at different hours, so 18:00 to 20:00 is a part of its own and each catalogue says which greeting it takes. */
+function partOfDay(now: Date): 'morning' | 'afternoon' | 'early_evening' | 'evening' {
   const hour = now.getHours();
-  return hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening';
+  return hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : hour < 20 ? 'early_evening' : 'evening';
 }
 
 /** The shell's text for each reason it shows no features (ADR 0042 §3). */

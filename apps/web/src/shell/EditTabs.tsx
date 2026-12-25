@@ -116,8 +116,8 @@ export function EditTabs({layout, onCancel, onDone}: {layout: TabLayout; onCance
               <span className="edit-tabs__handle" aria-hidden="true" onPointerDown={event => startDrag(event, index)} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={() => setDrag(undefined)}><DotsSixVertical weight="bold" /></span>
               <Tile area={area} />
               <span className="edit-tabs__label">{area.label}</span>
-              <IconButton variant="quiet" label={t('shell.tabs.move_up', {area: area.label})} icon={<ArrowUp aria-hidden="true" />} disabled={index === 0} onClick={() => move(index, index - 1)} />
-              <IconButton variant="quiet" label={t('shell.tabs.move_down', {area: area.label})} icon={<ArrowDown aria-hidden="true" />} disabled={index === inBar.length - 1} onClick={() => move(index, index + 1)} />
+              <IconButton variant="quiet" label={t.accessibleName('shell.tabs.move_up', {area: area.label})} icon={<ArrowUp aria-hidden="true" />} disabled={index === 0} onClick={() => move(index, index - 1)} />
+              <IconButton variant="quiet" label={t.accessibleName('shell.tabs.move_down', {area: area.label})} icon={<ArrowDown aria-hidden="true" />} disabled={index === inBar.length - 1} onClick={() => move(index, index + 1)} />
             </li>;
           })}
         </ol>
