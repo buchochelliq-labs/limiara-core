@@ -44,10 +44,9 @@ suggestion you tap. Names, phone numbers and notes do not. To stop it, see
 
 ## A customer without a job
 
-1. In the menu, tap **All features**.
-2. Tap **More**, then **People** or **Organisations**.
-3. Tap **New person** or **New organisation**.
-4. Fill in what you know. A person needs a **Last name**. Tap **Save**.
+1. In **Jobs**, tap **More**, then **People** or **Organisations**.
+2. Tap **New person** or **New organisation**.
+3. Fill in what you know. A person needs a **Last name**. Tap **Save**.
 
 ## Save a customer to your iPhone's Contacts
 

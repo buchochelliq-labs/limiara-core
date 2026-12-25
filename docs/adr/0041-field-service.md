@@ -449,7 +449,9 @@ member can choose which app opens. As built:
   is unchanged. An order arranges; it grants nothing.
 - **The choice in Settings.** **Settings → Open the app in** lists the apps
   the member can use and marks the default. It is hidden when there is only
-  one. The member's default is still kept in browser storage and not on the
+  one, as with only Field Service and Contacts on: Jobs then covers every
+  entry, so there is no **All features** either, and a stored choice of it is
+  skipped. The member's default is still kept in browser storage and not on the
   server as **Default** above intends, so it and the device choice reach
   equally far. Settings therefore shows one choice, and making it replaces
   both. The app menu keeps its two. Switching apps is for the visit and
@@ -459,6 +461,8 @@ member can choose which app opens. As built:
   not yet on the engine or not readable by the member. They come last so the
   phone's bar keeps Today, Requests, Jobs and Visits. The visits calendar,
   which was the fifth tab, joins customers in **More** while they are listed.
+  A server workspace whose navigation keeps the Contacts pages (ADR 0035 §3)
+  has its apps' items for people and organisations opened there too.
 - **An app needs something of its own.** An app that lists its plugin's own
   objects or reports is offered only to a member who can read one of them.
   Otherwise reading people alone would offer Jobs, and open it first.

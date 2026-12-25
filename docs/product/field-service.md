@@ -44,20 +44,27 @@ that lasts until Limiara next starts. Jobs holds, in order:
 - **People** and **Organisations**, your customers, while Contacts is on and
   you may see them. In a workspace on a server they appear here once its
   contacts have [moved to the object engine](../adr/0035-contacts-on-the-object-engine.md);
-  until then they stay under **All features**.
+  until then they stay under **All features**. They open the same pages as
+  there, so a workspace that arranged its Contacts pages keeps them.
 
 On a phone the bar at the bottom shows Today, Requests, Jobs and Visits.
-The calendar and your customers are under **More**, where **Edit tabs**
-puts any of them in the bar.
+While your customers are listed, they and the calendar are under **More**,
+where **Edit tabs** puts any of them in the bar. Otherwise the calendar is
+the fifth button.
 
 Your choice of app is kept in this browser or on this device, for one
 workspace. A backup does not hold it: restored on another phone, the
 workspace opens in Jobs until you choose again.
 
+**All features** and **Open the app in** are there only while there is
+something else to open. With only Field Service and Contacts on, Jobs has
+everything, so neither is shown and the app opens in Jobs, whatever was
+chosen before.
+
 Like every app, Jobs only arranges navigation and grants nothing. Each
 member sees only the items whose objects they may read, and a member who
-may read no requests, jobs or visits is not offered the app. Requests, jobs and visits
-stay under **All features** too.
+may read no requests, jobs or visits is not offered the app. Its items are
+under **All features** too, while that is shown.
 
 Jobs opens on its Today home (ADR 0041 §5, §7): the greeting, then its
 cards, then its items under **In Jobs**. It lists five cards, in this

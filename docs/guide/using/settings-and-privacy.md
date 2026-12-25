@@ -68,6 +68,14 @@ language set for Limiara in the iPhone's Settings.
 
 **Settings**, then **Appearance**, changes the colours and chooses light or dark.
 
+## Open the app in
+
+**Settings**, then **Open the app in**, chooses what you see first: **Jobs**,
+**Sales** or **All features**. It counts from the next time the app starts.
+
+The choice is for this workspace on this phone. A backup does not keep it. You see
+this setting only when there is more than one thing to open.
+
 ## In the iPhone's own Settings
 
 Find **Limiara** in the list of apps. There you allow or refuse location,

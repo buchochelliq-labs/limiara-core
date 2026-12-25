@@ -31,8 +31,8 @@ Type the address in the boxes. Check your signal, and **Address lookup** in
 
 **I cannot find my customers**
 
-They are under **All features**, not **Jobs**. Tap the menu, **All features**,
-**More**, then **People**.
+In **Jobs**, tap **More**, then **People** or **Organisations**. If they are not
+there, open **Features** in the menu and turn on **Contacts**.
 
 ## On the day
 

@@ -29,19 +29,22 @@ here.
 
 ![The first screen, with Oak Lane Plumbing typed as the workspace name and Sam Reed as your name](./assets/create-workspace.png){width=320}
 
-## Go to Jobs
+## Find your way around
 
-The app opens in **Sales** the first time. For day-to-day work you want **Jobs**.
+The app opens in **Jobs**, for day-to-day work. It has five buttons at the bottom:
 
-1. Tap the menu, the three lines at the top left.
-2. Under **Apps**, tap **Jobs**.
-3. Open the menu again and tap **Make Jobs my default**. From now on the app
-   opens there.
+- **Today**: what is next.
+- **Requests**: what customers asked for that you have not agreed to yet.
+- **Jobs**: the work you agreed to.
+- **Visits**: each trip for a job.
+- **More**: **Visits calendar**, and your customers in **People** and
+  **Organisations**.
 
-**Jobs** has five buttons at the bottom: **Today**, **Requests**, **Jobs**,
-**Visits** and **Visits calendar**. A request is something a customer asked for that
-you have not agreed to yet. A visit is one trip for a job. To see your customers, leads and tasks,
-choose **All features** in the same menu.
+Leads are in **Sales**. Tasks are in **All features**, which has everything. To
+go there, tap the menu, the three lines at the top left, and choose under
+**Apps**.
+
+To open somewhere other than **Jobs**, go to **Settings**, then **Open the app in**.
 
 ## What "kept on the phone" means
 
