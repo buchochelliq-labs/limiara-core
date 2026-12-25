@@ -306,6 +306,7 @@ export function RestoreBackup({actions, disabled, onRestored}: {actions: BackupA
   const [key, setKey] = useState('');
   const [error, setError] = useState<string>();
   const [message, setMessage] = useState<string>();
+  const [featuresOff, setFeaturesOff] = useState<string[]>([]);
 
   const restore = async (retry: boolean) => {
     setBusy(true);
@@ -317,6 +318,7 @@ export function RestoreBackup({actions, disabled, onRestored}: {actions: BackupA
       setKey('');
       if (restored) {
         setMessage(t('device.restore.done', {name: restored.name}));
+        setFeaturesOff(restored.featuresOff);
         onRestored(restored);
       }
     } catch (reason) {
@@ -342,7 +344,7 @@ export function RestoreBackup({actions, disabled, onRestored}: {actions: BackupA
   };
 
   return <div className="device-gate__restore">
-    {message && <div role="status"><p>{message}</p><p>{t('device.restore.own_choices')}</p></div>}
+    {message && <div role="status"><p>{message}</p><p>{t('device.restore.own_choices')}</p>{featuresOff.length > 0 && <p>{t('device.restore.features_off', {count: featuresOff.length, features: t.intl.formatList(featuresOff, {type: 'conjunction'})})}</p>}</div>}
     {!needsKey && <>
       {error && <p className="device-gate__error" role="alert">{error}</p>}
       <Button variant="secondary" loading={busy} disabled={disabled} onClick={() => void restore(false)}>{t('device.restore.start')}</Button>

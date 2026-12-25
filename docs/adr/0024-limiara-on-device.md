@@ -1395,7 +1395,9 @@ follow in the shell and the web app.
     deleting forgets the key here.)*
   - *(2026-12-25)* After a restore the app says that what each device
     chooses for itself is off (automatic backups, reminders, the question
-    on arriving, the lock screen) and where to turn it on. It turns nothing
+    on arriving, the lock screen) and where to turn it on. It also names the
+    features that have no records of their own, which are in no backup and
+    so start off (`features_off` in the answer). It turns nothing
     on by itself.
   - While a local workspace is open, the app reads the status again when
     it comes back to the foreground, and once a minute, since the device

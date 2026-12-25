@@ -484,7 +484,13 @@ impl LocalRoutes<'_> {
                 self.changed();
                 crate::json_response(
                     StatusCode::OK,
-                    &json!({ "restored": { "id": workspace.id, "name": workspace.name } }),
+                    &json!({ "restored": {
+                        "id": workspace.id,
+                        "name": workspace.name,
+                        "features_off": platform_device::plugins::objectless_off(
+                            &workspace.enabled_plugins
+                        ),
+                    } }),
                 )
             }
             // A key can still be typed, or typed again.

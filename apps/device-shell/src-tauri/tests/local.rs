@@ -805,6 +805,9 @@ async fn a_backup_is_offered_after_the_owner_check_and_restores_with_its_recover
     let restored = json_body(&restored);
     assert_eq!(restored["restored"]["id"], id.as_str());
     assert_eq!(restored["restored"]["name"], "Notebook");
+    // A feature with no records of its own is not in a backup, so it is
+    // off, and named for the member.
+    assert_eq!(restored["restored"]["features_off"], json!(["Themes"]));
     assert_eq!(sheets.inbox_files(), 0, "the copy is deleted");
     let list = json_body(&send(&shell, "GET", "/api/device/local", None).await);
     assert_eq!(list["workspaces"][0]["id"], id.as_str());

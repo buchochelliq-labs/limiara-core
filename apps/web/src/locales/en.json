@@ -2019,6 +2019,7 @@
   "device.backup.new_key.ask": "Make a new recovery key…",
   "device.restore.done": "Restored “{name}”. Open it from the list.",
   "device.restore.own_choices": "What each device chooses for itself is off: automatic backups, reminders, the question when you arrive and the lock screen. Once the workspace is open, turn them on again in Backups and in Settings.",
+  "device.restore.features_off": "{count, plural, one {This feature is off too: {features}. If you want it, turn it on in Features.} other {These features are off too: {features}. If you want them, turn them on in Features.}}",
   "device.restore.key_missing": "Enter the recovery key.",
   "device.restore.start": "Restore from a backup",
   "device.restore.form": "Restore with the recovery key",

@@ -2019,6 +2019,7 @@
   "device.backup.new_key.ask": "Criar uma nova chave de recuperação…",
   "device.restore.done": "O espaço de trabalho “{name}” foi restaurado. Abra-o a partir da lista.",
   "device.restore.own_choices": "O que cada dispositivo escolhe para si está desativado: cópias de segurança automáticas, lembretes, a pergunta à chegada e o ecrã bloqueado. Depois de abrir o espaço de trabalho, volte a ativá-los em Cópias de segurança e nas Definições.",
+  "device.restore.features_off": "{count, plural, one {Esta funcionalidade também está desativada: {features}. Se a quiser, ative-a em Funcionalidades.} other {Estas funcionalidades também estão desativadas: {features}. Se as quiser, ative-as em Funcionalidades.}}",
   "device.restore.key_missing": "Introduza a chave de recuperação.",
   "device.restore.start": "Restaurar uma cópia de segurança",
   "device.restore.form": "Restaurar com a chave de recuperação",

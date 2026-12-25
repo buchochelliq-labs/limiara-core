@@ -50,8 +50,8 @@ straight away.
 1. In **Backups**, tap **Export a backup**.
 2. Choose where to save it: Files, iCloud Drive or another app.
 
-The bar at the top may still say there is no backup. It goes away only when
-automatic backups are on.
+The bar at the top that says there is no backup goes away. It comes back when that
+backup is a week old, with its date, unless automatic backups are on.
 
 ## If you lose the phone
 
@@ -68,7 +68,11 @@ What you did after the last backup is not there.
 **Then turn these on again.** A restored workspace starts with them off:
 
 - automatic backups;
-- reminders, the question when you arrive, and the lock screen.
+- reminders, the question when you arrive, and the lock screen;
+- the **Themes** feature, if you use one of its themes: tap the menu, then
+  **Features**.
+
+The app tells you this after it restores.
 
 If you have no backup, the work cannot be brought back. Not by us either.
 
@@ -87,9 +91,10 @@ Do these in order:
 2. Tap **Export a backup**, save it, and check in Files that it is there.
 3. Only then tap **Delete this workspace…**
 
-The question that follows always says "there is no backup", even when you have one.
-It cannot see the backups you saved. The date in **Backups** is only about
-automatic ones.
+The question that follows says when the last backup was made. Check that date. Your
+backups stay where you saved them. If it says "the app knows of no backup", stop
+and make one. The app does not know of backups you exported before it began to
+keep the date, or whether you have since deleted the file.
 
 ## Go back to an older backup
 

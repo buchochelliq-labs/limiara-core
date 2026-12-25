@@ -90,8 +90,6 @@ Every object added to Task's *Related to* list gets a **Log a call** quick
 action on its record pages. It asks for a subject and a description, and
 saves a completed task of type Call with *Related to* set to the record.
 
-- A workspace kept on the device does not serve quick actions on a record's page
-  yet, so Log a call is not there. Add a completed task of type Call instead.
 - It is an ordinary quick action: administrators may relabel it, change its
   fields and presets, reorder it or delete it, and add more of their own.
 - A deleted Log a call stays deleted while the object stays in the list. It

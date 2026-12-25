@@ -233,9 +233,10 @@ describe('device sign-in', () => {
     expect(key).toHaveBeenCalledWith('/api/device/local/recovery-key', expect.objectContaining({method: 'POST'}));
     await expect(createDeviceSessionClient(respond(200, {})).newRecoveryKey()).rejects.toBeInstanceOf(DeviceSessionError);
 
-    const restored = respond(200, {restored: {id: 'l1', name: 'Notebook'}});
+    const restored = respond(200, {restored: {id: 'l1', name: 'Notebook', features_off: ['Themes', 7, '']}});
     const client = createDeviceSessionClient(restored);
-    expect(await client.restoreBackup()).toEqual({id: 'l1', name: 'Notebook'});
+    expect(await client.restoreBackup()).toEqual({id: 'l1', name: 'Notebook', featuresOff: ['Themes']});
+    expect(await createDeviceSessionClient(respond(200, {restored: {id: 'l1', name: 'Notebook'}})).restoreBackup()).toEqual({id: 'l1', name: 'Notebook', featuresOff: []});
     expect(restored).toHaveBeenLastCalledWith('/api/device/local/restore', expect.objectContaining({method: 'POST', body: '{}'}));
     await client.restoreBackup('K', true);
     expect(restored).toHaveBeenLastCalledWith('/api/device/local/restore', expect.objectContaining({body: JSON.stringify({recovery_key: 'K', retry: true})}));

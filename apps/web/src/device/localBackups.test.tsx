@@ -271,7 +271,7 @@ describe('restoring a backup on the sign-in screen', () => {
         tries += 1;
         if (!retry) throw new DeviceSessionError('local.recovery_key_needed', 'enter the recovery key');
         if (key !== KEY) throw new DeviceSessionError('local.backup_unreadable', 'wrong');
-        return {id: 'l1', name: 'Notebook'};
+        return {id: 'l1', name: 'Notebook', featuresOff: ['Themes']};
       }),
     });
     await act(async () => root.render(<RestoreBackup actions={device} onRestored={restored} />));
@@ -291,9 +291,10 @@ describe('restoring a backup on the sign-in screen', () => {
     await type('#device-recovery-key', KEY);
     await submit('form');
     expect(device.restoreBackup).toHaveBeenLastCalledWith(KEY, true);
-    expect(restored).toHaveBeenCalledWith({id: 'l1', name: 'Notebook'});
+    expect(restored).toHaveBeenCalledWith({id: 'l1', name: 'Notebook', featuresOff: ['Themes']});
     expect(plain(container.textContent)).toContain('Restored “Notebook”. Open it from the list.');
     expect(plain(container.textContent)).toContain('What each device chooses for itself is off: automatic backups, reminders, the question when you arrive and the lock screen. Once the workspace is open, turn them on again in Backups and in Settings.');
+    expect(plain(container.textContent)).toContain('This feature is off too: Themes. If you want it, turn it on in Features.');
     expect(container.querySelector('#device-recovery-key')).toBeNull();
   });
 

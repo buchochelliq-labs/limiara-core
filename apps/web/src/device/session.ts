@@ -94,7 +94,7 @@ export type ExportOutcome = {
 };
 
 /** A local workspace restored from a backup, closed and ready to open. */
-export type RestoredWorkspace = {id: string; name: string};
+export type RestoredWorkspace = {id: string; name: string; /** The names of the features that are off because no backup holds them. */ featuresOff: string[]};
 
 export class DeviceSessionError extends Error {
   constructor(readonly code: string, message: string) {
@@ -269,7 +269,8 @@ function restoredFromApi(body: Record<string, unknown>): RestoredWorkspace | nul
   const restored = body.restored as Record<string, unknown> | null | undefined;
   const id = text(restored?.id);
   const name = text(restored?.name);
-  return id && name ? {id, name} : null;
+  const off = Array.isArray(restored?.features_off) ? restored.features_off.filter((item): item is string => typeof item === 'string' && item !== '') : [];
+  return id && name ? {id, name, featuresOff: off} : null;
 }
 
 export function createDeviceSessionClient(fetcher: typeof fetch = fetch): DeviceSessionClient {
