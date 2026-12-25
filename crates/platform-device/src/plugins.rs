@@ -383,6 +383,8 @@ mod tests {
         let carried = manifests();
         let mut older = carried.clone();
         for manifest in &mut older {
+            // Nor were its names in any other language.
+            manifest.translations = Default::default();
             for object in &mut manifest.objects {
                 object
                     .fields
@@ -493,6 +495,8 @@ mod tests {
         let carried = manifests();
         let mut older = carried.clone();
         for manifest in &mut older {
+            // Nor were its names in any other language.
+            manifest.translations = Default::default();
             for object in &mut manifest.objects {
                 object.quick_actions.retain(|action| action.name != "done");
             }
