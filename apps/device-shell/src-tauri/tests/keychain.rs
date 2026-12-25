@@ -70,3 +70,60 @@ async fn a_workspace_key_is_created_once_and_destroyed() {
     assert_ne!(fresh.as_bytes(), first.as_bytes());
     keychain.destroy(workspace).await.expect("cleanup");
 }
+
+/// Calls run at the same time, so they would spread over many threads: each
+/// must find what was written last, and nothing once it is destroyed.
+#[tokio::test]
+async fn calls_at_the_same_time_agree_on_a_key() {
+    let keychain = keychain();
+    let workspace = Uuid::now_v7();
+    let mut before = None;
+    for round in 0..20 {
+        let first = keychain.key(workspace).await.expect("key");
+        let calls: Vec<_> = (0..16)
+            .map(|_| {
+                let keychain = keychain.clone();
+                tokio::spawn(async move { keychain.key(workspace).await })
+            })
+            .collect();
+        for call in calls {
+            let found = call.await.expect("joined").expect("key");
+            assert_eq!(found.as_bytes(), first.as_bytes(), "round {round}");
+        }
+        assert_ne!(before, Some(*first.as_bytes()), "round {round}");
+        before = Some(*first.as_bytes());
+        keychain.destroy(workspace).await.expect("destroy");
+    }
+}
+
+/// The first thing a process asks for is found, though another process
+/// stored it. The test runs itself again for each process.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_key_is_still_there_after_a_restart() {
+    const SERVICE: &str = "LIMIARA_TEST_KEYRING_SERVICE";
+    const FOUND: &str = "the key is ";
+    let workspace = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001);
+    if let Ok(service) = std::env::var(SERVICE) {
+        let key = Keychain::new(service).key(workspace).await.expect("key");
+        println!("{FOUND}{:?}", key.as_bytes());
+        return;
+    }
+    let service = format!("app.limiara.shell.test-{}", Uuid::now_v7());
+    let launch = || {
+        let output = std::process::Command::new(std::env::current_exe().expect("this test"))
+            .args(["--exact", "a_key_is_still_there_after_a_restart"])
+            .arg("--nocapture")
+            .env(SERVICE, &service)
+            .output()
+            .expect("launched");
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        text.lines()
+            .find_map(|line| line.split_once(FOUND).map(|(_, key)| key.to_owned()))
+            .expect("a key")
+    };
+    let (first, second) = (launch(), launch());
+    let keychain = Keychain::new(service.clone());
+    keychain.destroy(workspace).await.expect("cleanup");
+    assert_eq!(first, second);
+}
