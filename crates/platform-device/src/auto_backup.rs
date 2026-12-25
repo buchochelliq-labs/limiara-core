@@ -159,6 +159,9 @@ pub enum BackupTrigger {
     Background,
     /// The workspace changed while it stays open: at most once a day.
     Changed,
+    /// Its recovery key was replaced: once, if no backup is known that the
+    /// new key opens, whatever became of the last attempt.
+    NewKey,
 }
 
 /// How long a workspace that stays open and changing waits between backups.
@@ -180,6 +183,7 @@ pub fn due(trigger: BackupTrigger, auto: &AutoBackup, changed: bool, now: DateTi
     match trigger {
         BackupTrigger::Chosen => true,
         BackupTrigger::Closing | BackupTrigger::Background => changed,
+        BackupTrigger::NewKey => last.is_none(),
         BackupTrigger::Changed => {
             changed
                 && last.is_none_or(|last| now - last >= DAILY)
@@ -491,6 +495,17 @@ mod tests {
         assert!(due(BackupTrigger::Changed, &auto, true, now));
         assert_eq!(BackupStatus::from(&auto).last_backup_at, None);
         auto.failure = None;
+        // A new recovery key asks for the first one it opens, without
+        // waiting out an attempt that failed, and for no other.
+        auto.failure = Some(BackupFailure {
+            at: now,
+            problem: BackupProblem::Failed,
+        });
+        auto.last_backup_at = None;
+        assert!(!due(BackupTrigger::Changed, &auto, true, now));
+        assert!(due(BackupTrigger::NewKey, &auto, false, now));
+        auto.last_backup_at = Some(now - DAILY);
+        assert!(!due(BackupTrigger::NewKey, &auto, true, now));
         // A failed attempt is still to be backed up, change or not.
         auto.last_backup_at = Some(now - Duration::hours(1));
         auto.failure = Some(BackupFailure {

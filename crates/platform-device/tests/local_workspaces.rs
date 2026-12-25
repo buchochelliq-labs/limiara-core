@@ -5070,7 +5070,9 @@ async fn kept(controller: &Controller, id: Uuid) -> Value {
 /// Whether the device knows that the last backup needs an earlier recovery
 /// key than the workspace's own.
 async fn needs_earlier_key(controller: &Controller, id: Uuid) -> bool {
-    kept(controller, id).await["last_backup_earlier_key"] == true
+    let listed = controller.local_workspaces().await.expect("list");
+    let local = listed.iter().find(|local| local.id == id).expect("listed");
+    local.last_backup_needs_earlier_key()
 }
 
 /// A clock that was ahead must not hide the backups made after it was set
@@ -5312,5 +5314,81 @@ async fn a_backups_manifest_holds_no_other_backups_date() {
     for name in ["exported_at", "last_backup_earlier_key"] {
         assert!(manifest["workspace"][name].is_null(), "{name}: {manifest}");
     }
+    phone.shut_down().await;
+}
+
+/// A backup on its way when the key is replaced is under the earlier key,
+/// however it ends: it never passes for one that the new key opens, even
+/// where the keys cannot be read as it finishes.
+#[tokio::test]
+async fn a_backup_finishing_after_a_new_recovery_key_still_needs_the_earlier_one() {
+    use platform_device::auto_backup::BackupTrigger;
+    use std::sync::atomic::Ordering::SeqCst;
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let id = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create")
+        .id;
+    controller.new_recovery_key().await.expect("key");
+    let folder = tempfile::tempdir().expect("folder");
+    phone.folders.held.store(true, SeqCst);
+    // The very first backup: none is known yet as the key is replaced.
+    let writing = {
+        let controller = controller.clone();
+        let folder = folder_of(folder.path());
+        tokio::spawn(async move { controller.choose_backup_folder(folder).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    controller.new_recovery_key().await.expect("new key");
+    phone.backup_keys.refuse_reads_after_put.store(true, SeqCst);
+    phone.folders.held.store(false, SeqCst);
+    phone.folders.release.notify_one();
+    writing.await.expect("joined").expect("written");
+    phone
+        .backup_keys
+        .refuse_reads_after_put
+        .store(false, SeqCst);
+    assert_eq!(backups_in(folder.path()).len(), 1);
+    assert!(needs_earlier_key(&controller, id).await);
+    controller
+        .auto_backup(BackupTrigger::Changed)
+        .await
+        .expect("asked");
+    assert_eq!(backups_in(folder.path()).len(), 2);
+    assert!(!needs_earlier_key(&controller, id).await);
+    phone.shut_down().await;
+}
+
+/// A new key's backup is of the workspace whose key it is, once.
+#[tokio::test]
+async fn a_new_recovery_keys_backup_runs_once_and_for_its_own_workspace() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let id = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create")
+        .id;
+    controller.new_recovery_key().await.expect("key");
+    let folder = tempfile::tempdir().expect("folder");
+    controller
+        .choose_backup_folder(folder_of(folder.path()))
+        .await
+        .expect("chosen");
+    let (of, _) = controller.replace_recovery_key().await.expect("new key");
+    assert_eq!(of, id);
+    // Asked for another workspace, closed since: this one is left alone.
+    controller.back_up_under_new_key(Uuid::now_v7());
+    controller.backups_written().await;
+    assert_eq!(backups_in(folder.path()).len(), 1);
+    assert!(needs_earlier_key(&controller, id).await);
+    for _ in 0..3 {
+        controller.back_up_under_new_key(id);
+    }
+    controller.backups_written().await;
+    assert_eq!(backups_in(folder.path()).len(), 2);
+    assert!(!needs_earlier_key(&controller, id).await);
     phone.shut_down().await;
 }

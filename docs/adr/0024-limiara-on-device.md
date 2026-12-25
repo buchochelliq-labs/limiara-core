@@ -1404,7 +1404,9 @@ follow in the shell and the web app.
     (`last_backup_earlier_key`), and nothing about either key; it is not in
     a backup's manifest. It is kept before the key is replaced, so a key is
     never replaced without it, and cleared by the first backup under the
-    current key. Meanwhile an automatic backup is due at once, the reminder
+    current key. An automatic backup is made at once, or as soon as one
+    already on its way has ended, since that one is under the earlier key;
+    changes made meanwhile still ask for nothing more. Until then the reminder
     shows with words of its own, and the question before a delete says that
     the backup needs the recovery key the member had when it was made.
   - *(2026-12-25)* **Restoring** takes no device's own choice from the

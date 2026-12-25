@@ -74,6 +74,20 @@ fn shell_with_keys(
     directory: &std::path::Path,
     backup_keys: Arc<dyn platform_device::backup::BackupKeyStore>,
 ) -> Shell {
+    shell_over(
+        directory,
+        backup_keys,
+        Arc::new(MemoryLocalWorkspaces::default()),
+        Arc::new(platform_device::auto_backup::DirectoryFolders),
+    )
+}
+
+fn shell_over(
+    directory: &std::path::Path,
+    backup_keys: Arc<dyn platform_device::backup::BackupKeyStore>,
+    local_workspaces: Arc<MemoryLocalWorkspaces>,
+    backup_folders: Arc<dyn platform_device::auto_backup::BackupFolders>,
+) -> Shell {
     let assets: HashMap<String, Asset> = HashMap::new();
     let controller = Controller::new(
         directory.join("workspaces"),
@@ -85,10 +99,10 @@ fn shell_with_keys(
         Services {
             vault: Arc::new(MemoryVault::default()),
             keys: Arc::new(MemoryKeys::new()),
-            local_workspaces: Arc::new(MemoryLocalWorkspaces::default()),
+            local_workspaces,
             local_keys: Arc::new(MemoryLocalKeys::default()),
             backup_keys,
-            backup_folders: Arc::new(platform_device::auto_backup::DirectoryFolders),
+            backup_folders,
             browser: Arc::new(NoBrowser),
             redirects: Arc::new(
                 LoopbackRedirects::new("http://127.0.0.1:47185/callback").expect("loopback"),
@@ -1547,4 +1561,123 @@ async fn a_new_recovery_key_says_that_the_last_backup_needs_the_earlier_one() {
     shell.backups_settled().await;
     assert_eq!(backups_in(&folder).len(), 2);
     assert_eq!(earlier_key().await, false);
+}
+
+/// Folders on the file system whose writes wait until told, as a slow
+/// provider's would.
+struct HeldFolders {
+    held: tokio::sync::watch::Sender<bool>,
+    started: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait]
+impl platform_device::auto_backup::BackupFolders for HeldFolders {
+    async fn write(
+        &self,
+        bookmark: &[u8],
+        file: &std::path::Path,
+        name: &str,
+    ) -> Result<platform_device::auto_backup::FolderWrite, platform_device::auto_backup::FolderError>
+    {
+        self.started.fetch_add(1, Ordering::SeqCst);
+        let _ = self.held.subscribe().wait_for(|held| !held).await;
+        platform_device::auto_backup::DirectoryFolders
+            .write(bookmark, file, name)
+            .await
+    }
+
+    async fn delete(
+        &self,
+        bookmark: &[u8],
+        names: &[String],
+    ) -> Result<(), platform_device::auto_backup::FolderError> {
+        platform_device::auto_backup::DirectoryFolders
+            .delete(bookmark, names)
+            .await
+    }
+}
+
+/// A recovery key replaced while a backup is still being written is answered
+/// at once, and its own backup follows that one: once, and not lost among
+/// the changes that ask for nothing more meanwhile.
+#[tokio::test]
+async fn a_new_recovery_keys_backup_follows_one_still_being_written() {
+    use platform_device::app::LocalWorkspaces;
+    let wait = std::time::Duration::from_secs(10);
+    let directory = tempfile::tempdir().expect("dir");
+    let folder = directory.path().join("Backups");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let sheets = Sheets::new(directory.path());
+    *sheets.folder.lock().expect("folder") = Some(folder.clone());
+    let list = Arc::new(MemoryLocalWorkspaces::default());
+    let folders = Arc::new(HeldFolders {
+        held: tokio::sync::watch::Sender::new(false),
+        started: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let shell = shell_over(
+        directory.path(),
+        Arc::new(platform_device::backup::MemoryBackupKeys::default()),
+        list.clone(),
+        folders.clone(),
+    )
+    .with_owner_check(Scripted::new(OwnerVerdict::Passed))
+    .with_files(sheets, directory.path().join("scratch"));
+    create(&shell, "Notebook").await;
+    let post = |route: &'static str| {
+        let shell = &shell;
+        async move {
+            let path = format!("/api/device/local/{route}");
+            let answer = tokio::time::timeout(wait, send(shell, "POST", &path, None))
+                .await
+                .expect("answered while the folder is slow");
+            assert_eq!(answer.status(), 200, "{route}");
+        }
+    };
+    let earlier_key = || async {
+        let list = json_body(&send(&shell, "GET", "/api/device/local", None).await);
+        list["workspaces"][0]["last_backup_earlier_key"].clone()
+    };
+    let turn = |on: bool| {
+        let shell = &shell;
+        async move {
+            let plugins = platform_device::plugins::bundled_ids();
+            let last = plugins.last().expect("a plugin").clone();
+            let body = json!({"enabled": {last: on}});
+            let changed = send(shell, "PUT", "/api/device/local/plugins", Some(body)).await;
+            assert_eq!(changed.status(), 200);
+        }
+    };
+    post("recovery-key").await;
+    post("backup-folder").await;
+    assert_eq!(backups_in(&folder).len(), 1);
+
+    // Two days on, a change is backed up, to a folder that is slow.
+    let mut kept = list.load().await.expect("list");
+    let auto = kept[0].auto_backup.as_mut().expect("automatic backups");
+    auto.last_backup_at = auto.last_backup_at.map(|at| at - chrono::Duration::days(2));
+    list.save(&kept).await.expect("saved");
+    folders.held.send_replace(true);
+    turn(false).await;
+    tokio::time::timeout(wait, async {
+        while folders.started.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the change's backup is being written");
+
+    post("recovery-key").await;
+    turn(true).await;
+    assert_eq!(backups_in(&folder).len(), 1);
+    assert_eq!(earlier_key().await, true);
+    folders.held.send_replace(false);
+    shell.backups_settled().await;
+    assert_eq!(backups_in(&folder).len(), 3);
+    assert_eq!(earlier_key().await, false);
+    assert_eq!(folders.started.load(Ordering::SeqCst), 3);
+
+    // Later changes keep to one a day.
+    turn(false).await;
+    shell.backups_settled().await;
+    assert_eq!(backups_in(&folder).len(), 3);
 }

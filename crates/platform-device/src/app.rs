@@ -878,7 +878,8 @@ pub struct Controller {
     /// Held through each automatic backup, so two never write at once.
     /// Taken before `local_open`, never after it.
     backup_writing: tokio::sync::Mutex<()>,
-    /// Backups copied as a workspace closed, on their way to the folder.
+    /// Backups copied as a workspace closed, on their way to the folder, and
+    /// those asked for by a new recovery key.
     deliveries: Mutex<Vec<JoinHandle<()>>>,
     /// Where automatic backups are copied before they reach the folder:
     /// this device directory's own place in the temporary directory,
@@ -3529,10 +3530,7 @@ impl Controller {
             let _writing = controller.backup_writing.lock().await;
             let _ = controller.finish_auto_backup(prepared).await;
         });
-        if let Ok(mut deliveries) = self.deliveries.lock() {
-            deliveries.retain(|delivery| !delivery.is_finished());
-            deliveries.push(delivery);
-        }
+        self.track_delivery(delivery);
     }
 
     /// Closes the open local workspace, and answers the backup copied as
@@ -3550,8 +3548,8 @@ impl Controller {
         prepared.filter(|prepared| matches!(prepared, PreparedBackup::Copied { .. }))
     }
 
-    /// Waits until every backup copied as a workspace closed has reached
-    /// its folder, or failed.
+    /// Waits until every backup copied as a workspace closed, or asked for
+    /// by a new recovery key, has reached its folder, or failed.
     pub async fn backups_written(&self) {
         let deliveries = self
             .deliveries
@@ -3757,6 +3755,12 @@ impl Controller {
     /// own; if either step fails, nothing changes and no recovery key is
     /// shown, so the shared store never keeps a key nothing here knows of.
     pub async fn new_recovery_key(&self) -> Result<String, LocalError> {
+        self.replace_recovery_key().await.map(|(_, key)| key)
+    }
+
+    /// [`Self::new_recovery_key`], with the workspace whose key it is, for
+    /// [`Self::back_up_under_new_key`].
+    pub async fn replace_recovery_key(&self) -> Result<(Uuid, String), LocalError> {
         let open = self.local_open.lock().await;
         let workspace = self.open_entry(&open).await?;
         let storage = |error: KeyError| LocalError::Storage(error.to_string());
@@ -3778,7 +3782,9 @@ impl Controller {
             .map_err(storage)?;
         // Before the key itself: a key replaced without it would leave the
         // member thinking that their new key restores the last backup.
-        let noted = workspace.last_backup_at().is_some() && !workspace.last_backup_earlier_key;
+        // Kept before any backup is known too: one under the earlier key may
+        // still be on its way to the folder.
+        let noted = previous.is_some() && !workspace.last_backup_earlier_key;
         if noted {
             self.set_last_backup_earlier_key(workspace.id, true).await?;
         }
@@ -3791,7 +3797,7 @@ impl Controller {
             }
             return Err(error);
         }
-        Ok(recovery.display())
+        Ok((workspace.id, recovery.display()))
     }
 
     /// Puts `stored` in place of the workspace's backup key, in the shared
@@ -4131,6 +4137,46 @@ impl Controller {
             self.prepare_auto_backup(&open, trigger).await?
         };
         self.finish_auto_backup(prepared).await.map(Some)
+    }
+
+    /// After [`Self::replace_recovery_key`], backs `workspace` up under its
+    /// new key if automatic backups are on, in a task of its own. It waits
+    /// for a backup already on its way, which is under the earlier key, and
+    /// then runs once: not if that is no longer the open workspace, nor if a
+    /// backup under the new key was made meanwhile.
+    pub fn back_up_under_new_key(self: &Arc<Self>, workspace: Uuid) {
+        let controller = self.clone();
+        self.track_delivery(tokio::spawn(async move {
+            let _writing = controller.backup_writing.lock().await;
+            let prepared = {
+                let open = controller.local_open.lock().await;
+                if open.as_ref().map(|(id, _)| *id) != Some(workspace) {
+                    return;
+                }
+                controller
+                    .prepare_auto_backup(&open, crate::auto_backup::BackupTrigger::NewKey)
+                    .await
+            };
+            // A failure to write it is kept for the bar.
+            let outcome = match prepared {
+                Ok(prepared) => controller.finish_auto_backup(prepared).await.map(drop),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = outcome {
+                tracing::warn!(
+                    code = error.code(),
+                    "a backup under a new recovery key could not be made"
+                );
+            }
+        }));
+    }
+
+    /// Keeps a backup's task, so quitting gives it a moment to finish.
+    fn track_delivery(&self, delivery: JoinHandle<()>) {
+        if let Ok(mut deliveries) = self.deliveries.lock() {
+            deliveries.retain(|delivery| !delivery.is_finished());
+            deliveries.push(delivery);
+        }
     }
 
     /// Changes the workspace's automatic backups in the list and saves it,

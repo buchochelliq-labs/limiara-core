@@ -327,10 +327,12 @@ impl LocalRoutes<'_> {
         {
             return response;
         }
-        match self.controller.new_recovery_key().await {
-            Ok(recovery_key) => {
-                // The last automatic backup needs the earlier key now.
-                self.shell.back_up_after_change();
+        match self.controller.replace_recovery_key().await {
+            Ok((workspace, recovery_key)) => {
+                // The last automatic backup needs the earlier key now. Not
+                // asked for as a change is: one on its way under the earlier
+                // key would swallow it. The answer does not wait for it.
+                self.shell.controller.back_up_under_new_key(workspace);
                 crate::json_response(StatusCode::OK, &json!({ "recovery_key": recovery_key }))
             }
             Err(error) => local_problem(&error),
