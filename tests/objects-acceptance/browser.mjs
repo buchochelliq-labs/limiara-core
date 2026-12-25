@@ -44,8 +44,18 @@ const deleteAsked = async (button, title, confirm) => {
     await question.waitFor();
     // Answers count only once the question has been there for a moment.
     await button.page().waitForTimeout(700);
+    await button.page().evaluate(() => {
+      window.pressedBehind = [];
+      window.hearBehind = event => { if (!event.target.closest?.('dialog')) window.pressedBehind.push(`${event.type} ${event.target.outerHTML.slice(0, 80)}`); };
+      for (const type of ['pointerdown', 'mousedown', 'click']) document.addEventListener(type, window.hearBehind, true);
+    });
     await question.getByRole('button', {name: answer})[press]();
     await question.waitFor({state: 'detached'});
+    const behind = await button.page().evaluate(() => {
+      for (const type of ['pointerdown', 'mousedown', 'click']) document.removeEventListener(type, window.hearBehind, true);
+      return window.pressedBehind;
+    });
+    if (behind.length) throw new Error(`the second press of a double click reached the page behind: ${behind.join(', ')}`);
     if (answer === 'Cancel') await button.waitFor();
   }
   await button.waitFor({state: 'detached'});
