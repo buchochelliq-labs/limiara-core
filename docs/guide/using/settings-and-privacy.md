@@ -1,0 +1,84 @@
+# Settings and privacy
+
+What leaves your phone, what others can see on it, and where to change that.
+
+To open **Settings**, tap the menu and then **Settings**.
+
+## What is sent, and when
+
+A workspace on your phone stays on your phone, except when:
+
+| When you | What goes | To |
+| --- | --- | --- |
+| Type in **Find the address**, or tap a suggestion | What you typed, and the suggestion | Apple |
+| Tap **Navigate**, **Directions** or **Open in Maps** | The address or its map position | Apple Maps |
+| Open the **Map** of today's visits | The area the map shows | Apple |
+| Send the **On my way** message | The message | Your customer, from your phone |
+| Tap **Add to Contacts** and save | That customer's name, number and other details | The iPhone's Contacts, and iCloud if yours sync there |
+| Make a backup | A locked copy | The folder or app you choose |
+| Turn on **Keep the key in iCloud Keychain** | The key to your backups | Your iCloud Keychain |
+| Tap **Export as spreadsheets** | A copy that anyone can read | The app you choose |
+
+If you back up the whole iPhone, to iCloud or a computer, that backup may hold
+Limiara's files too. They are locked. We worked this out from how the app stores
+them and have not tried it. Do not count on it to bring your work back: make
+[your own backups](backups.md).
+
+Speech is turned into text on the phone. No sound is sent or kept.
+
+If your firm uses a server, your work is on that server too. Ask whoever runs it.
+
+## Address suggestions
+
+They are on from the start. To turn them off:
+
+1. Go to **Settings**, then **Address lookup**.
+2. Choose **Off** and tap **Save**.
+
+You can still type addresses yourself.
+
+## Your position
+
+- Limiara does not store your position or send it to anyone.
+- **Ask when I arrive** is off until you turn it on. The iPhone watches for the
+  addresses, and tells the app only that you reached one.
+- **Show where I am** puts you on the map while you look at it.
+
+## What is on the lock screen
+
+Only what you turn on, and never a name or an address:
+
+- "Your next job starts in 30 minutes";
+- "Are you starting your next job?";
+- "Visit in progress" and the time since you started.
+
+To turn them on or off, see [Let the phone help](your-day.md#let-the-phone-help).
+
+## Language
+
+**Settings**, then **Language**. The app is in English. Portuguese is written and
+still being checked. In some test versions of the app you can already choose it,
+marked as a preview.
+
+The iPhone's own questions, such as the one about your location, follow the
+language set for Limiara in the iPhone's Settings.
+
+## Look
+
+**Settings**, then **Appearance**, changes the colours and chooses light or dark.
+
+## In the iPhone's own Settings
+
+Find **Limiara** in the list of apps. There you allow or refuse location,
+notifications, the microphone and speech recognition. **Start in local workspace**
+opens your workspace straight away.
+
+## Good to know
+
+- On a phone with a workspace of your own, you are its administrator. **Settings**
+  also shows **Object Manager**, **Members**, **Query** and others. You do not need
+  them for daily work.
+- A customer you saved to the iPhone's Contacts stays there, even if you delete
+  them in Limiara.
+- You look after your customers' details. Collect what you need, and delete what
+  you no longer do.
