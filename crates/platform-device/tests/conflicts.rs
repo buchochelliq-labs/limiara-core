@@ -96,6 +96,7 @@ async fn authenticate(mut request: Request, next: Next) -> Response {
         user_id,
         permissions: BTreeSet::new(),
         source: MutationSource::device(None),
+        language: None,
     });
     next.run(request).await
 }

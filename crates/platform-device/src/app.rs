@@ -1871,6 +1871,15 @@ impl Controller {
             .set_offline_limit(stored.offline_limit_seconds)
             .await
             .map_err(|_| "The device's copy of the workspace could not be opened.".to_owned())?;
+        // The labels this app carries for the first-party plugins, so they
+        // are in the member's language offline. Without them the server's
+        // own are shown.
+        if let Err(error) = engine
+            .put_carried_translations(&crate::plugins::bundled_manifests())
+            .await
+        {
+            tracing::warn!(error = %error, "carried translations not taken");
+        }
         let client = TokenClient::new(&stored.server).map_err(|error| message(&error))?;
         let sink = Arc::new(Sink {
             vault: self.services.vault.clone(),

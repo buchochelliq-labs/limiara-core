@@ -11,6 +11,7 @@ import {directionOf, formatLocaleFor, resolveLanguage} from './languages';
 import type {MessageId} from './messages';
 import {readLanguageChoice, writeLanguageChoice} from './storage';
 import {setActiveFormatLocale} from './format';
+import {setRequestLanguage} from './request';
 
 /** Every language this build can resolve to: shipped catalogues, then pseudo-locales in development and test builds. */
 export const availableLanguages: readonly string[] = [...languages, ...pseudoLocales];
@@ -158,6 +159,7 @@ export function LanguageProvider({children, initial, workspaceDefault = null, pr
   const direction = directionOf(shown.language);
   const intl = useMemo(() => createShellIntl(shown.language, shown.messages, formatLocale), [shown, formatLocale]);
   setActiveFormatLocale(formatLocale);
+  setRequestLanguage(shown.language);
 
   useLayoutEffect(() => {
     const root = document.documentElement;

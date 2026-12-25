@@ -7,6 +7,7 @@ use crate::query::bin::{self, BinPlan, BinScope};
 use crate::query::plan::{AggregatePlan, Cell, CellKind, Param, RecordPlan};
 use crate::query::sql::{self, Dialect, Rendered};
 use crate::record_files::RecordFile;
+use crate::translations::{LabelBook, MetadataTranslation, Spoken};
 use crate::values::name_key;
 use crate::{
     AccessFlags, ActivityKind, ChangeKind, DefinitionStatus, DeleteBehaviour, FieldDefinition,
@@ -28,9 +29,11 @@ use platform_storage::sqlite::{
     append_audit, append_outbox, parse_timestamp, timestamp, SqliteStoreError,
     SqliteTenantDatabases, TenantMigration,
 };
+use plugin_contract::languages::Language;
 use serde_json::Value;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{QueryBuilder, Row, Sqlite, Transaction};
+use std::collections::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -1821,6 +1824,7 @@ impl ObjectStore for SqliteObjectStore {
             files: self.databases.files().clone(),
             erased: Vec::new(),
             erased_at_savepoint: 0,
+            spoken: Spoken::Source,
         }))
     }
 
@@ -1837,6 +1841,7 @@ impl ObjectStore for SqliteObjectStore {
             files: self.databases.files().clone(),
             erased: Vec::new(),
             erased_at_savepoint: 0,
+            spoken: Spoken::Source,
         }))
     }
 }
@@ -1850,9 +1855,79 @@ struct SqliteObjectTx {
     erased: Vec<Uuid>,
     /// How many of them were erased before the savepoint.
     erased_at_savepoint: usize,
+    /// The language labels are given in.
+    spoken: Spoken,
+}
+
+const TRANSLATION_COLUMNS: &str =
+    "kind, target, key, language, plugin_id, plugin_version, source_text, text";
+
+fn translation_from_row(row: &SqliteRow) -> Result<MetadataTranslation, ObjectError> {
+    Ok(MetadataTranslation {
+        kind: row.try_get("kind")?,
+        target: row.try_get("target")?,
+        key: row.try_get("key")?,
+        language: row.try_get("language")?,
+        plugin_id: row.try_get("plugin_id")?,
+        plugin_version: row.try_get("plugin_version")?,
+        source_text: row.try_get("source_text")?,
+        text: row.try_get("text")?,
+    })
 }
 
 impl SqliteObjectTx {
+    /// The labels in the language this transaction speaks, read once; `None`
+    /// while it gives them as they are stored.
+    async fn labels(&mut self) -> Result<Option<Arc<LabelBook>>, ObjectError> {
+        let language = match &self.spoken {
+            Spoken::Source => return Ok(None),
+            Spoken::Read(book) => return Ok(Some(book.clone())),
+            Spoken::Language(language) => *language,
+        };
+        let mut rows = Vec::new();
+        for tag in language.chain() {
+            let found = sqlx::query(&format!(
+                "SELECT {TRANSLATION_COLUMNS} FROM metadata_translations \
+                 WHERE tenant_id = ?1 AND language = ?2 AND source = 'plugin'"
+            ))
+            .bind(&self.tenant)
+            .bind(*tag)
+            .fetch_all(&mut *self.tx)
+            .await?;
+            for row in &found {
+                rows.push(translation_from_row(row)?);
+            }
+        }
+        let mut objects = HashMap::new();
+        if !rows.is_empty() {
+            for row in
+                &sqlx::query("SELECT id, api_name FROM object_definitions WHERE tenant_id = ?1")
+                    .bind(&self.tenant)
+                    .fetch_all(&mut *self.tx)
+                    .await?
+            {
+                objects.insert(uuid(row, "id")?, row.try_get("api_name")?);
+            }
+        }
+        let book = Arc::new(LabelBook::new(language, rows, objects));
+        self.spoken = Spoken::Read(book.clone());
+        Ok(Some(book))
+    }
+
+    /// `definitions` with their labels in the language spoken.
+    async fn spoken<T>(
+        &mut self,
+        mut definitions: Vec<T>,
+        say: fn(&LabelBook, &mut T),
+    ) -> Result<Vec<T>, ObjectError> {
+        if let Some(book) = self.labels().await? {
+            for definition in &mut definitions {
+                say(&book, definition);
+            }
+        }
+        Ok(definitions)
+    }
+
     /// Keeps the ids an erasing statement returned, for after the commit.
     fn erase_after_commit(&mut self, ids: Vec<String>) -> Result<u64, ObjectError> {
         let count = ids.len() as u64;
@@ -2545,6 +2620,9 @@ impl SqliteObjectTx {
         .await?
         .into_iter()
         .collect();
+        if let Some(book) = self.labels().await? {
+            book.object(&mut object);
+        }
         Ok(Some(object))
     }
 
@@ -2668,7 +2746,73 @@ fn bin_master(row: &SqliteRow) -> Result<BinMaster, ObjectError> {
 
 #[async_trait]
 impl ObjectTx for SqliteObjectTx {
+    fn speak(&mut self, language: Option<Language>) {
+        self.spoken = Spoken::new(language);
+    }
+
+    async fn label_book(&mut self) -> Result<Option<Arc<LabelBook>>, ObjectError> {
+        self.labels().await
+    }
+
+    async fn plugin_translations(
+        &mut self,
+        plugin_id: Option<&str>,
+    ) -> Result<Vec<MetadataTranslation>, ObjectError> {
+        sqlx::query(&format!(
+            "SELECT {TRANSLATION_COLUMNS} FROM metadata_translations \
+             WHERE tenant_id = ?1 AND source = 'plugin' AND (?2 IS NULL OR plugin_id = ?2)"
+        ))
+        .bind(&self.tenant)
+        .bind(plugin_id)
+        .fetch_all(&mut *self.tx)
+        .await?
+        .iter()
+        .map(translation_from_row)
+        .collect()
+    }
+
+    async fn replace_plugin_translations(
+        &mut self,
+        plugin_id: Option<&str>,
+        rows: &[MetadataTranslation],
+    ) -> Result<(), ObjectError> {
+        sqlx::query(
+            "DELETE FROM metadata_translations \
+             WHERE tenant_id = ?1 AND source = 'plugin' AND (?2 IS NULL OR plugin_id = ?2)",
+        )
+        .bind(&self.tenant)
+        .bind(plugin_id)
+        .execute(&mut *self.tx)
+        .await?;
+        let now = Utc::now();
+        for row in rows {
+            sqlx::query(
+                "INSERT INTO metadata_translations (tenant_id, kind, target, key, language, \
+                   source, plugin_id, plugin_version, source_text, text, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'plugin', ?6, ?7, ?8, ?9, ?10)",
+            )
+            .bind(&self.tenant)
+            .bind(&row.kind)
+            .bind(&row.target)
+            .bind(&row.key)
+            .bind(&row.language)
+            .bind(&row.plugin_id)
+            .bind(&row.plugin_version)
+            .bind(&row.source_text)
+            .bind(&row.text)
+            .bind(timestamp(now))
+            .execute(&mut *self.tx)
+            .await?;
+        }
+        // What was read of them no longer holds.
+        if let Spoken::Read(_) = self.spoken {
+            self.spoken = Spoken::Source;
+        }
+        Ok(())
+    }
+
     async fn lock_metadata(&mut self) -> Result<(), ObjectError> {
+        self.spoken = Spoken::Source;
         // Workspace transactions begin IMMEDIATE, so they already hold the
         // file's write lock.
         Ok(())
@@ -2682,7 +2826,21 @@ impl ObjectTx for SqliteObjectTx {
         .bind(&self.tenant)
         .fetch_all(&mut *self.tx)
         .await?;
-        rows.iter().map(object_from_row).collect()
+        let definitions = rows
+            .iter()
+            .map(object_from_row)
+            .collect::<Result<_, ObjectError>>()?;
+        let mut objects = self.spoken(definitions, LabelBook::object).await?;
+        if !matches!(self.spoken, Spoken::Source) {
+            // The store ordered them by the labels it holds.
+            objects.sort_by_cached_key(|object| {
+                (
+                    crate::values::name_key(&object.label),
+                    object.api_name.clone(),
+                )
+            });
+        }
+        Ok(objects)
     }
 
     async fn object_by_api_name(
@@ -2717,7 +2875,11 @@ impl ObjectTx for SqliteObjectTx {
         .bind(plugin_id)
         .fetch_all(&mut *self.tx)
         .await?;
-        rows.iter().map(object_from_row).collect()
+        let definitions = rows
+            .iter()
+            .map(object_from_row)
+            .collect::<Result<_, ObjectError>>()?;
+        self.spoken(definitions, LabelBook::object).await
     }
 
     async fn fields_referencing_object(
@@ -2734,7 +2896,11 @@ impl ObjectTx for SqliteObjectTx {
         .bind(object_id.to_string())
         .fetch_all(&mut *self.tx)
         .await?;
-        rows.iter().map(field_from_row).collect()
+        let definitions = rows
+            .iter()
+            .map(field_from_row)
+            .collect::<Result<_, ObjectError>>()?;
+        self.spoken(definitions, LabelBook::field).await
     }
 
     async fn related_to_fields_holding(
@@ -2752,10 +2918,15 @@ impl ObjectTx for SqliteObjectTx {
         .bind(object_id.to_string())
         .fetch_all(&mut *self.tx)
         .await?;
-        rows.iter().map(field_from_row).collect()
+        let definitions = rows
+            .iter()
+            .map(field_from_row)
+            .collect::<Result<_, ObjectError>>()?;
+        self.spoken(definitions, LabelBook::field).await
     }
 
     async fn insert_object(&mut self, object: &ObjectDefinition) -> Result<(), ObjectError> {
+        self.spoken.check_writes_source()?;
         sqlx::query(
             "INSERT INTO object_definitions (tenant_id, id, api_name, label, plural_label, description, \
                origin, owner_plugin, key_prefix, name_label, sharing_model, searchable, in_navigation, \
@@ -2805,6 +2976,7 @@ impl ObjectTx for SqliteObjectTx {
         object: &ObjectDefinition,
         expected_version: i64,
     ) -> Result<bool, ObjectError> {
+        self.spoken.check_writes_source()?;
         let updated = sqlx::query(
             "UPDATE object_definitions SET label = ?4, plural_label = ?5, description = ?6, \
                name_label = ?7, sharing_model = ?8, searchable = ?9, in_navigation = ?10, \
@@ -2846,6 +3018,7 @@ impl ObjectTx for SqliteObjectTx {
     }
 
     async fn insert_field(&mut self, field: &FieldDefinition) -> Result<(), ObjectError> {
+        self.spoken.check_writes_source()?;
         sqlx::query(
             "INSERT INTO field_definitions (tenant_id, id, object_id, api_name, label, description, \
                field_type, origin, required, unique_value, indexed, searchable, max_length, scale, \
@@ -2908,6 +3081,7 @@ impl ObjectTx for SqliteObjectTx {
         field: &FieldDefinition,
         expected_version: i64,
     ) -> Result<bool, ObjectError> {
+        self.spoken.check_writes_source()?;
         let updated = sqlx::query(
             "UPDATE field_definitions SET label = ?4, description = ?5, required = ?6, indexed = ?7, \
                searchable = ?8, max_length = ?9, options = ?10, default_value = ?11, position = ?12, \
@@ -3971,7 +4145,11 @@ impl ObjectTx for SqliteObjectTx {
         .bind(object_id.to_string())
         .fetch_all(&mut *self.tx)
         .await?;
-        rows.iter().map(rule_from_row).collect()
+        let definitions = rows
+            .iter()
+            .map(rule_from_row)
+            .collect::<Result<_, ObjectError>>()?;
+        self.spoken(definitions, LabelBook::rule).await
     }
 
     async fn all_validation_rules(&mut self) -> Result<Vec<ValidationRule>, ObjectError> {
@@ -3981,10 +4159,15 @@ impl ObjectTx for SqliteObjectTx {
         .bind(&self.tenant)
         .fetch_all(&mut *self.tx)
         .await?;
-        rows.iter().map(rule_from_row).collect()
+        let definitions = rows
+            .iter()
+            .map(rule_from_row)
+            .collect::<Result<_, ObjectError>>()?;
+        self.spoken(definitions, LabelBook::rule).await
     }
 
     async fn insert_validation_rule(&mut self, rule: &ValidationRule) -> Result<(), ObjectError> {
+        self.spoken.check_writes_source()?;
         sqlx::query(
             "INSERT INTO validation_rules (tenant_id, id, object_id, name, description, condition, message, \
              error_field, active, version, created_at, created_by, updated_at, updated_by, owner_plugin) \
@@ -4022,6 +4205,7 @@ impl ObjectTx for SqliteObjectTx {
         rule: &ValidationRule,
         expected_version: i64,
     ) -> Result<bool, ObjectError> {
+        self.spoken.check_writes_source()?;
         let result = sqlx::query(
             "UPDATE validation_rules SET description = ?1, condition = ?2, message = ?3, error_field = ?4, \
              active = ?5, version = ?6, updated_at = ?7, updated_by = ?8 \
@@ -4071,7 +4255,11 @@ impl ObjectTx for SqliteObjectTx {
         .bind(object_id.to_string())
         .fetch_all(&mut *self.tx)
         .await?;
-        rows.iter().map(quick_action_from_row).collect()
+        let definitions = rows
+            .iter()
+            .map(quick_action_from_row)
+            .collect::<Result<_, ObjectError>>()?;
+        self.spoken(definitions, LabelBook::quick_action).await
     }
 
     async fn quick_actions_targeting(
@@ -4087,13 +4275,18 @@ impl ObjectTx for SqliteObjectTx {
         .bind(target_object_id.to_string())
         .fetch_all(&mut *self.tx)
         .await?;
-        rows.iter().map(quick_action_from_row).collect()
+        let definitions = rows
+            .iter()
+            .map(quick_action_from_row)
+            .collect::<Result<_, ObjectError>>()?;
+        self.spoken(definitions, LabelBook::quick_action).await
     }
 
     async fn insert_quick_action(
         &mut self,
         action: &crate::QuickAction,
     ) -> Result<(), ObjectError> {
+        self.spoken.check_writes_source()?;
         sqlx::query(
             "INSERT INTO quick_actions (tenant_id, id, object_id, name, label, kind, position, \
              target_object_id, target_field, fields, presets, version, created_at, created_by, \
@@ -4131,6 +4324,7 @@ impl ObjectTx for SqliteObjectTx {
         action: &crate::QuickAction,
         expected_version: i64,
     ) -> Result<bool, ObjectError> {
+        self.spoken.check_writes_source()?;
         let result = sqlx::query(
             "UPDATE quick_actions SET label = ?1, position = ?2, fields = ?3, presets = ?4, \
              version = ?5, updated_at = ?6, updated_by = ?7, offered_when = ?11, \
@@ -4458,13 +4652,18 @@ impl ObjectTx for SqliteObjectTx {
         .bind(object_id.to_string())
         .fetch_all(&mut *self.tx)
         .await?;
-        rows.iter().map(related_action_from_row).collect()
+        let definitions = rows
+            .iter()
+            .map(related_action_from_row)
+            .collect::<Result<_, ObjectError>>()?;
+        self.spoken(definitions, LabelBook::related_action).await
     }
 
     async fn put_related_action(
         &mut self,
         action: &crate::RelatedAction,
     ) -> Result<(), ObjectError> {
+        self.spoken.check_writes_source()?;
         sqlx::query(
             "INSERT INTO related_actions (tenant_id, id, object_id, field_id, owner_plugin, name, \
              label, fields, presets, offered_to, created_at, updated_at) \
@@ -5153,11 +5352,15 @@ impl ObjectTx for SqliteObjectTx {
         .bind(&self.tenant)
         .fetch_all(&mut *self.tx)
         .await?;
-        rows.iter().map(report_from_row).collect()
+        let definitions = rows
+            .iter()
+            .map(report_from_row)
+            .collect::<Result<_, ObjectError>>()?;
+        self.spoken(definitions, LabelBook::report).await
     }
 
     async fn report(&mut self, id: Uuid) -> Result<Option<crate::Report>, ObjectError> {
-        sqlx::query(&format!(
+        let mut report = sqlx::query(&format!(
             "SELECT {REPORT_COLUMNS} FROM reports WHERE tenant_id = ?1 AND id = ?2"
         ))
         .bind(&self.tenant)
@@ -5166,10 +5369,15 @@ impl ObjectTx for SqliteObjectTx {
         .await?
         .as_ref()
         .map(report_from_row)
-        .transpose()
+        .transpose()?;
+        if let (Some(report), Some(book)) = (&mut report, self.labels().await?) {
+            book.report(report);
+        }
+        Ok(report)
     }
 
     async fn insert_report(&mut self, report: &crate::Report) -> Result<(), ObjectError> {
+        self.spoken.check_writes_source()?;
         sqlx::query(
             "INSERT INTO reports (tenant_id, id, name, description, query, chart, label_column, \
                value_column, visibility, owner_id, version, created_at, created_by, updated_at, updated_by, \
@@ -5205,6 +5413,7 @@ impl ObjectTx for SqliteObjectTx {
         report: &crate::Report,
         expected_version: i64,
     ) -> Result<bool, ObjectError> {
+        self.spoken.check_writes_source()?;
         let updated = sqlx::query(
             "UPDATE reports SET name = ?3, description = ?4, query = ?5, chart = ?6, \
                label_column = ?7, value_column = ?8, visibility = ?9, version = ?10, \
@@ -5605,7 +5814,11 @@ impl ObjectTx for SqliteObjectTx {
         .bind(api_name)
         .fetch_optional(&mut *self.tx)
         .await?;
-        row.as_ref().map(field_from_row).transpose()
+        let mut field = row.as_ref().map(field_from_row).transpose()?;
+        if let (Some(field), Some(book)) = (&mut field, self.labels().await?) {
+            book.field(field);
+        }
+        Ok(field)
     }
 
     async fn retired_fields(
@@ -5621,7 +5834,11 @@ impl ObjectTx for SqliteObjectTx {
         .bind(object_id.to_string())
         .fetch_all(&mut *self.tx)
         .await?;
-        rows.iter().map(field_from_row).collect()
+        let definitions = rows
+            .iter()
+            .map(field_from_row)
+            .collect::<Result<_, ObjectError>>()?;
+        self.spoken(definitions, LabelBook::field).await
     }
 
     async fn scrub_field_values(

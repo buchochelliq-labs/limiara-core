@@ -2224,3 +2224,29 @@ fn sqlite_store_keeps_what_was_deleted_again_from_deleting_for_good() {
         conformance::bin_removal_meanwhile::deleted_again(store, uuid::Uuid::now_v7()).await;
     });
 }
+
+#[test]
+fn sqlite_store_passes_the_translations_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let databases = Arc::new(SqliteTenantDatabases::new(
+            directory.path(),
+            SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases.clone()));
+        let tenant = uuid::Uuid::now_v7();
+        let changes = conformance::translations::run(store, tenant, uuid::Uuid::now_v7()).await;
+        let pool = databases.pool(tenant).await.expect("pool");
+        for query in [
+            "SELECT count(*) FROM audit_log WHERE action = 'objects.translations.updated'",
+            "SELECT count(*) FROM outbox \
+             WHERE event_type = 'platform.objects.translations-updated.v1'",
+        ] {
+            let count: i64 = sqlx::query_scalar(query)
+                .fetch_one(&pool)
+                .await
+                .expect("count");
+            assert_eq!(count, changes, "{query}");
+        }
+    });
+}

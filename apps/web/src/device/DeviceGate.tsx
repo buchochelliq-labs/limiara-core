@@ -2,13 +2,13 @@ import React, {useCallback, useEffect, useRef, useState, type FormEvent, type Re
 import {X} from '@phosphor-icons/react';
 import {Alert, Button, IconButton} from '../components/ui';
 import brandMark from '../assets/limiara-mark.svg';
-import {createDeviceSessionClient, DeviceSessionError, type DeviceSessionClient, type DeviceStatus, type LocalPlugin, type LocalPluginList, type LocalWorkspaceList} from './session';
+import {createDeviceSessionClient, DeviceSessionError, pluginDescription, type DeviceSessionClient, type DeviceStatus, type LocalPlugin, type LocalPluginList, type LocalWorkspaceList} from './session';
 import {autoBackupProblem, autoBackupSummary, LocalBackups, RestoreBackup, type BackupActions} from './LocalBackups';
 import {BatteryReports} from './BatteryReports';
 import {BatteryGauge} from './BatteryGauge';
 import {DeviceMenuProvider, type DeviceMenu} from './DeviceMenu';
 import {createEnergyClient, type EnergyClient} from './energy';
-import {formatLocale, quote, useT} from '../i18n';
+import {formatLocale, quote, useLanguage, useT} from '../i18n';
 import type {MessageId} from '../i18n/messages';
 import './device.css';
 
@@ -223,12 +223,14 @@ function LocalWorkspaces({locals, localName = '', localOwner = '', localError, b
 
 /** One plugin as a labelled checkbox, with what it adds. */
 function PluginChoice({plugin, name, checked, disabled, onChange}: {plugin: LocalPlugin; name: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void}) {
+  const {language} = useLanguage();
+  const description = pluginDescription(plugin, language);
   const id = `${name}-${plugin.id.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
   return <div className="device-gate__plugin">
     <input id={id} type="checkbox" name={name} value={plugin.id} checked={checked} disabled={disabled}
-      aria-describedby={plugin.description ? `${id}-description` : undefined} onChange={event => onChange(event.target.checked)} />
+      aria-describedby={description ? `${id}-description` : undefined} onChange={event => onChange(event.target.checked)} />
     <label htmlFor={id}>{plugin.name}</label>
-    {plugin.description && <p id={`${id}-description`} className="device-gate__hint">{plugin.description}</p>}
+    {description && <p id={`${id}-description`} className="device-gate__hint">{description}</p>}
   </div>;
 }
 

@@ -212,7 +212,7 @@ pub(crate) async fn service<H: ObjectsHost>(
     state: &H,
     caller: &Caller,
 ) -> Result<ObjectService, Response> {
-    state.engine(caller).await
+    Ok(state.engine(caller).await?.speaking(caller.language))
 }
 
 /// Navigation contributions for engine objects the caller can read and an
@@ -862,6 +862,14 @@ pub async fn create_object<H: ObjectsHost>(
     }
 }
 
+/// A changed definition, given back in the language its request asks.
+fn answer<T>(changed: Result<T, ObjectError>, json: impl FnOnce(&T) -> Value) -> Response {
+    match changed {
+        Ok(definition) => Json(json(&definition)).into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
 pub(crate) fn invalid_body() -> Response {
     problem(
         StatusCode::BAD_REQUEST,
@@ -924,7 +932,9 @@ pub async fn update_object<H: ObjectsHost>(
         .update_object(&object, input, context(&request_id, &caller))
         .await
     {
-        Ok(object) => Json(object_json(&object, None, true)).into_response(),
+        Ok(object) => answer(service.spoken_object(object).await, |object| {
+            object_json(object, None, true)
+        }),
         Err(error) => error_response(error),
     }
 }
@@ -956,7 +966,9 @@ pub async fn delete_object<H: ObjectsHost>(
         )
         .await
     {
-        Ok(object) => Json(object_json(&object, None, false)).into_response(),
+        Ok(object) => answer(service.spoken_object(object).await, |object| {
+            object_json(object, None, false)
+        }),
         Err(error) => error_response(error),
     }
 }
@@ -1103,7 +1115,7 @@ pub async fn update_field<H: ObjectsHost>(
         .update_field(&object, &field, input, context(&request_id, &caller))
         .await
     {
-        Ok(field) => Json(field_json(&field)).into_response(),
+        Ok(field) => answer(service.spoken_field(field).await, field_json),
         Err(error) => error_response(error),
     }
 }
@@ -1131,7 +1143,7 @@ pub async fn delete_field<H: ObjectsHost>(
         )
         .await
     {
-        Ok(field) => Json(field_json(&field)).into_response(),
+        Ok(field) => answer(service.spoken_field(field).await, field_json),
         Err(error) => error_response(error),
     }
 }
@@ -1245,7 +1257,7 @@ pub async fn update_validation_rule<H: ObjectsHost>(
         .update_validation_rule(&object, &rule, input, context(&request_id, &caller))
         .await
     {
-        Ok(rule) => Json(rule_json(&rule)).into_response(),
+        Ok(rule) => answer(service.spoken_rule(rule).await, rule_json),
         Err(error) => error_response(error),
     }
 }
@@ -1273,7 +1285,7 @@ pub async fn delete_validation_rule<H: ObjectsHost>(
         )
         .await
     {
-        Ok(rule) => Json(rule_json(&rule)).into_response(),
+        Ok(rule) => answer(service.spoken_rule(rule).await, rule_json),
         Err(error) => error_response(error),
     }
 }
@@ -1470,7 +1482,7 @@ pub async fn update_quick_action<H: ObjectsHost>(
         .update_quick_action(&object, &action, input, context(&request_id, &caller))
         .await
     {
-        Ok(action) => Json(quick_action_json(&action)).into_response(),
+        Ok(action) => answer(service.spoken_quick_action(action).await, quick_action_json),
         Err(error) => error_response(error),
     }
 }
@@ -1498,7 +1510,7 @@ pub async fn delete_quick_action<H: ObjectsHost>(
         )
         .await
     {
-        Ok(action) => Json(quick_action_json(&action)).into_response(),
+        Ok(action) => answer(service.spoken_quick_action(action).await, quick_action_json),
         Err(error) => error_response(error),
     }
 }
@@ -2078,6 +2090,10 @@ pub async fn update_report<H: ObjectsHost>(
         .await
     {
         Ok(report) => {
+            let report = match service.spoken_report(report).await {
+                Ok(report) => report,
+                Err(error) => return error_response(error),
+            };
             let mut value = report_json(&report, true);
             state.name_users(caller.tenant_id, &mut value).await;
             Json(value).into_response()

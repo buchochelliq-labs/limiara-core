@@ -102,6 +102,7 @@ async fn authenticate(mut request: Request, next: Next) -> Response {
         user_id,
         permissions,
         source: platform_objects::MutationSource::device(device),
+        language: None,
     });
     next.run(request).await
 }

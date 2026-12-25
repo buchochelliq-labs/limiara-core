@@ -6,6 +6,7 @@
 
 use crate::query::plan::{AggregatePlan, Cell, RecordPlan};
 use crate::record_files::{RecordFile, FILES_UNAVAILABLE};
+use crate::translations::{LabelBook, MetadataTranslation};
 use crate::{
     AccessFlags, FieldDefinition, GranteeKind, HistoryEntry, ObjectDefinition, ObjectError, Record,
     RecordActivity, RecordChange, RecordIndex, RecordQuery, RecordShare, RolePermission,
@@ -18,7 +19,9 @@ use crate::{
 use async_trait::async_trait;
 use platform_audit::AuditEvent;
 use platform_events::EventEnvelope;
+use plugin_contract::languages::Language;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use uuid::Uuid;
 
 pub mod postgres;
@@ -140,8 +143,34 @@ pub struct RollupQuery {
 /// transaction was opened for.
 #[async_trait]
 pub trait ObjectTx: Send {
+    /// From now on, gives the labels of every definition it returns in
+    /// `language` where the workspace has them (ADR 0042 §4), or as they
+    /// are stored for `None`, which is how a transaction starts. While it
+    /// speaks a language it refuses to write a definition.
+    fn speak(&mut self, language: Option<Language>);
+
+    /// The labels of the language it speaks, or `None` while it gives them
+    /// as they are stored.
+    async fn label_book(&mut self) -> Result<Option<Arc<LabelBook>>, ObjectError>;
+
+    /// The translations of plugins' labels the workspace has: `plugin_id`'s,
+    /// or every plugin's.
+    async fn plugin_translations(
+        &mut self,
+        plugin_id: Option<&str>,
+    ) -> Result<Vec<MetadataTranslation>, ObjectError>;
+    /// Replaces the translations of `plugin_id`'s labels, or of every
+    /// plugin's, with `rows`.
+    async fn replace_plugin_translations(
+        &mut self,
+        plugin_id: Option<&str>,
+        rows: &[MetadataTranslation],
+    ) -> Result<(), ObjectError>;
+
     /// Serialises metadata changes in the workspace for the rest of the
-    /// transaction (key prefix allocation, limits).
+    /// transaction (key prefix allocation, limits), and gives definitions
+    /// in their source language from then on, since what changes them must
+    /// start from what is stored.
     async fn lock_metadata(&mut self) -> Result<(), ObjectError>;
 
     /// Active objects, without fields.

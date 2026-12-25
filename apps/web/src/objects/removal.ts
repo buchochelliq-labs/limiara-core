@@ -7,6 +7,7 @@
  * Reporting that the member was told starts the deletion of their records,
  * so an answer of an unexpected shape is refused rather than guessed at.
  */
+import {languageFetch} from '../i18n/request';
 
 export type RemovalBin = {
   object: string;
@@ -47,7 +48,7 @@ export function removalFromApi(value: unknown): RemovalStatus {
   };
 }
 
-export function createRemovalClient(workspaceId: string, fetcher: typeof fetch = (...args) => fetch(...args)): RemovalClient {
+export function createRemovalClient(workspaceId: string, fetcher: typeof fetch = languageFetch): RemovalClient {
   const base = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/recycle-bin`;
   const call = async (url: string, init?: RequestInit): Promise<RemovalStatus> => {
     const response = await fetcher(url, {credentials: 'same-origin', ...init});

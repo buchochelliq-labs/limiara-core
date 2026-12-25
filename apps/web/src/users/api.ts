@@ -1,3 +1,4 @@
+import {languageFetch} from '../i18n/request';
 // Workspace user records (ADR 0014): the people `created_by` and
 // `updated_by` link to. Served by the kernel, never by a feature plugin.
 
@@ -40,7 +41,7 @@ export function userFromApi(user: ApiUser): UserRecord {
   return record;
 }
 
-export function createUsersApiClient(workspaceId: string, fetcher: typeof fetch = (...args) => fetch(...args)): UsersClient {
+export function createUsersApiClient(workspaceId: string, fetcher: typeof fetch = languageFetch): UsersClient {
   const base = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/users`;
   return {
     async getUser(id, signal) {

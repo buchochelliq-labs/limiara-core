@@ -585,6 +585,40 @@ the shell sorts what it already holds, through `Intl.Collator`.
    resolution in the engine; translations in replica definitions; per
    language labels in the Object Manager; Field Service, Sales, Contacts
    and Activities ship Portuguese.
+
+   *(2026-12-25: part 1 is built: everything a plugin's package names,
+   on a server and on a phone, with Portuguese for the first-party
+   plugins. The rest of the slice is in
+   [the roadmap](../roadmap/README.md). What building it decided:*
+   - *A manifest is English: `source_language` is written down and must
+     name a shipped language. A locale file that cannot be read as one is
+     `plugin.translation_invalid_file`. The checks run when a package is
+     read and again in the installer. The look-alike check covers Latin
+     letters, and a label with letters of another script is refused until
+     a language that uses one ships.*
+   - *Each row of `metadata_translations` also keeps the label it
+     translates, and applies only while the definition still carries it.
+     A plugin's report the workspace renamed, or its copy of a related
+     action, therefore shows the workspace's words in every language.*
+   - *Texts the engine keeps no definition of (apps, cards, guided
+     creates, theme descriptions, a plugin's own navigation and field
+     zones) are resolved from the manifest and not copied to the table.*
+   - *Labels are resolved in the store's transaction and kept no longer,
+     so nothing cached can mix languages. A change to a definition always
+     reads and writes the source labels: a form shown in Portuguese that
+     sends a Portuguese label back unchanged leaves the source as it was.*
+   - *Rows change with the package, whatever its version. A phone brings
+     its carried plugins in line on every open, so a workspace gets new
+     translations with the app even when the plugin's version is the
+     same. A server installs when a plugin is enabled, so there a new
+     translation needs a new version of the plugin.*
+   - *Without `Accept-Language`, or with none of its languages shipped,
+     labels are in their source language and `Content-Language` is `en`,
+     until the workspace default language exists (§1).*
+   - *A synced device takes the translations its app carries for the
+     first-party plugins, under the same rule, so it switches language
+     offline. Those of other plugins wait for the replica definitions.*
+   - *The assistant bridge stays in the source language until slice 3.)*
 3. **Native iOS.** String Catalogs, the permission purpose strings, the
    Settings bundle, notifications in the resolved language, the declared
    localisations and iOS's per-app language; the bridge's catalogues and

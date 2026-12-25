@@ -716,7 +716,7 @@ async fn ui(
     debug_assert_eq!(principal.workspace.tenant_id, workspace_id);
     let mut navigation: Vec<Value> = principal
         .activation
-        .navigation()
+        .navigation(caller.language)
         .into_iter()
         .filter_map(|item| serde_json::to_value(item).ok())
         .collect();
@@ -747,7 +747,11 @@ async fn ui(
     // enabled plugins declare. A theme grants nothing, so every member is
     // offered them all.
     let default_theme = platform_objects_http::workspace_default_theme(&state, &caller).await?;
-    let themes = platform_objects_http::theme_contributions(&manifests, default_theme.as_deref());
+    let themes = platform_objects_http::theme_contributions(
+        &manifests,
+        default_theme.as_deref(),
+        caller.language,
+    );
     if caller
         .permissions
         .contains(users::MEMBERS_MANAGE_PERMISSION)
@@ -774,7 +778,12 @@ async fn ui(
                 drafts,
                 apps,
                 guided_creates,
-                platform_objects_http::themes_revision_part(&themes)
+                platform_objects_http::themes_revision_part(&themes),
+                // So that the shell takes the plugins' own navigation,
+                // which is not in this list, in a new language too.
+                caller
+                    .language
+                    .map(plugin_contract::languages::Language::as_str)
             ])
             .to_string()
         )

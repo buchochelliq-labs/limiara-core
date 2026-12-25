@@ -65,6 +65,13 @@ export class FeatureReads<T> {
     if (this.phase !== 'idle' && !this.out) this.send();
   }
 
+  /** Reads the features now, in place of a read that is out: what they are asked in changed, such as the language. */
+  renew(): void {
+    if (this.phase === 'idle') return;
+    this.out?.abort();
+    this.send();
+  }
+
   /** The app came to the front, or left it. */
   moved(): void {
     this.count();

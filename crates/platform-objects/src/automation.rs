@@ -2525,7 +2525,7 @@ impl ObjectService {
         expected_version: i64,
         context: MutationContext,
     ) -> Result<Automation, ObjectError> {
-        let mut tx = self.begin().await?;
+        let mut tx = self.begin_source().await?;
         let object = self.customisable_object(tx.as_mut(), api_name).await?;
         let automation = tx
             .automations(object.id)

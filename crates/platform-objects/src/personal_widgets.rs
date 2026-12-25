@@ -246,7 +246,7 @@ impl ObjectService {
     ) -> Result<bool, ObjectError> {
         let context = self.card_context(tx, false).await?;
         Ok(self
-            .usable_query(tx, &context, &widget.decl(), &any_object)
+            .usable_query(tx, &context, None, &widget.decl(), &any_object)
             .await?
             .is_some())
     }
@@ -415,7 +415,7 @@ impl ObjectService {
         let mut cards = Vec::with_capacity(widgets.len());
         for widget in &widgets {
             let object = match self
-                .usable_query(tx, context, &widget.decl(), &any_object)
+                .usable_query(tx, context, None, &widget.decl(), &any_object)
                 .await?
             {
                 Some(crate::dashboard_cards::Usable::Query { object, .. }) => Some(object),
@@ -446,7 +446,7 @@ impl ObjectService {
             .clone();
         let context = self.card_context(tx.as_mut(), false).await?;
         let usable = self
-            .usable_query(tx.as_mut(), &context, &widget.decl(), &any_object)
+            .usable_query(tx.as_mut(), &context, None, &widget.decl(), &any_object)
             .await?
             .ok_or(ObjectError::NotFound)?;
         let object = match &usable {

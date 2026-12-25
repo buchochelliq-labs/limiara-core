@@ -2856,22 +2856,23 @@ pub async fn on_my_way_reads_well(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             true,
             nick,
             company,
-            "Hi João, this is Nick. I am on my way. - Silva Lda",
-            "Olá João, daqui fala Nick. Estou a caminho. - Silva Lda",
-        ),
-        (
-            true,
-            nick,
-            None,
-            "Hi João, this is Nick. I am on my way.",
-            "Olá João, daqui fala Nick. Estou a caminho.",
+            "Hi João, this is Nick from Silva Lda. I am on my way.",
+            "Olá João, daqui fala Nick, da Silva Lda. Estou a caminho.",
         ),
         (
             true,
             None,
             company,
-            "Hi João. I am on my way. - Silva Lda",
-            "Olá João. Estou a caminho. - Silva Lda",
+            "Hi João. I am on my way.",
+            "Olá João. Estou a caminho.",
+        ),
+        // Every workspace has a name; without one the text still reads well.
+        (
+            true,
+            nick,
+            None,
+            "Hi João. I am on my way.",
+            "Olá João. Estou a caminho.",
         ),
         (
             true,
@@ -2884,22 +2885,22 @@ pub async fn on_my_way_reads_well(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             false,
             nick,
             company,
-            "Hi, this is Nick. I am on my way. - Silva Lda",
-            "Olá, daqui fala Nick. Estou a caminho. - Silva Lda",
-        ),
-        (
-            false,
-            nick,
-            None,
-            "Hi, this is Nick. I am on my way.",
-            "Olá, daqui fala Nick. Estou a caminho.",
+            "Hi, this is Nick from Silva Lda. I am on my way.",
+            "Olá, daqui fala Nick, da Silva Lda. Estou a caminho.",
         ),
         (
             false,
             None,
             company,
-            "Hi. I am on my way. - Silva Lda",
-            "Olá. Estou a caminho. - Silva Lda",
+            "Hi. I am on my way.",
+            "Olá. Estou a caminho.",
+        ),
+        (
+            false,
+            nick,
+            None,
+            "Hi. I am on my way.",
+            "Olá. Estou a caminho.",
         ),
         (
             false,
@@ -2955,7 +2956,7 @@ pub async fn on_my_way_reads_well(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             .message
             .expect("a message");
         assert_eq!(kept.body.as_deref(), Some(own));
-        assert!(!kept.defaults["pt-PT"].contains(", da "));
+        assert_ne!(kept.defaults["pt-PT"], EARLIER_PT);
     }
 }
 

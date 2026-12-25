@@ -77,6 +77,7 @@ pub mod source;
 pub mod store;
 pub mod sync;
 pub mod timeline;
+pub mod translations;
 pub mod value_check;
 pub mod values;
 pub mod workspace_settings;

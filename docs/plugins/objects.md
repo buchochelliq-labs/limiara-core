@@ -485,8 +485,8 @@ presets = { status = "on_the_way" }
 to = ["job.client_mobile", "job.client_phone"]
 
 [objects.quick_actions.message.template]
-en = "Hi[[ {{record.job.client_name|first_word}}]][[, this is {{member.first_name}}]]. I am on my way.[[ - {{workspace.name}}]]"
-pt-PT = "Olá[[ {{record.job.client_name|first_word}}]][[, daqui fala {{member.first_name}}]]. Estou a caminho.[[ - {{workspace.name}}]]"
+en = "Hi[[ {{record.job.client_name|first_word}}]][[, this is {{member.first_name}} from {{workspace.name}}]]. I am on my way."
+pt-PT = "Olá[[ {{record.job.client_name|first_word}}]][[, daqui fala {{member.first_name}}, da {{workspace.name}}]]. Estou a caminho."
 ```
 
 | Setting | Rule |
@@ -508,9 +508,9 @@ field, holds no other `[[ ]]`, and is left out whole when a merge field in
 it is empty. Write a member's or a workspace's name inside one, since
 either may be missing; nothing else tidies the words around an empty
 merge field. Each part must also read well when the one before it is left
-out: a workspace's name written after the sender's (`, from Acme`) reads as
-the client's employer once the sender's name is missing, so put it at the
-end, as above.
+out: in a part of its own, a workspace's name after the sender's
+(`, from Acme`) reads as the client's employer once the sender's name is
+missing, so keep the two in one part, as above.
 
 The engine writes the message as the member: a field, or a referenced
 record, the member cannot read is left out. A member's name that is an
@@ -1199,6 +1199,74 @@ The example shortens both modes: each must give every role in the table below, a
 
 Every pair of colours that text or a control sits on must meet WCAG 2.1 AA in both modes: 4.5:1 for text, 3:1 for field borders and the primary colour. A manifest with a theme that fails is refused with `ManifestError::InvalidTheme`, naming the theme, a stable reason (`invalid_name`, `invalid_text`, `out_of_range`, `unknown_font`, `unknown_ornament`, `unknown_role`, `missing_role`, `invalid_colour`, `too_many` or `contrast`) and the field, for example `contrast at light.line_strong:canvas (1.82:1)`. Focus rings, safe areas, touch targets and text sizes stay with the app whatever a theme says.
 
+## Names in other languages
+
+A manifest's labels are in its `source_language`, `en` unless it says
+otherwise. A package may give them in other languages, one file each, in
+`locales/<language>.toml` next to `plugin.toml` (ADR 0042 §4). The language
+is one Limiara ships or its parent: `pt` serves every Portuguese, and a
+`pt-PT` file would only add what differs. The keys are the manifest's own
+API names:
+
+```toml
+# locales/pt.toml
+description = "Pedidos, trabalhos e visitas"
+
+[objects.job]
+label = "Trabalho"
+plural_label = "Trabalhos"
+name_label = "Título"
+description = "O trabalho combinado com um cliente"
+
+[objects.job.fields]
+status = { label = "Estado", options = { scheduled = "Agendado", done = "Concluído" } }
+
+[objects.visit.quick_actions]
+start = { label = "Iniciar" }
+
+[objects.visit.validation_rules.done_stays_done]
+message = "Esta visita está concluída e não pode ser reaberta."
+```
+
+| Table | Keys |
+| --- | --- |
+| (top of the file) | `description`, the plugin's own |
+| `objects.<object>` | `label`, `plural_label`, `name_label`, `description` |
+| `objects.<object>.fields.<field>` | `label`, `description`, `options.<value>` |
+| `objects.<object>.quick_actions.<action>`, `.related_actions.<action>` | `label` |
+| `objects.<object>.validation_rules.<rule>` | `message`, `description` |
+| `reports.<report>`, `apps.<app>` | `label`, `description` |
+| `dashboard_cards.<card>` | `label`, `description`, `compare.label` |
+| `guided_creates.<create>` | `label`, `steps.<step>.title`, `create_options.<option>.label` |
+| `themes.<theme>` | `description`; a theme's name is the same in every language |
+| `ui.navigation.<item>`, `ui.field_zones."<resource>".<zone>` | `label` |
+
+Texts that already carry their languages in the manifest (message
+templates, arrival prompts, activities in progress and reminders) stay
+there. A plugin's name is not translated. A key left out is shown in the
+parent language, then in the source language.
+
+Translations are shown as they are: markup and message syntax in them mean
+nothing. A package is refused whole, and the plugin is not enabled, when one
+fails:
+
+| Code | Reason |
+| --- | --- |
+| `plugin.translation_language_not_allowed` | The file's language, or `source_language`, is not a shipped language or its parent, or the file is for the source language. |
+| `plugin.translation_unknown_key` | The manifest of this version declares nothing at the key. |
+| `plugin.translation_too_large` | A text is longer than the source may be, or the files pass 128 KiB together. |
+| `plugin.translation_invalid_text` | A text is empty, starts or ends with a space, or holds a control, invisible, private or unassigned character. |
+| `plugin.translation_label_conflict` | Two fields or quick actions of an object, or two values of a field, would look alike. |
+| `plugin.translation_invalid_file` | The file is not TOML of this shape. |
+
+The kernel installer keeps them for the workspace with the plugin's
+definitions, replaces them when they change and removes them with the
+plugin. A translation is shown only while the definition carries the label
+it was made for, so a report the workspace renamed keeps its name in every
+language. On a phone, new translations reach a workspace when the updated
+app opens it, whatever the plugin's version. On a server they arrive when a
+version is enabled, so give a package with new translations a new version.
+
 ## Enabling, upgrading and disabling
 
 | Plugin change | What happens to its objects in the workspace |
@@ -1207,7 +1275,7 @@ Every pair of colours that text or a control sits on must meet WCAG 2.1 AA in bo
 | Enable again, or enable a new version | The same, idempotently. A field the manifest no longer declares stays, with its values. A picklist option it no longer declares stays, inactive. A related-to field keeps the workspace's allowlist. New related actions are offered to the objects already allowed. Timeline declarations are replaced, or dropped with the manifest's. |
 | Disable | The objects are suspended: describe, lists, records, queries, search, related lists, global New, navigation and device replicas treat them as missing. Nothing is deleted. |
 | Enable after disabling | They come back unchanged, records included. |
-| Remove | They stay suspended and keep their records for export. Reinstalling brings them back. No purge happens yet. |
+| Remove | They stay suspended and keep their records for export; their names in other languages are removed. Reinstalling brings them back. No purge happens yet. |
 
 A **dormant** object (`dormant = true`, ADR 0035 G11) is created like any
 other but does not come into service when the plugin is enabled. The

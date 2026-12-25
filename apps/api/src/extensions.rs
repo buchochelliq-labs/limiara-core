@@ -67,6 +67,7 @@ pub(crate) async fn fields(
     State(state): State<AppState>,
     Path(_workspace_id): Path<Uuid>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
     query: Result<Query<FieldsQuery>, QueryRejection>,
 ) -> Response {
     let Ok(Query(query)) = query else {
@@ -83,7 +84,11 @@ pub(crate) async fn fields(
     let descriptors = catalog(&principal.activation)
         .descriptors(&query.resource, &CallerAccess(&principal.activation));
     let catalog = catalog(&principal.activation);
-    let zones = zones_for(principal.activation.active_manifests(), &query.resource);
+    let zones = zones_for(
+        principal.activation.active_manifests(),
+        &query.resource,
+        caller.language,
+    );
     let layout = match state.pool.as_ref() {
         Some(pool) => {
             match stored_layout(pool, principal.workspace.tenant_id, &query.resource).await {
@@ -143,6 +148,7 @@ pub(crate) async fn layout(
     State(state): State<AppState>,
     Path(_workspace_id): Path<Uuid>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
     query: Result<Query<FieldsQuery>, QueryRejection>,
 ) -> Response {
     let Ok(Query(query)) = query else {
@@ -168,7 +174,11 @@ pub(crate) async fn layout(
         }
     };
     let catalog = catalog(&principal.activation);
-    let zones = zones_for(principal.activation.active_manifests(), &query.resource);
+    let zones = zones_for(
+        principal.activation.active_manifests(),
+        &query.resource,
+        caller.language,
+    );
     // Administrators arrange every active field, including ones their own
     // role cannot read; labels and types are metadata, never record values.
     let all = |_: &str, _: &str| true;
@@ -194,6 +204,7 @@ pub(crate) async fn save_layout(
     State(state): State<AppState>,
     Path(_workspace_id): Path<Uuid>,
     Extension(principal): Extension<WorkspacePrincipal>,
+    Extension(caller): Extension<platform_objects_http::Caller>,
     Extension(request_id): Extension<tower_http::request_id::RequestId>,
     query: Result<Query<FieldsQuery>, QueryRejection>,
     Json(input): Json<LayoutInput>,
@@ -208,7 +219,11 @@ pub(crate) async fn save_layout(
         return crate::plugins::activation_unavailable();
     };
     let catalog = catalog(&principal.activation);
-    let zones = zones_for(principal.activation.active_manifests(), &query.resource);
+    let zones = zones_for(
+        principal.activation.active_manifests(),
+        &query.resource,
+        caller.language,
+    );
     let layout = match catalog.validate_layout(
         &query.resource,
         &zones,

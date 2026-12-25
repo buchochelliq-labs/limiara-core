@@ -2941,13 +2941,13 @@ async fn on_my_way_prepares_a_message_in_a_standalone_workspace() {
         json!({
             "status": "ready",
             "to": "+351912345678",
-            "body": "Olá Maria, daqui fala Ada. Estou a caminho. - Tuga",
+            "body": "Olá Maria, daqui fala Ada, da Tuga. Estou a caminho.",
         })
     );
     let (_, english) = call(&controller, "GET", &format!("{message}?locale=en"), None).await;
     assert_eq!(
         english["body"],
-        "Hi Maria, this is Ada. I am on my way. - Tuga"
+        "Hi Maria, this is Ada from Tuga. I am on my way."
     );
     // A language that is no language tag chooses nothing.
     let (status, odd) = call(
@@ -3070,7 +3070,7 @@ async fn on_my_way_prepares_a_message_in_a_standalone_workspace() {
     let (_, again) = call(&controller, "GET", &format!("{message}?locale=en"), None).await;
     assert_eq!(
         again["body"],
-        "Hi Maria, this is Ada. I am on my way. - Tuga"
+        "Hi Maria, this is Ada from Tuga. I am on my way."
     );
     phone.shut_down().await;
 }

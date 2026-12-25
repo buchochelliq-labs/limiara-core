@@ -3340,3 +3340,66 @@ fn postgres_store_keeps_what_a_plugin_turned_off_meanwhile_ties_when_emptying() 
         conformance::bin_removal_meanwhile::turned_off(store, tenant).await;
     });
 }
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_passes_the_translations_conformance_suite() {
+    conformance::on_large_stack(translations_suite);
+}
+
+async fn translations_suite() {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let (tenant, other) = (Uuid::now_v7(), Uuid::now_v7());
+    for id in [tenant, other] {
+        sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'Translations')")
+            .bind(id)
+            .execute(&migrator)
+            .await
+            .expect("tenant");
+    }
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app.clone()));
+    let changes = conformance::translations::run(store.clone(), tenant, other).await;
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log \
+         WHERE tenant_id = $1 AND action = 'objects.translations.updated'",
+    )
+    .bind(tenant)
+    .fetch_one(&migrator)
+    .await
+    .expect("audit");
+    assert_eq!(audited, changes);
+
+    // Row-level security: one workspace neither reads nor writes another's.
+    let insert = "INSERT INTO metadata_translations (tenant_id, kind, target, key, language, \
+                  source, plugin_id, plugin_version, source_text, text, updated_at) \
+                  VALUES ($1, 'object', 'a:b', 'label', 'pt', 'plugin', 'a', '1', 'B', 'C', now())";
+    let mut tx = app.begin().await.expect("transaction");
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("context");
+    sqlx::query(insert)
+        .bind(tenant)
+        .execute(&mut *tx)
+        .await
+        .expect("its own");
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(other.to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("context");
+    let foreign: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM metadata_translations WHERE tenant_id = $1")
+            .bind(tenant)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("count");
+    assert_eq!(foreign, 0);
+    assert!(sqlx::query(insert)
+        .bind(tenant)
+        .execute(&mut *tx)
+        .await
+        .is_err());
+}

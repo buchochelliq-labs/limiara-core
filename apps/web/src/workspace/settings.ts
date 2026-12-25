@@ -5,6 +5,7 @@
  * §4.3) and `contacts.export.manage` Allow Add to Contacts (ADR 0052 §2).
  * A change names only the setting it changes; the server keeps the others.
  */
+import {languageFetch} from '../i18n/request';
 
 /** The platforms address lookup is decided for, one by one. */
 export type AddressLookupPlatform = 'ios' | 'android' | 'web';
@@ -67,7 +68,7 @@ function fromApi(value: unknown): WorkspaceSettings {
   return {timeZone: typeof body.time_zone === 'string' ? body.time_zone : null, effectiveTimeZone: body.effective_time_zone, defaultTheme: typeof body.default_theme === 'string' && body.default_theme !== '' ? body.default_theme : null, addressLookup: addressLookupFromApi(body.address_lookup), contactsExportIos: body.contacts_export_ios === true, version: body.version};
 }
 
-export function createWorkspaceSettingsClient(workspaceId: string, fetcher: typeof fetch = (...args) => fetch(...args)): WorkspaceSettingsClient {
+export function createWorkspaceSettingsClient(workspaceId: string, fetcher: typeof fetch = languageFetch): WorkspaceSettingsClient {
   const url = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/objects/workspace-settings`;
   async function read(response: Response): Promise<WorkspaceSettings> {
     if (response.ok) return fromApi(await response.json());

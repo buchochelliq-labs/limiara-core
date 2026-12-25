@@ -3,7 +3,7 @@ import {describe, expect, it, vi} from 'vitest';
 import {DeviceSessionView, localMessage, type DeviceViewProps} from './DeviceGate';
 import {DeviceMenuExit, DeviceMenuSection} from './DeviceMenu';
 import {sourceText} from '../i18n';
-import {createDeviceSessionClient, DeviceSessionError, inDeviceShell, localListFromApi, statusFromApi, workspaceAddress, type DeviceStatus} from './session';
+import {createDeviceSessionClient, pluginDescription, DeviceSessionError, inDeviceShell, localListFromApi, statusFromApi, workspaceAddress, type DeviceStatus} from './session';
 
 const signedOut: DeviceStatus = {phase: 'signed_out', notice: null, server: null, workspace: null, member: null, lastSyncedAt: null, syncError: null, lease: null, syncHeld: false, syncHeldFor: null, suggestedAddress: null, remindNoBackup: true, defaultOwnerName: null, localId: null, autoBackup: null, keySharing: null};
 const notebook = {id: 'l1', name: 'Notebook', ownerName: 'Ada', createdAt: '2026-12-01T09:00:00Z', openedAt: '2026-12-03T09:00:00Z'};
@@ -228,6 +228,10 @@ describe('device sign-in', () => {
     const listed = respond(200, {plugins: [{id: 'platform.sales', name: 'Sales', description: 'Leads.', enabled: true}, {name: 'no id'}], open: true});
     const client = createDeviceSessionClient(listed);
     expect(await client.localPlugins()).toEqual({plugins: [{id: 'platform.sales', name: 'Sales', description: 'Leads.', enabled: true}], open: true});
+    const translated = createDeviceSessionClient(respond(200, {plugins: [{id: 'platform.sales', name: 'Sales', description: 'Leads.', descriptions: {pt: 'Potenciais clientes.', fr: 7}, enabled: true}], open: true}));
+    const [sales] = (await translated.localPlugins()).plugins;
+    expect(sales.descriptions).toEqual({pt: 'Potenciais clientes.'});
+    expect(['pt-PT', 'pt', 'en'].map(language => pluginDescription(sales, language))).toEqual(['Potenciais clientes.', 'Potenciais clientes.', 'Leads.']);
     await client.setLocalPlugins({'platform.sales': false});
     expect(listed).toHaveBeenCalledWith('/api/device/local/plugins', expect.objectContaining({method: 'PUT', body: JSON.stringify({enabled: {'platform.sales': false}})}));
   });

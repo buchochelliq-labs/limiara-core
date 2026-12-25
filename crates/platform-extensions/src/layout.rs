@@ -7,6 +7,7 @@
 //! setup and looks like any other field of the record.
 
 use crate::{ExtensionCatalog, ExtensionError, ExtensionIssue};
+use plugin_contract::languages::Language;
 use plugin_contract::{FieldZoneKind, Manifest};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -28,19 +29,34 @@ pub struct FieldZone {
     pub default: bool,
 }
 
-/// The zones the active host of `resource` declares.
+/// The zones the active host of `resource` declares, named in `language`
+/// where its package gives them (ADR 0042 §4).
 pub fn zones_for<'a>(
     manifests: impl IntoIterator<Item = &'a Manifest>,
     resource: &str,
+    language: Option<Language>,
 ) -> Vec<FieldZone> {
     manifests
         .into_iter()
         .filter(|manifest| manifest.ui.resources.iter().any(|item| item.id == resource))
-        .flat_map(|manifest| manifest.ui.field_zones.iter())
-        .filter(|zone| zone.resource == resource)
-        .map(|zone| FieldZone {
+        .flat_map(|manifest| {
+            manifest
+                .ui
+                .field_zones
+                .iter()
+                .map(move |zone| (manifest, zone))
+        })
+        .filter(|(_, zone)| zone.resource == resource)
+        .map(|(manifest, zone)| FieldZone {
             id: zone.id.clone(),
-            label: zone.label.trim().to_owned(),
+            label: manifest
+                .translated(
+                    language,
+                    &format!("ui.field_zones.{}.{}.label", zone.resource, zone.id),
+                    &zone.label,
+                )
+                .trim()
+                .to_owned(),
             kind: zone.kind,
             page: zone.page.clone(),
             node: zone.node.clone(),
@@ -301,7 +317,7 @@ write_permission = "loyalty.read"
     #[test]
     fn zones_come_from_the_host_of_the_resource() {
         let manifests = manifests();
-        let zones = zones_for(&manifests, PERSON);
+        let zones = zones_for(&manifests, PERSON, None);
         assert_eq!(
             zones
                 .iter()
@@ -309,14 +325,14 @@ write_permission = "loyalty.read"
                 .collect::<Vec<_>>(),
             ["details", "highlights", "form"]
         );
-        assert!(zones_for(&manifests, "platform.contacts.unknown").is_empty());
+        assert!(zones_for(&manifests, "platform.contacts.unknown", None).is_empty());
     }
 
     #[test]
     fn unarranged_fields_land_in_every_default_zone() {
         let manifests = manifests();
         let catalog = ExtensionCatalog::from_manifests(&manifests);
-        let zones = zones_for(&manifests, PERSON);
+        let zones = zones_for(&manifests, PERSON, None);
         let placements = catalog.effective_placements(PERSON, &zones, None);
         assert_eq!(
             placements,
@@ -333,7 +349,7 @@ write_permission = "loyalty.read"
     fn arranged_fields_follow_the_layout_and_may_be_hidden() {
         let manifests = manifests();
         let catalog = ExtensionCatalog::from_manifests(&manifests);
-        let zones = zones_for(&manifests, PERSON);
+        let zones = zones_for(&manifests, PERSON, None);
         let layout = catalog
             .validate_layout(
                 PERSON,
@@ -359,7 +375,7 @@ write_permission = "loyalty.read"
     fn layouts_name_active_fields_existing_zones_and_bounded_positions() {
         let manifests = manifests();
         let catalog = ExtensionCatalog::from_manifests(&manifests);
-        let zones = zones_for(&manifests, PERSON);
+        let zones = zones_for(&manifests, PERSON, None);
         for (layout, code) in [
             (
                 FieldLayout {
@@ -406,7 +422,7 @@ write_permission = "loyalty.read"
     #[test]
     fn fields_of_inactive_extensions_drop_out_of_a_stored_layout() {
         let manifests = manifests();
-        let zones = zones_for(&manifests, PERSON);
+        let zones = zones_for(&manifests, PERSON, None);
         let layout = FieldLayout {
             arranged: vec!["example.loyalty.tier".into()],
             placements: vec![placement("example.loyalty.tier", "highlights", 0)],

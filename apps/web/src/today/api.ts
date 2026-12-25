@@ -5,6 +5,7 @@
 // from a plugin's declaration and the member's records: it is checked here
 // and rendered as text, never as markup.
 
+import {languageFetch} from '../i18n/request';
 import {within} from '../shell/within';
 import {isLocalRoute} from '../shell/data';
 import type {AppCardPresentation} from '../shell/types';
@@ -259,7 +260,7 @@ export function cardBodyFromApi(body: unknown, presentation: AppCardPresentation
 export const WRITE_MS = 30_000;
 
 /** The card endpoint over HTTP: the server's, or the device bridge's, which answers the same paths. */
-export function createDashboardCardsApiClient(workspaceId: string, fetcher: typeof fetch = (...args) => fetch(...args)): DashboardCardsClient {
+export function createDashboardCardsApiClient(workspaceId: string, fetcher: typeof fetch = languageFetch): DashboardCardsClient {
   const base = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/dashboard-cards`;
   const records = (object: string) => `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/objects/${encodeURIComponent(object)}/records`;
   /** A record write; refusals are the objects API's errors, with their codes and issues. */
@@ -353,7 +354,7 @@ async function workspaceCardFailure(response: Response): Promise<WorkspaceCardEr
 }
 
 /** The server's workspace card routes; a device serves none, so the shell offers this only on the server. */
-export function createWorkspaceCardsApiClient(workspaceId: string, fetcher: typeof fetch = (...args) => fetch(...args)): WorkspaceCardsClient {
+export function createWorkspaceCardsApiClient(workspaceId: string, fetcher: typeof fetch = languageFetch): WorkspaceCardsClient {
   const cards = (appId: string) => `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/apps/${encodeURIComponent(appId)}/cards`;
   async function send(url: string, init: RequestInit): Promise<void> {
     let response: Response;

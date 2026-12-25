@@ -21,6 +21,7 @@ use crate::{
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{SecondsFormat, Utc};
+use plugin_contract::languages::Language;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -187,6 +188,9 @@ pub struct ObjectService {
     /// which of its date-time values the device's clock set (ADR 0041 §8):
     /// that record's change notes it in its audit entry.
     device_clock: Option<Arc<crate::device_clock::DeviceClockStamp>>,
+    /// The language its member's request asks labels in (ADR 0042 §1);
+    /// `None` gives them in the definitions' source language.
+    language: Option<Language>,
 }
 
 impl ObjectService {
@@ -201,7 +205,21 @@ impl ObjectService {
             observer: None,
             assistant_marker: None,
             device_clock: None,
+            language: None,
         }
+    }
+
+    /// This engine, giving labels in `language` where the workspace has
+    /// them (ADR 0042 §4). Only what is shown changes: API names, records
+    /// and what is written are the same in every language.
+    pub fn speaking(mut self, language: Option<Language>) -> Self {
+        self.language = language;
+        self
+    }
+
+    /// The language this engine gives labels in.
+    pub fn language(&self) -> Option<Language> {
+        self.language
     }
 
     /// This engine for one operation of a device's push carrying
@@ -312,12 +330,24 @@ impl ObjectService {
         if self.replica {
             self.note_clock().await?;
         }
-        self.store.begin(self.caller.tenant_id()).await
+        let mut tx = self.store.begin(self.caller.tenant_id()).await?;
+        tx.speak(self.language);
+        Ok(tx)
+    }
+
+    /// A transaction that changes definitions without the metadata lock,
+    /// so reads them as they are stored, whatever language is spoken.
+    pub(crate) async fn begin_source(&self) -> Result<Box<dyn ObjectTx>, ObjectError> {
+        let mut tx = self.begin().await?;
+        tx.speak(None);
+        Ok(tx)
     }
 
     /// A transaction that only reads the store as it is.
     pub(crate) async fn begin_read(&self) -> Result<Box<dyn ObjectTx>, ObjectError> {
-        self.store.begin_read(self.caller.tenant_id()).await
+        let mut tx = self.store.begin_read(self.caller.tenant_id()).await?;
+        tx.speak(self.language);
+        Ok(tx)
     }
 
     /// A replica writes down the latest device time it has seen, in a
@@ -1338,6 +1368,7 @@ impl ObjectService {
     ) -> Result<FieldDefinition, ObjectError> {
         let guarded = !rules.set.is_empty() || !rules.remove.is_empty();
         let mut tx = self.begin().await?;
+        let book = tx.label_book().await?;
         // Serialised with field deletion when the formula changes (ADR 0021).
         tx.lock_metadata().await?;
         let object = self.customisable_object(tx.as_mut(), api_name).await?;
@@ -1363,6 +1394,22 @@ impl ObjectService {
             return Err(ObjectError::PermissionDenied);
         }
         let mut input = input;
+        if let Some(book) = &book {
+            let mut shown = field.clone();
+            book.field(&mut shown);
+            for option in input.options.iter_mut().flatten() {
+                let of = |field: &FieldDefinition| {
+                    field
+                        .options
+                        .iter()
+                        .find(|own| own.value == option.value.trim())
+                        .map(|own| own.label.clone())
+                };
+                if let (Some(shown), Some(own)) = (of(&shown), of(&field)) {
+                    crate::translations::unspoken(&mut option.label, &shown, &own);
+                }
+            }
+        }
         if values {
             if let Some(proposed) = input.options.take() {
                 input.options = Some(workspace_values(&field, &proposed)?);

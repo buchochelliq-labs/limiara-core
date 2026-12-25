@@ -803,7 +803,7 @@ per language (see [Plugin objects](../plugins/objects.md#messages)).
 - **Optional parts.** A part of the text between `[[` and `]]` holds at
   least one merge field and is left out whole when any merge field in it
   is empty, so a missing name never leaves "from" or "()" behind:
-  <span v-pre>`Hi[[ {{record.job.client_name|first_word}}]][[, this is {{member.first_name}}]]. I am on my way.[[ - {{workspace.name}}]]`</span>
+  <span v-pre>`Hi[[ {{record.job.client_name|first_word}}]][[, this is {{member.first_name}} from {{workspace.name}}]]. I am on my way.`</span>
   This is the one mechanism for a missing workspace or member name; no
   punctuation is tidied behind the writer's back.
 - **The member's name** is never an e-mail address or a sign-in

@@ -1,6 +1,6 @@
 # Sales' names in European Portuguese (ADR 0042 §4). Terms follow
 # apps/web/src/locales/glossary/pt.json.
-description = "Potenciais clientes e oportunidades, com fases num percurso e num quadro"
+description = "Potenciais clientes e oportunidades, com etapas num percurso e num quadro"
 
 [objects.lead]
 label = "Potencial cliente"
@@ -23,10 +23,10 @@ description = { label = "Descrição" }
 label = "Oportunidade"
 plural_label = "Oportunidades"
 name_label = "Nome da oportunidade"
-description = "Um negócio em curso, que passa por várias fases até ser ganho ou perdido"
+description = "Um negócio em curso, que passa por várias etapas até ser ganho ou perdido"
 
 [objects.opportunity.fields]
-stage = { label = "Fase", options = { prospecting = "Prospeção", qualification = "Qualificação", needs_analysis = "Análise de necessidades", proposal = "Proposta", negotiation = "Negociação", closed_won = "Ganha", closed_lost = "Perdida" } }
+stage = { label = "Etapa", options = { prospecting = "Prospeção", qualification = "Qualificação", needs_analysis = "Análise de necessidades", proposal = "Proposta", negotiation = "Negociação", closed_won = "Ganha", closed_lost = "Perdida" } }
 amount = { label = "Valor" }
 close_date = { label = "Data de fecho" }
 probability = { label = "Probabilidade" }
@@ -37,8 +37,8 @@ loss_reason = { label = "Motivo da perda", options = { price = "Preço", competi
 description = { label = "Descrição" }
 
 [reports.open_pipeline_by_stage]
-label = "Oportunidades em aberto por fase"
-description = "O valor e o número de oportunidades em aberto em cada fase"
+label = "Oportunidades em aberto por etapa"
+description = "O valor e o número de oportunidades em aberto em cada etapa"
 [reports.open_pipeline_by_forecast_category]
 label = "Oportunidades em aberto por categoria de previsão"
 description = "O valor das oportunidades em aberto em cada categoria de previsão"

@@ -8,6 +8,7 @@ use axum::{
 use platform_db::{PluginCandidateRecord, PluginDesiredState, PluginLifecycleError};
 use platform_objects::service::MutationContext;
 use platform_objects::MutationSource;
+use plugin_contract::languages::Language;
 
 /// A plugin's lifecycle changes its objects as the platform does (#233),
 /// next to the member who asked for it.
@@ -90,7 +91,7 @@ impl PluginActivationProjection {
         })
     }
 
-    pub(crate) fn navigation(&self) -> Vec<NavigationContribution> {
+    pub(crate) fn navigation(&self, language: Option<Language>) -> Vec<NavigationContribution> {
         let mut navigation = self
             .active
             .values()
@@ -107,7 +108,14 @@ impl PluginActivationProjection {
                     })
                     .map(|item| NavigationContribution {
                         id: item.id.clone(),
-                        label: item.label.clone(),
+                        label: plugin
+                            .manifest
+                            .translated(
+                                language,
+                                &format!("ui.navigation.{}.label", item.id),
+                                &item.label,
+                            )
+                            .to_owned(),
                         route: item.route.clone(),
                         icon: item.icon.clone(),
                         order: item.order,
@@ -875,7 +883,16 @@ async fn settle_plugin_objects(
             }
         }
         PluginDesiredState::Disabled | PluginDesiredState::Removed => {
-            engine.suspend_plugin_objects(plugin_id, context).await
+            let suspended = engine.suspend_plugin_objects(plugin_id, context).await;
+            // Its labels in other languages go with a removed plugin (ADR
+            // 0042 §4); its objects and their records stay out of service.
+            match suspended {
+                Ok(_) if desired == PluginDesiredState::Removed => engine
+                    .remove_plugin_translations(plugin_id, context)
+                    .await
+                    .map(|()| Vec::new()),
+                suspended => suspended,
+            }
         }
     };
     match settled {
@@ -1073,7 +1090,7 @@ mod tests {
         assert!(projection.owns_page("platform.contacts.people-directory"));
         assert!(projection.owns_resource("platform.contacts.person"));
         assert_eq!(
-            projection.navigation(),
+            projection.navigation(None),
             vec![NavigationContribution {
                 id: "contacts".into(),
                 label: "People".into(),
@@ -1090,7 +1107,7 @@ mod tests {
         let reduced =
             build_activation_projection(vec![fixture_record()], &permissions(&[PEOPLE_WRITE]));
         assert!(reduced.is_active("platform.contacts"));
-        assert!(reduced.navigation().is_empty());
+        assert!(reduced.navigation(None).is_empty());
         assert_eq!(reduced.permissions(), vec![PEOPLE_WRITE.to_owned()]);
         assert_eq!(
             reduced.permissions_for("platform.contacts"),
@@ -1104,7 +1121,7 @@ mod tests {
             &permissions(&[PEOPLE_READ, PEOPLE_WRITE]),
         );
         assert!(!disabled.is_active("platform.contacts"));
-        assert!(disabled.navigation().is_empty());
+        assert!(disabled.navigation(None).is_empty());
 
         disabled_record.installation_state = Some("enabled".into());
         let re_enabled = build_activation_projection(
@@ -1112,7 +1129,7 @@ mod tests {
             &permissions(&[PEOPLE_READ, PEOPLE_WRITE]),
         );
         assert!(re_enabled.is_active("platform.contacts"));
-        assert_eq!(re_enabled.navigation().len(), 1);
+        assert_eq!(re_enabled.navigation(None).len(), 1);
     }
 
     #[test]
@@ -1147,7 +1164,7 @@ mod tests {
         manifest["ui"]["navigation"][0]["route"] = serde_json::json!("//attacker.invalid");
         let projection = build_activation_projection(vec![record], &permissions(&[PEOPLE_READ]));
         assert!(projection.is_active("platform.contacts"));
-        assert!(projection.navigation().is_empty());
+        assert!(projection.navigation(None).is_empty());
     }
 
     #[tokio::test]

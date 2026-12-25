@@ -106,6 +106,7 @@ async fn authenticate(
         user_id,
         permissions: permissions.get(&user_id).cloned().unwrap_or_default(),
         source: platform_objects::MutationSource::device(None),
+        language: None,
     });
     next.run(request).await
 }

@@ -525,6 +525,7 @@ impl ObjectService {
         context: MutationContext,
     ) -> Result<QuickAction, ObjectError> {
         let mut tx = self.begin().await?;
+        let book = tx.label_book().await?;
         tx.lock_metadata().await?;
         let object = self.customisable_object(tx.as_mut(), api_name).await?;
         let mut action = tx
@@ -539,7 +540,12 @@ impl ObjectService {
         if action.owner_plugin.is_some() {
             return Err(ObjectError::Conflict(crate::service::PLUGIN_OWNED));
         }
-        if let Some(label) = input.label {
+        if let Some(mut label) = input.label {
+            if let Some(book) = &book {
+                let mut shown = action.clone();
+                book.quick_action(&mut shown);
+                crate::translations::unspoken(&mut label, &shown.label, &action.label);
+            }
             action.label = label.trim().to_owned();
         }
         if let Some(position) = input.position {

@@ -276,8 +276,18 @@ impl ObjectService {
                 apps.push(ResolvedApp {
                     id: app_id,
                     plugin: manifest.id.clone(),
-                    label: app.label.clone(),
-                    description: app.description.clone(),
+                    label: self.manifest_text(
+                        manifest,
+                        &format!("apps.{}.label", app.name),
+                        &app.label,
+                    ),
+                    description: app.description.as_ref().map(|text| {
+                        self.manifest_text(
+                            manifest,
+                            &format!("apps.{}.description", app.name),
+                            text,
+                        )
+                    }),
                     icon: app.icon.clone(),
                     items,
                     cards,

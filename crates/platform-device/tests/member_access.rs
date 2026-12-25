@@ -126,6 +126,7 @@ async fn authenticate(State(server): State<Server>, mut request: Request, next: 
         user_id,
         permissions: server.access(user_id).permissions,
         source: platform_objects::MutationSource::device(Some(server.device)),
+        language: None,
     });
     next.run(request).await
 }

@@ -58,6 +58,24 @@ looked up. An object the caller cannot read is reported as `404`, exactly
 like a missing one; an operation the caller may not perform on an object they
 can read returns `403 auth.permission_denied`.
 
+## Language of labels
+
+`Accept-Language` chooses the language of the labels an answer carries:
+objects, fields, picklist values, quick actions, rule messages, reports,
+apps, cards and guided creates (ADR 0042 §4). It never changes API names,
+record values, or what the caller may read. The first language that is
+shipped is taken, or its parent (`pt-BR` is answered in `pt`), from at most
+the first 256 bytes and 10 entries; quality values are ignored. A label with
+no translation is in its source language, and so are all of them without the
+header.
+
+Every workspace answer names the language in `Content-Language`, with
+`Vary: Accept-Language`, and is `Cache-Control: private` or stricter. The
+`revision` of the UI contributions differs per language.
+
+A change to a definition is made to its source label. A label sent back just
+as it was shown in the request's language changes nothing.
+
 ## Objects and fields
 
 | Method and path | Purpose |
@@ -2543,7 +2561,11 @@ the app, the widget's id and its kind, never its name or query), the record draf
 (`platform.objects.draft-settings-updated.v1`, naming the old and new number
 of days), the workspace settings
 (`platform.objects.workspace-settings-updated.v1`, naming the old and new
-time zone, default theme and address lookup), and quick actions created,
+time zone, default theme and address lookup), the names a plugin gives in
+other languages installed, replaced or removed
+(`platform.objects.translations-updated.v1`, audited as
+`objects.translations.updated` on `plugin:<plugin id>`, naming the plugin and
+how many it gives per language, never the texts), and quick actions created,
 updated and deleted (`platform.objects.quick-action-created.v1`,
 `-updated.v1`, `-deleted.v1`, naming the object, the action, its kind and
 target, its fields and the fields it presets, never the preset values), and

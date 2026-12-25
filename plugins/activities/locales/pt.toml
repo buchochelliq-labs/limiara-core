@@ -29,7 +29,7 @@ description = "Uma reunião ou um compromisso sobre um registo"
 [objects.event.fields]
 starts_at = { label = "Início" }
 ends_at = { label = "Fim" }
-location = { label = "Local" }
+location = { label = "Localização" }
 description = { label = "Descrição" }
 related_to = { label = "Relacionado com" }
 who = { label = "Com quem" }

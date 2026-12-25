@@ -8,6 +8,7 @@
 
 mod bin_removal;
 mod handlers;
+mod language;
 mod themes;
 
 use async_trait::async_trait;
@@ -27,6 +28,7 @@ pub use handlers::{
     personal_widgets, put_dashboard_layout, remove_app_card, reset_dashboard_layout,
     ui_contributions, update_personal_widget, workspace_default_theme, AddAppCard,
 };
+pub use language::{mark_language, request_language};
 pub use themes::{theme_contributions, themes_revision_part};
 
 /// The verified member a request runs as, which the host inserts as a request
@@ -42,6 +44,10 @@ pub struct Caller {
     /// behind the bearer token, `device` on a device's command bridge. No
     /// request header or body sets it, and it never grants anything.
     pub source: platform_objects::MutationSource,
+    /// The language the request asks for ([`request_language`]), or `None`
+    /// for labels in their source language. It chooses words, never what
+    /// the caller may read.
+    pub language: Option<plugin_contract::languages::Language>,
 }
 
 /// Where the routes find the engine for a caller.

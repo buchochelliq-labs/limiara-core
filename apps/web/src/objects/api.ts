@@ -1,3 +1,4 @@
+import {languageFetch} from '../i18n/request';
 import {formatLocale} from '../i18n/format';
 // Workspace objects (ADR 0015): objects and fields administrators define at
 // runtime and the records members keep in them. Served by the kernel object
@@ -835,7 +836,7 @@ function compositeResultsFromApi(value: unknown): CompositeResult[] {
   });
 }
 
-export function createObjectsApiClient(workspaceId: string, fetcher: typeof fetch = (...args) => fetch(...args)): ObjectsClient {
+export function createObjectsApiClient(workspaceId: string, fetcher: typeof fetch = languageFetch): ObjectsClient {
   const workspaceBase = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`;
   const base = `${workspaceBase}/objects`;
   const object = (apiName: string) => `${base}/${encodeURIComponent(apiName)}`;

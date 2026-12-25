@@ -210,6 +210,8 @@ impl DeviceHost {
             // Every change made through the bridge is the device's own
             // (#233); `with_device` names it once the device is signed in.
             source: MutationSource::device(None),
+            // Each request's own (see `boundary`).
+            language: None,
         };
         Self(Arc::new(Inner {
             mode: Mode::Replica,
@@ -329,6 +331,11 @@ impl DeviceHost {
     /// The replica engine the bridge answers from.
     pub fn engine(&self) -> &ObjectService {
         &self.0.engine
+    }
+
+    /// The engine, giving labels in the language the request asks for.
+    pub(crate) fn speaking(&self, caller: &Caller) -> ObjectService {
+        self.0.engine.clone().speaking(caller.language)
     }
 
     /// Names the signed-in device, as the server's token response did, as
@@ -708,8 +715,15 @@ async fn boundary(State(host): State<DeviceHost>, mut request: Request, next: Ne
             }
         }
     }
-    request.extensions_mut().insert(host.caller().clone());
-    next.run(request).await
+    // The language the shell shows, so it changes with no sync (ADR 0042).
+    let language = platform_objects_http::request_language(request.headers());
+    request.extensions_mut().insert(Caller {
+        language,
+        ..host.caller().clone()
+    });
+    let mut response = next.run(request).await;
+    platform_objects_http::mark_language(response.headers_mut(), language);
+    response
 }
 
 async fn me(State(host): State<DeviceHost>) -> Json<Value> {
@@ -870,9 +884,12 @@ async fn workspaces(State(host): State<DeviceHost>) -> Json<Value> {
 /// contribution endpoint gives them; plugin pages are server-delivered and
 /// absent offline. A workspace that cannot be read now, as while the phone
 /// is locked, is refused with the engine's own code, never shown as empty.
-async fn ui(State(host): State<DeviceHost>) -> Result<Json<Value>, Response> {
+async fn ui(
+    State(host): State<DeviceHost>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Json<Value>, Response> {
     let (mut navigation, mut permissions) =
-        platform_objects_http::ui_contributions(&host, host.caller()).await?;
+        platform_objects_http::ui_contributions(&host, &caller).await?;
     match host.0.mode {
         Mode::Replica => {
             permissions.retain(|permission| !SERVER_ONLY_PERMISSIONS.contains(&permission.as_str()))
@@ -883,7 +900,7 @@ async fn ui(State(host): State<DeviceHost>) -> Result<Json<Value>, Response> {
             permissions
                 .retain(|permission| permission != platform_objects::REPORTS_MANAGE_PERMISSION);
             navigation.retain(|entry| entry["id"] != "reports");
-            navigation.extend(device_navigation(&host, &navigation).await?);
+            navigation.extend(device_navigation(&host, &caller, &navigation).await?);
         }
     }
     permissions.sort();
@@ -895,7 +912,7 @@ async fn ui(State(host): State<DeviceHost>) -> Result<Json<Value>, Response> {
     let manifests: Vec<&plugin_contract::Manifest> = manifests.iter().collect();
     let apps = platform_objects_http::app_contributions(
         &host,
-        host.caller(),
+        &caller,
         &manifests,
         host.0.mode == Mode::Replica,
     )
@@ -903,8 +920,7 @@ async fn ui(State(host): State<DeviceHost>) -> Result<Json<Value>, Response> {
     // Their guided creates (ADR 0046 §8), resolved for the member as on the
     // server.
     let guided_creates =
-        platform_objects_http::guided_create_contributions(&host, host.caller(), &manifests)
-            .await?;
+        platform_objects_http::guided_create_contributions(&host, &caller, &manifests).await?;
     // The themes it offers (ADR 0047 §8): the default and those of the
     // carried plugins without objects the workspace enabled. A replica's
     // plugins are the server's, which it does not tell the device yet.
@@ -919,9 +935,12 @@ async fn ui(State(host): State<DeviceHost>) -> Result<Json<Value>, Response> {
     };
     let themed: Vec<&plugin_contract::Manifest> = enabled.iter().collect();
     // The owner of a local workspace chooses its default (§8).
-    let default_theme =
-        platform_objects_http::workspace_default_theme(&host, host.caller()).await?;
-    let themes = platform_objects_http::theme_contributions(&themed, default_theme.as_deref());
+    let default_theme = platform_objects_http::workspace_default_theme(&host, &caller).await?;
+    let themes = platform_objects_http::theme_contributions(
+        &themed,
+        default_theme.as_deref(),
+        caller.language,
+    );
     // Record drafts are kept in this host (ADR 0036 §10).
     let drafts = drafts::contribution(&host).await?;
     let revision = format!(
@@ -934,6 +953,9 @@ async fn ui(State(host): State<DeviceHost>) -> Result<Json<Value>, Response> {
                 guided_creates,
                 platform_objects_http::themes_revision_part(&themes),
                 drafts,
+                caller
+                    .language
+                    .map(plugin_contract::languages::Language::as_str),
                 host.0.mode.as_str()
             ])
             .to_string()
@@ -969,13 +991,14 @@ async fn ui(State(host): State<DeviceHost>) -> Result<Json<Value>, Response> {
 /// card.
 async fn dashboard_card(
     State(host): State<DeviceHost>,
+    Extension(caller): Extension<Caller>,
     Path((_workspace, card_id)): Path<(Uuid, String)>,
 ) -> Response {
     let manifests = plugins::bundled_manifests();
     let manifests: Vec<&plugin_contract::Manifest> = manifests.iter().collect();
     platform_objects_http::dashboard_card(
         &host,
-        host.caller(),
+        &caller,
         &manifests,
         &card_id,
         host.0.mode == Mode::Replica,
@@ -990,6 +1013,7 @@ async fn dashboard_card(
 /// 5), so the boundary refuses the route there.
 async fn dashboard_layout(
     State(host): State<DeviceHost>,
+    Extension(caller): Extension<Caller>,
     Path((_workspace, app_id)): Path<(Uuid, String)>,
 ) -> Response {
     // The replica holds no copy of the server's, so it answers none
@@ -999,12 +1023,13 @@ async fn dashboard_layout(
     }
     let manifests = plugins::bundled_manifests();
     let manifests: Vec<&plugin_contract::Manifest> = manifests.iter().collect();
-    platform_objects_http::dashboard_layout(&host, host.caller(), &manifests, &app_id).await
+    platform_objects_http::dashboard_layout(&host, &caller, &manifests, &app_id).await
 }
 
 /// `PUT .../apps/{app_id}/layout`.
 async fn put_dashboard_layout(
     State(host): State<DeviceHost>,
+    Extension(caller): Extension<Caller>,
     Path((_workspace, app_id)): Path<(Uuid, String)>,
     Extension(request_id): Extension<RequestId>,
     body: Result<
@@ -1016,7 +1041,7 @@ async fn put_dashboard_layout(
     let manifests: Vec<&plugin_contract::Manifest> = manifests.iter().collect();
     platform_objects_http::put_dashboard_layout(
         &host,
-        host.caller(),
+        &caller,
         &request_id,
         &manifests,
         &app_id,
@@ -1028,19 +1053,14 @@ async fn put_dashboard_layout(
 /// `DELETE .../apps/{app_id}/layout`.
 async fn reset_dashboard_layout(
     State(host): State<DeviceHost>,
+    Extension(caller): Extension<Caller>,
     Path((_workspace, app_id)): Path<(Uuid, String)>,
     Extension(request_id): Extension<RequestId>,
 ) -> Response {
     let manifests = plugins::bundled_manifests();
     let manifests: Vec<&plugin_contract::Manifest> = manifests.iter().collect();
-    platform_objects_http::reset_dashboard_layout(
-        &host,
-        host.caller(),
-        &request_id,
-        &manifests,
-        &app_id,
-    )
-    .await
+    platform_objects_http::reset_dashboard_layout(&host, &caller, &request_id, &manifests, &app_id)
+        .await
 }
 
 /// `GET .../apps/{app_id}/widgets`: the member's own widgets on an app of
@@ -1048,6 +1068,7 @@ async fn reset_dashboard_layout(
 /// synced device leaves them to the server until they sync (slice 5).
 async fn personal_widgets(
     State(host): State<DeviceHost>,
+    Extension(caller): Extension<Caller>,
     Path((_workspace, app_id)): Path<(Uuid, String)>,
 ) -> Response {
     // The replica holds no copy of the server's, so it answers none
@@ -1057,12 +1078,13 @@ async fn personal_widgets(
     }
     let manifests = plugins::bundled_manifests();
     let manifests: Vec<&plugin_contract::Manifest> = manifests.iter().collect();
-    platform_objects_http::personal_widgets(&host, host.caller(), &manifests, &app_id).await
+    platform_objects_http::personal_widgets(&host, &caller, &manifests, &app_id).await
 }
 
 /// `POST .../apps/{app_id}/widgets`.
 async fn create_personal_widget(
     State(host): State<DeviceHost>,
+    Extension(caller): Extension<Caller>,
     Path((_workspace, app_id)): Path<(Uuid, String)>,
     Extension(request_id): Extension<RequestId>,
     body: Result<
@@ -1074,7 +1096,7 @@ async fn create_personal_widget(
     let manifests: Vec<&plugin_contract::Manifest> = manifests.iter().collect();
     platform_objects_http::create_personal_widget(
         &host,
-        host.caller(),
+        &caller,
         &request_id,
         &manifests,
         &app_id,
@@ -1086,6 +1108,7 @@ async fn create_personal_widget(
 /// `PUT .../apps/{app_id}/widgets/{widget_id}`.
 async fn update_personal_widget(
     State(host): State<DeviceHost>,
+    Extension(caller): Extension<Caller>,
     Path((_workspace, app_id, widget_id)): Path<(Uuid, String, Uuid)>,
     Extension(request_id): Extension<RequestId>,
     body: Result<
@@ -1097,7 +1120,7 @@ async fn update_personal_widget(
     let manifests: Vec<&plugin_contract::Manifest> = manifests.iter().collect();
     platform_objects_http::update_personal_widget(
         &host,
-        host.caller(),
+        &caller,
         &request_id,
         &manifests,
         &app_id,
@@ -1110,6 +1133,7 @@ async fn update_personal_widget(
 /// `DELETE .../apps/{app_id}/widgets/{widget_id}`.
 async fn delete_personal_widget(
     State(host): State<DeviceHost>,
+    Extension(caller): Extension<Caller>,
     Path((_workspace, app_id, widget_id)): Path<(Uuid, String, Uuid)>,
     Extension(request_id): Extension<RequestId>,
 ) -> Response {
@@ -1117,7 +1141,7 @@ async fn delete_personal_widget(
     let manifests: Vec<&plugin_contract::Manifest> = manifests.iter().collect();
     platform_objects_http::delete_personal_widget(
         &host,
-        host.caller(),
+        &caller,
         &request_id,
         &manifests,
         &app_id,
@@ -1135,9 +1159,13 @@ async fn delete_personal_widget(
 /// every request as for any other object.
 const DEVICE_NAVIGATION: [&str; 2] = ["platform.contacts:person", "platform.contacts:organisation"];
 
-async fn device_navigation(host: &DeviceHost, listed: &[Value]) -> Result<Vec<Value>, Response> {
+async fn device_navigation(
+    host: &DeviceHost,
+    caller: &Caller,
+    listed: &[Value],
+) -> Result<Vec<Value>, Response> {
     let objects = host
-        .engine()
+        .speaking(caller)
         .list_objects()
         .await
         .map_err(platform_objects_http::error_response)?;

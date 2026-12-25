@@ -595,7 +595,8 @@ impl ObjectService {
         let readable = |definition: &ObjectDefinition, object: &str| {
             may_read(manifest, namespace(object)) && owned_by(definition, namespace(object))
         };
-        self.usable_query(tx, context, decl, &readable).await
+        self.usable_query(tx, context, Some(manifest), decl, &readable)
+            .await
     }
 
     /// A `list`, `count` or `next` card's query, ready to answer, when it
@@ -605,6 +606,7 @@ impl ObjectService {
         &self,
         tx: &mut dyn ObjectTx,
         context: &CardContext,
+        manifest: Option<&Manifest>,
         decl: &DashboardCardDecl,
         readable: &(dyn Fn(&ObjectDefinition, &str) -> bool + Send + Sync),
     ) -> Result<Option<Usable>, ObjectError> {
@@ -708,7 +710,21 @@ impl ObjectService {
         let compare = match (&decl.compare, decl.presentation) {
             (None, _) => None,
             (Some(compare), CardPresentation::Count) => {
-                match self.comparison(tx, context, &object, compare).await? {
+                // A member's own widget has no manifest: its label is theirs.
+                let label = manifest.map_or_else(
+                    || compare.label.trim().to_owned(),
+                    |manifest| {
+                        self.manifest_text(
+                            manifest,
+                            &format!("dashboard_cards.{}.compare.label", decl.name),
+                            &compare.label,
+                        )
+                    },
+                );
+                match self
+                    .comparison(tx, context, &object, compare, label)
+                    .await?
+                {
                     Some(comparison) => Some(Box::new(comparison)),
                     None => return Ok(None),
                 }
@@ -775,6 +791,7 @@ impl ObjectService {
         context: &CardContext,
         object: &str,
         compare: &CardCompareDecl,
+        label: String,
     ) -> Result<Option<Comparison>, ObjectError> {
         let Ok(query) = parse::parse(&compare.query) else {
             return Ok(None);
@@ -793,7 +810,7 @@ impl ObjectService {
             .await
         {
             Ok(prepared) => Ok(Some(Comparison {
-                label: compare.label.trim().to_owned(),
+                label,
                 prepared,
                 request,
             })),
@@ -842,6 +859,7 @@ impl ObjectService {
     }
 
     fn resolved_card(
+        &self,
         manifest: &Manifest,
         decl: &DashboardCardDecl,
         route: Option<String>,
@@ -850,8 +868,18 @@ impl ObjectService {
         ResolvedCard {
             id: format!("{}:{}", manifest.id, decl.name),
             plugin: manifest.id.clone(),
-            label: decl.label.clone(),
-            description: decl.description.clone(),
+            label: self.manifest_text(
+                manifest,
+                &format!("dashboard_cards.{}.label", decl.name),
+                &decl.label,
+            ),
+            description: decl.description.as_ref().map(|text| {
+                self.manifest_text(
+                    manifest,
+                    &format!("dashboard_cards.{}.description", decl.name),
+                    text,
+                )
+            }),
             presentation: decl.presentation.as_str(),
             route,
             workspace: false,
@@ -1014,7 +1042,7 @@ impl ObjectService {
                     let route = self
                         .card_route(tx, context, manifest, decl, &usable)
                         .await?;
-                    found = Some(Self::resolved_card(manifest, decl, route, &usable));
+                    found = Some(self.resolved_card(manifest, decl, route, &usable));
                 }
             }
             resolved.extend(found.clone());
@@ -1083,7 +1111,7 @@ impl ObjectService {
         let route = self
             .card_route(tx.as_mut(), &context, manifest, decl, &usable)
             .await?;
-        let card = Self::resolved_card(manifest, decl, route, &usable);
+        let card = self.resolved_card(manifest, decl, route, &usable);
         self.answer_usable(tx, &context, decl.presentation, card, usable)
             .await
     }

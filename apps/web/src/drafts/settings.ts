@@ -1,4 +1,5 @@
 /** The workspace's record draft settings (ADR 0036 §9): any member reads them; `objects.manage` changes them. */
+import {languageFetch} from '../i18n/request';
 export type DraftSettings = {
   expiryDays: number;
   defaultExpiryDays: number;
@@ -28,7 +29,7 @@ function fromApi(value: ApiSettings): DraftSettings {
   return {expiryDays: value.expiry_days, defaultExpiryDays: value.default_expiry_days, minExpiryDays: value.min_expiry_days, maxExpiryDays: value.max_expiry_days, version: value.version, updatedAt: value.updated_at, updatedBy: value.updated_by};
 }
 
-export function createDraftSettingsClient(workspaceId: string, fetcher: typeof fetch = (...args) => fetch(...args)): DraftSettingsClient {
+export function createDraftSettingsClient(workspaceId: string, fetcher: typeof fetch = languageFetch): DraftSettingsClient {
   const url = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/objects/draft-settings`;
   async function read(response: Response): Promise<DraftSettings> {
     if (response.ok) return fromApi(await response.json() as ApiSettings);
