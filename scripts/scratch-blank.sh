@@ -79,15 +79,27 @@ newest=$(jq -r 'last|.identifier' <<<"$runtimes"); oldest=$(jq -r 'first|.identi
 now=$(jq -r 'last|[.supportedDeviceTypes[]|select(.productFamily=="iPhone")]|last|.identifier' <<<"$runtimes")
 new=com.apple.CoreSimulator.SimDeviceType.iPhone-17
 xcodegen generate --spec apps/device-shell/ui-tests/project.yml --project "$root/target/ios"
+
+windows() { echo "WINDOWS $name $1"; ask scratch.cmd windows; }
+typed() { launch; shot "$1-0-signin"; windows "$1 at sign-in"; ask scratch.cmd typing; sleep 2; windows "$1 after typing"; shot "$1-1-typed"; open; windows "$1 workspace open"; shot "$1-2-open"; }
 if device now "$now" "$newest"; then
-  full; picker 11-as-now; settings; safari
-  printf '%s' "if(!document.getElementById('sa')&&document.head){const s=document.createElement('style');s.id='sa';s.textContent='$NOBLUR';document.head.append(s)}" >"$box/scratch-always.js"
-  ui now-noblur
+  touch "$box/scratch-old"
+  launch; windows "old, no typing, at sign-in"; open; windows "old, no typing"; shot 60-old-untyped
+  typed 61-old
+  picker 61-old
+  ask scratch.cmd dismiss; sleep 2; ask scratch.cmd unpaint; sleep 2; shot 61-old-3-unpainted
+  xcrun simctl terminate "$sim" "$id"
+  ui now-old & running=$!
+  for _ in $(seq 1 200); do grep -q "Tap Application" "$out/now-old.log" 2>/dev/null && break; sleep 1; done
+  sleep 12; windows "old, under the UI test"; shot 62-old-ui
+  ask scratch.cmd unpaint; sleep 2; shot 62-old-ui-unpainted
+  wait "$running"
+  mv "$box/scratch-old" "$box/scratch-off"
+  typed 63-fixed; picker 63-fixed
+  ui now-fixed
 fi
 xcrun simctl shutdown "$sim"
-if device new "$new" "$newest"; then full; picker 11-as-now; safari; ui new; fi
-xcrun simctl shutdown "$sim"
-if device old "$new" "$oldest"; then full; picker 11-as-now; safari; ui old; fi
+if device old "$new" "$oldest"; then typed 63-fixed; ui old-fixed; fi
 xcrun simctl shutdown "$sim"
 kill "$server"
 echo "=== done $(date +%T), $asked questions"

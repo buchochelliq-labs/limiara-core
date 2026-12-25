@@ -49,7 +49,8 @@ enum NativeChrome {
         }
     }
 
-    /// Applies `args` to every window. Main thread only.
+    /// Applies `args`: the style and the accent to every window, the canvas
+    /// only behind the page. Main thread only.
     static func apply(_ args: AppearanceArgs) -> Bool {
         guard let style = style(args.mode),
             let lightCanvas = colour(args.light.canvas),
@@ -57,7 +58,6 @@ enum NativeChrome {
             let lightPrimary = colour(args.light.primary),
             let darkPrimary = colour(args.dark.primary)
         else { return false }
-        if ProcessInfo.processInfo.environment["SCRATCH_NO_APPEARANCE"] != nil { return true }
         let canvas = dynamic(light: lightCanvas, dark: darkCanvas)
         let primary = dynamic(light: lightPrimary, dark: darkPrimary)
         let windows = UIApplication.shared.connectedScenes
@@ -66,8 +66,18 @@ enum NativeChrome {
         for window in windows {
             window.overrideUserInterfaceStyle = style
             window.tintColor = primary
+            // iOS puts windows of its own over the app's, clear and as large
+            // as the screen, as for the keyboard. Painted, one hides the whole
+            // app. The root view is asked, not the window: while a full-screen
+            // sheet is up, the page is in no window.
+            if FileManager.default.fileExists(atPath: ScratchProbe.folder.appendingPathComponent("scratch-old").path) {
+                window.backgroundColor = canvas
+            }
+            guard let root = window.rootViewController?.viewIfLoaded else { continue }
+            let pages = webViews(in: root)
+            if pages.isEmpty { continue }
             window.backgroundColor = canvas
-            for webView in webViews(in: window) {
+            for webView in pages {
                 // Transparent until the page paints, so the window's canvas
                 // shows instead of white.
                 webView.isOpaque = false

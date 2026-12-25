@@ -51,6 +51,21 @@ enum ScratchProbe {
                 try? image?.pngData()?.write(to: folder.appendingPathComponent("scratch.png"))
                 say("snapshot \(String(describing: error))")
             }
+        case "windows":
+            say(windows.map { "\(type(of: $0)) level \($0.windowLevel.rawValue) hidden \($0.isHidden) alpha \($0.alpha) opaque \($0.isOpaque) touch \($0.isUserInteractionEnabled) root \(String(describing: $0.rootViewController.map { type(of: $0) })) bg \(String(describing: $0.backgroundColor.map { $0.resolvedColor(with: UITraitCollection.current).cgColor.components ?? [] }))" }.joined(separator: "\n"))
+        case "unpaint":
+            let others = windows.filter { $0.rootViewController.flatMap { find($0.view) } == nil }
+            others.forEach { $0.backgroundColor = nil }
+            say("unpainted \(others.count)")
+        case "typing":
+            let field = UITextField(frame: CGRect(x: 20, y: 60, width: 200, height: 40))
+            windows.first?.addSubview(field)
+            let had = field.becomeFirstResponder()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                field.resignFirstResponder()
+                field.removeFromSuperview()
+                say("typed \(had)")
+            }
         case "opaque":
             web.isOpaque = true
             say("opaque")
