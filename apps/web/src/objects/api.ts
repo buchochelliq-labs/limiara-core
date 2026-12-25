@@ -629,7 +629,7 @@ export type ObjectsClient = {
   validationRules(apiName: string, signal?: AbortSignal): Promise<ValidationRule[]>;
   createValidationRule(apiName: string, input: NewValidationRule): Promise<ValidationRule>;
   updateValidationRule(apiName: string, name: string, version: number, changes: ValidationRuleChanges): Promise<ValidationRule>;
-  deleteValidationRule(apiName: string, name: string, version: number): Promise<void>;
+  deleteValidationRule(apiName: string, name: string, version: number, signal?: AbortSignal): Promise<void>;
   /** An object's quick actions, by position then name (ADR 0032). */
   quickActions(apiName: string, signal?: AbortSignal): Promise<QuickAction[]>;
   createQuickAction(apiName: string, input: NewQuickAction): Promise<QuickAction>;
@@ -1014,8 +1014,8 @@ export function createObjectsApiClient(workspaceId: string, fetcher: typeof fetc
     async updateValidationRule(apiName, name, version, changes) {
       return ruleFromApi(await request<ApiRule>(`${object(apiName)}/validation-rules/${encodeURIComponent(name)}`, {method: 'PATCH', json: {...changes, expected_version: version}}));
     },
-    async deleteValidationRule(apiName, name, version) {
-      await request<unknown>(`${object(apiName)}/validation-rules/${encodeURIComponent(name)}?expected_version=${version}`, {method: 'DELETE'});
+    async deleteValidationRule(apiName, name, version, signal) {
+      await request<unknown>(`${object(apiName)}/validation-rules/${encodeURIComponent(name)}?expected_version=${version}`, {method: 'DELETE', signal});
     },
     async quickActions(apiName, signal) {
       const body = await request<{data: ApiQuickAction[]}>(`${object(apiName)}/quick-actions`, {signal});

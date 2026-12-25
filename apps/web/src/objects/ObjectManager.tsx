@@ -4,7 +4,9 @@ import {Alert, Badge, Button, EmptyState, Select, Skeleton, TextField} from '../
 import {type AssistantPolicy, type AssistantSettings, type QuickAction, fieldTypes, holdsReference, isReference, ObjectsApiError, referenceObjectsMax, rollupFunctions, type RollupFunction, sharingModels, type FieldType, type SharingModel, type NewField, type ObjectAccess, type ObjectDescription, type ObjectField, type ObjectsClient, type ObjectSummary, type RolePermission, type ValidationIssue, type ValidationRule, canReadField, type FieldChanges, type FieldPermissionChoice, optionOutcome, type OptionOutcome, type PicklistOption} from './api';
 import {failed, objectRoute, useObject, type Load} from './ObjectPages';
 import {Automations} from './Automations';
+import {DeleteButton} from './AskedDelete';
 import {useFieldDelete} from './FieldDelete';
+import {useRuleDelete} from './RuleDelete';
 import {NotesSetting} from './NotesSetting';
 import {QuickActions} from './QuickActions';
 import {ActionMessages} from './ActionMessages';
@@ -348,7 +350,7 @@ export function ObjectManagerDetail({client, apiName, onNavigate, headingRef}: {
               {object.trackHistory && <td>{canManage
                 ? <input type="checkbox" aria-label={`Track history of ${field.label}`} checked={field.trackHistory} onChange={event => void toggleHistory(field, event.target.checked)} />
                 : field.trackHistory ? 'Tracked' : 'Not tracked'}</td>}
-              {canManage && <td><Button size="small" variant="quiet" onClick={() => setSecuring(field.apiName)} aria-label={`Access to ${field.label}`}>Access</Button>{isReference(field.type) && <Button size="small" variant="quiet" onClick={() => setFiltering(field.apiName)} aria-label={`Lookup filter of ${field.label}`}>Filter</Button>}{field.type === 'related_to' && <Button size="small" variant="quiet" onClick={() => setAllowing(field.apiName)} aria-label={`Objects ${field.label} can point to`}>Objects</Button>}{field.type === 'picklist' && field.origin === 'workspace' && <Button size="small" variant="quiet" onClick={() => setValuing(field.apiName)} aria-label={`Values of ${field.label}`}>Values</Button>}{field.origin === 'workspace' && <><Button size="small" variant="quiet" className="object-field__delete" data-field-delete={field.apiName} aria-haspopup="dialog" aria-disabled={deletion.run?.step === 'deleting' || deletion.run?.field === field.apiName || undefined} aria-busy={deletion.run?.field === field.apiName || undefined} onClick={event => deletion.ask(field, event.currentTarget)} aria-label={t.accessibleName('objects.manager.delete_field.button', {name: field.label})}>{t('common.delete')}</Button>{deletion.run?.field === field.apiName && <span className="object-field__run" aria-hidden="true">{t(deletion.run.step === 'checking' ? 'objects.manager.delete_field.checking' : 'objects.manager.delete_field.deleting_short')}</span>}</>}</td>}
+              {canManage && <td><Button size="small" variant="quiet" onClick={() => setSecuring(field.apiName)} aria-label={`Access to ${field.label}`}>Access</Button>{isReference(field.type) && <Button size="small" variant="quiet" onClick={() => setFiltering(field.apiName)} aria-label={`Lookup filter of ${field.label}`}>Filter</Button>}{field.type === 'related_to' && <Button size="small" variant="quiet" onClick={() => setAllowing(field.apiName)} aria-label={`Objects ${field.label} can point to`}>Objects</Button>}{field.type === 'picklist' && field.origin === 'workspace' && <Button size="small" variant="quiet" onClick={() => setValuing(field.apiName)} aria-label={`Values of ${field.label}`}>Values</Button>}{field.origin === 'workspace' && <DeleteButton deletion={deletion} item={field} itemKey={field.apiName} name={field.label} />}</td>}
             </tr>)}
           </tbody>
         </table></div>
@@ -388,7 +390,7 @@ export function ValidationRules({client, object, onNotice}: {client: Pick<Object
     return () => controller.abort();
   }, [client, object.apiName, attempt]);
   const fieldLabel = (apiName: string | null) => !apiName ? 'Record' : apiName === 'name' ? object.nameLabel : object.fields.find(field => field.apiName === apiName)?.label ?? apiName;
-  const reload = (message: string) => { setEditing(null); onNotice(message); setAttempt(value => value + 1); };
+  const reload = (message: string) => { setEditing(null); setOutcome(''); onNotice(message); setAttempt(value => value + 1); };
   const toggle = async (rule: ValidationRule, active: boolean) => {
     try {
       await client.updateValidationRule(object.apiName, rule.name, rule.version, {active});
@@ -397,16 +399,33 @@ export function ValidationRules({client, object, onNotice}: {client: Pick<Object
       onNotice(issuesText(reason, `${rule.name} could not be changed.`).message);
     }
   };
-  const remove = async (rule: ValidationRule) => {
-    try {
-      await client.deleteValidationRule(object.apiName, rule.name, rule.version);
-      reload(`${rule.name} was deleted.`);
-    } catch (reason) {
-      onNotice(issuesText(reason, `${rule.name} could not be deleted.`).message);
-    }
-  };
+  /** What came of a deletion is said here, beside the rules, and not at the top of a long page. */
+  const [outcome, setOutcome] = useState('');
+  const heading = useRef<HTMLHeadingElement>(null);
+  /** The rules load again after a deletion, and take the button that had the focus with them. */
+  const lostFocus = useRef(false);
+  const deletion = useRuleDelete({
+    client, apiName: object.apiName, rules: load.status === 'ready' ? load.rules : undefined,
+    // Said again after it was gone, the same refusal is announced again.
+    onStart: () => { setOutcome(''); onNotice(''); },
+    onDone: (message, reloads, rule) => {
+      setOutcome(message);
+      lostFocus.current = reloads;
+      if (!reloads) return;
+      setEditing(current => current !== null && current !== 'new' && current.name === rule.name ? null : current);
+      setAttempt(value => value + 1);
+    },
+  });
+  useEffect(() => {
+    if (load.status === 'loading' || !lostFocus.current) return;
+    lostFocus.current = false;
+    if (document.activeElement === null || document.activeElement === document.body) heading.current?.focus();
+  }, [load]);
   return <section className="object-section" aria-labelledby="rules-heading">
-    <div className="object-section__header"><h2 id="rules-heading">Validation rules</h2>{editing === null && <Button size="small" onClick={() => setEditing('new')}>New rule</Button>}</div>
+    <div className="object-section__header"><h2 id="rules-heading" ref={heading} tabIndex={-1}>Validation rules</h2>{editing === null && <Button size="small" onClick={() => setEditing('new')}>New rule</Button>}</div>
+    <div className="sr-only" aria-live="polite">{outcome}</div>
+    {outcome && <div className="object-page__notice"><Alert variant="info" title={outcome} /></div>}
+    {deletion.view}
     <p>A rule blocks a save when its condition is true and shows its message. Rules run for every member, whatever records they can see.</p>
     {editing !== null && <RuleForm key={editing === 'new' ? 'new' : `${editing.name}@${editing.version}`} client={client} object={object} rule={editing === 'new' ? null : editing} onCancel={() => setEditing(null)} onSaved={reload} />}
     {load.status === 'loading' && <Skeleton label="Loading validation rules" lines={2} />}
@@ -425,7 +444,7 @@ export function ValidationRules({client, object, onNotice}: {client: Pick<Object
           ? <span className="object-form__meta">{t('objects.plugin.kept', {plugin: rule.ownerPlugin})}</span>
           : <>
             <Button size="small" variant="quiet" aria-label={`Edit ${rule.name}`} onClick={() => setEditing(rule)}>Edit</Button>
-            <Button size="small" variant="quiet" aria-label={`Delete ${rule.name}`} onClick={() => void remove(rule)}>Delete</Button>
+            <DeleteButton deletion={deletion} item={rule} itemKey={rule.name} name={rule.name} />
           </>}
         </td>
       </tr>)}</tbody>

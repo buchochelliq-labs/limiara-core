@@ -225,12 +225,12 @@ describe('deleting a field asks first', () => {
     const signals: (AbortSignal | undefined)[] = [];
     previewFieldDeletion.mockImplementation((_object, _field, signal) => { signals.push(signal); return new Promise(resolve => { door.push(() => resolve({files: 0, quickActions: 0})); }); });
     await ask();
-    expect(words(container.querySelector('.object-field__run'))).toBe('Checking…');
+    expect(words(container.querySelector('.object-delete__run'))).toBe('Checking…');
     await act(async () => { container.querySelector<HTMLElement>('h1')!.click(); });
     expect(signals[0]?.aborted).toBe(false);
     await press(`Access to ${label}`);
     expect(signals[0]?.aborted).toBe(true);
-    expect([status(), container.querySelector('.object-field__run')]).toEqual(['', null]);
+    expect([status(), container.querySelector('.object-delete__run')]).toEqual(['', null]);
     await act(async () => { door[0]!(); });
     await settle();
     expect(question()).toBeNull();
@@ -240,10 +240,10 @@ describe('deleting a field asks first', () => {
     expect(signals[1]?.aborted).toBe(true);
     // So is another field's Delete, which then asks about its own.
     await ask();
-    const other = [...container.querySelectorAll<HTMLElement>('[data-field-delete]')].find(item => item.getAttribute('data-field-delete') !== 'custom:site')!;
+    const other = [...container.querySelectorAll<HTMLElement>('[aria-labelledby="fields-heading"] [data-delete]')].find(item => item.getAttribute('data-delete') !== 'custom:site')!;
     await act(async () => { other.click(); });
     expect(signals[2]?.aborted).toBe(true);
-    expect(previewFieldDeletion.mock.calls.at(-1)?.[1]).toBe(other.getAttribute('data-field-delete'));
+    expect(previewFieldDeletion.mock.calls.at(-1)?.[1]).toBe(other.getAttribute('data-delete'));
     await act(async () => { door[3]!(); });
     await settle();
     expect(question()).not.toBeNull();
@@ -281,8 +281,8 @@ describe('deleting a field asks first', () => {
     clock += 1000;
     vi.useFakeTimers();
     await act(async () => { button('Delete field')!.click(); });
-    expect(words(container.querySelector('.object-field__run'))).toBe('Deleting…');
-    const deletes = [...container.querySelectorAll('[data-field-delete]')];
+    expect(words(container.querySelector('.object-delete__run'))).toBe('Deleting…');
+    const deletes = [...container.querySelectorAll('[data-delete]')];
     expect(deletes.length).toBeGreaterThan(1);
     expect(deletes.every(item => item.getAttribute('aria-disabled') === 'true')).toBe(true);
     await act(async () => { await vi.advanceTimersByTimeAsync(29_000); });
@@ -290,7 +290,7 @@ describe('deleting a field asks first', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1_100); });
     expect(given?.aborted).toBe(true);
     expect(notice()).toContain('No clear answer came');
-    expect([...container.querySelectorAll('[data-field-delete]')].some(item => item.hasAttribute('aria-disabled'))).toBe(false);
+    expect([...container.querySelectorAll('[data-delete]')].some(item => item.hasAttribute('aria-disabled'))).toBe(false);
   });
 
   it('takes the last refusal away when it tries again, so that the same one is announced again', async () => {

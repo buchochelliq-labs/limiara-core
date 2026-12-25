@@ -1296,6 +1296,10 @@ remove one with `PATCH` / `DELETE …/validation-rules/{name}` and
 - Rules read lookup targets whatever the saving member can see.
 - Deleting a field an active rule needs fails with
   `409 objects.field_in_use`.
+- Deleting a rule is for good. Later saves are not checked against it, and
+  records already saved stay as they are. A plugin's own rule cannot be
+  deleted (`409 objects.plugin_owned`). The Object Manager asks before it
+  deletes a rule.
 
 ## Quick actions
 

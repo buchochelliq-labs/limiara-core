@@ -322,7 +322,19 @@ try {
   await page.getByText('Codes cannot start with X-').first().waitFor();
   await shot(page, '12-rule-blocks-save');
   await page.goto(`${origin}/settings/objects/${encodeURIComponent('custom:project')}`);
-  await page.getByRole('button', {name: 'Delete no_x_codes'}).click();
+  const deleteRule = page.getByRole('button', {name: 'Delete no_x_codes'});
+  const ruleQuestion = page.getByRole('alertdialog', {name: 'Delete the rule “no_x_codes”?'});
+  await deleteRule.click();
+  await ruleQuestion.waitFor();
+  // Answers count only once the question has been there for a moment.
+  await page.waitForTimeout(700);
+  await ruleQuestion.getByRole('button', {name: 'Cancel'}).click();
+  await ruleQuestion.waitFor({state: 'detached'});
+  await page.getByRole('row', {name: /no_x_codes/}).waitFor();
+  await deleteRule.click();
+  await ruleQuestion.waitFor();
+  await page.waitForTimeout(700);
+  await ruleQuestion.getByRole('button', {name: 'Delete rule'}).click();
   await page.getByText('No validation rules yet.').waitFor();
 
   step('formula fields: an administrator adds one and the record page shows its value (ADR 0021)');
