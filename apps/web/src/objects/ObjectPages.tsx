@@ -170,7 +170,7 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
 
   return <div className="content-canvas object-page">
     <PageHeader breadcrumb={t.rich('objects.breadcrumb', {object: quote(object.label)})} title={object.pluralLabel} headingRef={headingRef}>
-      {object.access.create && <Button aria-haspopup="dialog" onClick={() => guided ? setGuiding(true) : setCreating({})}>{guided ? guided.label : t.rich('objects.record.new', {object: quote(object.label.toLowerCase())})}</Button>}
+      {object.access.create && <Button aria-haspopup="dialog" onClick={() => guided ? setGuiding(true) : setCreating({})}>{guided ? guided.label : <span>{t.rich('objects.record.new', {object: quote(object.label.toLowerCase())})}</span>}</Button>}
     </PageHeader>
     {guiding && guided && <GuidedCreateModal client={client} guided={guided} onNavigate={onNavigate} onClose={() => setGuiding(false)} onFullForm={() => { setGuiding(false); setCreating({}); }} />}
     {creating && <RecordModal client={client} object={object} presets={creating.presets} onNavigate={onNavigate} onClose={() => setCreating(false)} onSaved={(saved, next) => {

@@ -529,7 +529,7 @@ export function RecordCalendar({client, object, fields, search, status = 'active
           return <section key={key} id={`agenda-${object.keyPrefix}-${key}`} className="record-calendar__agenda-day" aria-labelledby={`agenda-${object.keyPrefix}-${key}-title`} data-selected={key === selected || undefined}>
             <h3 id={`agenda-${object.keyPrefix}-${key}-title`}>{formats.longDay(day)}{key === dayKey(today) && <span className="record-calendar__today-tag">{t('objects.calendar.today')}</span>}</h3>
             {list.length === 0 ? <p className="record-calendar__nothing">{t('objects.calendar.nothing')}</p> : <ul className="record-calendar__entries">{list.map(entry => entryItem(entry, true, day))}</ul>}
-            {creatable && key === selected && <Button size="small" variant="secondary" onClick={() => newAt(day)}>{t.rich('objects.calendar.new_this_day', {object: quote(object.label.toLowerCase())})}</Button>}
+            {creatable && key === selected && <Button size="small" variant="secondary" onClick={() => newAt(day)}><span>{t.rich('objects.calendar.new_this_day', {object: quote(object.label.toLowerCase())})}</span></Button>}
           </section>;
         })}
       </div>

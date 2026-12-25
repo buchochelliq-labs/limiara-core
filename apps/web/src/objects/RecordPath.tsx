@@ -88,7 +88,7 @@ export function RecordPath({object, field, record, canEdit, busy, onMove, onClos
     </ol>
     <div className="record-path__footer">
       <p className="record-path__status">{status()}</p>
-      {editable && next && <Button type="button" size="small" disabled={busy} aria-busy={busy || undefined} onClick={() => onMove(next.value)}>{t.rich(current === null ? 'objects.path.start_at' : 'objects.path.mark_as', {stage: quote(next.label)})}</Button>}
+      {editable && next && <Button type="button" size="small" disabled={busy} aria-busy={busy || undefined} onClick={() => onMove(next.value)}><span>{t.rich(current === null ? 'objects.path.start_at' : 'objects.path.mark_as', {stage: quote(next.label)})}</span></Button>}
     </div>
   </nav>;
 }
