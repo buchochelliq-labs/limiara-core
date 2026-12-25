@@ -1,7 +1,9 @@
+import {createRequire} from 'node:module';
 import {afterAll, afterEach, beforeAll, describe, expect, it, vi} from 'vitest';
 import type {ObjectDescription, ObjectField} from './api';
 import {calendarFixtureObject, DUE_ON, ENDS_AT, STARTS_AT} from './calendarFixture';
-import {firstDayOfWeek, message, plural} from './calendarLocale';
+import {sourceText} from '../i18n';
+import {firstDayOfWeek} from './calendarLocale';
 import {addDays, calendarEndOf, calendarFieldsOf, continues, END_KEY, endsOn, firstHour, hoursCovered, movedEnd, nudgedEnd, resizedEnd, timedLanes, timedPlace, parseInstant, sameValue, startOfDay, CalendarQueryError, dayKey, entriesByDay, entryFromRow, inputValue, likeContaining, movedValue, parseDayKey, rangeQuery, shiftAnchor, slotValue, startOfWeek, valueFromInput, VALUE_KEY, viewRange} from './calendarRange';
 
 // Paris changes the clock on 29 March and 25 October 2026.
@@ -20,6 +22,37 @@ describe('the first day of the week', () => {
     expect(firstDayOfWeek('en-GB')).toBe(1);
     expect(firstDayOfWeek('he-IL')).toBe(0);
     expect(firstDayOfWeek('ar-EG')).toBe(6);
+  });
+
+  it('is Monday in Portuguese, as the catalogues say, whatever the region; other languages keep their locale\'s', () => {
+    for (const locale of ['pt-PT', 'pt', 'pt-US', 'pt-BR']) for (const language of ['pt', 'pt-PT']) expect(firstDayOfWeek(locale, language)).toBe(1);
+    expect(firstDayOfWeek('en-US', 'en')).toBe(0);
+    expect(firstDayOfWeek('en-GB', 'en')).toBe(1);
+    // A language with no catalogue, Brazilian Portuguese for now, takes nothing from Portuguese.
+    expect(firstDayOfWeek('pt-BR', 'pt-BR')).toBe(0);
+    expect(firstDayOfWeek('ar-EG', 'constructor')).toBe(6);
+  });
+
+  it('is Monday in Portugal in every language, unlike CLDR, and the region\'s own elsewhere', () => {
+    for (const locale of ['en-PT', 'pt-PT', 'fr-PT', 'en-Latn-PT']) expect(firstDayOfWeek(locale, 'en')).toBe(1);
+    expect(firstDayOfWeek('en', 'en')).toBe(0);
+    expect(firstDayOfWeek('en-EG', 'en')).toBe(6);
+    expect(firstDayOfWeek('en-BR', 'en')).toBe(0);
+  });
+
+  it('agrees with the pinned CLDR week data in every region but Portugal where the engine has no week info', () => {
+    const days = createRequire(import.meta.url)('cldr-core/supplemental/weekData.json') as {supplemental: {weekData: {firstDay: Record<string, string>}}};
+    const proto = Intl.Locale.prototype as unknown as Record<string, unknown>;
+    const kept = ['weekInfo', 'getWeekInfo'].map(name => [name, Object.getOwnPropertyDescriptor(proto, name)] as const);
+    for (const [name] of kept) Object.defineProperty(proto, name, {configurable: true, value: undefined});
+    try {
+      const regions = Object.entries(days.supplemental.weekData.firstDay).filter(([region]) => /^[A-Z]{2}$/.test(region));
+      expect(regions.length).toBeGreaterThan(100);
+      const differ = regions.filter(([region, day]) => firstDayOfWeek(`en-${region}`) !== ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].indexOf(day)).map(([region]) => region);
+      expect(differ).toEqual(['PT']);
+    } finally {
+      for (const [name, descriptor] of kept) if (descriptor) Object.defineProperty(proto, name, descriptor); else Reflect.deleteProperty(proto, name);
+    }
   });
 
   it('falls back to the region where the engine has no week info', () => {
@@ -161,11 +194,11 @@ describe('entries and moves', () => {
 });
 
 describe('messages', () => {
-  it('fills whole sentences and chooses plural forms by locale', () => {
-    expect(plural('en-GB', 'entries', 1)).toBe('1 entry');
-    expect(plural('en-GB', 'entries', 1200)).toBe('1,200 entries');
-    expect(plural('ar', 'entries', 2)).toMatch(/entries$/);
-    expect(message('en-US', 'moved', {name: 'Visit', when: 'Monday'})).toBe('Visit moved to Monday.');
+  it('fills whole sentences and chooses plural forms by count', () => {
+    const plain = (text: string) => text.replace(/[\u2068\u2069]/g, '');
+    expect(plain(sourceText('objects.calendar.day_entries', {day: 'Monday', count: 1}))).toBe('Monday, 1 entry');
+    expect(plain(sourceText('objects.calendar.day_entries', {day: 'Monday', count: 1200}))).toBe('Monday, 1,200 entries');
+    expect(plain(sourceText('objects.calendar.moved', {name: 'Visit', when: 'Monday'}))).toBe('Visit moved to Monday.');
   });
 });
 

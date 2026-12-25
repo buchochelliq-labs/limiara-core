@@ -6,6 +6,9 @@ import {BatteryGauge} from './BatteryGauge';
 import {BatteryReports, duration, ShareWithWorkspace, sharingRereadMs, size} from './BatteryReports';
 import {createEnergyClient, energyExportFromApi, energyReportsFromApi, energySharingFromApi, EnergyError, type EnergyClient, type EnergyReports, type EnergySharing} from './energy';
 
+/** Text without the marks and tags that isolate a name inside a message. */
+const plain = (text: string | null | undefined) => (text ?? '').replace(/[\u2068\u2069]|<\/?bdi>/g, '');
+
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
 const kept = {
@@ -127,8 +130,8 @@ describe('the battery use page', () => {
     const newest = days[0];
     expect(newest.textContent).toContain('42.5 s');
     expect(newest.textContent).toContain('10 min');
-    expect(newest.textContent).toContain('Diagnostics: 2 hangs.');
-    expect(newest.textContent).toContain('App version 0.4.0');
+    expect(plain(newest.textContent)).toContain('Diagnostics: 2 hangs.');
+    expect(plain(newest.textContent)).toContain('App version 0.4.0');
     const rows = [...newest.querySelectorAll('tbody th')].map(cell => cell.textContent);
     expect(rows).toEqual(['Sync push', 'Search']);
     expect(days[1].textContent).toContain('No marked actions ran that day.');
@@ -155,7 +158,7 @@ describe('the battery use page', () => {
     const unavailable = client({exportReports: vi.fn(async () => ({outcome: 'unavailable' as const, detail: 'the export sheet could not be shown', reports: 3}))});
     await render(<BatteryReports client={unavailable} onDone={() => undefined} />);
     await act(async () => button('Export the reports…').click());
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe('The reports were not exported: the export sheet could not be shown.');
+    expect(plain(container.querySelector('[role="alert"]')?.textContent)).toBe('The reports were not exported: the export sheet could not be shown.');
   });
 
   it('shows every report of a day, grouped by the local day, newest first', async () => {

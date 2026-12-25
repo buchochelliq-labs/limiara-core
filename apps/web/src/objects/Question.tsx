@@ -17,6 +17,8 @@ function leave() {
   if ((window.history.state as {question?: unknown} | null)?.question !== true) { gone(); return; }
   stepping = true;
   const stepped = () => {
+    // The page itself may have gone meanwhile, and nothing waits then.
+    if (typeof window === 'undefined') return;
     window.clearTimeout(late);
     window.removeEventListener('popstate', stepped);
     // The browser scrolls with the step, or in the frame after it.

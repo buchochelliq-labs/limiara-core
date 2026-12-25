@@ -1,6 +1,7 @@
 import React, {useState, type FormEvent} from 'react';
 import {Alert, Button} from '../components/ui';
 import {DeviceSessionError, type AutoBackupStatus, type DeviceSessionClient, type ExportOutcome, type RestoredWorkspace} from './session';
+import {activeText, useT} from '../i18n';
 import {formatLocale} from '../i18n/format';
 
 /** What the backup panel and the restore flow ask of the device (ADR 0024, "Export to Files and backup to a folder"). */
@@ -10,13 +11,13 @@ function when(value: string): string {
   return new Date(value).toLocaleString(formatLocale(), {dateStyle: 'medium', timeStyle: 'short'});
 }
 
-/** The folder, in quotes, or a plain name when the device gave none. */
-const folderOf = (status: AutoBackupStatus) => status.folderName ? `“${status.folderName}”` : 'the chosen folder';
+/** The folder's name for a message, or that the device gave none. */
+const folderOf = (status: AutoBackupStatus) => ({named: status.folderName ? 'yes' : 'no', folder: status.folderName ?? ''});
 
 /** The bar's line about automatic backups, or nothing while they are off and nothing failed. */
 export function autoBackupSummary(status: AutoBackupStatus | null): string | undefined {
   if (!status?.on) return undefined;
-  return status.lastBackupAt ? `backed up ${when(status.lastBackupAt)}` : 'not backed up yet';
+  return status.lastBackupAt ? activeText('device.backup.summary', {when: when(status.lastBackupAt)}) : activeText('device.backup.summary_none');
 }
 
 /** Why the last automatic backup failed, in the member's words; nothing when it did not. */
@@ -24,12 +25,12 @@ export function autoBackupProblem(status: AutoBackupStatus | null): string | und
   const failure = status?.failure;
   if (!status || !failure) return undefined;
   switch (failure.code) {
-    case 'backup.folder_gone': return `Automatic backups are off: the folder ${folderOf(status)} can no longer be reached. Choose a folder again in Backups.`;
-    case 'backup.folder_refused': return `Automatic backups are off: the folder ${folderOf(status)} refused the backup. Choose a folder again in Backups.`;
-    case 'backup.no_backup_key': return 'The last automatic backup was not made: this workspace has no backup key. Make a new recovery key in Backups.';
+    case 'backup.folder_gone': return activeText('device.backup.folder_gone', folderOf(status));
+    case 'backup.folder_refused': return activeText('device.backup.folder_refused', folderOf(status));
+    case 'backup.no_backup_key': return activeText('device.backup.no_key');
     default: return failure.stopped
-      ? 'Automatic backups are off: the last one failed. Choose a folder again in Backups.'
-      : `The last automatic backup failed ${when(failure.at)}. The app tries again the next time.`;
+      ? activeText('device.backup.stopped')
+      : activeText('device.backup.last_failed', {when: when(failure.at)});
   }
 }
 
@@ -37,41 +38,41 @@ const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1) 
 
 /** The member's words for what the device refused. */
 export function backupMessage(reason: unknown): string {
-  if (!(reason instanceof DeviceSessionError)) return 'The app could not do that. Try again.';
+  if (!(reason instanceof DeviceSessionError)) return activeText('device.error.generic');
   switch (reason.code) {
-    case 'device.owner_check_declined': return 'Nothing was done: the device’s owner check did not pass.';
-    case 'device.owner_check_unavailable': return 'This needs this device’s owner check. Set a passcode in the device’s settings, then try again.';
-    case 'device.files_unavailable': return 'This device cannot save or open files from the app.';
-    case 'device.no_backup_picked': return 'Pick the backup file again.';
-    case 'local.not_open': return 'Open the workspace first.';
-    case 'local.busy': return 'Close the workspace that is open first.';
-    case 'local.recovery_key_needed': return 'Enter the recovery key that was shown when this backup’s key was made.';
-    case 'local.recovery_key_invalid': return 'That is not a recovery key. It has 32 letters and digits, in eight groups of four.';
-    case 'local.backup_unreadable': return 'The recovery key is wrong, or the file is not a backup.';
-    case 'local.backup_too_new': return 'A newer version of the app made this backup. Update the app, then restore it.';
-    case 'local.recovery_key_first': return 'Make this workspace’s recovery key first, then back it up.';
-    case 'local.backup_already_here': return 'This workspace is already on this device. Delete it first, then restore the backup.';
-    case 'local.key_sharing_unavailable': return 'This device cannot keep keys in iCloud Keychain.';
+    case 'device.owner_check_declined': return activeText('device.backup.error.owner_declined');
+    case 'device.owner_check_unavailable': return activeText('device.backup.error.owner_unavailable');
+    case 'device.files_unavailable': return activeText('device.backup.error.files');
+    case 'device.no_backup_picked': return activeText('device.backup.error.pick_again');
+    case 'local.not_open': return activeText('device.backup.error.not_open');
+    case 'local.busy': return activeText('device.backup.error.busy');
+    case 'local.recovery_key_needed': return activeText('device.backup.error.key_needed');
+    case 'local.recovery_key_invalid': return activeText('device.backup.error.key_invalid');
+    case 'local.backup_unreadable': return activeText('device.backup.error.unreadable');
+    case 'local.backup_too_new': return activeText('device.backup.error.too_new');
+    case 'local.recovery_key_first': return activeText('device.backup.error.key_first');
+    case 'local.backup_already_here': return activeText('device.backup.error.already_here');
+    case 'local.key_sharing_unavailable': return activeText('device.backup.error.keychain');
     default: return sentence(reason.message);
   }
 }
 
 /** What the export sheet did, in the member's words. */
 export function outcomeMessage(what: 'backup' | 'export', outcome: ExportOutcome): string {
-  const noun = what === 'backup' ? 'The backup' : 'The export';
   switch (outcome.outcome) {
-    case 'shared': return `${noun} was saved.`;
-    case 'cancelled': return 'Nothing was saved, and the app kept no copy.';
-    case 'unavailable': return `${noun} was not saved${outcome.detail ? `: ${outcome.detail}` : ''}. The app kept no copy.`;
+    case 'shared': return activeText('device.backup.saved', {what});
+    case 'cancelled': return activeText('device.backup.cancelled');
+    case 'unavailable': return outcome.detail ? activeText('device.backup.not_saved_detail', {what, detail: outcome.detail}) : activeText('device.backup.not_saved', {what});
   }
 }
 
 /** A recovery key, shown once, until the member says it is kept. It is held only in this screen's memory. */
 export function RecoveryKeyNotice({recoveryKey, onKept}: {recoveryKey: string; onKept: () => void}) {
-  return <Alert variant="warning" title="Write down this recovery key">
-    <p>It is shown only now. You need it to restore this workspace’s backups on another device, or here after deleting the workspace. Keep it somewhere other than the backups: anyone with both can read them.</p>
-    <p className="device-backup__key"><code aria-label="Recovery key">{recoveryKey}</code></p>
-    <Button size="small" onClick={onKept}>I have kept it</Button>
+  const t = useT();
+  return <Alert variant="warning" title={t('device.backup.key.title')}>
+    <p>{t('device.backup.key.warning')}</p>
+    <p className="device-backup__key"><code aria-label={t('device.backup.key.label')}>{recoveryKey}</code></p>
+    <Button size="small" onClick={onKept}>{t('device.backup.key.kept')}</Button>
   </Alert>;
 }
 
@@ -106,6 +107,7 @@ export function LocalBackups({actions, canAsk, autoBackup, onAutoBackupChanged, 
    */
   onKeyShown?: (shown: boolean) => void;
 }) {
+  const t = useT();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string>();
   const [error, setError] = useState<string>();
@@ -146,8 +148,8 @@ export function LocalBackups({actions, canAsk, autoBackup, onAutoBackupChanged, 
       if (chosen.outcome === 'chosen') {
         setMessage(chosen.autoBackup.failure
           ? undefined
-          : `Backed up to ${folderOf(chosen.autoBackup)}. Later backups go there too.`);
-      } else setMessage('No folder was chosen.');
+          : t('device.backup.folder_set', folderOf(chosen.autoBackup)));
+      } else setMessage(t('device.backup.no_folder'));
       onAutoBackupChanged?.();
     } catch (reason) {
       // Refused after the folder was chosen, the folder may be set already.
@@ -158,7 +160,7 @@ export function LocalBackups({actions, canAsk, autoBackup, onAutoBackupChanged, 
   const shareKey = () => act(async () => {
     try {
       await actions.shareBackupKey();
-      setMessage('The backup key is kept in iCloud Keychain. Keep the recovery key all the same: without iCloud Keychain, it is the only way to restore these backups elsewhere.');
+      setMessage(t('device.backup.keychain.shared'));
     } finally {
       onKeySharingChanged?.();
     }
@@ -166,14 +168,14 @@ export function LocalBackups({actions, canAsk, autoBackup, onAutoBackupChanged, 
   const unshareKey = () => act(async () => {
     try {
       await actions.unshareBackupKey();
-      setMessage('The backup key was removed from iCloud Keychain. Your other devices need the recovery key to restore these backups.');
+      setMessage(t('device.backup.keychain.removed'));
     } finally {
       onKeySharingChanged?.();
     }
   });
   const stopAutomatic = () => act(async () => {
     await actions.stopBackups();
-    setMessage('Automatic backups are off. The backups already in the folder stay.');
+    setMessage(t('device.backup.automatic.stopped'));
     onAutoBackupChanged?.();
   });
   // The shell stores the key before answering it, so from the request on the
@@ -189,7 +191,7 @@ export function LocalBackups({actions, canAsk, autoBackup, onAutoBackupChanged, 
   };
   const newKey = () => act(async () => {
     await makeKey();
-    setMessage('Later backups use the new recovery key. Earlier backups still need the old one.');
+    setMessage(t('device.backup.key.new_made'));
   });
   const firstKey = () => {
     const then = firstKeyFor;
@@ -210,58 +212,60 @@ export function LocalBackups({actions, canAsk, autoBackup, onAutoBackupChanged, 
   const problem = autoBackupProblem(autoBackup ?? null);
 
   return <section className="device-bar__backups" aria-labelledby="device-backups-title">
-    <h2 id="device-backups-title">Backups</h2>
-    <p className="device-gate__hint">A backup is encrypted, and you choose where it goes: Files, iCloud Drive or another app. Restore it from the sign-in screen, on this device or another.</p>
-    {!canAsk && <p className="device-gate__hint">Backups need this device’s owner check: Face ID, Touch ID or a passcode.</p>}
+    <h2 id="device-backups-title">{t('device.bar.backups')}</h2>
+    <p className="device-gate__hint">{t('device.backup.intro')}</p>
+    {!canAsk && <p className="device-gate__hint">{t('device.backup.needs_owner_check')}</p>}
     <div className="device-bar__auto-backup" role="group" aria-labelledby="device-auto-backup-title">
-      <h3 id="device-auto-backup-title">Automatic backups</h3>
+      <h3 id="device-auto-backup-title">{t('device.backup.automatic.title')}</h3>
       {autoBackup?.on
-        ? <p>On, to {folderOf(autoBackup)}: {autoBackup.lastBackupAt ? `last backed up ${when(autoBackup.lastBackupAt)}` : 'not backed up yet'}. The workspace is backed up when it changed and closes or the app goes to the background, and at least once a day while it stays open. The newest five backups are kept, and nothing else in the folder is touched.</p>
-        : <p className="device-gate__hint">Choose a folder, such as one in iCloud Drive, and the workspace is backed up there whenever it changed. The newest five backups are kept.</p>}
+        ? <p>{autoBackup.lastBackupAt
+            ? t('device.backup.automatic.on', {...folderOf(autoBackup), when: when(autoBackup.lastBackupAt)})
+            : t('device.backup.automatic.on_none_yet', folderOf(autoBackup))} {t('device.backup.automatic.how')}</p>
+        : <p className="device-gate__hint">{t('device.backup.automatic.off')}</p>}
       {problem && <p className="device-gate__error" role="alert">{problem}</p>}
     </div>
     {keySharing != null && <div className="device-bar__auto-backup" role="group" aria-labelledby="device-key-sharing-title">
-      <h3 id="device-key-sharing-title">iCloud Keychain</h3>
+      <h3 id="device-key-sharing-title">{t('device.backup.keychain.title')}</h3>
       {keySharing
-        ? <p>On: this workspace’s backup key is kept in iCloud Keychain. Where iCloud Keychain is turned on for your Apple Account, your other Apple devices signed in to it restore its backups without the recovery key.</p>
-        : <p className="device-gate__hint">Keep this workspace’s backup key in iCloud Keychain. Where iCloud Keychain is turned on for your Apple Account, your other Apple devices signed in to it then restore its backups without the recovery key.</p>}
+        ? <p>{t('device.backup.keychain.on')}</p>
+        : <p className="device-gate__hint">{t('device.backup.keychain.off')}</p>}
     </div>}
     {recoveryKey && <RecoveryKeyNotice recoveryKey={recoveryKey} onKept={kept} />}
     {message && <p role="status">{message}</p>}
     {error && <p className="device-gate__error" role="alert">{error}</p>}
-    {confirming === 'readable' && <div className="device-bar__confirm" role="group" aria-label="Confirm exporting as spreadsheets">
-      <span>The spreadsheets are not encrypted: anyone with the file can read everything in this workspace. They cannot be restored as a workspace. The device asks for Face ID, Touch ID or its passcode first.</span>
-      <Button size="small" variant="danger" loading={busy} onClick={() => void exportReadable()}>Export</Button>
-      <Button size="small" variant="secondary" disabled={busy} onClick={() => setConfirming(null)}>Keep</Button>
+    {confirming === 'readable' && <div className="device-bar__confirm" role="group" aria-label={t('device.backup.readable.confirm_label')}>
+      <span>{t('device.backup.readable.confirm')}</span>
+      <Button size="small" variant="danger" loading={busy} onClick={() => void exportReadable()}>{t('device.backup.readable.export')}</Button>
+      <Button size="small" variant="secondary" disabled={busy} onClick={() => setConfirming(null)}>{t('common.keep')}</Button>
     </div>}
-    {confirming === 'first_key' && <div className="device-bar__confirm" role="group" aria-label="Make the recovery key">
-      <span>Backups of this workspace need a recovery key. The app shows it once: write it down, then {firstKeyFor === 'folder' ? 'choose the folder' : firstKeyFor === 'share' ? 'the key goes to iCloud Keychain' : 'the backup is exported'}. The device asks for Face ID, Touch ID or its passcode first.</span>
-      <Button size="small" loading={busy} onClick={() => void firstKey()}>Make the recovery key</Button>
-      <Button size="small" variant="secondary" disabled={busy} onClick={() => setConfirming(null)}>Not now</Button>
+    {confirming === 'first_key' && <div className="device-bar__confirm" role="group" aria-label={t('device.backup.first_key.make')}>
+      <span>{t('device.backup.first_key.confirm', {then: firstKeyFor ?? 'export'})}</span>
+      <Button size="small" loading={busy} onClick={() => void firstKey()}>{t('device.backup.first_key.make')}</Button>
+      <Button size="small" variant="secondary" disabled={busy} onClick={() => setConfirming(null)}>{t('device.backup.not_now')}</Button>
     </div>}
-    {confirming === 'share_key' && <div className="device-bar__confirm" role="group" aria-label="Confirm keeping the backup key in iCloud Keychain">
-      <span>Anyone who can unlock one of your Apple devices signed in to the same Apple Account can then read this workspace’s backups. The device asks for Face ID, Touch ID or its passcode first.</span>
-      <Button size="small" loading={busy} onClick={() => void shareKey()}>Keep it in iCloud Keychain</Button>
-      <Button size="small" variant="secondary" disabled={busy} onClick={() => setConfirming(null)}>Not now</Button>
+    {confirming === 'share_key' && <div className="device-bar__confirm" role="group" aria-label={t('device.backup.keychain.confirm_label')}>
+      <span>{t('device.backup.keychain.confirm')}</span>
+      <Button size="small" loading={busy} onClick={() => void shareKey()}>{t('device.backup.keychain.keep')}</Button>
+      <Button size="small" variant="secondary" disabled={busy} onClick={() => setConfirming(null)}>{t('device.backup.not_now')}</Button>
     </div>}
-    {confirming === 'new_key' && <div className="device-bar__confirm" role="group" aria-label="Confirm making a new recovery key">
-      <span>Later backups will need the new recovery key. Earlier backups still need the old one.</span>
-      <Button size="small" loading={busy} onClick={() => void newKey()}>Make a new key</Button>
-      <Button size="small" variant="secondary" disabled={busy} onClick={() => setConfirming(null)}>Keep</Button>
+    {confirming === 'new_key' && <div className="device-bar__confirm" role="group" aria-label={t('device.backup.new_key.confirm_label')}>
+      <span>{t('device.backup.new_key.confirm')}</span>
+      <Button size="small" loading={busy} onClick={() => void newKey()}>{t('device.backup.new_key.make')}</Button>
+      <Button size="small" variant="secondary" disabled={busy} onClick={() => setConfirming(null)}>{t('common.keep')}</Button>
     </div>}
     {!confirming && !recoveryKey && <div className="device-gate__actions">
       {autoBackup?.on
         ? <>
-            <Button size="small" variant="secondary" disabled={busy || !canAsk} onClick={() => void chooseFolder()}>Change the folder…</Button>
-            <Button size="small" variant="quiet" disabled={busy} onClick={() => void stopAutomatic()}>Turn automatic backups off</Button>
+            <Button size="small" variant="secondary" disabled={busy || !canAsk} onClick={() => void chooseFolder()}>{t('device.backup.change_folder')}</Button>
+            <Button size="small" variant="quiet" disabled={busy} onClick={() => void stopAutomatic()}>{t('device.backup.turn_off')}</Button>
           </>
-        : <Button size="small" disabled={busy || !canAsk} onClick={() => void chooseFolder()}>Back up automatically to a folder…</Button>}
-      <Button size="small" loading={busy} disabled={!canAsk} onClick={() => void exportBackup()}>Export a backup</Button>
-      <Button size="small" variant="secondary" disabled={busy || !canAsk} onClick={() => setConfirming('readable')}>Export as spreadsheets…</Button>
-      {keySharing === true && <Button size="small" variant="quiet" disabled={busy} onClick={() => void unshareKey()}>Remove the key from iCloud Keychain</Button>}
-      {keySharing === false && <Button size="small" variant="secondary" disabled={busy || !canAsk} onClick={() => setConfirming('share_key')}>Keep the key in iCloud Keychain…</Button>}
-      <Button size="small" variant="quiet" disabled={busy || !canAsk} onClick={() => setConfirming('new_key')}>Make a new recovery key…</Button>
-      <Button size="small" variant="secondary" disabled={busy} onClick={onDone}>Done</Button>
+        : <Button size="small" disabled={busy || !canAsk} onClick={() => void chooseFolder()}>{t('device.backup.turn_on')}</Button>}
+      <Button size="small" loading={busy} disabled={!canAsk} onClick={() => void exportBackup()}>{t('device.backup.export')}</Button>
+      <Button size="small" variant="secondary" disabled={busy || !canAsk} onClick={() => setConfirming('readable')}>{t('device.backup.export_readable')}</Button>
+      {keySharing === true && <Button size="small" variant="quiet" disabled={busy} onClick={() => void unshareKey()}>{t('device.backup.keychain.remove')}</Button>}
+      {keySharing === false && <Button size="small" variant="secondary" disabled={busy || !canAsk} onClick={() => setConfirming('share_key')}>{t('device.backup.keychain.keep_key')}</Button>}
+      <Button size="small" variant="quiet" disabled={busy || !canAsk} onClick={() => setConfirming('new_key')}>{t('device.backup.new_key.ask')}</Button>
+      <Button size="small" variant="secondary" disabled={busy} onClick={onDone}>{t('common.done')}</Button>
     </div>}
   </section>;
 }
@@ -270,6 +274,7 @@ const keyCodes = new Set(['local.recovery_key_needed', 'local.recovery_key_inval
 
 /** "Restore from a backup" on the sign-in screen: the device's file picker, then the recovery key if the device has no key for it. */
 export function RestoreBackup({actions, disabled, onRestored}: {actions: BackupActions; disabled?: boolean; onRestored: (restored: RestoredWorkspace) => void}) {
+  const t = useT();
   const [busy, setBusy] = useState(false);
   const [needsKey, setNeedsKey] = useState(false);
   const [key, setKey] = useState('');
@@ -285,7 +290,7 @@ export function RestoreBackup({actions, disabled, onRestored}: {actions: BackupA
       setNeedsKey(false);
       setKey('');
       if (restored) {
-        setMessage(`Restored “${restored.name}”. Open it from the list.`);
+        setMessage(t('device.restore.done', {name: restored.name}));
         onRestored(restored);
       }
     } catch (reason) {
@@ -306,7 +311,7 @@ export function RestoreBackup({actions, disabled, onRestored}: {actions: BackupA
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!key.trim()) { setError('Enter the recovery key.'); return; }
+    if (!key.trim()) { setError(t('device.restore.key_missing')); return; }
     void restore(true);
   };
 
@@ -314,17 +319,17 @@ export function RestoreBackup({actions, disabled, onRestored}: {actions: BackupA
     {message && <p role="status">{message}</p>}
     {!needsKey && <>
       {error && <p className="device-gate__error" role="alert">{error}</p>}
-      <Button variant="secondary" loading={busy} disabled={disabled} onClick={() => void restore(false)}>Restore from a backup</Button>
+      <Button variant="secondary" loading={busy} disabled={disabled} onClick={() => void restore(false)}>{t('device.restore.start')}</Button>
     </>}
-    {needsKey && <form className="device-gate__form" onSubmit={submit} noValidate aria-label="Restore with the recovery key">
-      <label htmlFor="device-recovery-key">Recovery key</label>
+    {needsKey && <form className="device-gate__form" onSubmit={submit} noValidate aria-label={t('device.restore.form')}>
+      <label htmlFor="device-recovery-key">{t('device.backup.key.label')}</label>
       <input id="device-recovery-key" name="recovery-key" autoComplete="off" autoCapitalize="characters" spellCheck={false}
         value={key} aria-invalid={error ? true : undefined} aria-describedby={error ? 'device-recovery-key-error device-recovery-key-hint' : 'device-recovery-key-hint'}
         onChange={event => setKey(event.target.value)} />
-      <p id="device-recovery-key-hint" className="device-gate__hint">This device has no key for this backup. Enter the recovery key that was shown when the backup’s key was made: eight groups of four letters and digits.</p>
+      <p id="device-recovery-key-hint" className="device-gate__hint">{t('device.restore.key_hint')}</p>
       {error && <p id="device-recovery-key-error" className="device-gate__error" role="alert">{error}</p>}
-      <Button type="submit" loading={busy}>Restore</Button>
-      <Button variant="quiet" disabled={busy} onClick={cancel}>Cancel</Button>
+      <Button type="submit" loading={busy}>{t('device.restore.submit')}</Button>
+      <Button variant="quiet" disabled={busy} onClick={cancel}>{t('common.cancel')}</Button>
     </form>}
   </div>;
 }

@@ -1,3 +1,4 @@
+import {activeText} from '../i18n';
 import {canEditField, canReadField, holdsReference, isReference, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient, type QuickAction} from '../objects/api';
 import {toApiValue, toDraftValue} from '../objects/formValues';
 import type {DraftDocument, DraftField, DraftInput, DraftKey} from './types';
@@ -39,7 +40,7 @@ export function draftTitle(document: DraftDocument): string {
   if (document.record?.name) return document.record.name;
   const typed = document.fields[NAME]?.value;
   if (typeof typed === 'string' && typed.trim()) return typed.trim();
-  return `New ${document.objectLabel.toLowerCase()}`;
+  return activeText('objects.record.new', {object: document.objectLabel.toLowerCase()});
 }
 
 /** Whether a value of one field type still means the same for another (ADR 0036 §5); `undefined` when it does not convert. */
@@ -198,7 +199,7 @@ export async function planRestore(client: ObjectsClient, document: DraftDocument
 /** The member-facing summary of fields a restore left out (ADR 0036 §5). */
 export function droppedMessage(dropped: Dropped): string[] {
   const lines: string[] = [];
-  if (dropped.unnamed > 0) lines.push('Some changes were dropped because those fields no longer exist or are not available to you.');
-  if (dropped.named.length > 0) lines.push(`Not restored: ${dropped.named.join(', ')}.`);
+  if (dropped.unnamed > 0) lines.push(activeText('drafts.page.notice_changes'));
+  if (dropped.named.length > 0) lines.push(activeText('drafts.form.not_restored', {fields: dropped.named.join(', ')}));
   return lines;
 }

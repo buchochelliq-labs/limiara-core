@@ -224,8 +224,8 @@ export function Alert({variant = 'info', title, children, className, ...props}: 
 }
 
 export type EmptyStateProps = {
-  title: string;
-  description: string;
+  title: React.ReactNode;
+  description: React.ReactNode;
   action?: React.ReactNode;
   icon?: React.ReactNode;
 };
@@ -252,7 +252,7 @@ export function Skeleton({label, lines = 3}: SkeletonProps) {
 }
 
 export type ModalProps = {
-  title: string;
+  title: React.ReactNode;
   /** Called on Escape, the close button or a click on the backdrop. */
   onClose: () => void;
   /** Ignores closing while work is in flight, such as a save. */

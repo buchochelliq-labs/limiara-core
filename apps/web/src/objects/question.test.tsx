@@ -195,4 +195,21 @@ describe('what is done once a question has gone', () => {
     expect(done).toHaveBeenCalledTimes(1);
     window.history.replaceState(null, '');
   });
+
+  it('leaves nothing to go wrong once the page itself has gone', () => {
+    vi.spyOn(window.history, 'back').mockImplementation(() => undefined);
+    open();
+    key(answer(0));
+    pass(10);
+    const page = window;
+    vi.stubGlobal('window', undefined);
+    try { expect(() => vi.advanceTimersByTime(1_500)).not.toThrow(); } finally { vi.stubGlobal('window', page); }
+    const after = vi.fn();
+    pass(1_500);
+    page.dispatchEvent(new PopStateEvent('popstate'));
+    pass(100);
+    afterQuestion(after);
+    expect(after).toHaveBeenCalledTimes(1);
+    page.history.replaceState(null, '');
+  });
 });

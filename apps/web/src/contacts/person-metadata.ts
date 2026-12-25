@@ -1,4 +1,5 @@
 import personPageDocument from '../../../../plugins/contacts/ui/pages/person-form.json';
+import {activeText} from '../i18n';
 import personResourceDocument from '../../../../plugins/contacts/ui/resources/person.json';
 import type {
   CallerSafeFieldDescriptor,
@@ -71,7 +72,7 @@ function callerSafeFields(permissions: ReadonlySet<string>, options: PersonResou
       return {
         ...safe,
         options: [
-          {value: '', label: 'No organisation'},
+          {value: '', label: activeText('contacts.no_organisation')},
           ...(options.organisations ?? []).map(option => ({value: option.id, label: option.name})),
         ],
       };
