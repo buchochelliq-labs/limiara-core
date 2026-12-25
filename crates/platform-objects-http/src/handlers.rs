@@ -1141,8 +1141,9 @@ pub async fn delete_field<H: ObjectsHost>(
 }
 
 /// What the member is told before a field is deleted: how many files that
-/// would newly leave to be erased (ADR 0055 §5). It decides nothing, and the
-/// deletion makes its own checks.
+/// would newly leave to be erased (ADR 0055 §5), and how many quick actions
+/// it would delete (ADR 0032 §4). It decides nothing, and the deletion makes
+/// its own checks.
 pub async fn preview_field_deletion<H: ObjectsHost>(
     State(state): State<H>,
     Path((_workspace, object, field)): Path<(Uuid, String, String)>,
@@ -1152,8 +1153,12 @@ pub async fn preview_field_deletion<H: ObjectsHost>(
         Ok(service) => service,
         Err(response) => return response,
     };
-    match service.files_going_with(&object, Some(&field)).await {
-        Ok(files) => Json(json!({ "files": files })).into_response(),
+    match service.field_deletion_preview(&object, &field).await {
+        Ok(told) => Json(json!({
+            "files": told.files,
+            "quick_actions": told.quick_actions,
+        }))
+        .into_response(),
         Err(error) => error_response(error),
     }
 }

@@ -19,6 +19,7 @@
 .object-table tbody th { font-weight: 600; }
 .object-field__delete { min-height: var(--target-min); }
 .object-field__delete[aria-disabled="true"] { opacity: .6; }
+.object-field__run { display: inline-block; padding-inline: var(--space-3); color: var(--text-secondary); }
 .object-table code, .object-page code { font-family: var(--font-mono); font-size: .92em; overflow-wrap: anywhere; }
 .object-badges { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 

@@ -304,16 +304,21 @@ export function ObjectManagerDetail({client, apiName, onNavigate, headingRef}: {
   const fieldsHeading = useRef<HTMLHeadingElement>(null);
   /** The fields load again after a deletion, and take the button that had the focus with them. */
   const lostFocus = useRef(false);
-  const deletion = useFieldDelete(client, apiName, (message, reload) => {
-    setNotice(message);
-    lostFocus.current = reload;
-    if (reload) retry(); else requestAnimationFrame(() => noticeAt.current?.scrollIntoView({block: 'nearest'}));
+  const deletion = useFieldDelete({
+    client, apiName, fields: object?.fields,
+    // Said again after it was gone, the same refusal is announced again.
+    onStart: () => setNotice(''),
+    onDone: (message, reload) => {
+      setNotice(message);
+      lostFocus.current = reload;
+      if (reload) retry(); else requestAnimationFrame(() => noticeAt.current?.scrollIntoView({block: 'nearest'}));
+    },
   });
   useEffect(() => {
     if (load.status !== 'ready' || !lostFocus.current) return;
     lostFocus.current = false;
     if (document.activeElement === null || document.activeElement === document.body) fieldsHeading.current?.focus();
-  }, [load.status]);
+  }, [load]);
 
   return <div className="content-canvas object-page">
     <header className="page-header">
@@ -343,7 +348,7 @@ export function ObjectManagerDetail({client, apiName, onNavigate, headingRef}: {
               {object.trackHistory && <td>{canManage
                 ? <input type="checkbox" aria-label={`Track history of ${field.label}`} checked={field.trackHistory} onChange={event => void toggleHistory(field, event.target.checked)} />
                 : field.trackHistory ? 'Tracked' : 'Not tracked'}</td>}
-              {canManage && <td><Button size="small" variant="quiet" onClick={() => setSecuring(field.apiName)} aria-label={`Access to ${field.label}`}>Access</Button>{isReference(field.type) && <Button size="small" variant="quiet" onClick={() => setFiltering(field.apiName)} aria-label={`Lookup filter of ${field.label}`}>Filter</Button>}{field.type === 'related_to' && <Button size="small" variant="quiet" onClick={() => setAllowing(field.apiName)} aria-label={`Objects ${field.label} can point to`}>Objects</Button>}{field.type === 'picklist' && field.origin === 'workspace' && <Button size="small" variant="quiet" onClick={() => setValuing(field.apiName)} aria-label={`Values of ${field.label}`}>Values</Button>}{field.origin === 'workspace' && <Button size="small" variant="quiet" className="object-field__delete" aria-haspopup="dialog" aria-disabled={deletion.busy !== null || undefined} aria-busy={deletion.busy === field.apiName || undefined} onClick={() => deletion.ask(field)} aria-label={t.accessibleName('objects.manager.delete_field.button', {name: field.label})}>{t('common.delete')}</Button>}</td>}
+              {canManage && <td><Button size="small" variant="quiet" onClick={() => setSecuring(field.apiName)} aria-label={`Access to ${field.label}`}>Access</Button>{isReference(field.type) && <Button size="small" variant="quiet" onClick={() => setFiltering(field.apiName)} aria-label={`Lookup filter of ${field.label}`}>Filter</Button>}{field.type === 'related_to' && <Button size="small" variant="quiet" onClick={() => setAllowing(field.apiName)} aria-label={`Objects ${field.label} can point to`}>Objects</Button>}{field.type === 'picklist' && field.origin === 'workspace' && <Button size="small" variant="quiet" onClick={() => setValuing(field.apiName)} aria-label={`Values of ${field.label}`}>Values</Button>}{field.origin === 'workspace' && <><Button size="small" variant="quiet" className="object-field__delete" data-field-delete={field.apiName} aria-haspopup="dialog" aria-disabled={deletion.run?.step === 'deleting' || deletion.run?.field === field.apiName || undefined} aria-busy={deletion.run?.field === field.apiName || undefined} onClick={event => deletion.ask(field, event.currentTarget)} aria-label={t.accessibleName('objects.manager.delete_field.button', {name: field.label})}>{t('common.delete')}</Button>{deletion.run?.field === field.apiName && <span className="object-field__run" aria-hidden="true">{t(deletion.run.step === 'checking' ? 'objects.manager.delete_field.checking' : 'objects.manager.delete_field.deleting_short')}</span>}</>}</td>}
             </tr>)}
           </tbody>
         </table></div>

@@ -682,8 +682,8 @@ it left open:
   the field. It leaves out files that wait already, and those a plugin that
   is off keeps. The
   Object Manager asks before it deletes any field, whether or not it holds
-  files, and says the number when there are some, or that they could not be
-  counted. The number only informs: the deletion makes its own checks. No
+  files, and says the number when there are some, and how many quick actions
+  are deleted with it, or that this could not be checked. It only informs: the deletion makes its own checks. No
   page deletes an object.
 - **Erased files are counted and logged,** by number only: no id, name or path.
 - **A backup copy is asked itself whether it holds a file's key,** before it

@@ -70,7 +70,7 @@ can read returns `403 auth.permission_denied`.
 | `POST /objects/{api_name}/fields` | Create a field |
 | `PATCH /objects/{api_name}/fields/{field}` | Change a field; send `expected_version` |
 | `DELETE /objects/{api_name}/fields/{field}?expected_version=` | Retire a field; its values disappear from records |
-| `GET /objects/{api_name}/fields/{field}/delete/preview` | What to tell the member before that: `{"files": 3}`, how many [files](record-files.md) would then be erased after 15 days |
+| `GET /objects/{api_name}/fields/{field}/delete/preview` | What to tell the member before that: `{"files": 3, "quick_actions": 1}`, how many [files](record-files.md) would be erased after 15 days, and how many quick actions deleted with the field |
 | `GET /objects/{api_name}/permissions` | Every workspace role with its access to the object |
 | `PUT /objects/{api_name}/permissions/{role_id}` | Set a role's access: `read`, `create`, `edit`, `delete`, `view_all`, `modify_all`, `customise` |
 | `GET /field-permissions` | The permissions a field may name, with their descriptions, for the Object Manager's pickers; needs `objects.manage` |
@@ -1437,6 +1437,9 @@ nothing: running it uses the normal record create and update APIs.
   allowlist, and deleting an object deletes its own actions. Each change publishes
   its quick-action event in the same transaction and moves the workspace
   `metadata_version`, including the related actions a plugin adds.
+- `GET .../fields/{field}/delete/preview` counts, in `quick_actions`, the
+  actions a deletion would delete. It leaves out those on objects the caller
+  may not customise.
 - A synced device takes each object's actions from this `GET` with its
   other definitions (ADR 0032 §5, #236) and keeps only those it can run
   offline: their `fields` and `presets` are fields the device holds on

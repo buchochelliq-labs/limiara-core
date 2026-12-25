@@ -346,7 +346,7 @@ stored=$(sql --command="SELECT (data->>'custom:salary')::numeric = 5200 FROM rec
 log "fields can be retired; values disappear from records"
 budget_preview="$workspace/objects/custom:project/fields/custom:budget/delete/preview"
 expect 200 "$(call "$member_cookie" GET "$budget_preview")" "what goes with the budget field"
-[[ "$(field 'tojson')" == '{"files":0}' ]] || fail "a server holds no files: $(cat "$body")"
+[[ "$(field 'tojson')" == '{"files":0,"quick_actions":0}' ]] || fail "a server holds no files: $(cat "$body")"
 expect 403 "$(call "$viewer_cookie" GET "$budget_preview")" "only who may delete a field is told"
 expect 200 "$(call "$member_cookie" DELETE "$workspace/objects/custom:project/fields/custom:budget?expected_version=1")" "delete budget field"
 expect 404 "$(call "$member_cookie" GET "$budget_preview")" "nothing is told of a deleted field"

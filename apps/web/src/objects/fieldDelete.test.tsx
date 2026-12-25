@@ -4,6 +4,7 @@ import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {LanguageProvider} from '../i18n/LanguageProvider';
 import {createFixtureObjectsClient, createObjectsApiClient, ObjectsApiError, type ObjectsClient} from './api';
+import {useFieldDelete} from './FieldDelete';
 import {ObjectManagerDetail} from './ObjectManager';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
@@ -44,11 +45,11 @@ async function answer(name: string) {
 }
 
 const label = 'Site <b>photos</b>';
-async function open(files: number | Error, {language = 'en-GB'} = {}) {
+async function open(files: number | Error, {language = 'en-GB', quickActions = 0} = {}) {
   const client = createFixtureObjectsClient();
   const created = await client.createField('custom:project', {name: 'site', label, field_type: 'text'});
   const mocks = {
-    filesGoingWith: vi.spyOn(client, 'filesGoingWith').mockImplementation(async () => { if (files instanceof Error) throw files; return files; }),
+    previewFieldDeletion: vi.spyOn(client, 'previewFieldDeletion').mockImplementation(async () => { if (files instanceof Error) throw files; return {files, quickActions}; }),
     deleteField: vi.spyOn(client, 'deleteField'),
     describe: vi.spyOn(client, 'describe'),
   };
@@ -65,16 +66,16 @@ const undo = 'This cannot be undone.';
 
 describe('deleting a field asks first', () => {
   it('names the field as inert text and says what happens to its values; without files it speaks of none', async () => {
-    const {filesGoingWith, deleteField, version} = await open(0);
+    const {previewFieldDeletion, deleteField, version} = await open(0);
     await ask();
-    expect(filesGoingWith).toHaveBeenCalledWith('custom:project', 'custom:site', expect.any(AbortSignal));
+    expect(previewFieldDeletion).toHaveBeenCalledWith('custom:project', 'custom:site', expect.any(AbortSignal));
     expect(says()).toEqual([`Delete the field “${label}”?`, `${values} ${undo}`, 'Delete field', 'Cancel']);
     expect(question()?.querySelector('h2 bdi')?.textContent).toBe(label);
     expect(question()?.querySelector('b')).toBeNull();
     expect(words(document.activeElement)).toBe('Cancel');
     expect(deleteField).not.toHaveBeenCalled();
     await answer('Delete field');
-    expect(deleteField.mock.calls).toEqual([['custom:project', 'custom:site', version]]);
+    expect(deleteField.mock.calls).toEqual([['custom:project', 'custom:site', version, expect.any(AbortSignal)]]);
     expect(notice()).toBe(`${label} was deleted. Its values no longer show on records.`);
     await vi.waitFor(async () => { await settle(); expect(document.activeElement?.id).toBe('fields-heading'); });
     expect(button(`Delete ${label}`)).toBeUndefined();
@@ -96,7 +97,7 @@ describe('deleting a field asks first', () => {
     for (const reason of [new ObjectsApiError('unavailable'), new ObjectsApiError('denied', 'auth.permission_denied'), new ObjectsApiError('missing')]) {
       const {deleteField} = await open(reason);
       await ask();
-      expect(says()[1], reason.reason).toBe('The files that go with it could not be counted. If there are any, they are erased after 15 days.');
+      expect(says()[1], reason.reason).toBe('What goes with it could not be checked. Any files are erased after 15 days, and quick actions that need this field are deleted with it.');
       await answer('Delete field');
       expect(deleteField).toHaveBeenCalledTimes(1);
       act(() => root.unmount());
@@ -105,9 +106,9 @@ describe('deleting a field asks first', () => {
   });
 
   it('does not wait for a count that never comes', async () => {
-    const {filesGoingWith} = await open(0);
+    const {previewFieldDeletion} = await open(0);
     let given: AbortSignal | undefined;
-    filesGoingWith.mockImplementation((_object, _field, signal) => { given = signal; return new Promise(() => undefined); });
+    previewFieldDeletion.mockImplementation((_object, _field, signal) => { given = signal; return new Promise(() => undefined); });
     vi.useFakeTimers();
     await act(async () => { button(`Delete ${label}`)!.click(); });
     expect(status()).toBe('Checking what goes with the field…');
@@ -115,7 +116,7 @@ describe('deleting a field asks first', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(4_900); });
     expect(question()).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(200); });
-    expect(says()[1]).toContain('could not be counted');
+    expect(says()[1]).toContain('could not be checked');
     expect(given?.aborted).toBe(true);
     expect(status()).toBe('');
   });
@@ -141,12 +142,12 @@ describe('deleting a field asks first', () => {
   });
 
   it('counts once for two taps, and deletes once for two answers', async () => {
-    const {filesGoingWith, deleteField} = await open(2);
+    const {previewFieldDeletion, deleteField} = await open(2);
     let finish: () => void = () => undefined;
     deleteField.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
     await act(async () => { button(`Delete ${label}`)!.click(); button(`Delete ${label}`)!.click(); });
     await settle();
-    expect(filesGoingWith).toHaveBeenCalledTimes(1);
+    expect(previewFieldDeletion).toHaveBeenCalledTimes(1);
     // The second of two quick taps lands on the question.
     await act(async () => { button('Delete field')!.click(); });
     expect(deleteField).not.toHaveBeenCalled();
@@ -168,7 +169,8 @@ describe('deleting a field asks first', () => {
     const refusals: [ObjectsApiError, string][] = [
       [new ObjectsApiError('conflict', 'objects.field_in_use'), `${label} was not deleted, because something still uses it, such as a rule, a formula, an automation or this object’s settings. Change that first.`],
       [new ObjectsApiError('denied', 'auth.permission_denied'), `${label} was not deleted, because you do not have permission.`],
-      [new ObjectsApiError('unavailable'), `No clear answer came, so ${label} may or may not have been deleted. Try again in a moment.`],
+      [new ObjectsApiError('unavailable'), `No clear answer came, so ${label} may or may not have been deleted. If it is still in the list, try again in a moment.`],
+      [new ObjectsApiError('denied', 'sync.server_only'), `${label} was not deleted, because fields cannot be deleted in this app. Delete it in the browser instead.`],
       [new ObjectsApiError('conflict', 'objects.plugin_owned'), `${label} could not be deleted.`],
     ];
     for (const [reason, said] of refusals) {
@@ -185,6 +187,8 @@ describe('deleting a field asks first', () => {
     for (const [reason, said] of [
       [new ObjectsApiError('conflict', 'records.version_conflict'), `${label} was not deleted, because it changed meanwhile. Check it, then try again.`],
       [new ObjectsApiError('missing', 'resource.unavailable'), `${label} is no longer here: it was already deleted, or you no longer have access to it.`],
+      // The body of a success was cut off.
+      [new SyntaxError('Unexpected end of JSON input'), `No clear answer came, so ${label} may or may not have been deleted. If it is still in the list, try again in a moment.`],
     ] as const) {
       const {deleteField, describe: described} = await open(0);
       const before = described.mock.calls.length;
@@ -199,23 +203,152 @@ describe('deleting a field asks first', () => {
   });
 
   it('asks nothing once the member left the page', async () => {
-    const {filesGoingWith} = await open(0);
+    const {previewFieldDeletion} = await open(0);
     let given: AbortSignal | undefined;
-    filesGoingWith.mockImplementation((_object, _field, signal) => { given = signal; return new Promise(() => undefined); });
+    previewFieldDeletion.mockImplementation((_object, _field, signal) => { given = signal; return new Promise(() => undefined); });
     await ask();
     act(() => root.unmount());
     expect(given?.aborted).toBe(true);
     root = createRoot(container);
   });
 
+  it('says how many quick actions are deleted with it', async () => {
+    await open(0, {quickActions: 2});
+    await ask();
+    expect(says()[1]).toBe('2 quick actions need this field, and are deleted with it.');
+    expect(says()).toHaveLength(5);
+  });
+
+  it('drops the question when the member starts something else, and not when they only tap the page', async () => {
+    const {previewFieldDeletion} = await open(0);
+    const door: (() => void)[] = [];
+    const signals: (AbortSignal | undefined)[] = [];
+    previewFieldDeletion.mockImplementation((_object, _field, signal) => { signals.push(signal); return new Promise(resolve => { door.push(() => resolve({files: 0, quickActions: 0})); }); });
+    await ask();
+    expect(words(container.querySelector('.object-field__run'))).toBe('Checking…');
+    await act(async () => { container.querySelector<HTMLElement>('h1')!.click(); });
+    expect(signals[0]?.aborted).toBe(false);
+    await press(`Access to ${label}`);
+    expect(signals[0]?.aborted).toBe(true);
+    expect([status(), container.querySelector('.object-field__run')]).toEqual(['', null]);
+    await act(async () => { door[0]!(); });
+    await settle();
+    expect(question()).toBeNull();
+    // Typing is something else too.
+    await ask();
+    await act(async () => { container.querySelector('input, select')!.dispatchEvent(new Event('input', {bubbles: true})); });
+    expect(signals[1]?.aborted).toBe(true);
+    // So is another field's Delete, which then asks about its own.
+    await ask();
+    const other = [...container.querySelectorAll<HTMLElement>('[data-field-delete]')].find(item => item.getAttribute('data-field-delete') !== 'custom:site')!;
+    await act(async () => { other.click(); });
+    expect(signals[2]?.aborted).toBe(true);
+    expect(previewFieldDeletion.mock.calls.at(-1)?.[1]).toBe(other.getAttribute('data-field-delete'));
+    await act(async () => { door[3]!(); });
+    await settle();
+    expect(question()).not.toBeNull();
+  });
+
+  it('deletes the version the fields have when the question opens', async () => {
+    const {client, previewFieldDeletion, deleteField, describe: described} = await open(0);
+    let come: () => void = () => undefined;
+    previewFieldDeletion.mockImplementation(() => new Promise(resolve => { come = () => resolve({files: 0, quickActions: 0}); }));
+    let changed: () => void = () => undefined;
+    const real = await client.describe('custom:project');
+    vi.spyOn(client, 'updateField').mockImplementation(() => new Promise(resolve => { changed = () => resolve(real.fields[0]!); }));
+    const track = container.querySelector<HTMLInputElement>(`input[aria-label="Track history of ${label}"]`);
+    if (!track) throw new Error('no history column');
+    // What was saved before the member asked loads the fields again while it is checked.
+    await act(async () => { track.click(); });
+    await ask();
+    described.mockResolvedValue({...real, fields: real.fields.map(item => item.apiName === 'custom:site' ? {...item, version: 41} : item)});
+    await act(async () => { changed(); });
+    await settle();
+    await act(async () => { come(); });
+    await settle();
+    deleteField.mockRejectedValueOnce(new ObjectsApiError('conflict', 'objects.field_in_use'));
+    await answer('Delete field');
+    expect(deleteField.mock.calls[0]?.[2]).toBe(41);
+    // The button it was asked with was drawn again: the focus finds the new one.
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(`Delete ${label}`);
+  });
+
+  it('does not wait for a deletion that never answers', async () => {
+    const {deleteField} = await open(0);
+    let given: AbortSignal | undefined;
+    deleteField.mockImplementation((_object, _field, _version, signal) => { given = signal; return new Promise(() => undefined); });
+    await ask();
+    clock += 1000;
+    vi.useFakeTimers();
+    await act(async () => { button('Delete field')!.click(); });
+    expect(words(container.querySelector('.object-field__run'))).toBe('Deleting…');
+    const deletes = [...container.querySelectorAll('[data-field-delete]')];
+    expect(deletes.length).toBeGreaterThan(1);
+    expect(deletes.every(item => item.getAttribute('aria-disabled') === 'true')).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(29_000); });
+    expect(given?.aborted).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_100); });
+    expect(given?.aborted).toBe(true);
+    expect(notice()).toContain('No clear answer came');
+    expect([...container.querySelectorAll('[data-field-delete]')].some(item => item.hasAttribute('aria-disabled'))).toBe(false);
+  });
+
+  it('takes the last refusal away when it tries again, so that the same one is announced again', async () => {
+    const {deleteField} = await open(0);
+    let fail: () => void = () => undefined;
+    deleteField.mockImplementation(() => new Promise((_, reject) => { fail = () => reject(new ObjectsApiError('conflict', 'objects.field_in_use')); }));
+    for (let turn = 0; turn < 2; turn += 1) {
+      await ask();
+      await answer('Delete field');
+      expect(words(container.querySelector('.sr-only[aria-live="polite"]:not([role])'))).toBe('');
+      await act(async () => { fail(); });
+      await settle();
+      expect(words(container.querySelector('.sr-only[aria-live="polite"]:not([role])'))).toContain('was not deleted');
+    }
+  });
+
+  it('leaves the focus with a member who moved on', async () => {
+    const {deleteField} = await open(0);
+    let finish: () => void = () => undefined;
+    deleteField.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    await ask();
+    await answer('Delete field');
+    const link = container.querySelector<HTMLElement>('.page-header__breadcrumb a')!;
+    link.focus();
+    await act(async () => { finish(); });
+    await settle();
+    expect(notice()).toContain('was deleted');
+    expect(document.activeElement).toBe(link);
+  });
+
+  it('says and loads nothing once the member left while it was deleted', async () => {
+    const {client, deleteField, describe: described} = await open(0);
+    let finish: () => void = () => undefined;
+    deleteField.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const done = vi.fn();
+    function Bare() { const {ask: start, view} = useFieldDelete({client, apiName: 'custom:project', fields: undefined, onStart: () => undefined, onDone: done}); return <><button onClick={event => start(site, event.currentTarget)}>start</button>{view}</>; }
+    const site = (await client.describe('custom:project')).fields[0]!;
+    await act(async () => { root.render(<Bare />); });
+    await press('start');
+    await answer('Delete field');
+    expect(deleteField).toHaveBeenCalledTimes(1);
+    const before = described.mock.calls.length;
+    act(() => root.unmount());
+    await act(async () => { finish(); });
+    await settle();
+    expect(done).not.toHaveBeenCalled();
+    expect(described).toHaveBeenCalledTimes(before);
+    root = createRoot(container);
+  });
+
   it('asks in Portuguese', async () => {
     const client = createFixtureObjectsClient();
     await client.createField('custom:project', {name: 'site', label, field_type: 'text'});
-    vi.spyOn(client, 'filesGoingWith').mockResolvedValue(3);
+    vi.spyOn(client, 'previewFieldDeletion').mockResolvedValue({files: 3, quickActions: 1});
     await act(async () => { root.render(<LanguageProvider preferred={['pt-PT']}><ObjectManagerDetail client={client} apiName="custom:project" onNavigate={() => undefined} /></LanguageProvider>); });
     await vi.waitFor(async () => { await settle(); if (!button(`Eliminar ${label}`)) throw new Error('not yet'); });
     await press(`Eliminar ${label}`);
-    expect(says()).toEqual([`Eliminar o campo “${label}”?`, '3 ficheiros vão com ele e são apagados ao fim de 15 dias.', 'Os valores deixam de aparecer em todos os registos. Não é possível anular.', 'Eliminar campo', 'Cancelar']);
+    expect(says()).toEqual([`Eliminar o campo “${label}”?`, '3 ficheiros vão com ele e são apagados ao fim de 15 dias.', '1 ação rápida precisa deste campo e é eliminada com ele.', 'Os valores deixam de aparecer em todos os registos. Não é possível anular.', 'Eliminar campo', 'Cancelar']);
   });
 });
 
@@ -223,11 +356,11 @@ describe('the count from the API', () => {
   const answering = (status: number, body: unknown) => vi.fn(async (..._args: Parameters<typeof fetch>) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}}));
 
   it('is asked of the field, and only a whole number is one', async () => {
-    const fetcher = answering(200, {files: 12});
-    expect(await createObjectsApiClient('w1', fetcher).filesGoingWith('custom:project', 'custom:site photos')).toBe(12);
+    const fetcher = answering(200, {files: 12, quick_actions: 2});
+    expect(await createObjectsApiClient('w1', fetcher).previewFieldDeletion('custom:project', 'custom:site photos')).toEqual({files: 12, quickActions: 2});
     expect(fetcher.mock.calls[0]?.[0]).toBe('/api/v1/workspaces/w1/objects/custom%3Aproject/fields/custom%3Asite%20photos/delete/preview');
-    for (const body of [{}, {files: '3'}, {files: -1}, {files: 1.5}, {files: null}, null, []]) {
-      await expect(createObjectsApiClient('w1', answering(200, body)).filesGoingWith('custom:project', 'custom:site'), JSON.stringify(body)).rejects.toMatchObject({reason: 'unavailable'});
+    for (const body of [{}, {files: 3}, {files: '3', quick_actions: 0}, {files: -1, quick_actions: 0}, {files: 0, quick_actions: 1.5}, null, []]) {
+      await expect(createObjectsApiClient('w1', answering(200, body)).previewFieldDeletion('custom:project', 'custom:site'), JSON.stringify(body)).rejects.toMatchObject({reason: 'unavailable'});
     }
   });
 });

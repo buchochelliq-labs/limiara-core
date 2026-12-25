@@ -93,7 +93,7 @@ The routes, under `/objects/{api_name}/records/{id}/files/{field}`:
   not read is in neither. It compares the versions of the record, never times.
 - **Deleting the field** erases its files after 15 days. `GET
   /objects/{api_name}/fields/{field}/delete/preview` answers how many that
-  would be, as `{"files": 3}`: those its records hold, in the recycle bin too,
+  would be, in `files`, beside the `quick_actions` it would delete: those its records hold, in the recycle bin too,
   without those that wait to be erased already or that a plugin that is off
   keeps. Whoever may not delete the field, or not read it, gets `403
   auth.permission_denied`. The number only informs: the deletion takes no count

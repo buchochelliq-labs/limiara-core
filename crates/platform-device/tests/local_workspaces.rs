@@ -4792,8 +4792,14 @@ async fn the_page_is_told_how_many_files_go_with_a_field() {
         let controller = on.controller.clone();
         async move { call(&controller, "GET", &path, None).await }
     };
-    assert_eq!(ask("custom:mark").await, (200, json!({"files": 1})));
-    assert_eq!(ask("custom:pictures").await, (200, json!({"files": 0})));
+    assert_eq!(
+        ask("custom:mark").await,
+        (200, json!({"files": 1, "quick_actions": 0}))
+    );
+    assert_eq!(
+        ask("custom:pictures").await,
+        (200, json!({"files": 0, "quick_actions": 0}))
+    );
     let (status, missing) = ask("custom:none").await;
     assert_eq!(
         (status, &missing["code"]),

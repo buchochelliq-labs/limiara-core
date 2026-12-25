@@ -39,6 +39,14 @@ async fn field_version(service: &ObjectService, object: &str, field: &str) -> i6
     definition.field(field).expect("field").version
 }
 
+/// How many quick actions the question before a deletion speaks of.
+async fn goes_with(service: &ObjectService, object: &str, field: &str) -> u64 {
+    let told = service.field_deletion_preview(object, field).await;
+    let told = told.expect("preview");
+    assert_eq!(told.files, 0);
+    told.quick_actions
+}
+
 pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let admin = service(
         &store,
@@ -623,6 +631,10 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
 
     // Deleting a field takes it out of the update actions on its object; an
     // action left with no fields goes.
+    assert_eq!(
+        goes_with(&admin, "custom:account", "custom:rating").await,
+        1
+    );
     let version = field_version(&admin, "custom:account", "custom:rating").await;
     admin
         .delete_field("custom:account", "custom:rating", version, context())
@@ -636,6 +648,27 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let close = &account_actions[2];
     assert_eq!(close.fields, ["custom:notes"]);
     assert_eq!(close.version, 3);
+    // `close` loses a preset and stays.
+    assert_eq!(
+        goes_with(&admin, "custom:account", "custom:region").await,
+        0
+    );
+    // One offered only for some of the field's values goes.
+    admin
+        .create_quick_action(
+            "custom:account",
+            action(json!({
+                "name": "near", "label": "Near", "kind": "update", "fields": ["custom:notes"],
+                "offered_when": {"field": "custom:region", "values": ["emea"]}
+            })),
+            context(),
+        )
+        .await
+        .expect("near");
+    assert_eq!(
+        goes_with(&admin, "custom:account", "custom:region").await,
+        1
+    );
     let version = field_version(&admin, "custom:account", "custom:region").await;
     admin
         .delete_field("custom:account", "custom:region", version, context())
@@ -670,6 +703,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         )
         .await
         .expect("flag");
+    assert_eq!(goes_with(&admin, "custom:account", "custom:memo").await, 1);
     let version = field_version(&admin, "custom:account", "custom:memo").await;
     admin
         .delete_field("custom:account", "custom:memo", version, context())
@@ -703,6 +737,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         )
         .await
         .expect("contact's own action");
+    assert_eq!(goes_with(&admin, "custom:contact", "custom:notes").await, 1);
     let version = field_version(&admin, "custom:contact", "custom:notes").await;
     admin
         .delete_field("custom:contact", "custom:notes", version, context())
@@ -716,6 +751,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             .is_empty(),
         "the contact's action lost its only field"
     );
+    assert_eq!(goes_with(&admin, "custom:contact", "custom:email").await, 0);
     let version = field_version(&admin, "custom:contact", "custom:email").await;
     admin
         .delete_field("custom:contact", "custom:email", version, context())
@@ -743,6 +779,37 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .expect("delete task subject");
 
     // Deleting a create action's reference field deletes the action.
+    // Whoever may change only the contact object is told nothing of an action
+    // of the account object, which going with the field is not theirs to see.
+    assert_eq!(
+        goes_with(&admin, "custom:contact", "custom:account").await,
+        1
+    );
+    let role = Uuid::now_v7();
+    admin
+        .set_object_permission(
+            &contact.api_name,
+            role,
+            AccessFlags {
+                read: true,
+                customise: true,
+                ..Default::default()
+            },
+            context(),
+        )
+        .await
+        .expect("customise");
+    let customiser = service(&store, caller(tenant, Uuid::now_v7(), &[], &[role]));
+    assert_eq!(
+        goes_with(&customiser, "custom:contact", "custom:account").await,
+        0
+    );
+    assert!(matches!(
+        customiser
+            .field_deletion_preview("custom:account", "custom:notes")
+            .await,
+        Err(ObjectError::PermissionDenied)
+    ));
     let version = field_version(&admin, "custom:contact", "custom:account").await;
     admin
         .delete_field("custom:contact", "custom:account", version, context())

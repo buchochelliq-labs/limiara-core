@@ -360,6 +360,9 @@ function checkedFromApi(body: {value?: unknown; phone?: unknown}): CheckedValue 
   return {value: body.value ?? null, phone: kind ? {kind, country: typeof phone?.country === 'string' ? phone.country : null} : null};
 }
 
+/** What deleting a field takes with it: files erased later (ADR 0055 §5), and quick actions deleted at once (ADR 0032 §4). */
+export type FieldDeletionPreview = {files: number; quickActions: number};
+
 export type ObjectsErrorReason = 'missing' | 'denied' | 'invalid' | 'conflict' | 'unavailable';
 
 export class ObjectsApiError extends Error {
@@ -570,9 +573,9 @@ export type ObjectsClient = {
   updateObject(apiName: string, version: number, changes: ObjectChanges): Promise<ObjectDescription>;
   createField(apiName: string, input: NewField): Promise<ObjectField>;
   updateField(apiName: string, field: string, version: number, changes: FieldChanges): Promise<ObjectField>;
-  deleteField(apiName: string, field: string, version: number): Promise<void>;
-  /** How many files deleting the field would leave to be erased (ADR 0055 §5): to tell the member, never to decide by. */
-  filesGoingWith(apiName: string, field: string, signal?: AbortSignal): Promise<number>;
+  deleteField(apiName: string, field: string, version: number, signal?: AbortSignal): Promise<void>;
+  /** What deleting the field would take with it: to tell the member, never to decide by. */
+  previewFieldDeletion(apiName: string, field: string, signal?: AbortSignal): Promise<FieldDeletionPreview>;
   /** The permissions a field may name (G5), for administrators who manage objects. */
   fieldPermissions(signal?: AbortSignal): Promise<FieldPermissionChoice[]>;
   permissions(apiName: string, signal?: AbortSignal): Promise<RolePermission[]>;
@@ -873,13 +876,16 @@ export function createObjectsApiClient(workspaceId: string, fetcher: typeof fetc
     async createField(apiName, input) {
       return fieldFromApi(await request<ApiField>(`${object(apiName)}/fields`, {method: 'POST', json: input}));
     },
-    async deleteField(apiName, field, version) {
-      await request<unknown>(`${object(apiName)}/fields/${encodeURIComponent(field)}?expected_version=${version}`, {method: 'DELETE'});
+    async deleteField(apiName, field, version, signal) {
+      await request<unknown>(`${object(apiName)}/fields/${encodeURIComponent(field)}?expected_version=${version}`, {method: 'DELETE', signal});
     },
-    async filesGoingWith(apiName, field, signal) {
-      const files = (await request<{files?: unknown} | null>(`${object(apiName)}/fields/${encodeURIComponent(field)}/delete/preview`, {signal}))?.files;
-      if (typeof files !== 'number' || !Number.isInteger(files) || files < 0) throw new ObjectsApiError('unavailable');
-      return files;
+    async previewFieldDeletion(apiName, field, signal) {
+      const body = await request<{files?: unknown; quick_actions?: unknown} | null>(`${object(apiName)}/fields/${encodeURIComponent(field)}/delete/preview`, {signal});
+      const counted = (value: unknown) => {
+        if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) throw new ObjectsApiError('unavailable');
+        return value;
+      };
+      return {files: counted(body?.files), quickActions: counted(body?.quick_actions)};
     },
     async fieldPermissions(signal) {
       const body = await request<{data?: unknown}>(`${workspaceBase}/field-permissions`, {signal});
@@ -1225,7 +1231,7 @@ export function createFixtureObjectsClient(options: {timelines?: Record<string, 
       const object = find(apiName);
       object.fields = object.fields.filter(item => item.apiName !== fieldName);
     },
-    async filesGoingWith() { return 0; },
+    async previewFieldDeletion() { return {files: 0, quickActions: 0}; },
     async fieldPermissions() {
       return [{id: 'objects.manage', description: 'Manage objects and fields'}, {id: 'projects.budget.read', description: 'Read project budgets'}, {id: 'projects.budget.write', description: 'Change project budgets'}];
     },
