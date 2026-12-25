@@ -125,9 +125,65 @@ describe('record pages in Portuguese', () => {
     await show(<RecordCalendar client={client} object={object} fields={calendarFieldsOf(object)} today={today} onOpen={noop} onNew={noop} />);
     expect(shown()).toContain('dezembro de 2026');
     expect(shown()).toContain('Hoje');
-    // CLDR starts Portugal's week on Sunday.
-    expect(container.querySelector('thead th')?.textContent).toContain('domingo');
+    // Decided 2026-12-25: Monday, where CLDR has Sunday for Portugal.
+    expect(container.querySelector('thead th')?.textContent).toContain('segunda');
     expect(leftInEnglish()).toEqual([]);
+  });
+
+  describe('starts the week on Monday', () => {
+    const sunday = new Date(2026, 11, 13);
+    const press = async (key: string) => {
+      const cell = document.activeElement as HTMLElement;
+      await act(async () => { cell.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true})); });
+      return (document.activeElement as HTMLElement).closest('[data-day]')?.getAttribute('data-day');
+    };
+    const open = async (view: 'month' | 'week', compact = false, preferred = ['pt-PT']) => {
+      vi.spyOn(window, 'matchMedia').mockImplementation(query => ({matches: compact, media: query, onchange: null, addEventListener: noop, removeEventListener: noop, addListener: noop, removeListener: noop, dispatchEvent: () => false}) as MediaQueryList);
+      const client = createCalendarFixtureClient({today: sunday});
+      const query = vi.spyOn(client, 'query');
+      const object = await client.describe('custom:visit');
+      // Chosen in Settings, so it holds whatever the device prefers.
+      window.localStorage.setItem('limiara.shell.language.v1', 'pt-PT');
+      const messages = await loadMessages('pt-PT');
+      await act(async () => root.render(<LanguageProvider initial={{language: 'pt-PT', messages}} preferred={preferred}><RecordCalendar client={client} object={object} fields={calendarFieldsOf(object)} today={sunday} onOpen={noop} onNew={noop} /></LanguageProvider>));
+      await act(async () => { for (let i = 0; i < 6; i += 1) await new Promise(resolve => setTimeout(resolve, 0)); });
+      if (view === 'week') {
+        await act(async () => { [...container.querySelectorAll('button')].find(item => item.textContent === 'Semana')?.click(); });
+        await act(async () => { for (let i = 0; i < 6; i += 1) await new Promise(resolve => setTimeout(resolve, 0)); });
+      }
+      return {asked: () => String(query.mock.calls.at(-1)?.[0])};
+    };
+    const iso = (day: number) => new Date(2026, 11, day).toISOString().slice(0, 10);
+
+    it('in the month, whatever region the device has, and under the keyboard', async () => {
+      await open('month', false, ['en-US']);
+      expect(container.querySelector('thead th abbr')?.getAttribute('title')).toBe('segunda-feira');
+      expect(container.querySelector('tbody td')?.getAttribute('data-day')).toBe('2026-11-30');
+      container.querySelector<HTMLElement>('[data-day="2026-12-13"] [tabindex="0"], [data-day="2026-12-13"][tabindex="0"]')?.focus();
+      expect(await press('Home')).toBe('2026-12-07');
+      expect(await press('End')).toBe('2026-12-13');
+    });
+
+    it('in the week, its title, the range asked of the engine, and the next week', async () => {
+      const {asked} = await open('week');
+      const title = () => plain(container.querySelector('h2')?.textContent);
+      expect(title()).toMatch(/^07.*13/);
+      expect(asked()).toContain(iso(7));
+      expect(asked()).toContain(iso(14));
+      await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-label^="Semana seguinte"], button[aria-label^="Próxima semana"]')?.click(); });
+      await act(async () => { for (let i = 0; i < 6; i += 1) await new Promise(resolve => setTimeout(resolve, 0)); });
+      expect(title()).toMatch(/^14.*20/);
+      expect(asked()).toContain(iso(21));
+    });
+
+    it('in the agenda on a phone', async () => {
+      const {asked} = await open('month', true);
+      const days = [...container.querySelectorAll('.record-calendar__strip button')].map(item => plain(item.getAttribute('aria-label') ?? item.textContent));
+      expect(days).toHaveLength(7);
+      expect(days[0]).toContain('segunda-feira');
+      expect(days[6]).toContain('domingo');
+      expect(asked()).toContain(iso(7));
+    });
   });
 
   it('agrees calendar counts', async () => {

@@ -97,9 +97,9 @@ function formatsFor(locale: string) {
  */
 export function RecordCalendar({client, object, fields, search, status = 'active', onOpen, onNew, today: givenToday, locale: givenLocale, preferenceScope}: RecordCalendarProps) {
   const t = useT();
-  const {formatLocale} = useLanguage();
+  const {formatLocale, language} = useLanguage();
   const locale = useMemo(() => usableLocale(givenLocale ?? formatLocale), [givenLocale, formatLocale]);
-  const firstDay = useMemo(() => firstDayOfWeek(locale), [locale]);
+  const firstDay = useMemo(() => givenLocale ? firstDayOfWeek(locale) : firstDayOfWeek(locale, language), [givenLocale, language, locale]);
   const formats = useMemo(() => formatsFor(locale), [locale]);
   // Days and times come from Intl and carry no outside text, so a phrase made of them alone needs no isolates.
   const when = t.accessibleName;

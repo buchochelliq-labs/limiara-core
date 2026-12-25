@@ -429,6 +429,16 @@ uses logical properties and `dir` on the document's root, set from the
 resolved language. The fixed `en-GB` formats in the shell are replaced in
 slice 1.
 
+*(Decided by the product owner, 2026-12-25: in Portuguese, `pt` and
+`pt-PT`, the week starts on Monday, where CLDR has Sunday for Portugal.
+The language's entry in `catalogues.json` states it as `firstDayOfWeek`,
+counted as `Intl` does from 1 for Monday, and it applies whatever region
+the device has. An entry's day is not inherited: a regional catalogue,
+such as `pt-BR` when it ships, states its own or keeps its region's.
+Every other language keeps the first day of its format locale. The query
+language's `THIS_WEEK`, `LAST_WEEK` and `NEXT_WEEK` start on Monday for
+every member, whatever the language.)*
+
 ### 8. Translation quality
 
 - **Reviewed before shipping.** A language ships only when its whole

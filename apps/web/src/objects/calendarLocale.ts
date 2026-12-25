@@ -2,6 +2,7 @@
 // come from the member's format locale (ADR 0042 §7) through Intl. What the
 // view says is in the catalogues, under `objects.calendar`.
 
+import {firstDays} from 'virtual:limiara-locales';
 import {formatLocale} from '../i18n/format';
 
 /** A day of the week as `Date#getDay` counts it: 0 is Sunday, 6 Saturday. */
@@ -27,8 +28,13 @@ const saturdayRegions = new Set(['AE', 'AF', 'BH', 'DJ', 'DZ', 'EG', 'IQ', 'IR',
 type WeekInfo = {firstDay?: number};
 type LocaleWithWeek = Intl.Locale & {getWeekInfo?: () => WeekInfo; weekInfo?: WeekInfo};
 
-/** The first day of the locale's week: Intl's week info where the engine has it, else CLDR's by region. */
-export function firstDayOfWeek(locale: string): Weekday {
+/**
+ * The first day of the week: the one the shown language's catalogue states
+ * (ADR 0042 §7), else the locale's, from Intl's week info where the engine
+ * has it and CLDR's by region where it does not.
+ */
+export function firstDayOfWeek(locale: string, language?: string): Weekday {
+  if (language !== undefined && Object.hasOwn(firstDays, language)) return ((firstDays[language] ?? 1) % 7) as Weekday;
   try {
     const intl = new Intl.Locale(locale) as LocaleWithWeek;
     const info = typeof intl.getWeekInfo === 'function' ? intl.getWeekInfo() : intl.weekInfo;

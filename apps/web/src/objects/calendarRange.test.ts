@@ -23,6 +23,15 @@ describe('the first day of the week', () => {
     expect(firstDayOfWeek('ar-EG')).toBe(6);
   });
 
+  it('is Monday in Portuguese, as the catalogues say, whatever the region; other languages keep their locale\'s', () => {
+    for (const locale of ['pt-PT', 'pt', 'pt-US', 'pt-BR']) for (const language of ['pt', 'pt-PT']) expect(firstDayOfWeek(locale, language)).toBe(1);
+    expect(firstDayOfWeek('en-US', 'en')).toBe(0);
+    expect(firstDayOfWeek('en-GB', 'en')).toBe(1);
+    // A language with no catalogue, Brazilian Portuguese for now, takes nothing from Portuguese.
+    expect(firstDayOfWeek('pt-BR', 'pt-BR')).toBe(0);
+    expect(firstDayOfWeek('ar-EG', 'constructor')).toBe(6);
+  });
+
   it('falls back to the region where the engine has no week info', () => {
     const proto = Intl.Locale.prototype as unknown as Record<string, unknown>;
     const original = Object.getOwnPropertyDescriptor(proto, 'weekInfo');

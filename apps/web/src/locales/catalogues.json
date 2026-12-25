@@ -5,11 +5,13 @@
       "parent": null
     },
     "pt": {
-      "parent": "en"
+      "parent": "en",
+      "firstDayOfWeek": 1
     },
     "pt-PT": {
       "parent": "pt",
-      "overridesOnly": true
+      "overridesOnly": true,
+      "firstDayOfWeek": 1
     }
   },
   "selectable": [
