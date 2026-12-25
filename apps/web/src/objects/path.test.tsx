@@ -2,6 +2,7 @@
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {sourceText} from '../i18n';
 import {createFixtureObjectsClient, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient} from './api';
 import {OptionOutcomesForm, PathSettings} from './ObjectManager';
 import {ObjectRecordPage} from './ObjectPages';
@@ -121,6 +122,20 @@ describe('the path on the generic record page', () => {
     expect(update).toHaveBeenCalledWith('custom:project', gemini, 1, {'custom:status': 'open'});
     expect(container.textContent).toContain('Status is now Open.');
     expect(container.textContent).toContain('Status: Open (20%)');
+  });
+
+  it('names each field a refused move still needs, and leaves a rule its own words', async () => {
+    const client = createFixtureObjectsClient();
+    await page(client, gemini);
+    vi.spyOn(client, 'updateRecord').mockRejectedValueOnce(new ObjectsApiError('invalid', 'validation.failed', [
+      {field: 'custom:code', code: 'records.value_required', detail: 'Code is required'},
+      {field: 'name', code: 'records.value_required', detail: 'Name is required'},
+      {field: 'custom:status', code: 'records.validation_rule', detail: 'A won project stays won.'},
+      {field: 'record', code: 'records.validation_rule_too_many', detail: 'x'},
+    ]));
+    await act(async () => { button('Open')?.click(); });
+    await settle();
+    expect(container.querySelector('[role="alert"]')?.textContent?.replace(/[\u2068\u2069]/g, '')).toContain(`Code: ${sourceText('issue.records.value_required')} Project name: ${sourceText('issue.records.value_required')} A won project stays won. ${sourceText('issue.records.validation_rule_too_many')}`);
   });
 
   it('opens the form with a closing value preset instead of saving at once', async () => {

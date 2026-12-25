@@ -53,6 +53,7 @@ mod conflicts;
 mod drafts;
 pub mod energy_share;
 pub mod feed;
+mod file_saves;
 mod file_sweep;
 pub mod maps;
 pub mod marks;
@@ -78,6 +79,7 @@ use tower::ServiceExt;
 use tower_http::request_id::{MakeRequestUuid, RequestId, SetRequestIdLayer};
 use uuid::Uuid;
 
+pub use file_saves::SignatureImages;
 pub use platform_storage::files::FileProtection;
 pub use platform_storage::keys::{DatabaseKey, DatabaseKeys, KeyError, MemoryKeys};
 
@@ -191,6 +193,8 @@ struct Inner {
     /// What the member's own emptying of a local workspace's bin gives way
     /// to.
     closing: Option<Closing>,
+    /// The files a local workspace's records hold (ADR 0055).
+    files: Option<Arc<file_saves::WorkspaceFiles>>,
 }
 
 /// An [`ObjectsHost`] over the device's replica: every request gets the
@@ -222,6 +226,7 @@ impl DeviceHost {
             owner_role: None,
             objectless_plugins: Arc::default(),
             closing: None,
+            files: None,
         }))
     }
 
@@ -298,6 +303,12 @@ impl DeviceHost {
     /// lock, close or delete the workspace, as the app's purge does.
     pub(crate) fn with_closing(mut self, closing: Closing) -> Self {
         Arc::make_mut(&mut self.0).closing = Some(closing);
+        self
+    }
+
+    /// Serves the files the local workspace's records hold.
+    pub(crate) fn with_files(mut self, files: file_saves::WorkspaceFiles) -> Self {
+        Arc::make_mut(&mut self.0).files = Some(Arc::new(files));
         self
     }
 
@@ -446,6 +457,17 @@ impl ObjectsHost for DeviceHost {
     /// access version.
     fn sends_access_version(&self) -> bool {
         false
+    }
+
+    /// Only a local workspace keeps files; a signed-in one gets them with the
+    /// server's (ADR 0055 §11).
+    fn files(&self) -> Option<Arc<dyn platform_objects_http::FileKeeper>> {
+        let files = self
+            .0
+            .files
+            .as_ref()
+            .filter(|_| self.0.mode == Mode::Standalone)?;
+        Some(files.clone())
     }
 
     /// A replica holds what the sync brought, not every record.
@@ -630,6 +652,13 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         ["objects", name, "records"] if object(name) => get || post,
         ["objects", name, "records", _] if object(name) => get || patch || delete,
         ["objects", name, "records", _, "undelete"] if object(name) => post,
+        // The files in a record's fields (ADR 0055 §§5 and 7).
+        ["objects", name, "records", _, "files", _] if object(name) => post,
+        ["objects", name, "records", _, "files", _, _] if object(name) => get,
+        ["objects", name, "records", _, "files", _, "removed", _] if object(name) => get || delete,
+        ["objects", name, "records", _, "files", _, "removed", _, "restore"] if object(name) => {
+            post
+        }
         // A save to the phone's Contacts (ADR 0052 §4), audited in the
         // workspace's own trail under the same rules as on a server.
         ["objects", name, "records", _, "device-contacts-exports"] if object(name) => post,

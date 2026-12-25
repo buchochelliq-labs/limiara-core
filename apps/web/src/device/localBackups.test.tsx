@@ -7,6 +7,9 @@ import {DeviceGate} from './DeviceGate';
 import {autoBackupProblem, LocalBackups, RestoreBackup, type BackupActions} from './LocalBackups';
 import {autoBackupFromApi, DeviceSessionError, type AutoBackupStatus, type DeviceSessionClient, type DeviceStatus, type LocalWorkspaceList} from './session';
 
+/** Text without the marks and tags that isolate a name inside a message. */
+const plain = (text: string | null | undefined) => (text ?? '').replace(/[\u2068\u2069]|<\/?bdi>/g, '');
+
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
 const KEY = 'ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789';
@@ -209,7 +212,7 @@ describe('automatic backups to a folder', () => {
     expect(device.calls).toEqual(['new_key']);
     await click('I have kept it');
     expect(device.calls).toEqual(['new_key', 'folder']);
-    expect(container.textContent).toContain('Backed up to “Backups”. Later backups go there too.');
+    expect(plain(container.textContent)).toContain('Backed up to “Backups”. Later backups go there too.');
     expect(changed).toHaveBeenCalledOnce();
   });
 
@@ -227,7 +230,7 @@ describe('automatic backups to a folder', () => {
     });
     const changed = vi.fn();
     await act(async () => root.render(<LocalBackups actions={device} canAsk autoBackup={backedUp} onAutoBackupChanged={changed} onDone={() => undefined} />));
-    expect(container.textContent).toContain('On, to “Backups”: last backed up');
+    expect(plain(container.textContent)).toContain('On, to “Backups”: last backed up');
     expect(container.textContent).toContain('The newest five backups are kept, and nothing else in the folder is touched.');
     expect(button('Back up automatically to a folder…')).toBeUndefined();
     await click('Change the folder…');
@@ -240,7 +243,7 @@ describe('automatic backups to a folder', () => {
 
   it('says why the last automatic backup failed, and whether they stopped', () => {
     const failed = (code: string, stopped: boolean): AutoBackupStatus => ({...backedUp, on: !stopped, failure: {at: '2026-12-07T10:00:00Z', code, stopped}});
-    expect(autoBackupProblem(failed('backup.folder_gone', true))).toBe('Automatic backups are off: the folder “Backups” can no longer be reached. Choose a folder again in Backups.');
+    expect(plain(autoBackupProblem(failed('backup.folder_gone', true)))).toBe('Automatic backups are off: the folder “Backups” can no longer be reached. Choose a folder again in Backups.');
     expect(autoBackupProblem(failed('backup.folder_refused', true))).toContain('refused the backup');
     expect(autoBackupProblem(failed('backup.no_backup_key', false))).toContain('Make a new recovery key in Backups.');
     expect(autoBackupProblem(failed('backup.failed', false))).toContain('The app tries again the next time.');
@@ -289,7 +292,7 @@ describe('restoring a backup on the sign-in screen', () => {
     await submit('form');
     expect(device.restoreBackup).toHaveBeenLastCalledWith(KEY, true);
     expect(restored).toHaveBeenCalledWith({id: 'l1', name: 'Notebook'});
-    expect(container.textContent).toContain('Restored “Notebook”. Open it from the list.');
+    expect(plain(container.textContent)).toContain('Restored “Notebook”. Open it from the list.');
     expect(container.querySelector('#device-recovery-key')).toBeNull();
   });
 
@@ -352,7 +355,7 @@ describe('backups in the app', () => {
 
     const gone: AutoBackupStatus = {...off, folderName: 'Backups', failure: {at: '2026-12-07T10:00:00Z', code: 'backup.folder_gone', stopped: true}};
     await act(async () => root.render(<DeviceGate key="gone" client={client({...localOpen, autoBackup: gone}, able)}><p>workspace</p><DeviceMenuSection /><DeviceMenuExit /></DeviceGate>));
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe('Automatic backups are off: the folder “Backups” can no longer be reached. Choose a folder again in Backups.');
+    expect(plain(container.querySelector('[role="alert"]')?.textContent)).toBe('Automatic backups are off: the folder “Backups” can no longer be reached. Choose a folder again in Backups.');
   });
 
   it('reads the bar again once a folder is chosen', async () => {

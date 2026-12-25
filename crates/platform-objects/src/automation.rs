@@ -352,6 +352,11 @@ fn assignable(target: &ObjectDefinition, field: &str) -> Result<(Type, Option<i3
             "{field} is a roll-up summary field; its value is computed"
         ));
     }
+    if definition.field_type.holds_files() {
+        return Err(format!(
+            "{field} holds files, which only a member adds or removes"
+        ));
+    }
     if definition.read_only {
         return Err(format!("{field} is read-only; its values never change"));
     }

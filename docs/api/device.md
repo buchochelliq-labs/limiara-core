@@ -120,6 +120,9 @@ holding, and those of a deleted field or object, 15 days after.
   go with it, or come back with it. Files a turned-off plugin hides, and those
   of the records left out of `bins`, are left out.
   `notice` asks the page to show the member the notice.
+- `erased_from`, in a record's list of
+  [removed files](record-files.md#routes), is the later of 15 days
+  after the removal and this date, or `null` while no date is set.
 - `POST .../recycle-bin/told` with `{"bins": [...], "files": [...], "dismissed":
   false}` reports that the page showed that notice in front, naming those
   objects' bins and files, or was in front with none to name. Without a date

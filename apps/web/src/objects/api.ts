@@ -1,3 +1,4 @@
+import {activeText} from '../i18n/LanguageProvider';
 import {formatLocale} from '../i18n/format';
 // Workspace objects (ADR 0015): objects and fields administrators define at
 // runtime and the records members keep in them. Served by the kernel object
@@ -1655,13 +1656,13 @@ export function formatValue(field: ObjectField, value: unknown, related: Record<
   if (field.type === 'formula') return formatValue({...field, type: field.formulaType ?? 'text'}, value, related);
   if (field.type === 'rollup') return formatValue({...field, type: field.formulaType ?? 'number'}, value, related);
   if (holdsReference(field.type) && typeof value === 'string') return related[value] ?? value;
-  if (field.type === 'boolean') return value === true ? 'Yes' : 'No';
+  if (field.type === 'boolean') return activeText(value === true ? 'common.yes' : 'common.no');
   if (field.type === 'picklist') return field.options.find(option => option.value === value)?.label ?? String(value);
   if (field.type === 'multi_picklist' && Array.isArray(value)) return value.map(item => field.options.find(option => option.value === item)?.label ?? String(item)).join(', ');
   if (field.type === 'text_list' && Array.isArray(value)) return value.map(String).join(', ');
   if (field.type === 'address') return addressText(value);
   if (field.type === 'currency' && typeof value === 'number') return value.toLocaleString(formatLocale(), {minimumFractionDigits: 2, maximumFractionDigits: 2});
-  if (field.type === 'percent' && typeof value === 'number') return `${value}%`;
+  if (field.type === 'percent' && typeof value === 'number') return activeText('common.percent', {value});
   if (field.type === 'date' && typeof value === 'string') {
     const date = new Date(`${value}T00:00:00`);
     return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString(formatLocale(), {day: 'numeric', month: 'short', year: 'numeric'});

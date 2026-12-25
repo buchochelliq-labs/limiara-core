@@ -121,10 +121,16 @@ pub enum FieldType {
     /// postcode, an ISO 3166-1 alpha-2 country and optional coordinates,
     /// stored as one object and indexed per part.
     Address,
+    /// An ordered list of images, each with an optional caption (ADR 0055).
+    /// The value holds references; the images are sealed files.
+    Photos,
+    /// One image of a signature, with the signer's name and the time it was
+    /// signed (ADR 0055).
+    Signature,
 }
 
 impl FieldType {
-    pub const ALL: [FieldType; 20] = [
+    pub const ALL: [FieldType; 22] = [
         Self::Text,
         Self::LongText,
         Self::Email,
@@ -145,6 +151,8 @@ impl FieldType {
         Self::RelatedTo,
         Self::TextList,
         Self::Address,
+        Self::Photos,
+        Self::Signature,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -169,6 +177,8 @@ impl FieldType {
             Self::RelatedTo => "related_to",
             Self::TextList => "text_list",
             Self::Address => "address",
+            Self::Photos => "photos",
+            Self::Signature => "signature",
         }
     }
 
@@ -188,6 +198,14 @@ impl FieldType {
     /// field.
     pub fn holds_reference(self) -> bool {
         matches!(self, Self::Lookup | Self::MasterDetail | Self::RelatedTo)
+    }
+
+    /// Whether the value refers to sealed files the record holds (ADR 0055),
+    /// which only the engine writes. Such a field is never unique, indexed,
+    /// searchable, required, defaulted, filtered, sorted, imported or set by
+    /// an automation, and no released app can create one.
+    pub fn holds_files(self) -> bool {
+        matches!(self, Self::Photos | Self::Signature)
     }
 
     pub fn is_textual(self) -> bool {
@@ -1268,6 +1286,9 @@ pub struct HistoryEntry {
     /// Where the change came from (#233); `None` for entries written
     /// before sources were recorded, or by an entry point that did not say.
     pub source: Option<crate::MutationSource>,
+    /// The record's version the change made; `None` for entries written
+    /// before versions were recorded (ADR 0055 §8).
+    pub version: Option<i64>,
 }
 
 /// One page of a record's history, newest first.

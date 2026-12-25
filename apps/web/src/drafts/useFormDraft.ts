@@ -1,4 +1,5 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {activeText, type MessageId} from '../i18n';
 import type {ObjectsClient} from '../objects/api';
 import {DraftAutosave, type DraftState} from './autosave';
 import {planRestore, type RestorePlan} from './model';
@@ -87,22 +88,22 @@ export function useFormDraft({client, draftKey, resume, build, apply, only}: {
       plan = await planRestore(client, draft.document, {only});
     } catch {
       setPhase({kind: 'blocked', reason: 'failed', draft});
-      setMessage({tone: 'warning', text: 'The draft could not be checked against the record. Try again in a moment.'});
+      setMessage({tone: 'warning', text: activeText('drafts.form.check_failed')});
       return;
     }
     if (plan.status === 'unavailable') {
       setPhase({kind: 'blocked', reason: 'unavailable', draft});
-      setMessage({tone: 'warning', text: 'Not available right now. This draft is kept until it expires, and can only be discarded.'});
+      setMessage({tone: 'warning', text: activeText('drafts.form.not_available')});
       return;
     }
     if (plan.status === 'conflicts') {
       setPhase({kind: 'blocked', reason: 'conflicts', draft});
-      setMessage({tone: 'warning', text: 'This record changed since you started; reviewing changes is coming soon. Keep the draft for later or discard it.'});
+      setMessage({tone: 'warning', text: activeText('drafts.form.conflicts')});
       return;
     }
     if (plan.status === 'already_saved') {
       await store.delete(draft.meta.id).catch(() => undefined);
-      setMessage({tone: 'info', text: 'Your changes are already saved.'});
+      setMessage({tone: 'info', text: activeText('drafts.form.already_saved')});
       startAutosave(newId(), 0);
       return;
     }
@@ -110,11 +111,11 @@ export function useFormDraft({client, draftKey, resume, build, apply, only}: {
       await applyRef.current(plan, draft);
     } catch {
       setPhase({kind: 'blocked', reason: 'failed', draft});
-      setMessage({tone: 'warning', text: 'The draft could not be checked against the record. Try again in a moment.'});
+      setMessage({tone: 'warning', text: activeText('drafts.form.check_failed')});
       return;
     }
-    const lost = plan.dropped.unnamed > 0 ? ['Some changes were dropped because those fields no longer exist or are not available to you.'] : [];
-    setDropped([...lost, ...plan.dropped.named.map(label => `${label} was not restored.`)]);
+    const lost = plan.dropped.unnamed > 0 ? [activeText('drafts.page.notice_changes')] : [];
+    setDropped([...lost, ...plan.dropped.named.map(label => activeText('drafts.form.field_not_restored', {field: label}))]);
     startAutosave(draft.meta.id, draft.meta.revision);
     // Restored onto the current record: the next write records its version.
     controller.current?.changed();
@@ -186,7 +187,7 @@ export function useFormDraft({client, draftKey, resume, build, apply, only}: {
       if (!store) return;
       const outcome = await discardDraft(store, phase, controller.current);
       if (!outcome.ok) {
-        setMessage({tone: 'warning', text: 'The draft could not be discarded. Try again in a moment.'});
+        setMessage({tone: 'warning', text: activeText('drafts.form.discard_failed')});
         return;
       }
       controller.current = null;
@@ -203,7 +204,8 @@ export function useFormDraft({client, draftKey, resume, build, apply, only}: {
       const current = controller.current;
       if (!store || !current) return;
       const outcome = await takeOverDraft(store, current, client, only, (plan, draft) => applyRef.current(plan, draft));
-      setMessage(takeOverMessages[outcome]);
+      const told = takeOverMessages[outcome];
+      setMessage(told && {tone: told.tone, text: activeText(told.id)});
     },
     maxDrafts: runtime?.contribution.maxDrafts ?? 50,
     expiryDays: runtime?.contribution.expiryDays ?? 7,
@@ -226,13 +228,13 @@ export async function discardDraft(store: DraftStore, phase: FormDraftPhase, cur
 
 export type TakeOverOutcome = 'taken' | 'gone' | 'already_saved' | 'unavailable' | 'conflicts' | 'failed';
 
-const takeOverMessages: Record<TakeOverOutcome, {tone: 'info' | 'warning'; text: string} | null> = {
+const takeOverMessages: Record<TakeOverOutcome, {tone: 'info' | 'warning'; id: MessageId} | null> = {
   taken: null,
-  gone: {tone: 'info', text: 'The other tab saved or discarded this draft. Your changes here are kept as a new draft.'},
-  already_saved: {tone: 'info', text: 'The other tab’s changes are already saved. Your changes here are kept as a new draft.'},
-  unavailable: {tone: 'warning', text: 'The newer draft is not available right now. Nothing was changed here.'},
-  conflicts: {tone: 'warning', text: 'The record changed since the other tab’s draft started; reviewing changes is coming soon. Nothing was changed here.'},
-  failed: {tone: 'warning', text: 'The newer draft could not be loaded. Nothing was changed here; try again in a moment.'},
+  gone: {tone: 'info', id: 'drafts.take_over.gone'},
+  already_saved: {tone: 'info', id: 'drafts.take_over.already_saved'},
+  unavailable: {tone: 'warning', id: 'drafts.take_over.unavailable'},
+  conflicts: {tone: 'warning', id: 'drafts.take_over.conflicts'},
+  failed: {tone: 'warning', id: 'drafts.take_over.failed'},
 };
 
 /**

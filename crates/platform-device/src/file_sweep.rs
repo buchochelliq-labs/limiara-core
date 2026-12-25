@@ -2,6 +2,7 @@
 //! the phone is unlocked, and about once a day while it stays open.
 
 use crate::backup::BackupKeyStore;
+use crate::file_saves::FileSaves;
 use chrono::{DateTime, TimeDelta, Utc};
 use platform_objects::record_files::{Markers, RecordFiles};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -28,11 +29,14 @@ impl FileSweep {
         workspace: Uuid,
         files: RecordFiles,
         backup_keys: Arc<dyn BackupKeyStore>,
+        saves: Arc<FileSaves>,
     ) {
         let asked = self.asked.clone();
         let task = tokio::spawn(async move {
             let mut last = None;
             loop {
+                // What waits to be saved, before looking for what nobody holds.
+                saves.retry();
                 if due(last, Utc::now()) && sweep(workspace, &files, backup_keys.as_ref()).await {
                     last = Some(Utc::now());
                 }

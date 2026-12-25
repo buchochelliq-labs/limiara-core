@@ -413,7 +413,7 @@ mod tests {
     use super::*;
 
     /// The published contract names every engine field type the bridge
-    /// may describe, so a new type cannot break native clients that
+    /// may describe, which leaves out those that hold files, so a new type cannot break native clients that
     /// validate against it.
     #[test]
     fn the_schema_names_every_field_type() {
@@ -424,13 +424,17 @@ mod tests {
             .iter()
             .filter_map(Value::as_str)
             .collect();
-        for kind in FieldType::ALL {
+        let described: Vec<FieldType> = FieldType::ALL
+            .into_iter()
+            .filter(|kind| !kind.holds_files())
+            .collect();
+        for kind in &described {
             assert!(
                 named.contains(&kind.as_str()),
                 "assistant.v1.schema.json is missing {}",
                 kind.as_str()
             );
         }
-        assert_eq!(named.len(), FieldType::ALL.len(), "and names no other");
+        assert_eq!(named.len(), described.len(), "and names no other");
     }
 }
