@@ -3,6 +3,18 @@ import inventory from "../inventory.json";
 const preview = process.env.DOCS_DEPLOYMENT_ENV === "preview";
 const canonicalOrigin = "https://docs.limiara.org";
 
+// The address of a heading, made as the Zensical build makes it (Python-Markdown's
+// default), so that one link works on both sites: "Today's visits" is
+// #todays-visits, and "1. Register" is #1-register.
+const slugify = (title: string) =>
+  title
+    .normalize("NFKD")
+    .replace(/[^\x00-\x7F]/g, "")
+    .replace(/[^\w\s-]/g, "")
+    .trim()
+    .toLowerCase()
+    .replace(/[-\s]+/g, "-");
+
 export default {
   srcDir: "../../docs",
   srcExclude: inventory.entries.filter((entry) => entry.publication !== "public").map((entry) => entry.path),
@@ -13,6 +25,7 @@ export default {
   // The menus go once into a file of their own, not into every page.
   metaChunk: true,
   cleanUrls: true,
+  markdown: { anchor: { slugify } },
   lastUpdated: true,
   sitemap: { hostname: canonicalOrigin },
   head: [
