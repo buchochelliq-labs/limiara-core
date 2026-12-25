@@ -419,7 +419,8 @@ answers a record.
   open workspace declares for this member, each with `id`, `setting` and
   `label` (the plugin's words), `enabled`, and `object`, `when_field`,
   `when_values` and `since_field`, which a record's page uses to show
-  the same time. `activities` is answered on every device, so that page
+  the same time. `earlier` is the state before it, with its own `label`,
+  `when_values` and `since_field`, or `null`. `activities` is answered on every device, so that page
   works where the lock screen does not. With `?language=<tag>` the words
   are in that language; any other query answers `400 activity.invalid`.
 - `PUT /api/device/activity` takes `{"activity", "enabled"}` together,
