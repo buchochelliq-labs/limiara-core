@@ -625,6 +625,10 @@ expect 403 "$(call "$bearer" GET "$workspace/users/$member")" "clients reach onl
 # The member directory is a device's (ADR 0024, "Offline directory"), not an API client's.
 expect 403 "$(call "$bearer" GET "$workspace/users")" "clients cannot read the member directory"
 expect 403 "$(call "$bearer" GET "$workspace/roles")" "clients cannot read the role directory"
+for route in "GET recycle-bin/empty" "POST recycle-bin/empty" "POST recycle-bin/delete" "POST recycle-bin/delete/preview"; do
+  expect 403 "$(call "$bearer" "${route%% *}" "$workspace/${route#* }" '{"records":[],"cutoff":"2026-12-24T10:00:00Z","count":0}')" "clients never delete for good: $route"
+  [[ "$(field '.code')" == auth.client_route_denied ]] || fail "route limit on $route: $(cat "$body")"
+done
 expect 401 "$(call "Authorization: Bearer not-a-token" GET "$workspace/objects")" "unknown token"
 expect 401 "$(curl --max-time 20 --silent --output "$body" --write-out '%{http_code}' --header "$member_cookie" --header 'Authorization: Bearer ' "$workspace/objects")" "a malformed bearer header does not fall back to the session"
 expect 200 "$(call "$member_cookie" POST "$workspace/api-clients/$api_client/revoke")" "revoke the client"
@@ -675,6 +679,8 @@ phone_bearer="Authorization: Bearer $(field '.access_token')"
 phone_refresh=$(field '.refresh_token')
 expect 200 "$(call "$phone_bearer" GET "$workspace/objects")" "the device reads objects as its member"
 expect 200 "$(call "$phone_bearer" POST "$workspace/sync/revocations" '{"records":{}}')" "the device reaches device sync"
+expect 403 "$(call "$phone_bearer" POST "$workspace/recycle-bin/empty" '{"cutoff":"2026-12-24T10:00:00Z","count":0}')" "a device's token never empties the bin"
+expect 403 "$(call "$phone_bearer" POST "$workspace/recycle-bin/delete" '{"records":[]}')" "nor deletes for good"
 expect 200 "$(call "$phone_bearer" GET "$workspace/devices/current")" "the device reads its member and workspace"
 [[ "$(field '.member.id')" == "$viewer" && "$(field '.member.display_name')" == Viewer && "$(field '.workspace.id')" == "$tenant" && "$(field '.device.id')" == "$phone" ]] || fail "current device: $(cat "$body")"
 [[ "$(field '.member.role_ids | index("'"$viewer_role"'") != null')" == true && "$(field '.member.roles | index("Project viewer") != null')" == true ]] || fail "current device roles: $(cat "$body")"
@@ -1412,4 +1418,58 @@ sql --command="UPDATE records SET deleted_at = now() - interval '16 days' WHERE 
 expect 200 "$(call "$member_cookie" GET "$workspace/objects/changes?limit=1")" "a change page"
 [[ "$(field '.purges')" == 0 ]] || fail "change pages carry the purge count: $(cat "$body")"
 
-printf 'object engine acceptance passed for definitions, fields, records, validation, uniqueness, lookups, lists, recycle bin, restored lookups, archiving, permissions, sharing, transfer, reporting lines, master-detail, roll-up summaries, saved reports, related lists, lookup filters, related-to fields, plugin-declared objects, the Activities plugin, the Activity timeline, the Sales plugin, field history, change data capture, sync, queries, search, validation rules, quick actions, the assistant policy, formula fields, automations, composite requests, bulk jobs, API clients, devices, device sync, record drafts, RLS, evidence and the browser pages\n'
+log "deleting for good and emptying the bin (ADR 0056 §5): administrators only, and only what they were shown"
+expect 201 "$(call "$member_cookie" POST "$regions" '{"name":"Atlantis"}')" "a region to delete for good"
+atlantis=$(field '.id')
+expect 200 "$(call "$member_cookie" DELETE "$regions/$atlantis?expected_version=1")" "delete it"
+shown="{\"object\":\"custom:region\",\"id\":\"$atlantis\",\"version\":$(field '.version')"
+expect 403 "$(call "$viewer_cookie" POST "$workspace/recycle-bin/delete" "{\"records\":[$shown,\"linked\":0}]}")" "others cannot delete for good"
+[[ "$(field '.code')" == auth.permission_denied ]] || fail "the refusal: $(cat "$body")"
+expect 403 "$(call "$viewer_cookie" GET "$workspace/recycle-bin/empty")" "others are told no count"
+expect 200 "$(call "$member_cookie" POST "$workspace/recycle-bin/delete/preview" "{\"records\":[$shown}]}")" "the question"
+[[ "$(field '[.data[0].id, .data[0].linked, .linked] | map(tostring) | join(",")')" == "$atlantis,0,0" ]] || fail "the question: $(cat "$body")"
+expect 200 "$(call "$member_cookie" POST "$workspace/recycle-bin/delete" "{\"records\":[$shown,\"linked\":0}]}")" "delete for good"
+[[ "$(field '[.data[0].deleted, .deleted] | map(tostring) | join(",")')" == "true,1" ]] || fail "deleted for good: $(cat "$body")"
+expect 200 "$(call "$member_cookie" POST "$workspace/recycle-bin/delete" "{\"records\":[$shown,\"linked\":0}]}")" "asked again"
+[[ "$(field '[.data[0].error.code, .deleted] | map(tostring) | join(",")')" == "resource.unavailable,0" ]] || fail "a retry: $(cat "$body")"
+[[ "$(sql --command="SELECT count(*) FROM records WHERE tenant_id = '$tenant' AND public_id = '$atlantis';")" == 0 ]] || fail "the record is gone"
+[[ "$(sql --command="SELECT string_agg(metadata->'records'->'custom:region'->>0 || ',' || actor_id::text || ',' || (metadata::text LIKE '%Atlantis%')::text, ';') FROM audit_log WHERE tenant_id = '$tenant' AND action = 'records.recycle_bin.deleted_for_good';")" == "$atlantis,$member,false" ]] || fail "the audit entry names the member and the id only"
+expect 200 "$(call "$member_cookie" GET "$workspace/recycle-bin/empty")" "what emptying would take"
+in_bin=$(field '.count')
+cutoff=$(field '.cutoff')
+fingerprint=$(field '.fingerprint')
+[[ "$in_bin" -gt 0 ]] || fail "the bin holds something by now: $(cat "$body")"
+expect 409 "$(call "$member_cookie" POST "$workspace/recycle-bin/empty" "{\"cutoff\":\"$cutoff\",\"count\":$((in_bin + 1)),\"fingerprint\":\"$fingerprint\"}")" "another count"
+[[ "$(field '.code')" == recycle_bin.changed ]] || fail "a changed count: $(cat "$body")"
+expect 409 "$(call "$member_cookie" POST "$workspace/recycle-bin/empty" "{\"cutoff\":\"$cutoff\",\"count\":$in_bin,\"fingerprint\":\"other\"}")" "as many, but other records"
+expect 400 "$(call "$member_cookie" POST "$workspace/recycle-bin/empty" "{\"cutoff\":\"$cutoff\",\"count\":$in_bin}")" "no fingerprint"
+before=$(sql --command="SELECT count(*) FROM records WHERE tenant_id = '$tenant';")
+batch="{\"cutoff\":\"$cutoff\",\"count\":$in_bin,\"fingerprint\":\"$fingerprint\"}"
+emptied=0
+for _ in $(seq 50); do
+  expect 200 "$(call "$member_cookie" POST "$workspace/recycle-bin/empty" "$batch")" "empty the bin"
+  emptied=$((emptied + $(field '.deleted')))
+  [[ "$(field '.next_cursor')" != null ]] || break
+  batch="{\"cutoff\":\"$cutoff\",\"count\":$(field '.remaining'),\"cursor\":\"$(field '.next_cursor')\"}"
+done
+[[ "$(field '[.remaining, .next_cursor] | map(tostring) | join(",")')" == "0,null" && "$emptied" == "$in_bin" ]] || fail "emptied $emptied of $in_bin: $(cat "$body")"
+[[ "$(sql --command="SELECT count(*) FROM records WHERE tenant_id = '$tenant';")" == "$((before - in_bin))" ]] || fail "exactly what was counted went"
+expect 200 "$(call "$member_cookie" GET "$workspace/objects/changes?limit=1")" "a change page after it"
+[[ "$(field '.purges')" -ge 2 ]] || fail "devices are told to look again: $(cat "$body")"
+# The same on the page, from its questions to an empty bin.
+expect 201 "$(call "$member_cookie" POST "$workspace/objects/custom:deal/records" '{"name":"Bin deal"}')" "a deal to delete for good"
+bin_deal=$(field '.id')
+for name in "First line" "Second line"; do
+  expect 201 "$(call "$member_cookie" POST "$workspace/objects/custom:deal_line/records" "{\"name\":\"$name\",\"custom:deal\":\"$bin_deal\"}")" "a line of it"
+done
+expect 200 "$(call "$member_cookie" GET "$workspace/objects/custom:deal/records/$bin_deal")" "the deal with its lines"
+expect 200 "$(call "$member_cookie" DELETE "$workspace/objects/custom:deal/records/$bin_deal?expected_version=$(field '.version')")" "delete the deal and its lines"
+for name in Folly Grotto; do
+  expect 201 "$(call "$member_cookie" POST "$regions" "{\"name\":\"$name\"}")" "a region for the bin"
+  expect 200 "$(call "$member_cookie" DELETE "$regions/$(field '.id')?expected_version=1")" "delete it"
+done
+API_BASE="$api_base" SESSION_TOKEN="$member_token" VIEWER_TOKEN="$viewer_token" SCREENSHOT_DIR="$work_root/screenshots" \
+  node tests/objects-acceptance/recycle-bin.mjs || fail "the recycle bin page did not complete the journey"
+[[ "$(sql --command="SELECT count(*) FROM records WHERE tenant_id = '$tenant' AND deleted_at IS NOT NULL;")" == 0 ]] || fail "the page emptied the bin"
+
+printf 'object engine acceptance passed for definitions, fields, records, validation, uniqueness, lookups, lists, recycle bin, deleting for good, restored lookups, archiving, permissions, sharing, transfer, reporting lines, master-detail, roll-up summaries, saved reports, related lists, lookup filters, related-to fields, plugin-declared objects, the Activities plugin, the Activity timeline, the Sales plugin, field history, change data capture, sync, queries, search, validation rules, quick actions, the assistant policy, formula fields, automations, composite requests, bulk jobs, API clients, devices, device sync, record drafts, RLS, evidence and the browser pages\n'

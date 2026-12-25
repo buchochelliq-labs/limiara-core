@@ -1724,8 +1724,8 @@ routes as the signed-in member, over the workspace's encrypted replica:
 | `PUT /drafts/{draft}` | Writes a form's whole draft (below). |
 | `DELETE /drafts/{draft}` | Discards one (`204`, also when it is not there). |
 | `POST /drafts/sweep` | Deletes drafts past the expiry now, by the lease's trusted time: `{"expired": 1}`. |
-| `GET /drafts/notices` | The counts for the next notice: `{"expired": 0, "dropped": 0, "kept": 1, "returned": 0}`. `dropped` counts the member's unsent changes that went with a field that left the device, with no field and no value; the shell shows one sentence for it, not the number. `returned` counts the records whose unsent changes were handed back because the member may no longer change those fields (below). |
-| `POST /drafts/notices` | Acknowledges the counts shown, `{"expired", "kept", "dropped", "returned"}` (non-negative; each optional), and answers what is left. |
+| `GET /drafts/notices` | The counts for the next notice: `{"expired": 0, "dropped": 0, "kept": 1, "returned": 0, "unrestored": 0}`. `dropped` counts the member's unsent changes that went with a field that left the device, with no field and no value; the shell shows one sentence for it, not the number. `returned` counts the records whose unsent changes were handed back because the member may no longer change those fields (below). `unrestored` counts the records the member restored on the device that left it before the restore was sent: deleted for good or purged on the server, or no longer theirs to see, which the device cannot tell apart. |
+| `POST /drafts/notices` | Acknowledges the counts shown, `{"expired", "kept", "dropped", "returned", "unrestored"}` (non-negative; each optional), and answers what is left. |
 
 On a synced device, the drafts of an object the member can no longer read
 (the server no longer describes it to them, so the replica holds it as
@@ -2525,7 +2525,8 @@ created, updated, deleted, undeleted, archived and unarchived
 (`record-archived`, `record-unarchived`, with the record payload), records
 purged from the recycle bin (`record-purged`, one per record, with one
 `records.recycle_bin.purged` audit entry per purge transaction rather than
-one per record), and reports created, updated and
+one per record, or `records.recycle_bin.deleted_for_good` where a member did
+it, with the member and the records' ids, never their names), and reports created, updated and
 deleted (`report-created`, `report-updated`, `report-deleted`, naming the
 report, chart and visibility but not the query), reports added to and
 taken off an app's Today (`platform.objects.app-card-added.v1`,

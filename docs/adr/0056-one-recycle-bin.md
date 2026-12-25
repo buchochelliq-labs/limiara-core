@@ -2,9 +2,9 @@
 
 ## Status
 
-Accepted (2026-12-24). Slices 1 and 2 are built, with the points under
-[As built](#as-built). The product owner approved the screens and the
-points under [As decided](#as-decided).
+Accepted (2026-12-24). Slices 1 and 2 are built, and so are the engine and
+routes of slice 3, with the points under [As built](#as-built). The product
+owner approved the screens and the points under [As decided](#as-decided).
 
 Asked for by the product owner: a generic recycle bin like Salesforce's, "across the
 entire workspace". Builds on ADR 0014 §5, 0025 §4, 0035 (G2, G3) and 0055 §5, whose
@@ -94,7 +94,8 @@ declares anything.
 | `GET .../recycle-bin/records` | A page of rows: `type`, `search`, `deleted_by=me`, `sort`, `cursor`, `limit` |
 | `GET .../recycle-bin/types` | The types with a row the member can see |
 | `POST .../recycle-bin/restore` | One outcome for each of up to 100 records |
-| `POST .../recycle-bin/delete` | The same, deleting for good |
+| `POST .../recycle-bin/delete/preview` | How many linked records go with each of them |
+| `POST .../recycle-bin/delete` | One outcome for each, deleting for good |
 | `GET .../recycle-bin/empty` | The cut-off and the count for the question |
 | `POST .../recycle-bin/empty` | One batch, and where the next starts |
 
@@ -289,11 +290,17 @@ the letter:
   and the second can be someone else's private record. The same rule decides
   the types and the search, and a filter by type does not change it. It also
   covers a master whose own feature is off, which has no row.
+- **Such a detail can have no date and no reason for it.** It shows
+  `kept_until: null` when something else tied to the hidden master belongs to
+  a feature that is off, since the purge then keeps them all. The member is
+  not told why, as that would tell of the hidden record, and any date would
+  be false.
 - **`deleted_by` is not one of the standard fields of ADR 0014.** Those are on
   every record resource, and contacts from before the object engine answer no
   deleter. Like `owner` and `notes`, it belongs to the object routes.
 - **The upgrade works out who deleted what before it locks the records.** A
-  record deleted again meanwhile keeps no name.
+  record deleted again meanwhile keeps no name, and neither does one first
+  deleted between the two.
 - **More partial indexes** than §3 names: by object and name, and on SQLite by
   object and deletion time. An object whose every record a member reads is
   listed from its own part of the bin, so records of other objects cost
@@ -358,3 +365,130 @@ the letter:
 - **The removal notice** counts each type and has one link, to the page.
 - **People and Organisations not yet moved to the engine** are named on the
   page, with where to restore them (§9).
+
+### Slice 3: deleting for good and emptying
+
+The engine and its routes:
+
+- **A question of its own.** §5 has the page say how many linked records go,
+  "every detail the purge would take", while a row's `linked` counts fewer:
+  only those deleted with it that the member may read. So
+  `delete/preview` counts them, and `delete` takes each number back. More
+  than were shown leaves the record in the bin; fewer is fine.
+- **In person.** `records.modify_all` is not enough by itself: the engine
+  also asks that the member is there, in a browser session or on the phone
+  that alone keeps the workspace, as the host that verified them says. An API
+  client, a device's token, an assistant and a job are refused.
+- **The records, not only their number, must be the ones counted.** A number
+  can agree by chance: a deletion under way at the question commits later
+  with a moment before the cut-off, while another record is restored. So the
+  question comes with a fingerprint, a digest over the workspace, the cut-off
+  and the internal id and version of every record in the count. The first
+  batch must bring it, and removes nothing when the bin answers to another.
+  Those ids hold 74 random bits, and the only one an answer carries is the
+  last that a batch looked at, in its cursor. So nobody can try out which
+  records a fingerprint stands for: it says no more than the counts beside it.
+- **Every later batch holds on to what the one before left.** Its cursor
+  carries the fingerprint of the records that remained when that batch
+  committed, with the engine's own edits to them, so the client has nothing
+  more to keep. Any change since stops it with `recycle_bin.changed`: a
+  restore too, though it only leaves fewer, and the 15-day purge taking some.
+  The member is asked again about what is there. That is dearer to them than
+  letting a restore pass, and it leaves no case where a record goes that no
+  question counted.
+- **While a batch runs,** whatever it takes, and whatever it leaves, must
+  have been in the count it began with. One transaction holds the count and
+  the removal, and is undone otherwise. A record restored while it runs is
+  simply not among what is left.
+- **Emptying can end with records left.** Those that keep each other in the
+  bin (below) were counted, so the last batch says `remaining` with no next
+  cursor.
+- **A link set meanwhile stands.** Removing a record clears the links to it
+  from records that stay, and only while they still point to it: a member
+  who chose another one keeps their save. This holds for the 15-day purge as
+  well.
+- **A chosen detail goes as it was shown, or keeps its master.** When the
+  answer says that a chosen detail stays, its master chosen in the same
+  request stays too, with `recycle_bin.linked_changed`, whichever is named
+  first. The question says the same.
+- **A batch holds 100 records, or more when the last of them has details.**
+  A record and its details go in one transaction, so that a page closed half
+  way leaves no master that can be restored without them. The size of that
+  transaction is the number of its details, as in the purge. For the same
+  reason a detail waits for a master further on in the bin.
+- **A detail deleted after the cut-off** keeps its master, whose removal would
+  take it, and both stay. So does a detail in use, which a master in the bin
+  should not have.
+- **A master the administrator is not shown.** They may read every record, so
+  only two things hide one: a feature turned off, which keeps the detail too,
+  and a deleted object. A detail that went with a record of a deleted object
+  is counted as a record of its own, not among the linked. Nothing is
+  removed on account of a master that cannot be chosen.
+- **A clock set back** on a phone-only workspace leaves records whose
+  deletion lies ahead of the cut-off for another time.
+- **Records a synced phone cannot restore** are counted whenever a record
+  with a restore waiting leaves it, also when only access was taken away. A
+  master restored with its details counts as one.
+- **Photos and signatures** go with their records, through the same store
+  function as the purge's: their keys in the transaction, their files and
+  thumbnails after it. A lock, a close or deleting the workspace cuts a batch
+  on a phone short, which undoes it unless it had just committed (ADR 0055
+  §5). A file that a live record
+  stopped holding is not in the bin, and waits for its own 15 days.
+
+The page:
+
+- **Hidden, not disabled.** Only members with `records.modify_all` see "Delete
+  for good", beside Restore while they select, and "Empty bin". A synced phone
+  shows neither, as its server decides; a workspace kept only on a phone shows
+  both. These members can also select a record that cannot be restored;
+  Restore leaves it out of its own count.
+- **The question counts everything that goes,** the linked records included,
+  in its heading and on its button: "Delete 6 for good", where §5 has "Delete
+  for good". When a linked record belongs to two of those chosen, or was
+  chosen itself, the numbers beside the names would not add up, so one
+  number for all of them is given instead. Records that cannot go are counted
+  in the question, and get their reasons on the page.
+- **More than 100 are counted in several requests,** which cannot tell that they
+  count the same linked record twice. The question then says "up to".
+- **Backups are mentioned on condition:** "If there is a backup from before, it
+  still holds them." The page cannot tell on every host whether there is one.
+- **Cancel, Escape, Back and a tap beside the question mean no.** It has a place
+  of its own in the browser's history, so that Back leaves the page where it
+  is. For the first 0.6 seconds taps count for nothing: the second of a
+  double tap must not answer what the first one asked.
+- **Asked again, never repeated by itself.** When more would go with a record
+  than was shown, or the bin changed before it was emptied, the page asks once
+  more with the new number. For records that stayed it does so only when the
+  number is higher than the one shown: the server gives the same answer when a
+  linked record is not in the bin, and the question would come back for ever.
+  What the deletion did stays told, also when the new count fails. A member who
+  was on another page meanwhile is told, and not asked.
+- **A question belongs to its list.** Searching, filtering or another type gives
+  up the count, and a question that is open goes with its list. Nor does one
+  open while the phone's files are locked, as it would lie over their cover.
+- **One run at a time,** restores included, with §4's rules for other pages,
+  switching workspace and signing out. Stop is offered when there is more than
+  one request to send, since one that was sent cannot be taken back. A
+  request may take two minutes, as a hundred records each go with their own.
+- **An answer that never came ends the run.** The page then asks the question
+  again without showing it, which deletes nothing, and says what is no longer
+  in the bin and "most likely deleted". An emptying is not resumed by itself.
+  A lock may follow a batch that was already deleted, so the words after one
+  promise no number of what is left.
+- **Nobody knows who is signed in:** a restore goes on and finds out itself, a
+  deletion stops.
+- **A list that cannot be read again** is shown as it was only when nothing else
+  of it can have gone. After an emptying, linked records that went, a lock or
+  an answer that never came, the page says that it could not be loaded, with
+  Try again.
+- **A record "changed meanwhile",** and not "while you were looking at it": with
+  more than 100, an earlier request of the same deletion may have changed it.
+- **"Empty bin" is not offered while a search or a filter is on,** as §5 says, nor
+  while the list is empty. What is left then can only be records the list
+  does not show, which go after their 15 days.
+- **After emptying it says what stayed and why,** from a new count: records tied
+  to a feature that is off, and those deleted since the question or linked to
+  one that was.
+- **The count of restores a phone could not make** is on the Drafts page, with
+  what else did not reach the server.

@@ -15,6 +15,8 @@ pub mod assistant_policy_replicas;
 pub mod automations;
 pub mod big_bin;
 pub mod big_workspace;
+pub mod bin_removal;
+pub mod bin_removal_meanwhile;
 pub mod bulk;
 pub mod calendar_fields;
 pub mod catch_up;

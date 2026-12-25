@@ -12,11 +12,10 @@
 // autosave, restore after a reload, Cancel, the Drafts list, the expiry
 // setting and sign-out (ADR 0036). Nothing here stubs
 // the API. Screenshots go to SCREENSHOT_DIR.
-import {createServer, request as httpRequest} from 'node:http';
-import {mkdir, readFile, stat} from 'node:fs/promises';
-import {extname, join, normalize} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {mkdir} from 'node:fs/promises';
+import {join} from 'node:path';
 import {chromium} from '@playwright/test';
+import {serveShell} from './serve.mjs';
 
 const apiBase = new URL(process.env.API_BASE ?? 'http://127.0.0.1:18091');
 const sessionToken = process.env.SESSION_TOKEN;
@@ -28,38 +27,7 @@ if (!sessionToken) {
   process.exit(2);
 }
 
-const dist = fileURLToPath(new URL('../../apps/web/dist/', import.meta.url));
-const types = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png'};
-
-const server = createServer(async (incoming, outgoing) => {
-  const url = new URL(incoming.url ?? '/', 'http://shell.local');
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/auth/') || url.pathname.startsWith('/health/')) {
-    const upstream = httpRequest({
-      host: apiBase.hostname,
-      port: apiBase.port,
-      method: incoming.method,
-      path: url.pathname + url.search,
-      headers: {...incoming.headers, host: apiBase.host},
-    }, response => {
-      outgoing.writeHead(response.statusCode ?? 502, response.headers);
-      response.pipe(outgoing);
-    });
-    upstream.on('error', () => { outgoing.writeHead(502); outgoing.end(); });
-    incoming.pipe(upstream);
-    return;
-  }
-  let file = normalize(join(dist, decodeURIComponent(url.pathname)));
-  if (!file.startsWith(dist)) { outgoing.writeHead(400); outgoing.end(); return; }
-  try {
-    if (!(await stat(file)).isFile()) throw new Error('not a file');
-  } catch {
-    file = join(dist, 'index.html');
-  }
-  outgoing.writeHead(200, {'content-type': types[extname(file)] ?? 'application/octet-stream'});
-  outgoing.end(await readFile(file));
-});
-await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-const origin = `http://127.0.0.1:${server.address().port}`;
+const {origin, close: closeServer} = await serveShell(apiBase);
 
 const step = message => console.log(`   - ${message}`);
 const shot = async (page, name) => {
@@ -726,6 +694,6 @@ try {
   if (page) await shot(page, 'failure').catch(() => undefined);
 } finally {
   await browser.close();
-  server.close();
+  closeServer();
 }
 process.exit(failed ? 1 : 0);

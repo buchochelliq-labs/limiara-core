@@ -364,50 +364,101 @@ impl ObjectService {
     /// they may still read (ADR 0041 §8), which they may discard; their
     /// open edit and action drafts of the records lose the record name and
     /// start values the server sent (ADR 0036 §10). A conflict held for
-    /// such a record keeps no copy of it. This is the one place a record
+    /// such a record keeps no copy of it. A restore still waiting to be sent
+    /// is counted for the member's next notice (ADR 0056 §5), as one with
+    /// the details that came back with it. This is the one place a record
     /// hands the member's work over as it leaves. Ids the replica does not
     /// hold are passed over.
-    pub async fn forget_remote(
+    ///
+    /// Everything the server named in one answer goes in one call, so that a
+    /// detail is not told of again beside its master.
+    pub async fn forget_revoked(
         &self,
-        api_name: &str,
-        public_ids: &[String],
+        revoked: &BTreeMap<String, Vec<String>>,
     ) -> Result<usize, ObjectError> {
         if !self.is_replica() {
             return Err(ObjectError::PermissionDenied);
         }
         let mut tx = self.begin().await?;
-        let Some(object) = tx.object_by_api_name(api_name).await? else {
-            tx.commit().await?;
-            return Ok(0);
-        };
+        // Counted before anything goes, while a master can still be asked.
+        let mut unrestored = 0;
+        let mut leaving = Vec::new();
+        for (api_name, public_ids) in revoked {
+            let Some(object) = tx.object_by_api_name(api_name).await? else {
+                continue;
+            };
+            let mut records = Vec::new();
+            for public_id in public_ids {
+                if let Some(record) = tx.record(object.id, public_id).await? {
+                    if waits_to_be_restored(tx.as_mut(), &record).await?
+                        && !came_with_its_master(tx.as_mut(), &object, &record).await?
+                    {
+                        unrestored += 1;
+                    }
+                    records.push(record);
+                }
+            }
+            leaving.push((object, records));
+        }
+        let mut gone = Vec::new();
+        for (object, records) in leaving {
+            let records = self.forget_records(tx.as_mut(), &object, records).await?;
+            gone.push((object.api_name, records));
+        }
+        if unrestored > 0 {
+            tx.add_local_draft_notices(
+                self.caller().user_id(),
+                crate::LocalDraftNotices {
+                    unrestored,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        let mut count = 0;
+        for (object, records) in gone {
+            count += records.len();
+            if !records.is_empty() {
+                self.observe(crate::ReplicaEvent::RecordsForgotten { object, records });
+            }
+        }
+        Ok(count)
+    }
+
+    /// As [`Self::forget_revoked`], for records of one object.
+    pub async fn forget_remote(
+        &self,
+        api_name: &str,
+        public_ids: &[String],
+    ) -> Result<usize, ObjectError> {
+        self.forget_revoked(&BTreeMap::from([(
+            api_name.to_owned(),
+            public_ids.to_vec(),
+        )]))
+        .await
+    }
+
+    async fn forget_records(
+        &self,
+        tx: &mut dyn ObjectTx,
+        object: &ObjectDefinition,
+        records: Vec<Record>,
+    ) -> Result<Vec<String>, ObjectError> {
         // Unpushed edits are kept as the member's draft first (ADR 0036
         // §10, ADR 0041 §8), with only the fields they may still read.
         let fields_only = crate::ObjectAccess::resolve(self.caller(), BTreeMap::new());
-        let hidden = self
-            .hidden_fields(tx.as_mut(), &fields_only, &object)
-            .await?;
+        let hidden = self.hidden_fields(tx, &fields_only, object).await?;
         let mut forgotten = Vec::new();
-        for public_id in public_ids {
-            if let Some(record) = tx.record(object.id, public_id).await? {
-                self.keep_unsent_edits(tx.as_mut(), &object, &record, &hidden)
-                    .await?;
-                // The member's open form drafts of it keep only what they
-                // typed, never the name or start values the server sent.
-                self.strip_form_drafts(tx.as_mut(), &object, &record)
-                    .await?;
-                tx.forget_record(record.id).await?;
-                forgotten.push(record.public_id);
-            }
+        for record in records {
+            self.keep_unsent_edits(tx, object, &record, &hidden).await?;
+            // The member's open form drafts of it keep only what they
+            // typed, never the name or start values the server sent.
+            self.strip_form_drafts(tx, object, &record).await?;
+            tx.forget_record(record.id).await?;
+            forgotten.push(record.public_id);
         }
-        tx.commit().await?;
-        let count = forgotten.len();
-        if !forgotten.is_empty() {
-            self.observe(crate::ReplicaEvent::RecordsForgotten {
-                object: object.api_name,
-                records: forgotten,
-            });
-        }
-        Ok(count)
+        Ok(forgotten)
     }
 }
 
@@ -1286,6 +1337,35 @@ impl ObjectService {
             server_values,
         })
     }
+}
+
+/// Whether a restore of `record` waits to be sent: it is in use here, and
+/// deleted as the server last sent it.
+async fn waits_to_be_restored(tx: &mut dyn ObjectTx, record: &Record) -> Result<bool, ObjectError> {
+    Ok(record.deleted_at.is_none()
+        && tx
+            .remote_version(record.id)
+            .await?
+            .is_some_and(|taken| taken.deleted))
+}
+
+/// Whether a master of `record` waits to be restored as well.
+async fn came_with_its_master(
+    tx: &mut dyn ObjectTx,
+    object: &ObjectDefinition,
+    record: &Record,
+) -> Result<bool, ObjectError> {
+    for field in object.masters() {
+        let Some(public_id) = record.values.get(&field.api_name).and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(master) = tx.record_by_public_id(public_id).await? {
+            if waits_to_be_restored(tx, &master).await? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]

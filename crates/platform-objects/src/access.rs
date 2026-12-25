@@ -31,6 +31,8 @@ pub struct ObjectCaller {
     /// The plugin whose own routes the member is using, which may keep that
     /// plugin's settings on the fields of objects it declared.
     plugin_routes: Option<String>,
+    /// Whether the member is there themselves ([`ObjectCaller::in_person`]).
+    in_person: bool,
 }
 
 impl ObjectCaller {
@@ -50,6 +52,7 @@ impl ObjectCaller {
             system: false,
             migrator: false,
             plugin_routes: None,
+            in_person: false,
         }
     }
 
@@ -70,6 +73,7 @@ impl ObjectCaller {
             system: true,
             migrator: false,
             plugin_routes: None,
+            in_person: false,
         }
     }
 
@@ -97,6 +101,7 @@ impl ObjectCaller {
             system: false,
             migrator: false,
             plugin_routes: None,
+            in_person: false,
         }
     }
 
@@ -119,6 +124,7 @@ impl ObjectCaller {
             system: false,
             migrator: true,
             plugin_routes: None,
+            in_person: false,
         }
     }
 
@@ -132,6 +138,20 @@ impl ObjectCaller {
     pub fn through_plugin(mut self, plugin_id: impl Into<String>) -> Self {
         self.plugin_routes = Some(plugin_id.into());
         self
+    }
+
+    /// This caller, with the member there themselves: signed in at the web
+    /// app, or using the phone that alone keeps the workspace. It grants no
+    /// permission; it is asked for besides one by what no token, assistant
+    /// or job may do for a member, such as deleting for good (ADR 0056 §5).
+    /// Set by the host that verified it, never from request input.
+    pub fn in_person(mut self) -> Self {
+        self.in_person = true;
+        self
+    }
+
+    pub fn is_in_person(&self) -> bool {
+        self.in_person
     }
 
     /// The plugin whose routes this caller is using, if any.

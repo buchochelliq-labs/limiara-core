@@ -6,6 +6,7 @@
 //! verified caller ([`ObjectsHost`]) and inserts that caller ([`Caller`]) as a
 //! request extension after its own authentication.
 
+mod bin_removal;
 mod handlers;
 mod themes;
 
@@ -206,6 +207,18 @@ pub fn routes<H: ObjectsHost>() -> Router<H> {
         .route(
             "/api/v1/workspaces/:workspace_id/recycle-bin/types",
             get(handlers::bin_types::<H>),
+        )
+        .route(
+            "/api/v1/workspaces/:workspace_id/recycle-bin/delete",
+            post(crate::bin_removal::delete::<H>),
+        )
+        .route(
+            "/api/v1/workspaces/:workspace_id/recycle-bin/delete/preview",
+            post(crate::bin_removal::preview::<H>),
+        )
+        .route(
+            "/api/v1/workspaces/:workspace_id/recycle-bin/empty",
+            get(crate::bin_removal::contents::<H>).post(crate::bin_removal::empty::<H>),
         )
         // Record draft settings (ADR 0036 §9). API names always contain a
         // colon, so no object is called `draft-settings`.

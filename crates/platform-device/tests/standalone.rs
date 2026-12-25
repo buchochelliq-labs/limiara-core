@@ -213,7 +213,7 @@ async fn the_owner_keeps_drafts_in_a_standalone_workspace() {
     assert_eq!(status, 200);
     assert_eq!(
         notices,
-        json!({"expired": 0, "dropped": 0, "kept": 0, "returned": 0})
+        json!({"expired": 0, "dropped": 0, "kept": 0, "returned": 0, "unrestored": 0})
     );
     let (status, _) = world.call("DELETE", &one, None).await;
     assert_eq!(status, 204);
@@ -283,7 +283,7 @@ async fn a_field_made_read_only_keeps_its_value_in_a_standalone_workspace() {
         .await;
     assert_eq!(
         notices,
-        json!({"expired": 0, "dropped": 0, "kept": 0, "returned": 0})
+        json!({"expired": 0, "dropped": 0, "kept": 0, "returned": 0, "unrestored": 0})
     );
     world.finish().await;
 }
@@ -625,6 +625,26 @@ const ROUTES: &[(&str, &str, bool)] = &[
     (
         "POST",
         "/api/v1/workspaces/:workspace_id/recycle-bin/told",
+        true,
+    ),
+    (
+        "POST",
+        "/api/v1/workspaces/:workspace_id/recycle-bin/delete",
+        true,
+    ),
+    (
+        "POST",
+        "/api/v1/workspaces/:workspace_id/recycle-bin/delete/preview",
+        true,
+    ),
+    (
+        "GET",
+        "/api/v1/workspaces/:workspace_id/recycle-bin/empty",
+        true,
+    ),
+    (
+        "POST",
+        "/api/v1/workspaces/:workspace_id/recycle-bin/empty",
         true,
     ),
     ("GET", "/api/v1/me", true),

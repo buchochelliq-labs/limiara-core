@@ -32,7 +32,8 @@ request answers `403 local.unavailable`:
   or none, as the guided create wizard does (ADR 0046);
 - `search` and `query`;
 - the workspace's [one recycle bin](recycle-bin.md#the-workspaces-one-recycle-bin),
-  and when its [recycle bins](#emptying-the-recycle-bins) start being emptied.
+  with deleting for good and emptying it, and when its
+  [recycle bins](#emptying-the-recycle-bins) start being emptied.
 
 Quick actions, automations, object and field permissions, sharing, owner
 changes, archiving, reports, bulk jobs, draft settings, the assistant policy
@@ -137,6 +138,21 @@ opens, when the app comes back to the front and hourly, never while the
 phone is locked: a lock undoes the batch under way, which is done again
 later. On a synced device neither route is served: the `GET`
 answers `404 resource.unavailable` and the `POST` `403 sync.server_only`.
+
+The one member of a local workspace may also [delete records for
+good](recycle-bin.md#deleting-for-good) and [empty the
+bin](recycle-bin.md#emptying-it) at any time, through the same routes as on a
+server. That needs no date and sets none. The cut-off is the device's clock,
+which also stamped the deletions: records deleted before it was set back can
+lie ahead of it, and stay until it passes them. A batch, or a record with its
+linked ones, still under way when the phone locks or the workspace is closed
+or deleted answers `409 storage.workspace_locked`. It is undone, unless the
+lock came just after it had committed: ask again what the bin holds before
+saying what became of it. What earlier transactions removed stays removed. On a synced device all four routes answer
+`403 sync.server_only`, the `GET` included. It drops the records at its next
+sync, and counts a restore still waiting there as `unrestored` in the [draft
+notices](objects.md#drafts-on-a-device), once for a record and the details
+that came back with it.
 
 ## Address lookup on a device
 

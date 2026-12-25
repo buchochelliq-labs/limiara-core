@@ -1330,7 +1330,7 @@ async fn changes_to_fields_that_left_are_counted_for_a_notice_not_reviewed() {
     assert_eq!(status, 200, "{notices}");
     assert_eq!(
         notices,
-        json!({"expired": 0, "dropped": 2, "kept": 0, "returned": 0}),
+        json!({"expired": 0, "dropped": 2, "kept": 0, "returned": 0, "unrestored": 0}),
         "one unsent change on each visit"
     );
     let (status, left) = world
@@ -1343,7 +1343,7 @@ async fn changes_to_fields_that_left_are_counted_for_a_notice_not_reviewed() {
     assert_eq!(status, 200, "{left}");
     assert_eq!(
         left,
-        json!({"expired": 0, "dropped": 0, "kept": 0, "returned": 0})
+        json!({"expired": 0, "dropped": 0, "kept": 0, "returned": 0, "unrestored": 0})
     );
     let (status, settled) = world
         .settle(

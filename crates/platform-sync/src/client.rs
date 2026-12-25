@@ -895,9 +895,14 @@ impl<T: SyncTransport> SyncClient<T> {
         Ok(())
     }
 
+    /// Forgets the records the member can no longer read. What the answers
+    /// name goes together, so a restore is told of once however many
+    /// requests it took to ask; when one of them fails, what the others
+    /// named still goes.
     async fn revocations(&self) -> Result<usize, SyncError> {
         let manifest = self.engine().replica_manifest().await?;
-        let mut forgotten = 0;
+        let mut revoked: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut failed = None;
         let mut chunk: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut size = 0;
         // Owned pairs: a borrowed iterator held across the awaits below
@@ -911,14 +916,23 @@ impl<T: SyncTransport> SyncClient<T> {
             chunk.entry(object).or_default().push(id);
             size += 1;
             if size == MANIFEST_MAX || pending.peek().is_none() {
-                for (object, revoked) in self.net(self.transport.revocations(&chunk)).await? {
-                    forgotten += self.engine().forget_remote(&object, &revoked).await?;
+                match self.net(self.transport.revocations(&chunk)).await {
+                    Ok(answer) => {
+                        for (object, ids) in answer {
+                            revoked.entry(object).or_default().extend(ids);
+                        }
+                    }
+                    Err(error) => {
+                        failed = Some(error);
+                        break;
+                    }
                 }
                 chunk.clear();
                 size = 0;
             }
         }
-        Ok(forgotten)
+        let forgotten = self.engine().forget_revoked(&revoked).await?;
+        failed.map_or(Ok(forgotten), Err)
     }
 
     /// Whether this sync asks for the device pins: when `asked`, the first

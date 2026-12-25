@@ -118,7 +118,7 @@ describe('the list', () => {
     expect(lines('Boiler cover')).toEqual(['Boiler cover', 'and 3 linked records', 'Plan · deleted by Rui Leal', 'Kept until 7 January']);
     // Nobody is named when nothing says who.
     expect(lines('João')).toEqual(['João Ferreira', 'Customer · deleted', 'Kept until 5 January']);
-    // A deleted record has no page to open; what deletes for good is not here yet.
+    // A deleted record has no page to open, and only those who may are offered to delete for good.
     expect(container.querySelector('.bin-rows a')).toBeNull();
     expect(words()).not.toMatch(/for good\b(?! after)|Empty bin/);
   });

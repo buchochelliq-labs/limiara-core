@@ -50,6 +50,22 @@ describe('the recycle bin in the shell (ADR 0056)', () => {
     expect(text()).not.toContain('are not listed here');
   });
 
+  it('offers to delete for good and to empty only to those who may modify every record, and never on a synced phone', async () => {
+    const offered = async (mode: string | undefined, permissions: string[]) => {
+      await show({...inMode(mode), permissions}, client([row('1', 'x')]));
+      const empty = button('Empty bin') !== undefined;
+      await press('Select');
+      const remove = button('Delete for good') !== undefined;
+      act(() => root.unmount());
+      root = createRoot(container);
+      return [empty, remove];
+    };
+    expect(await offered(undefined, ['records.modify_all'])).toEqual([true, true]);
+    expect(await offered('local', ['records.modify_all'])).toEqual([true, true]);
+    expect(await offered('replica', ['records.modify_all'])).toEqual([false, false]);
+    expect(await offered(undefined, ['records.view_all'])).toEqual([false, false]);
+  });
+
   it('names the features whose deleted records are on their own pages', async () => {
     await show(inMode(undefined, [things, {id: 'contacts', label: 'People', route: '/contacts', icon: 'people', order: 2}]), client([]));
     expect(text()).toContain('Deleted records of People are not listed here');
@@ -202,5 +218,29 @@ describe('the recycle bin in the shell (ADR 0056)', () => {
       act(() => root.unmount());
       root = createRoot(container);
     }
+  });
+
+  it('deletes nothing for good while nobody can say who is signed in, where a restore goes on', async () => {
+    const asked = vi.fn(async () => { throw new TypeError('offline'); });
+    const objects = {
+      ...client([row('1', 'x')]),
+      previewBinDeletion: vi.fn(async (records: readonly {id: string}[]) => ({fates: records.map(({id}) => ({id, linked: 0, code: null})), linked: 0})),
+      deleteFromBin: vi.fn(async (records: readonly {id: string}[]) => ({fates: records.map(({id}) => ({id, linked: 0, code: null})), deleted: records.length})),
+    };
+    await show({...inMode(undefined), permissions: ['records.modify_all']}, objects);
+    await press('Select');
+    await press('Select all shown');
+    const now = vi.spyOn(performance, 'now');
+    await press('Delete for good');
+    now.mockReturnValue(performance.now() + 60_000);
+    vi.stubGlobal('fetch', asked);
+    await act(async () => { window.dispatchEvent(new Event('blur')); });
+    await press('Delete 1 for good');
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(objects.deleteFromBin).not.toHaveBeenCalled();
+    expect(text()).toContain('Nothing was deleted. It could not be checked who is signed in, so 1 record was not deleted. Try again in a moment.');
+    await press('Restore 1');
+    expect(objects.undeleteRecord).toHaveBeenCalledTimes(1);
+    now.mockRestore();
   });
 });

@@ -3453,6 +3453,154 @@ async fn a_local_workspace_lists_its_one_recycle_bin() {
     phone.shut_down().await;
 }
 
+/// The one member of a workspace kept only on the phone deletes for good
+/// and empties the bin as an administrator does with a server, by the
+/// phone's own clock and without waiting for the removal date (ADR 0056
+/// §5).
+#[tokio::test]
+async fn a_local_workspace_deletes_for_good_and_empties_its_bin() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let clock = TestClock::new();
+    // Behind the real time, so any other clock would show.
+    clock.pass(-3);
+    controller.set_wall_clock(clock.clone());
+    let local = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("created");
+    let bin = format!("/api/v1/workspaces/{}/recycle-bin", local.id);
+    let notes = format!(
+        "/api/v1/workspaces/{}/objects/custom:note/records",
+        local.id
+    );
+    let first = define_and_save(&controller, local.id).await;
+    delete_note(&controller, local.id, &first).await;
+    let version = |row: &Value| row["version"].clone();
+    let (_, page) = call(&controller, "GET", &format!("{bin}/records"), None).await;
+    let shown = version(&page["data"][0]);
+
+    // The question, then the deletion, each refusing what it does not know.
+    let mut chosen = json!({"object": "custom:note", "id": first, "version": shown});
+    let (status, asked) = call(
+        &controller,
+        "POST",
+        &format!("{bin}/delete/preview"),
+        Some(json!({"records": [chosen]})),
+    )
+    .await;
+    assert_eq!(status, 200, "{asked}");
+    assert_eq!(
+        asked,
+        json!({"data": [{"object": "custom:note", "id": first, "linked": 0}], "linked": 0})
+    );
+    let delete = format!("{bin}/delete");
+    for body in [
+        json!({}),
+        json!({"records": [chosen]}),
+        json!({"records": [], "all": true}),
+    ] {
+        let (status, refused) = call(&controller, "POST", &delete, Some(body)).await;
+        assert_eq!(
+            (status, &refused["code"]),
+            (400, &json!("validation.failed")),
+            "{refused}"
+        );
+    }
+    chosen["linked"] = json!(0);
+    let mut unknown = chosen.clone();
+    unknown["id"] = json!("never");
+    let request = json!({"records": [chosen, unknown]});
+    let (status, done) = call(&controller, "POST", &delete, Some(request.clone())).await;
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(
+        done,
+        json!({
+            "data": [
+                {"object": "custom:note", "id": first, "deleted": true, "linked": 0},
+                {"object": "custom:note", "id": "never", "deleted": false,
+                 "error": {"code": "resource.unavailable"}},
+            ],
+            "deleted": 1,
+        })
+    );
+    // Asked again, as after an answer that never came.
+    let (_, again) = call(&controller, "POST", &delete, Some(request)).await;
+    assert_eq!(again["deleted"], 0, "{again}");
+    assert_eq!(again["data"][0]["error"]["code"], "resource.unavailable");
+    assert_eq!(in_the_bin(&controller, local.id).await, 0);
+
+    // Emptying takes what was counted, and leaves what is deleted later.
+    let mut others = Vec::new();
+    for name in ["Two", "Three", "Later"] {
+        let (status, made) = call(&controller, "POST", &notes, Some(json!({"name": name}))).await;
+        assert_eq!(status, 201, "{made}");
+        others.push(made["id"].as_str().expect("id").to_owned());
+    }
+    for id in &others[..2] {
+        delete_note(&controller, local.id, id).await;
+    }
+    clock.pass(1);
+    let empty = format!("{bin}/empty");
+    let (status, asked) = call(&controller, "GET", &empty, None).await;
+    assert_eq!(status, 200, "{asked}");
+    assert_eq!(
+        (
+            &asked["count"],
+            &asked["linked"],
+            &asked["unrestorable"],
+            &asked["staying"]
+        ),
+        (&json!(2), &json!(0), &json!(0), &json!(0)),
+        "{asked}"
+    );
+    clock.pass(1);
+    delete_note(&controller, local.id, &others[2]).await;
+    let (status, refused) = call(
+        &controller,
+        "POST",
+        &empty,
+        Some(json!({"cutoff": asked["cutoff"], "count": 1, "fingerprint": asked["fingerprint"]})),
+    )
+    .await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (409, &json!("recycle_bin.changed"))
+    );
+    // Without what stands for the records counted, nothing goes.
+    let (status, refused) = call(
+        &controller,
+        "POST",
+        &empty,
+        Some(json!({"cutoff": asked["cutoff"], "count": 2})),
+    )
+    .await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (400, &json!("validation.failed"))
+    );
+    assert_eq!(refused["errors"][0]["field"], "fingerprint", "{refused}");
+    let (status, done) = call(
+        &controller,
+        "POST",
+        &empty,
+        Some(json!({"cutoff": asked["cutoff"], "count": 2, "fingerprint": asked["fingerprint"], "cursor": null})),
+    )
+    .await;
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(
+        done,
+        json!({"deleted": 2, "feature_off": 0, "remaining": 0, "next_cursor": null})
+    );
+    let (_, page) = call(&controller, "GET", &format!("{bin}/records"), None).await;
+    assert_eq!(page["data"][0]["id"], json!(others[2]), "{page}");
+    assert_eq!(page["data"].as_array().map(Vec::len), Some(1));
+    // The removal date is as it was: none.
+    assert_eq!(removal(&controller, local.id).await["set"], false);
+    controller.close_local().await;
+    phone.shut_down().await;
+}
+
 /// Nothing is purged while the phone is locked, and the pass goes on once
 /// it is unlocked.
 #[tokio::test]
@@ -3745,4 +3893,134 @@ async fn a_lock_a_close_and_a_wipe_do_not_wait_for_a_purge_and_a_sweep() {
         controller.close_local().await;
         phone.shut_down().await;
     }
+}
+
+/// The member's own emptying takes files and thumbnails with it, and gives
+/// way to a lock, a close and deleting the workspace as the purge does:
+/// undone, and done when it is asked for again (ADR 0056 §5).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn emptying_the_bin_gives_way_to_a_lock_a_close_and_a_wipe() {
+    for step in ["lock", "close", "delete"] {
+        let phone = Phone::new();
+        let controller = phone.launch().await;
+        let clock = TestClock::new();
+        controller.set_wall_clock(clock.clone());
+        let local = controller
+            .create_local("Notebook", "Ada")
+            .await
+            .expect("created");
+        let record = define_and_save(&controller, local.id).await;
+        controller.close_local().await;
+        let file = add_sealed(&phone, &clock, local.id, &record, false).await;
+        controller.open_local(local.id).await.expect("open again");
+        // A close also waits for what the opening reads, which is let finish.
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        delete_note(&controller, local.id, &record).await;
+        clock.pass(1);
+        let empty = format!("/api/v1/workspaces/{}/recycle-bin/empty", local.id);
+        let (status, asked) = call(&controller, "GET", &empty, None).await;
+        assert_eq!((status, &asked["count"]), (200, &json!(1)), "{asked}");
+        let batch =
+            json!({"cutoff": asked["cutoff"], "count": 1, "fingerprint": asked["fingerprint"]});
+
+        // Someone else writes for longer than the lock may take.
+        let databases = beside(&phone, local.id);
+        let write = databases.begin(local.id).await.expect("write");
+        let emptying = {
+            let (controller, empty, batch) = (controller.clone(), empty.clone(), batch.clone());
+            tokio::spawn(async move { call(&controller, "POST", &empty, Some(batch)).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let started = std::time::Instant::now();
+        match step {
+            "lock" => controller.suspend_local().await,
+            "close" => controller.close_local().await,
+            _ => controller.delete_local(local.id).await.expect("deleted"),
+        }
+        let took = started.elapsed();
+        assert!(
+            took < std::time::Duration::from_millis(3_000),
+            "{step}: {took:?}"
+        );
+        let (status, cut) = emptying.await.expect("answer");
+        assert_eq!(
+            (status, &cut["code"]),
+            (409, &json!("storage.workspace_locked")),
+            "{step}: {cut}"
+        );
+        drop(write);
+        databases.close_all().await;
+        if step == "delete" {
+            assert!(!file[0].parent().expect("folder").exists());
+            phone.shut_down().await;
+            continue;
+        }
+        assert!(file.iter().all(|path| path.exists()), "{step}");
+        controller.resume_local().await;
+        if step == "close" {
+            controller.open_local(local.id).await.expect("open again");
+        }
+        assert_eq!(in_the_bin(&controller, local.id).await, 1, "{step}");
+        let (status, done) = call(&controller, "POST", &empty, Some(batch)).await;
+        assert_eq!((status, &done["deleted"]), (200, &json!(1)), "{done}");
+        assert!(file.iter().all(|path| !path.exists()), "{step}");
+        controller.close_local().await;
+        phone.shut_down().await;
+    }
+}
+
+/// Records removed before a lock cut the request short are gone, though it
+/// did not succeed, so the next automatic backup takes the workspace again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deleting_for_good_that_was_cut_short_is_backed_up() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let local = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("created");
+    let record = define_and_save(&controller, local.id).await;
+    delete_note(&controller, local.id, &record).await;
+    controller.new_recovery_key().await.expect("key");
+    let folder = tempfile::tempdir().expect("folder");
+    controller
+        .choose_backup_folder(folder_of(folder.path()))
+        .await
+        .expect("chosen");
+    assert_eq!(backups_in(folder.path()).len(), 1);
+    let path = format!(
+        "/api/v1/workspaces/{}/objects/custom:note/records?status=deleted",
+        local.id
+    );
+    let (_, binned) = call(&controller, "GET", &path, None).await;
+    let version = &binned["data"][0]["version"];
+    let body = json!({"records": [
+        {"object": "custom:note", "id": record, "version": version, "linked": 0}
+    ]});
+
+    let databases = beside(&phone, local.id);
+    let write = databases.begin(local.id).await.expect("write");
+    let deleting = {
+        let controller = controller.clone();
+        let path = format!("/api/v1/workspaces/{}/recycle-bin/delete", local.id);
+        tokio::spawn(async move { call(&controller, "POST", &path, Some(body)).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    controller.suspend_local().await;
+    let (status, cut) = deleting.await.expect("answer");
+    assert_eq!(
+        (status, &cut["code"]),
+        (409, &json!("storage.workspace_locked")),
+        "{cut}"
+    );
+    drop(write);
+    databases.close_all().await;
+    controller.resume_local().await;
+    controller
+        .auto_backup(platform_device::auto_backup::BackupTrigger::Background)
+        .await
+        .expect("background");
+    assert_eq!(backups_in(folder.path()).len(), 2);
+    controller.close_local().await;
+    phone.shut_down().await;
 }

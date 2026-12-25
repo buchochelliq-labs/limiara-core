@@ -1,7 +1,7 @@
 //! The PostgreSQL object store: kernel tables under forced row-level
 //! security, written in the engine's own execution context.
 
-use super::{BinMaster, BinRecord, ObjectStore, ObjectTx};
+use super::{BinEntry, BinMaster, BinRecord, ObjectStore, ObjectTx};
 use crate::query::bin::{self, BinPlan, BinScope};
 use crate::query::limits;
 use crate::query::plan::{AggregatePlan, Cell, CellKind, Param, RecordPlan};
@@ -37,6 +37,28 @@ const HELD_IN_BIN: &str = "SELECT held FROM platform_records_held_in_bin($1) AS 
 
 /// [`ObjectTx::bin_ties`] for the ids `$2` (migration 0081).
 const BIN_TIES: &str = "SELECT record_id, other_id, hidden FROM platform_recycle_bin_ties($1, $2)";
+const BIN_DETAILS: &str =
+    "SELECT detail_id, master_id, master_deleted_at FROM platform_recycle_bin_details($1, $2)";
+/// [`ObjectTx::bin_contents`] of workspace `$1` before `$2`. What is held is
+/// looked for only while something is out of service.
+const BIN_CONTENTS: &str = "\
+     WITH held (id) AS MATERIALIZED ( \
+       SELECT h.id FROM platform_records_held_in_bin($1) AS h (id) \
+       WHERE EXISTS (SELECT 1 FROM object_definitions WHERE tenant_id = $1 AND suspended)) \
+       SELECT r.id, r.version, r.id IN (SELECT held.id FROM held), o.status = 'active', \
+         r.deleted_with IS NOT NULL AND EXISTS (SELECT 1 FROM records m \
+           JOIN object_definitions mo ON mo.tenant_id = $1 AND mo.id = m.object_id \
+             AND mo.status = 'active' \
+           WHERE m.tenant_id = $1 AND m.id = r.deleted_with AND m.deleted_at IS NOT NULL) \
+       FROM records r JOIN object_definitions o ON o.tenant_id = $1 AND o.id = r.object_id \
+       WHERE r.tenant_id = $1 AND r.deleted_at IS NOT NULL AND r.deleted_at < $2";
+
+/// The reads of deleting for good, for the tests of how PostgreSQL runs
+/// them.
+#[doc(hidden)]
+pub fn bin_removal_reads() -> [&'static str; 2] {
+    [BIN_CONTENTS, BIN_DETAILS]
+}
 
 /// The recycle bin's reads that follow ties between records, for the tests
 /// of how PostgreSQL runs them.
@@ -3995,6 +4017,40 @@ impl ObjectTx for PostgresObjectTx {
                 record,
                 other,
                 hidden,
+            })
+            .collect())
+    }
+
+    async fn bin_details(&mut self, ids: &[Uuid]) -> Result<Vec<super::BinDetail>, ObjectError> {
+        let rows: Vec<(Uuid, Uuid, DateTime<Utc>)> = sqlx::query_as(BIN_DETAILS)
+            .bind(self.tenant_id)
+            .bind(ids)
+            .fetch_all(&mut *self.tx)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(detail, master, master_deleted_at)| super::BinDetail {
+                detail,
+                master,
+                master_deleted_at,
+            })
+            .collect())
+    }
+
+    async fn bin_contents(&mut self, before: DateTime<Utc>) -> Result<Vec<BinEntry>, ObjectError> {
+        let rows: Vec<(Uuid, i64, bool, bool, bool)> = sqlx::query_as(BIN_CONTENTS)
+            .bind(self.tenant_id)
+            .bind(before)
+            .fetch_all(&mut *self.tx)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, version, kept, active, linked)| BinEntry {
+                id,
+                version,
+                kept,
+                active,
+                linked,
             })
             .collect())
     }

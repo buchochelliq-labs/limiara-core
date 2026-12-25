@@ -85,8 +85,12 @@ the device takes them with the next pull.
 | --- | --- |
 | `GET /recycle-bin/records` | Deleted records of every object, as far as the member may see them |
 | `GET /recycle-bin/types` | The objects with such a record, to filter by |
+| `POST /recycle-bin/delete/preview` | What [deleting some for good](#deleting-for-good) would take |
+| `POST /recycle-bin/delete` | Deletes them for good |
+| `GET /recycle-bin/empty` | What [emptying it](#emptying-it) would take |
+| `POST /recycle-bin/empty` | Empties the next batch |
 
-Both lie directly under the workspace, beside `/objects` (ADR 0056), and
+They lie directly under the workspace, beside `/objects` (ADR 0056), and
 answer alike on a server and on a device.
 [API clients](objects.md#api-clients) are refused them, as any route outside the
 object routes: they read each object's bin with `?status=deleted`.
@@ -155,3 +159,110 @@ plugins are not listed.
 
 `GET /recycle-bin/types` answers `{"data": [{"object": "custom:visit",
 "label": "Visit", "plural_label": "Visits"}]}`, by plural label.
+
+### Deleting for good
+
+Only for a member holding `records.modify_all` who is there themselves, in a
+browser session or on the phone that alone keeps the workspace (ADR 0056
+§5). Others get `403 auth.permission_denied`, or `403
+recycle_bin.in_person_only` where something acts for the member. A bearer
+token is refused before that, with `403 auth.client_route_denied`. A synced
+phone answers `403 sync.server_only`: the server decides. All this goes for
+the questions too, and for emptying.
+
+First the question. `POST /recycle-bin/delete/preview` takes 1 to 100
+records, each once, as the list showed them:
+
+```json
+{"records": [{"object": "custom:job", "id": "0010000000000031a2", "version": 4}]}
+```
+
+It answers with one entry for each, in the same order. `linked` is how many
+other records in the bin go with it: every detail, those deleted separately
+and those with a second master included. The outer `linked` counts each of
+them once, and none that was chosen itself:
+
+```json
+{"data": [{"object": "custom:job", "id": "0010000000000031a2", "linked": 3}], "linked": 3}
+```
+
+`POST /recycle-bin/delete` takes the same with the `linked` each was shown
+with, and answers `200` with what became of each. `deleted` is every record
+that went, the linked ones included:
+
+```json
+{
+  "data": [
+    {"object": "custom:job", "id": "0010000000000031a2", "deleted": true, "linked": 3},
+    {"object": "custom:job", "id": "0010000000000032b7", "deleted": false,
+     "error": {"code": "recycle_bin.restored"}}
+  ],
+  "deleted": 4
+}
+```
+
+Each record goes with its linked ones in a transaction of its own, so one
+that stays stops no other. A record that stays says why, in the preview as
+well where it can be known:
+
+| Code | Meaning |
+| --- | --- |
+| `resource.unavailable` | It is not there: unknown, of another type, of an object out of service, or gone already |
+| `recycle_bin.restored` | It is out of the bin |
+| `records.version_conflict` | It is not at the version that was shown, as after a restore and a second deletion |
+| `recycle_bin.linked_changed` | More would go with it than was shown, a detail of it is out of the bin, or one chosen in the same request stays: ask again |
+| `recycle_bin.feature_off` | It is tied to records of a turned-off plugin: turn that on first |
+| `platform.unavailable` | The server failed after others had gone; the rest was not tried |
+
+What goes is what the [purge](#recycle-bin) removes, photos and signatures
+included: their files and thumbnails are erased once the transaction is
+through, and never by one that is refused or undone. A link to it from a
+record that stays is cleared, unless it was set to another one meanwhile. A record that went with
+another of the same request answers `"deleted": true` with `"linked": 0`,
+and counts once in `deleted`. Sending a request again is safe: what went
+answers `resource.unavailable`, and no second audit entry is written. A body
+of another shape answers `400 validation.failed`, and nothing is done.
+
+### Emptying it
+
+`GET /recycle-bin/empty` answers with the moment and the counts to ask the
+member about:
+
+```json
+{"cutoff": "2026-12-24T10:15:00.123456Z", "count": 214, "linked": 31, "unrestorable": 6, "staying": 2,
+ "fingerprint": "q3Jm8mCq0dJ1n0c1l1Hq5o7m1l7Jp2w4b9b0Yk3uX5E"}
+```
+
+`count` is every record that would go. Of those, `linked` were deleted with
+another that is in the bin as well, so they have no row of their own, and
+`unrestorable` are of deleted objects, which the list does not show and
+nothing can restore. `staying` are those tied to a turned-off plugin, and
+are not in `count`. `fingerprint` stands for the very records in `count`,
+each at its version, and tells nothing else about them.
+
+`POST /recycle-bin/empty` with `{"cutoff": "...", "count": 214,
+"fingerprint": "..."}` removes the first batch, in one transaction:
+
+```json
+{"deleted": 103, "feature_off": 2, "remaining": 111, "next_cursor": "eyJ0Ijo..."}
+```
+
+Send the same `cutoff`, `remaining` as the `count` and `next_cursor` as the
+`cursor` for the next, until `next_cursor` is `null`. The `fingerprint` is
+for the first alone: the cursor carries the next one, and what is sent with
+it is not read. A batch is 100 records,
+and more when the last of them takes its details with it. `feature_off` is
+how many this batch passed over; a batch can remove none and still have a
+next. Records deleted after the cut-off stay, and so does what is left when
+the caller stops. The last answer can have `next_cursor` `null` and
+`remaining` above 0: a record with a detail that is in use, or was deleted
+after the cut-off, was counted and stays.
+
+Before a batch removes anything it counts again. Where it does not find
+exactly the records the question counted, or the last batch left, it answers
+`409 recycle_bin.changed` and removes nothing: ask the member again. That is
+so after any change among them, a restore included, even when the number is
+the same. A cut-off ahead of the server's clock answers the same. A first
+batch without a `fingerprint`, a cursor that is not one and a cut-off before
+1970 answer `400 validation.failed`. A batch whose answer was lost can be sent
+again: it is refused as changed unless it had removed nothing.

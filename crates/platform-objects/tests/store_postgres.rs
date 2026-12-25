@@ -7,7 +7,7 @@ mod conformance;
 use platform_objects::query::bin;
 use platform_objects::query::plan::Param;
 use platform_objects::query::sql::Dialect;
-use platform_objects::store::postgres::recycle_bin_reads;
+use platform_objects::store::postgres::{bin_removal_reads, recycle_bin_reads};
 use platform_objects::store::PostgresObjectStore;
 use platform_objects::{ChangeKind, ObjectStore, RecordChange};
 use sqlx::postgres::PgPoolOptions;
@@ -2725,6 +2725,80 @@ async fn big_bin(
     (tenant, big.binned_ids())
 }
 
+/// A workspace of 20,000 records with 3,000 in the bin empties, and the
+/// reads of it cost what the bin holds: no walk of every record or
+/// reference (ADR 0056 §5).
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_empties_a_large_bin_by_index() {
+    conformance::on_large_stack(|| async {
+        for sizes in [[17_000, 3_000, 0], [17_000, 0, 3_000]] {
+            empties_a_large_bin(sizes).await;
+        }
+    });
+}
+
+async fn empties_a_large_bin(sizes: [usize; 3]) {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let [tenant] = one_bin_tenants().await;
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app.clone()));
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns \
+         WHERE table_name = 'records' AND is_generated = 'NEVER' ORDER BY ordinal_position",
+    )
+    .fetch_all(&migrator)
+    .await
+    .expect("columns");
+    let mut big = conformance::big_bin::BigBin::new(&store, tenant).await;
+    for statement in big.bin_to_empty(&columns, "::uuid", sizes) {
+        sqlx::query(&statement)
+            .execute(&migrator)
+            .await
+            .expect("copies");
+    }
+    for table in ["records", "record_references"] {
+        sqlx::query(&format!("ANALYZE {table}"))
+            .execute(&migrator)
+            .await
+            .expect("analyze");
+    }
+    let mut tx = app.begin().await.expect("tx");
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("workspace");
+    let [counts, details] = bin_removal_reads();
+    let plan: Vec<String> = sqlx::query_scalar(&format!("EXPLAIN {counts}"))
+        .bind(tenant)
+        .bind(chrono::Utc::now())
+        .fetch_all(&mut *tx)
+        .await
+        .expect("plan");
+    let plan = plan.join("\n");
+    assert!(!plan.contains("Seq Scan on records"), "{plan}");
+    let window: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM records WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id LIMIT 500",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .expect("window");
+    let start = references_read(&mut tx).await;
+    sqlx::query(details)
+        .bind(tenant)
+        .bind(&window)
+        .fetch_all(&mut *tx)
+        .await
+        .expect("details");
+    let read = references_read(&mut tx).await - start;
+    println!("{sizes:?}: {read} references read for 500 records");
+    assert!(read < 12_000, "{read}");
+    drop(tx);
+    conformance::big_bin::empties(store, tenant, 3_003).await;
+    forget_records(&migrator, &[tenant]).await;
+}
+
 /// How many references PostgreSQL has read in this transaction, from the
 /// table and its indexes, by its own count: a slow computer changes nothing.
 async fn references_read(tx: &mut sqlx::PgConnection) -> i64 {
@@ -3103,4 +3177,159 @@ async fn postgres_upgrade_names_who_deleted_what_is_in_the_bin() {
     assert_eq!(later, None);
     tx.commit().await.expect("commit");
     conformance::one_bin::after_upgrade(&store, tenant, &before).await;
+}
+
+async fn check_bin_evidence(tenant: Uuid, report: &conformance::bin_removal::Evidence) {
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let audits: Vec<(Option<Uuid>, serde_json::Value)> = sqlx::query_as(
+        "SELECT actor_id, metadata FROM audit_log WHERE tenant_id = $1 \
+         AND action = 'records.recycle_bin.deleted_for_good'",
+    )
+    .bind(tenant)
+    .fetch_all(&migrator)
+    .await
+    .expect("audit");
+    let events: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT envelope FROM outbox WHERE tenant_id = $1 \
+         AND event_type = 'platform.objects.record-purged.v1'",
+    )
+    .bind(tenant)
+    .fetch_all(&migrator)
+    .await
+    .expect("events");
+    conformance::bin_removal::check_evidence(report, audits, events);
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_only_a_person_who_may_change_every_record_deletes_for_good() {
+    conformance::on_large_stack(|| async {
+        let [tenant, other] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::bin_removal::who_may(store, tenant, other).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_deletes_for_good_what_the_member_was_shown() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        let report = conformance::bin_removal::deleting(store, tenant).await;
+        check_bin_evidence(tenant, &report).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_lets_a_restore_and_a_deletion_for_good_race() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::bin_removal::races(store, tenant).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_empties_the_bin_of_what_was_counted() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        let report = conformance::bin_removal::emptying(store, tenant).await;
+        check_bin_evidence(tenant, &report).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_keeps_what_a_turned_off_plugin_ties_when_emptying() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::bin_removal::staying(store, tenant).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_counts_a_detail_of_an_unshown_master_when_emptying() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::bin_removal::unshown_master(store, tenant).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_keeps_a_link_set_while_deleting_for_good() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::bin_removal_meanwhile::links(store, tenant).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_takes_no_chosen_detail_that_stays_when_deleting_for_good() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::bin_removal_meanwhile::chosen_details(store, tenant).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_empties_the_bin_of_nothing_that_was_not_counted() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::bin_removal_meanwhile::others(store, tenant).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_keeps_a_master_with_a_detail_that_stays_when_emptying() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::bin_removal_meanwhile::details_that_stay(store, tenant).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_keeps_what_was_deleted_again_from_deleting_for_good() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::bin_removal_meanwhile::deleted_again(store, tenant).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_keeps_what_a_plugin_turned_off_meanwhile_ties_when_emptying() {
+    conformance::on_large_stack(|| async {
+        let [tenant] = one_bin_tenants().await;
+        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+        conformance::bin_removal_meanwhile::turned_off(store, tenant).await;
+    });
 }
