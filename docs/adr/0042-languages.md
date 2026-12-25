@@ -3,8 +3,9 @@
 ## Status
 
 Built in part (proposed 2026-12-07): the catalogues and language choice (#371)
-and the Portuguese screens (#538); plugin and workspace labels are not
-translated yet. Builds on ADR 0005 (UI composition and extension
+the Portuguese screens (#538), and the names a plugin's package gives in
+other languages (§13, slice 2, part 1); labels a workspace makes itself are
+not translated yet. Builds on ADR 0005 (UI composition and extension
 security), ADR 0011 (the shell and its contributions), ADR 0015
 (metadata-driven objects), ADR 0019 (the query language, and time zones),
 ADR 0024 (Limiara on the device), ADR 0030 (content-free notifications),
@@ -262,7 +263,7 @@ and they change with metadata versions, not app releases.
 
   [objects.lead.fields.status]
   label = "Estado"
-  options = { new = "Novo", working = "Em curso", qualified = "Qualificado" }
+  options = { new = "Novo", working = "Em contacto", qualified = "Qualificado" }
 
   [objects.lead.quick_actions.qualify]
   label = "Qualificar"
@@ -286,8 +287,12 @@ and they change with metadata versions, not app releases.
     of the Unicode categories Cc (controls), Cf (format characters, among
     them the bidirectional embeddings and overrides U+202A to U+202E, the
     isolates U+2066 to U+2069, the zero-width characters U+200B to U+200F
-    and the byte order mark), Co (private use) or Cn (unassigned), or
-    leading or trailing whitespace (`plugin.translation_invalid_text`).
+    and the byte order mark), Co (private use) or Cn (unassigned), any
+    other character Unicode draws as nothing
+    (`Default_Ignorable_Code_Point`, among them the variation selectors),
+    the blank Braille pattern U+2800, more than two combining marks in a
+    row, or leading or trailing whitespace
+    (`plugin.translation_invalid_text`).
     Markup and ICU syntax are not interpreted: braces and angle brackets
     are kept as literal characters.
   - **Distinct labels** (below).
@@ -329,6 +334,16 @@ and they change with metadata versions, not app releases.
   plugin is installed or upgraded and on every workspace edit
   (`plugin.translation_label_conflict`,
   `metadata.translation_label_conflict`).
+
+  One exception, recorded with part 1 of slice 2: a plugin's translation
+  may equal a label the workspace gave something of its own, such as its
+  own `Morada` field on a visit whose plugin field `Address` becomes
+  `Morada`. Refusing the upgrade would stop the plugin for a name nobody
+  chose to repeat, so the upgrade goes through and both keep their names.
+  Records, queries and automations go by API name and are not affected,
+  and an answer by voice is given to neither field but left for the
+  member to fill. The Object Manager is to point such a pair out
+  (roadmap).
 - **Storage.** Translations are kept in `metadata_translations`
   (`tenant_id`, the metadata kind, its target by API name, the key such as
   `label` or `plural_label`, the language, the text, and the source:
@@ -637,6 +652,8 @@ the shell sorts what it already holds, through `Intl.Collator`.
    - *A synced device takes the translations its app carries for the
      first-party plugins, under the same rule, so it switches language
      offline. Those of other plugins wait for the replica definitions.*
+   - *The labels of fields a plugin adds to another plugin's object have no
+     key in a locale file yet: they are shown in the source language.*
    - *The assistant bridge stays in the source language until slice 3.)*
 3. **Native iOS.** String Catalogs, the permission purpose strings, the
    Settings bundle, notifications in the resolved language, the declared

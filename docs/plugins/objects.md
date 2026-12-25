@@ -1262,7 +1262,8 @@ message = "Esta visita está concluída e não pode ser reaberta."
 
 Texts that already carry their languages in the manifest (message
 templates, arrival prompts, activities in progress and reminders) stay
-there. A plugin's name is not translated. A key left out is shown in the
+there. A field a plugin adds to another plugin's object has no key yet
+and is shown in the source language. A plugin's name is not translated. A key left out is shown in the
 parent language, then in the source language.
 
 Translations are shown as they are: markup and message syntax in them mean
@@ -1274,7 +1275,7 @@ fails:
 | `plugin.translation_language_not_allowed` | The file's language, or `source_language`, is not a shipped language or its parent, or the file is for the source language. |
 | `plugin.translation_unknown_key` | The manifest of this version declares nothing at the key. |
 | `plugin.translation_too_large` | A text is longer than the source may be, or the files pass 128 KiB together. |
-| `plugin.translation_invalid_text` | A text is empty, starts or ends with a space, or holds a control, invisible, private or unassigned character. |
+| `plugin.translation_invalid_text` | A text is empty, starts or ends with a space, holds a control, invisible, private or unassigned character, or has more than two combining marks in a row. |
 | `plugin.translation_label_conflict` | Two fields or quick actions of an object, or two values of a field, would look alike. |
 | `plugin.translation_invalid_file` | The file is not TOML of this shape. |
 
@@ -1285,6 +1286,9 @@ it was made for, so a report the workspace renamed keeps its name in every
 language. On a phone, new translations reach a workspace when the updated
 app opens it, whatever the plugin's version. On a server they arrive when a
 version is enabled, so give a package with new translations a new version.
+
+A translation may equal a label the workspace gave a field of its own: both
+are shown, and an answer by voice is then given to neither.
 
 ## Enabling, upgrading and disabling
 

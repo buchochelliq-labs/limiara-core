@@ -190,6 +190,9 @@ This page is the roadmap's index: each bullet links the GitHub issues that track
     - replica definitions carrying every language of the definitions the member may read, for plugins the app does not carry;
     - labels the workspace makes, per language, in the Object Manager, and its overrides of a plugin's (`workspace` rows, which the table already has room for), checked to differ from the plugin's labels, audited, and in exports and backups;
     - the column names of a workspace's records exported as spreadsheets, which are in the source language;
+    - the labels of the fields a plugin adds to another plugin's object, which have no key in a locale file yet;
+    - a hint in the Object Manager where a label the workspace made equals a plugin's translation on the same object, such as two fields named `Morada` on a visit ([ADR 0042](../adr/0042-languages.md) §4);
+    - the server's English detail of a change a device synced and the server rejected, shown from its code in the member's language, with the names in it (slice 4);
     - the workspace's default language for requests that ask for none, and names in the assistant bridge (slice 3).
   - Playwright journeys in English, Portuguese and `en-XA` at 390 points wide that fail on clipped text, and mirroring directional icons in right-to-left layouts.
 - Encrypted backup of standalone workspaces to the member's own cloud: weekly snapshots plus a journal of record, metadata and file changes, streamed as they happen, to the CloudKit private database on Apple devices and to OneDrive, Google Drive or Dropbox elsewhere. Files are uploaded once by content hash. It has a recovery key and replays the journal on restore ([ADR 0024](../adr/0024-limiara-on-device.md), "Backup to the member's own cloud"). The same journal can later sync one person's own devices without a server.
