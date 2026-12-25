@@ -932,7 +932,7 @@ impl ObjectService {
             })
             .collect();
         if !activity.is_empty() {
-            tx.append_activity(&activity).await?;
+            tx.append_activity(&activity, None).await?;
         }
         let history: Vec<HistoryEntry> = imported_history
             .into_iter()

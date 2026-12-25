@@ -3023,11 +3023,6 @@ impl ObjectService {
         if let Some(before) = before {
             self.remember_bases(tx, before, after).await?;
         }
-        self.log_activity(tx, object, after, ActivityKind::of(kind), context)
-            .await?;
-        if !object.track_history {
-            return Ok(());
-        }
         let entry = |field: Option<String>,
                      old_value: Option<Value>,
                      new_value: Option<Value>,
@@ -3046,6 +3041,9 @@ impl ObjectService {
             version: Some(after.version),
         };
         let mut entries = Vec::new();
+        // What changed and no entry tells, so that a signature never looks
+        // untouched because history was off (ADR 0055 §8).
+        let mut unrecorded = Vec::new();
         match (kind, before) {
             (HistoryKind::Changed, Some(before)) => {
                 if before.name != after.name {
@@ -3076,14 +3074,25 @@ impl ObjectService {
                         HistoryKind::Changed,
                     ));
                 }
-                for field in object
-                    .fields
-                    .iter()
-                    .filter(|field| field.is_active() && field.track_history)
-                {
+                if !object.track_history {
+                    unrecorded.extend(
+                        entries
+                            .drain(..)
+                            .filter_map(|entry: HistoryEntry| entry.field),
+                    );
+                }
+                for field in object.fields.iter().filter(|field| field.is_active()) {
                     let old_value = before.values.get(&field.api_name);
                     let new_value = after.values.get(&field.api_name);
                     if old_value == new_value {
+                        continue;
+                    }
+                    // A signature is never set, replaced or taken away
+                    // without a trace, whatever the object keeps.
+                    if field.field_type != FieldType::Signature
+                        && !(object.track_history && field.track_history)
+                    {
+                        unrecorded.push(field.api_name.clone());
                         continue;
                     }
                     // The whole list before and after would repeat it at
@@ -3104,8 +3113,18 @@ impl ObjectService {
                 }
             }
             (HistoryKind::Changed, None) => return Err(ObjectError::Invariant),
-            (kind, _) => entries.push(entry(None, None, None, kind)),
+            (kind, _) if object.track_history => entries.push(entry(None, None, None, kind)),
+            _ => {}
         }
+        self.log_activity(
+            tx,
+            object,
+            after,
+            ActivityKind::of(kind),
+            &unrecorded,
+            context,
+        )
+        .await?;
         tx.append_history(&entries).await
     }
 
@@ -3149,16 +3168,18 @@ impl ObjectService {
 
     /// Keeps the write's activity entry (ADR 0017, "Record activity"):
     /// every write, whatever the object and its fields track, with the
-    /// version it left the record at.
+    /// version it left the record at. `unrecorded` names the fields it
+    /// changed that no history entry tells of.
     pub(crate) async fn log_activity(
         &self,
         tx: &mut dyn ObjectTx,
         object: &ObjectDefinition,
         record: &Record,
         kind: ActivityKind,
+        unrecorded: &[String],
         context: MutationContext,
     ) -> Result<(), ObjectError> {
-        tx.append_activity(&[RecordActivity {
+        let entry = RecordActivity {
             id: Uuid::now_v7(),
             record_id: record.id,
             object_id: object.id,
@@ -3168,8 +3189,8 @@ impl ObjectService {
             changed_by: self.caller.actor(),
             correlation_id: Some(context.correlation_id),
             source: self.source(context),
-        }])
-        .await
+        };
+        tx.append_activity(&[entry], Some(unrecorded)).await
     }
 
     /// A member's edit: the next version and every stamp (ADR 0014).
@@ -3421,8 +3442,15 @@ impl ObjectService {
         )
         .await?;
         changed.sort();
-        self.log_activity(tx, object, &record, ActivityKind::Updated, context)
-            .await?;
+        self.log_activity(
+            tx,
+            object,
+            &record,
+            ActivityKind::Updated,
+            &changed,
+            context,
+        )
+        .await?;
         self.record_change(
             tx,
             context,

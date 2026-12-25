@@ -18,7 +18,7 @@ use crate::{
 use async_trait::async_trait;
 use platform_audit::AuditEvent;
 use platform_events::EventEnvelope;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 pub mod postgres;
@@ -324,7 +324,20 @@ pub trait ObjectTx: Send {
         limit: u16,
     ) -> Result<Vec<HistoryEntry>, ObjectError>;
     /// Appends activity entries, one per write; activity is never changed.
-    async fn append_activity(&mut self, entries: &[RecordActivity]) -> Result<(), ObjectError>;
+    /// `unrecorded` names the fields the write changed that its history does
+    /// not tell of, `None` when that is not known.
+    async fn append_activity(
+        &mut self,
+        entries: &[RecordActivity],
+        unrecorded: Option<&[String]>,
+    ) -> Result<(), ObjectError>;
+    /// The fields changed after version `after` by a write whose history
+    /// does not tell of it; `None` when a write does not say.
+    async fn unrecorded_after(
+        &mut self,
+        record_id: Uuid,
+        after: i64,
+    ) -> Result<Option<BTreeSet<String>>, ObjectError>;
     /// A record's activity, newest version first, strictly before
     /// `before` (version, id), fetching one more than `limit`.
     async fn record_activity(
@@ -862,7 +875,7 @@ pub trait ObjectTx: Send {
     /// junction record ties its two masters. A detail comes back only with
     /// its master, and a master is restored with its details, so none goes
     /// without the others.
-    async fn held_in_bin(&mut self) -> Result<std::collections::BTreeSet<Uuid>, ObjectError>;
+    async fn held_in_bin(&mut self) -> Result<BTreeSet<Uuid>, ObjectError>;
     /// The masters and details of these records in the bin, as far as they
     /// matter to [`Self::held_in_bin`]: those also in the bin, and those
     /// hidden.

@@ -28,7 +28,7 @@ use crate::{
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, SubsecRound, Utc};
 use platform_audit::AuditEvent;
-use platform_storage::files::FileError;
+use platform_storage::files::{new_file_id, FileError};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -46,6 +46,8 @@ pub const SIGNATURE_SIZE_MAX: (u32, u32) = (1200, 600);
 pub const TOO_MANY_FILES: &str = "records.too_many_files";
 /// The field holds another signature than the one to be replaced.
 pub const SIGNATURE_CHANGED: &str = "records.signature_changed";
+/// The record never had the version said to have been shown.
+pub const SHOWN_VERSION_INVALID: &str = "records.shown_version_invalid";
 /// A replaced or removed signature is only shown.
 pub const SIGNATURE_NOT_RESTORED: &str = "files.signature_not_restored";
 /// The audit entry of a removed file its member deleted before its day.
@@ -166,6 +168,21 @@ impl FileTarget {
     pub fn kind(&self) -> FieldType {
         self.kind
     }
+
+    /// Says which version of the record the person signing was shown, which
+    /// is then what their signature is of. Left out, it is the version the
+    /// record had when this target was asked for.
+    pub fn shown_at(mut self, version: i64) -> Result<Self, ObjectError> {
+        if !(1..=self.version).contains(&version) {
+            return Err(ObjectError::invalid(
+                "shown_version",
+                SHOWN_VERSION_INVALID,
+                "the record never had this version",
+            ));
+        }
+        self.version = version;
+        Ok(self)
+    }
 }
 
 /// A removed file that can still be seen.
@@ -188,6 +205,9 @@ pub struct ChangedAfterSigning {
     pub tracked: bool,
     /// The fields, `name` and `owner` among them, by API name.
     pub fields: Vec<String>,
+    /// Whether anything else the caller may read changed too, which history
+    /// did not record: the list is then not all of it.
+    pub unrecorded: bool,
 }
 
 /// What a caller must be able to do with the field.
@@ -255,6 +275,14 @@ impl ObjectService {
         })
     }
 
+    /// An assistant is not offered these fields (ADR 0055 §1).
+    fn refuse_an_assistant(&self) -> Result<(), ObjectError> {
+        match self.marks_an_assistant() {
+            true => Err(ObjectError::PermissionDenied),
+            false => Ok(()),
+        }
+    }
+
     /// Whether the caller may add a file to the field, and where it goes.
     pub async fn file_target(
         &self,
@@ -262,10 +290,7 @@ impl ObjectService {
         record: &str,
         field: &str,
     ) -> Result<FileTarget, ObjectError> {
-        // An assistant is not offered these fields (ADR 0055 §1).
-        if self.marks_an_assistant() {
-            return Err(ObjectError::PermissionDenied);
-        }
+        self.refuse_an_assistant()?;
         let mut tx = self.begin().await?;
         let found = self
             .file_field(tx.as_mut(), (object, record, field), Need::Change)
@@ -282,24 +307,23 @@ impl ObjectService {
         })
     }
 
-    /// An image on its way to the field, with nothing written yet. The time
-    /// it was added or signed is the engine's own, now.
-    pub fn new_file(
+    /// What will be added to the field once its image is ready, checked as
+    /// far as it can be without the image. The file has its id from here,
+    /// and the time it was added or signed is the engine's own, now.
+    pub fn accept_file(
         &self,
-        files: &RecordFiles,
         target: FileTarget,
-        image: CleanImage,
         details: FileDetails,
         context: MutationContext,
-    ) -> Result<FileSave, Unprepared> {
+    ) -> Result<AcceptedFile, Unprepared> {
         let text = |text: &str| {
             file_values::short_text(text)
                 .map_err(|detail| ObjectError::invalid(&target.field, FILE_TEXT_INVALID, detail))
         };
         let at = self.stamp_time().trunc_subsecs(6);
         let mut held = Map::new();
-        let replaces = match (target.kind, image.kind, details) {
-            (FieldType::Photos, FieldType::Photos, FileDetails::Photo { source, caption }) => {
+        let replaces = match (target.kind, details) {
+            (FieldType::Photos, FileDetails::Photo { source, caption }) => {
                 held.insert(
                     "source".into(),
                     json!(match source {
@@ -313,11 +337,7 @@ impl ObjectService {
                 }
                 None
             }
-            (
-                FieldType::Signature,
-                FieldType::Signature,
-                FileDetails::Signature { signer, replaces },
-            ) => {
+            (FieldType::Signature, FileDetails::Signature { signer, replaces }) => {
                 let signer = text(&signer)?.ok_or_else(|| {
                     ObjectError::invalid(
                         &target.field,
@@ -334,28 +354,29 @@ impl ObjectService {
             }
             _ => return Err(ImageRefused.into()),
         };
-        held.insert("width".into(), json!(image.width));
-        held.insert("height".into(), json!(image.height));
-        held.insert("type".into(), json!(media_type(target.kind)));
-        let pending = files
-            .prepare(
-                target.record_id,
-                target.field_id,
-                image.original,
-                image.preview,
-            )?
-            .added_at(at);
-        Ok(FileSave {
-            pending,
-            add: AddFile {
-                engine: self.clone(),
-                target,
-                held,
-                replaces,
-                context,
-                run: Run::default(),
-            },
+        Ok(AcceptedFile {
+            id: new_file_id()?,
+            at,
+            engine: self.clone(),
+            target,
+            held,
+            replaces,
+            context,
         })
+    }
+
+    /// An image on its way to the field, with nothing written yet:
+    /// [`Self::accept_file`] and [`AcceptedFile::with_image`] in one.
+    pub fn new_file(
+        &self,
+        files: &RecordFiles,
+        target: FileTarget,
+        image: CleanImage,
+        details: FileDetails,
+        context: MutationContext,
+    ) -> Result<FileSave, Unprepared> {
+        self.accept_file(target, details, context)?
+            .with_image(files, image)
     }
 
     /// Checks that the caller may read a file the record holds, and answers
@@ -457,6 +478,7 @@ impl ObjectService {
         file: Uuid,
         context: MutationContext,
     ) -> Result<Record, ObjectError> {
+        self.refuse_an_assistant()?;
         let mut run = Run::default();
         let result = self
             .restore_file_in((object, record, field), file, context, &mut run)
@@ -494,6 +516,7 @@ impl ObjectService {
         file: Uuid,
         context: MutationContext,
     ) -> Result<(), ObjectError> {
+        self.refuse_an_assistant()?;
         let mut tx = self.begin().await?;
         let found = self
             .file_field(tx.as_mut(), (object, record, field), Need::Change)
@@ -525,7 +548,8 @@ impl ObjectService {
     /// The tracked fields changed since the record's signature was made
     /// (ADR 0055 §8), by the versions of the record and never by times,
     /// which are the phone's and can be turned back. Fields the caller may
-    /// not read are left out.
+    /// not read are left out. Changes history did not record, because the
+    /// object or the field kept none at the time, are said to be there.
     pub async fn changed_after_signing(
         &self,
         object: &str,
@@ -546,13 +570,12 @@ impl ObjectService {
             .first()
             .and_then(|held| held.get("signed_version"))
             .and_then(Value::as_i64);
-        let mut changed = Vec::new();
+        let (mut changed, mut unrecorded) = (Vec::new(), false);
         if let Some(signed) = signed {
             let hidden = self
                 .hidden_fields(tx.as_mut(), &found.access, &found.object)
                 .await?;
-            changed = tx.fields_changed_after(found.record.id, signed).await?;
-            changed.retain(|name| match name.as_str() {
+            let told = |name: &String| match name.as_str() {
                 "name" | "owner" => true,
                 crate::values::NOTES => found.object.notes_enabled,
                 name => {
@@ -560,13 +583,23 @@ impl ObjectService {
                         && found.object.field(name).is_some()
                         && !hidden.contains(name)
                 }
-            });
+            };
+            changed = tx.fields_changed_after(found.record.id, signed).await?;
+            changed.retain(told);
+            // A write that does not say what it changed may have changed
+            // anything. One that changed only what this caller may not read
+            // is not told of, as with the history of such a field.
+            unrecorded = tx
+                .unrecorded_after(found.record.id, signed)
+                .await?
+                .is_none_or(|fields| fields.iter().any(told));
         }
         tx.commit().await?;
         Ok(ChangedAfterSigning {
             signature: held.first().and_then(|held| file_values::file_id(held)),
             tracked: found.object.track_history,
             fields: changed,
+            unrecorded,
         })
     }
 
@@ -693,6 +726,60 @@ pub enum Unprepared {
     File(#[from] FileError),
     #[error(transparent)]
     Objects(#[from] ObjectError),
+}
+
+/// A file that will be added to a record, still without its image.
+#[derive(Clone)]
+pub struct AcceptedFile {
+    id: Uuid,
+    at: DateTime<Utc>,
+    engine: ObjectService,
+    target: FileTarget,
+    held: Map<String, Value>,
+    replaces: Option<Uuid>,
+    context: MutationContext,
+}
+
+impl AcceptedFile {
+    /// The id the file will have.
+    pub fn id(&self) -> Uuid {
+        self.id
+    }
+
+    /// The image on its way to the field, with nothing written yet.
+    pub fn with_image(
+        self,
+        files: &RecordFiles,
+        image: CleanImage,
+    ) -> Result<FileSave, Unprepared> {
+        if self.target.kind != image.kind {
+            return Err(ImageRefused.into());
+        }
+        let mut held = self.held;
+        held.insert("width".into(), json!(image.width));
+        held.insert("height".into(), json!(image.height));
+        held.insert("type".into(), json!(media_type(self.target.kind)));
+        let pending = files
+            .prepare_as(
+                self.id,
+                self.target.record_id,
+                self.target.field_id,
+                image.original,
+                image.preview,
+            )?
+            .added_at(self.at);
+        Ok(FileSave {
+            pending,
+            add: AddFile {
+                engine: self.engine,
+                target: self.target,
+                held,
+                replaces: self.replaces,
+                context: self.context,
+                run: Run::default(),
+            },
+        })
+    }
 }
 
 /// A file being added to a record, with all it takes to try again. While it

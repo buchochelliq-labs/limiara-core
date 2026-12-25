@@ -318,6 +318,7 @@ pub async fn changed_after_signing<H: ObjectsHost>(
             "signature": changed.signature,
             "tracked": changed.tracked,
             "fields": changed.fields,
+            "unrecorded": changed.unrecorded,
         }))
         .into_response(),
         Err(error) => error_response(error),
@@ -332,6 +333,9 @@ pub struct NewSignature {
     signer: String,
     #[serde(default)]
     replaces: Option<Uuid>,
+    /// The version of the record the person signing was shown.
+    #[serde(default)]
+    shown_version: Option<i64>,
 }
 
 /// `POST .../records/{record}/files/{field}`: adds a signature.
@@ -364,6 +368,13 @@ pub async fn add_file<H: ObjectsHost>(
     };
     let Ok(Json(body)) = body else {
         return invalid_body();
+    };
+    let target = match body.shown_version {
+        Some(shown) => match target.shown_at(shown) {
+            Ok(target) => target,
+            Err(error) => return error_response(error),
+        },
+        None => target,
     };
     // Base64 takes four characters for each three bytes.
     if body.image.len() > SIGNATURE_BYTES_MAX.div_ceil(3) * 4 {

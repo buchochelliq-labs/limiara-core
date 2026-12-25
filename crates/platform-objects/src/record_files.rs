@@ -195,6 +195,18 @@ impl RecordFiles {
         original: Vec<u8>,
         preview: Option<Vec<u8>>,
     ) -> Result<PendingFile, FileError> {
+        self.prepare_as(new_file_id()?, record_id, field_id, original, preview)
+    }
+
+    /// [`Self::prepare`], under an id [`new_file_id`] gave.
+    pub(crate) fn prepare_as(
+        &self,
+        id: Uuid,
+        record_id: Uuid,
+        field_id: Uuid,
+        original: Vec<u8>,
+        preview: Option<Vec<u8>>,
+    ) -> Result<PendingFile, FileError> {
         let too_large = |content: &[u8], variant: FileVariant| content.len() > variant.max_bytes();
         if too_large(&original, FileVariant::Original)
             || preview
@@ -203,7 +215,6 @@ impl RecordFiles {
         {
             return Err(FileError::TooLarge);
         }
-        let id = new_file_id()?;
         let key = FileKey::generate()?;
         Ok(PendingFile {
             file: RecordFile {

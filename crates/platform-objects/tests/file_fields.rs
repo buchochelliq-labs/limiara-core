@@ -2,7 +2,9 @@
 //! slice 2), through the engine on SQLite, the only store that keeps files.
 
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
-use platform_objects::file_fields::{SIGNATURE_CHANGED, SIGNATURE_NOT_RESTORED, TOO_MANY_FILES};
+use platform_objects::file_fields::{
+    SHOWN_VERSION_INVALID, SIGNATURE_CHANGED, SIGNATURE_NOT_RESTORED, TOO_MANY_FILES,
+};
 use platform_objects::record_files::{RecordFiles, Unsaved};
 use platform_objects::service::{ListRecords, FILE_FIELDS_UNAVAILABLE};
 use platform_objects::store::{SqliteObjectStore, SQLITE_MIGRATIONS};
@@ -1388,6 +1390,7 @@ async fn what_changed_after_signing_goes_by_versions_with_the_clock_turned_back(
             signature: Some(rui),
             tracked: true,
             fields: vec![PHOTOS.into(), "custom:text".into(), "name".into()],
+            unrecorded: false,
         }
     );
 
@@ -1480,4 +1483,631 @@ async fn a_rule_can_fix_a_signature_and_a_refused_photo_leaves_nothing() {
         ids(Some(&world.removed(&note, PHOTOS).await[0].reference)),
         [photo]
     );
+}
+
+impl World {
+    async fn history_kept(&self, field: Option<&str>, on: bool) {
+        let (object, _) = self.owner.describe(NOTE).await.expect("object");
+        let version = field.map_or(object.version, |field| {
+            object.field(field).expect("field").version
+        });
+        let change = json!({"expected_version": version, "track_history": on});
+        match field {
+            None => {
+                self.owner
+                    .update_object(NOTE, from(change), context())
+                    .await
+                    .expect("object");
+            }
+            Some(field) => {
+                self.owner
+                    .update_field(NOTE, field, from(change), context())
+                    .await
+                    .expect("field");
+            }
+        }
+    }
+
+    async fn changes(&self, engine: &ObjectService, record: &Record) -> ChangedAfterSigning {
+        engine
+            .changed_after_signing(NOTE, &record.public_id, SIGNATURE)
+            .await
+            .expect("changes")
+    }
+
+    /// Changes the workspace's file behind the engine.
+    async fn sql(&self, sql: &str, values: &[String]) {
+        let pool = self.databases.pool(self.tenant).await.expect("pool");
+        let mut query = sqlx::query(sql);
+        for value in values {
+            query = query.bind(value);
+        }
+        query.execute(&pool).await.expect("sql");
+    }
+}
+
+/// Turning history off, editing and turning it on again does not make a
+/// signature look untouched.
+#[tokio::test]
+async fn what_history_did_not_record_after_signing_is_said() {
+    for field in [None, Some("custom:text")] {
+        let world = World::new().await;
+        let note = world.note().await;
+        world.sign(&note, "Ana", None).await;
+        let of = |tracked, fields: &[&str], unrecorded| {
+            (
+                tracked,
+                fields.iter().map(|one| (*one).to_owned()).collect(),
+                unrecorded,
+            )
+        };
+        let seen = || async {
+            let changes = world.changes(&world.owner, &note).await;
+            (changes.tracked, changes.fields, changes.unrecorded)
+        };
+        world.history_kept(field, false).await;
+        assert_eq!(seen().await, of(field.is_some(), &[], false), "{field:?}");
+        world
+            .update(&note, json!({"custom:text": "after"}))
+            .await
+            .expect("edited");
+        world.history_kept(field, true).await;
+        assert_eq!(seen().await, of(true, &[], true), "{field:?}");
+        world
+            .update(&note, json!({"custom:text": "later"}))
+            .await
+            .expect("edited");
+        assert_eq!(seen().await, of(true, &["custom:text"], true), "{field:?}");
+        // Saved without a change, and signed again, there is nothing to say.
+        let held = ids(world.read(&note).await.values.get(SIGNATURE))[0];
+        world.sign(&note, "Ana", Some(held)).await;
+        world
+            .update(&note, json!({"custom:text": "later"}))
+            .await
+            .expect("saved");
+        assert_eq!(seen().await, of(true, &[], false), "{field:?}");
+    }
+}
+
+/// One save that history told only half of.
+#[tokio::test]
+async fn a_save_history_records_in_part_is_said_to_be_so() {
+    let world = World::new().await;
+    world
+        .field(json!({"name": "plain", "label": "Plain", "field_type": "text"}))
+        .await
+        .expect("a field that keeps no history");
+    let note = world.note().await;
+    world.sign(&note, "Ana", None).await;
+    world
+        .update(&note, json!({"custom:text": "x", "custom:plain": "x"}))
+        .await
+        .expect("edited");
+    let changes = world.changes(&world.owner, &note).await;
+    assert_eq!(changes.fields, ["custom:text"]);
+    assert!(changes.unrecorded);
+    // A member who may not read the other field is not told that there was
+    // more, as they are not told of its history.
+    let member = world.member(&[RECORDS_MODIFY_ALL_PERMISSION]);
+    assert!(world.changes(&member, &note).await.unrecorded);
+    let (object, _) = world.owner.describe(NOTE).await.expect("object");
+    let version = object.field("custom:plain").expect("field").version;
+    world
+        .owner
+        .update_field(
+            NOTE,
+            "custom:plain",
+            from(json!({"expected_version": version, "read_permission": "notes.plain.read"})),
+            context(),
+        )
+        .await
+        .expect("hidden");
+    let changes = world.changes(&member, &note).await;
+    assert_eq!(changes.fields, ["custom:text"]);
+    assert!(!changes.unrecorded, "told of a hidden field");
+}
+
+/// Name, owner and notes count too, and a field no longer there does not.
+#[tokio::test]
+async fn deleted_fields_and_notes_turned_off_are_not_said_to_have_changed() {
+    let world = World::new().await;
+    let notes = |on: bool| {
+        let world = &world;
+        async move {
+            let (object, _) = world.owner.describe(NOTE).await.expect("object");
+            let change = json!({"expected_version": object.version, "notes_enabled": on});
+            world
+                .owner
+                .update_object(NOTE, from(change), context())
+                .await
+                .expect("notes");
+        }
+    };
+    let delete = |name: &'static str| {
+        let world = &world;
+        async move {
+            let (object, _) = world.owner.describe(NOTE).await.expect("object");
+            let version = object.field(name).expect("field").version;
+            world
+                .owner
+                .delete_field(NOTE, name, version, context())
+                .await
+                .expect("deleted");
+        }
+    };
+    notes(true).await;
+    for name in ["plain", "other"] {
+        world
+            .field(json!({"name": name, "label": "Plain", "field_type": "text"}))
+            .await
+            .expect("field");
+    }
+    let note = world.note().await;
+    world.sign(&note, "Ana", None).await;
+    world
+        .update(
+            &note,
+            json!({"custom:text": "x", "custom:plain": "x", "notes": "x"}),
+        )
+        .await
+        .expect("edited");
+    let seen = || async {
+        let changes = world.changes(&world.owner, &note).await;
+        (changes.fields, changes.unrecorded)
+    };
+    assert_eq!(
+        seen().await,
+        (vec!["custom:text".to_owned(), "notes".to_owned()], true)
+    );
+    notes(false).await;
+    assert_eq!(seen().await, (vec!["custom:text".to_owned()], true));
+    delete("custom:text").await;
+    assert_eq!(seen().await, (Vec::new(), true));
+    delete("custom:plain").await;
+    assert_eq!(seen().await, (Vec::new(), false));
+    // Notes changed without history: only while they are shown.
+    notes(true).await;
+    world.history_kept(None, false).await;
+    let held = ids(world.read(&note).await.values.get(SIGNATURE))[0];
+    world.sign(&note, "Ana", Some(held)).await;
+    world
+        .update(&note, json!({"notes": "y"}))
+        .await
+        .expect("notes");
+    assert_eq!(seen().await, (Vec::new(), true));
+    notes(false).await;
+    assert_eq!(seen().await, (Vec::new(), false));
+    world
+        .update(&note, json!({"name": "Renamed"}))
+        .await
+        .expect("renamed");
+    assert_eq!(seen().await, (Vec::new(), true));
+}
+
+/// A signature's own history is kept whatever the object keeps.
+#[tokio::test]
+async fn a_signature_does_not_vanish_silently_while_history_is_off() {
+    let world = World::new().await;
+    world.history_kept(None, false).await;
+    let note = world.note().await;
+    let mark = world.sign(&note, "Ana", None).await;
+    world
+        .update(&note, json!({SIGNATURE: null, "custom:text": "x"}))
+        .await
+        .expect("removed");
+    let entries = world.history(&note).await;
+    let told: Vec<_> = entries
+        .iter()
+        .map(|entry| (entry.field.as_deref(), entry.version))
+        .collect();
+    assert_eq!(
+        told,
+        [(Some(SIGNATURE), Some(3)), (Some(SIGNATURE), Some(2))]
+    );
+    assert_eq!(ids(entries[0].old_value.as_ref()), [mark]);
+    assert_eq!(entries[0].new_value, None);
+}
+
+#[tokio::test]
+async fn a_signature_is_of_the_version_that_was_shown() {
+    let world = World::new().await;
+    let note = world.note().await;
+    for text in ["one", "two"] {
+        world
+            .update(&note, json!({"custom:text": text}))
+            .await
+            .expect("edited");
+    }
+    let target = || async {
+        world
+            .owner
+            .file_target(NOTE, &note.public_id, SIGNATURE)
+            .await
+            .expect("target")
+    };
+    for shown in [i64::MIN, -1, 0, 4, i64::MAX] {
+        let refused = target().await.shown_at(shown).expect_err("no such version");
+        assert_eq!(codes(&refused), [SHOWN_VERSION_INVALID], "{shown}");
+    }
+    let mut held = None;
+    for (shown, changed) in [(Some(2), &["custom:text"][..]), (Some(4), &[]), (None, &[])] {
+        let mut to = target().await;
+        if let Some(shown) = shown {
+            to = to.shown_at(shown).expect("a version it had");
+        }
+        let mut save = world
+            .owner
+            .new_file(
+                &world.files,
+                to,
+                CleanImage::signature(png("Ana"), (4, 3)).expect("signature"),
+                FileDetails::Signature {
+                    signer: "Ana".into(),
+                    replaces: held,
+                },
+                context(),
+            )
+            .expect("prepared");
+        held = Some(save.save(&world.files).await.expect("saved").id);
+        assert_eq!(world.changed(&note).await, changed, "{shown:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_assistant_adds_puts_back_and_erases_no_file() {
+    let world = World::new().await;
+    let note = world.note().await;
+    let photo = world.photo(&note, "a joint").await;
+    world
+        .update(&note, json!({PHOTOS: []}))
+        .await
+        .expect("removed");
+    let assistant = world.owner.clone().with_assistant_marker(AssistantMarker {
+        assistant: Assistant::Siri,
+        quick_action: None,
+    });
+    let answers = [
+        assistant
+            .file_target(NOTE, &note.public_id, PHOTOS)
+            .await
+            .map(|_| ()),
+        assistant
+            .restore_file(NOTE, &note.public_id, PHOTOS, photo, context())
+            .await
+            .map(|_| ()),
+        assistant
+            .erase_removed_file(NOTE, &note.public_id, PHOTOS, photo, context())
+            .await,
+    ];
+    for answer in answers {
+        assert!(
+            matches!(answer, Err(ObjectError::PermissionDenied)),
+            "{answer:?}"
+        );
+    }
+    assert_eq!(world.removed(&note, PHOTOS).await.len(), 1);
+}
+
+/// Between asking and saving, the record's or the field's name can have
+/// come to mean another.
+#[tokio::test]
+async fn a_file_is_added_only_where_it_was_meant_to_go() {
+    let world = World::new().await;
+    world
+        .field(json!({"name": "others", "label": "Others", "field_type": "photos"}))
+        .await
+        .expect("field");
+    let (one, other) = (world.note().await, world.note().await);
+    let swap = |table: &'static str, column: &'static str, names: [String; 2]| {
+        let world = &world;
+        async move {
+            let steps = [
+                [&names[0], "swapped"],
+                [&names[1], &names[0]],
+                ["swapped", &names[1]],
+            ];
+            for step in steps {
+                world
+                    .sql(
+                        &format!("UPDATE {table} SET {column} = ?2 WHERE {column} = ?1"),
+                        &step.map(str::to_owned),
+                    )
+                    .await;
+            }
+        }
+    };
+    for (table, column, names) in [
+        (
+            "records",
+            "public_id",
+            [one.public_id.clone(), other.public_id.clone()],
+        ),
+        (
+            "field_definitions",
+            "api_name",
+            [PHOTOS.to_owned(), "custom:others".to_owned()],
+        ),
+    ] {
+        let mut save = world.prepared_photo(&one, table).await;
+        swap(table, column, names.clone()).await;
+        assert!(
+            matches!(
+                save.save(&world.files).await,
+                Err(Unsaved::Refused(ObjectError::NotFound))
+            ),
+            "{table}"
+        );
+        assert_eq!(world.on_disk(), 0);
+        swap(table, column, names).await;
+    }
+    for record in [&one, &other] {
+        assert_eq!(world.read(record).await.version, 1);
+    }
+}
+
+/// An import replaces a record with how it is elsewhere, without files.
+#[tokio::test]
+async fn files_an_import_takes_from_a_record_wait_to_be_erased() {
+    let world = World::new().await;
+    let note = world.note().await;
+    let photo = world.photo(&note, "a joint").await;
+    let mark = world.sign(&note, "Ana", None).await;
+    let held = world.read(&note).await;
+    let imported = platform_objects::import::ImportedRecord {
+        id: held.id,
+        public_id: held.public_id.clone(),
+        values: body(json!({"name": "As it is there"})),
+        owner_id: held.owner_id,
+        version: held.version + 1,
+        created_at: held.created_at,
+        created_by: held.created_by,
+        updated_at: held.updated_at,
+        updated_by: held.updated_by,
+        archived_at: None,
+        deleted_at: None,
+        history: Vec::new(),
+    };
+    world.at(day(3));
+    ObjectService::new(
+        world.store.clone(),
+        ObjectCaller::migrator(world.tenant, Uuid::now_v7()),
+    )
+    .with_own_recycle_bin(world.clock.clone())
+    .replace_imported_records(NOTE, vec![imported], 9, context())
+    .await
+    .expect("replaced");
+    for (field, file) in [(PHOTOS, photo), (SIGNATURE, mark)] {
+        let removed = world.removed(&note, field).await;
+        assert_eq!(removed.len(), 1, "{field}");
+        assert_eq!(removed[0].reference["id"], json!(file));
+        assert_eq!(removed[0].removed_at, day(3));
+    }
+}
+
+/// Removing a file reads the clock, as deleting a record does, so that a
+/// clock set wrong then is noticed when it is set right.
+#[tokio::test]
+async fn removing_a_file_notes_the_clock() {
+    let world = World::new().await;
+    let note = world.note().await;
+    world.photo(&note, "a joint").await;
+    assert!(world
+        .rows("recycle_bin_removal", "seen_at")
+        .await
+        .is_empty());
+    world.at(day(5));
+    world
+        .update(&note, json!({"custom:text": "x"}))
+        .await
+        .expect("no file goes");
+    assert!(world
+        .rows("recycle_bin_removal", "seen_at")
+        .await
+        .is_empty());
+    world
+        .update(&note, json!({PHOTOS: []}))
+        .await
+        .expect("removed");
+    let seen = world.rows("recycle_bin_removal", "seen_at").await;
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].starts_with("2027-01-06T09:00:00"), "{seen:?}");
+}
+
+/// The automations that ran for a photo that was refused say so.
+#[tokio::test]
+async fn the_failed_runs_of_a_refused_photo_are_kept() {
+    let world = World::new().await;
+    world
+        .owner
+        .create_automation(
+            NOTE,
+            from(json!({
+                "name": "stamps", "trigger": "update", "timing": "before_save",
+                "actions": [{"type": "update_record",
+                    "values": [{"field": "custom:text", "formula": "'stamped'"}]}],
+            })),
+            context(),
+        )
+        .await
+        .expect("automation");
+    world
+        .owner
+        .create_validation_rule(
+            NOTE,
+            from(
+                json!({"name": "none", "condition": "ISCHANGED(custom:pictures)",
+                "message": "No"}),
+            ),
+            context(),
+        )
+        .await
+        .expect("rule");
+    let note = world.note().await;
+    let mut save = world.prepared_photo(&note, "a joint").await;
+    assert!(matches!(
+        save.save(&world.files).await,
+        Err(Unsaved::Refused(ObjectError::Validation(_)))
+    ));
+    let (runs, _) = world
+        .owner
+        .automation_runs(NOTE, "stamps", None, 50)
+        .await
+        .expect("runs");
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].outcome, RunOutcome::Failed);
+    assert_eq!(runs[0].record, note.public_id);
+}
+
+/// A copy of a server's workspace takes the rest of an object that has
+/// fields for files, and not those (ADR 0055 §11).
+#[tokio::test]
+async fn a_replica_leaves_out_the_fields_that_hold_files() {
+    let world = World::new().await;
+    let (object, _) = world.owner.describe(NOTE).await.expect("object");
+    let remote =
+        replica_definitions::RemoteObject::from_definition(&object, AccessFlags::FULL, None);
+    assert!(remote.fields.iter().any(|field| field.api_name == PHOTOS));
+    let directory = tempfile::tempdir().expect("dir");
+    let databases = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let device = ObjectService::new(
+        Arc::new(SqliteObjectStore::new(databases)),
+        world.owner.caller().clone(),
+    )
+    .with_file_fields()
+    .with_replica();
+    for _ in 0..2 {
+        device
+            .apply_remote_definitions(std::slice::from_ref(&remote))
+            .await
+            .expect("definitions");
+        let (held, _) = device.describe(NOTE).await.expect("object");
+        assert!(held.field("custom:text").is_some());
+        for field in [PHOTOS, SIGNATURE] {
+            assert!(held.field(field).is_none(), "{field}");
+        }
+    }
+}
+
+/// A report lists what the member who runs it may read, whoever made it.
+#[tokio::test]
+async fn a_report_lists_files_only_for_who_may_read_the_field() {
+    let world = World::new().await;
+    let note = world.note().await;
+    let photo = world.photo(&note, "a joint").await;
+    world.sign(&note, "Ana", None).await;
+    let maker = world.member(&[
+        RECORDS_MODIFY_ALL_PERMISSION,
+        OBJECTS_MANAGE_PERMISSION,
+        REPORTS_MANAGE_PERMISSION,
+    ]);
+    let report = maker
+        .create_report(
+            from(json!({
+                "name": "All of it", "visibility": "workspace",
+                "query": format!("SELECT name, {PHOTOS}, {SIGNATURE} FROM {NOTE}"),
+            })),
+            context(),
+        )
+        .await
+        .expect("report");
+    let member = world.member(&[RECORDS_MODIFY_ALL_PERMISSION]);
+    let (_, result) = member.run_report(report.id, None, None).await.expect("run");
+    assert_eq!(ids(result.rows[0].get(PHOTOS)), [photo]);
+    let told = serde_json::to_string(&result.rows).expect("rows");
+    let keys = world.rows("record_files", "lower(hex(sealing_key))").await;
+    assert!(keys.iter().all(|key| !told.to_lowercase().contains(key)));
+
+    let (object, _) = world.owner.describe(NOTE).await.expect("object");
+    let version = object.field(PHOTOS).expect("photos").version;
+    world
+        .owner
+        .update_field(
+            NOTE,
+            PHOTOS,
+            from(json!({"expected_version": version, "read_permission": "notes.pictures.read"})),
+            context(),
+        )
+        .await
+        .expect("hidden");
+    let refused = member
+        .run_report(report.id, None, None)
+        .await
+        .expect_err("a field that is not there");
+    assert!(
+        codes(&refused)
+            .iter()
+            .all(|code| code.starts_with("query.")),
+        "{refused:?}"
+    );
+}
+
+/// A workspace whose file already holds records, history and photos gets the
+/// columns of this slice: what is there stays, and what it never said is
+/// not made up.
+#[tokio::test]
+async fn an_upgrade_keeps_the_rows_that_are_there() {
+    let mut world = World::new().await;
+    let note = world.note().await;
+    let (kept, gone) = (
+        world.photo(&note, "a joint").await,
+        world.photo(&note, "a tap").await,
+    );
+    world.sign(&note, "Ana", None).await;
+    world
+        .update(&note, json!({PHOTOS: [{"id": kept}]}))
+        .await
+        .expect("removed");
+    let before = world.history(&note).await;
+    {
+        let pool = world.databases.pool(world.tenant).await.expect("pool");
+        for sql in [
+            "ALTER TABLE record_files DROP COLUMN reference",
+            "ALTER TABLE record_history DROP COLUMN version",
+            "ALTER TABLE record_activity DROP COLUMN unrecorded",
+            "DELETE FROM migration_ledger WHERE id LIKE '0082_%' OR id LIKE '0083_%'",
+        ] {
+            sqlx::query(sql).execute(&pool).await.expect(sql);
+        }
+    }
+    world.databases.close_all().await;
+    world.databases = Arc::new(SqliteTenantDatabases::new(
+        world._directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    world.store = Arc::new(SqliteObjectStore::new(world.databases.clone()));
+    world.files = RecordFiles::new(
+        world.store.clone(),
+        Arc::new(world.databases.files().clone()),
+        world.tenant,
+    );
+    world.owner = ObjectService::new(world.store.clone(), world.owner.caller().clone())
+        .with_own_recycle_bin(world.clock.clone())
+        .with_file_fields();
+    let mut after = world.history(&note).await;
+    assert!(after.iter().all(|entry| entry.version.is_none()));
+    for (entry, before) in after.iter_mut().zip(&before) {
+        entry.version = before.version;
+    }
+    assert_eq!(after, before);
+    assert_eq!(ids(world.read(&note).await.values.get(PHOTOS)), [kept]);
+    for file in [kept, gone] {
+        world
+            .files
+            .read(file, FileVariant::Original)
+            .await
+            .expect("still there");
+    }
+    assert!(world.removed(&note, PHOTOS).await.is_empty());
+    let changes = world.changes(&world.owner, &note).await;
+    assert_eq!((changes.fields.len(), changes.unrecorded), (0, true));
+    // And it goes on as any other.
+    world
+        .update(&note, json!({PHOTOS: [], "custom:text": "x"}))
+        .await
+        .expect("saved");
+    assert_eq!(world.removed(&note, PHOTOS).await.len(), 1);
+    assert_eq!(world.changed(&note).await, [PHOTOS, "custom:text"]);
 }

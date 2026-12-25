@@ -3681,12 +3681,18 @@ impl ObjectTx for SqliteObjectTx {
         .await?)
     }
 
-    async fn append_activity(&mut self, entries: &[RecordActivity]) -> Result<(), ObjectError> {
+    async fn append_activity(
+        &mut self,
+        entries: &[RecordActivity],
+        unrecorded: Option<&[String]>,
+    ) -> Result<(), ObjectError> {
+        let unrecorded = unrecorded.map(|fields| encode(&fields)).transpose()?;
         for entry in entries {
             sqlx::query(
                 "INSERT INTO record_activity (tenant_id, id, record_id, object_id, kind, version, \
-                   changed_at, changed_by, correlation_id, source_kind, source_detail) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                   changed_at, changed_by, correlation_id, source_kind, source_detail, \
+                   unrecorded) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             )
             .bind(&self.tenant)
             .bind(entry.id.to_string())
@@ -3699,10 +3705,36 @@ impl ObjectTx for SqliteObjectTx {
             .bind(text(entry.correlation_id))
             .bind(entry.source.map(|source| source.kind.as_str()))
             .bind(entry.source.as_ref().and_then(MutationSource::detail_str))
+            .bind(&unrecorded)
             .execute(&mut *self.tx)
             .await?;
         }
         Ok(())
+    }
+
+    async fn unrecorded_after(
+        &mut self,
+        record_id: Uuid,
+        after: i64,
+    ) -> Result<Option<BTreeSet<String>>, ObjectError> {
+        let rows: Vec<Option<String>> = sqlx::query_scalar(
+            "SELECT unrecorded FROM record_activity \
+             WHERE tenant_id = ?1 AND record_id = ?2 AND version > ?3 \
+               AND (unrecorded IS NULL OR unrecorded <> '[]')",
+        )
+        .bind(&self.tenant)
+        .bind(record_id.to_string())
+        .bind(after)
+        .fetch_all(&mut *self.tx)
+        .await?;
+        let mut fields = BTreeSet::new();
+        for row in rows {
+            let Some(row) = row else { return Ok(None) };
+            fields.extend(
+                serde_json::from_str::<Vec<String>>(&row).map_err(|_| ObjectError::Invariant)?,
+            );
+        }
+        Ok(Some(fields))
     }
 
     async fn record_activity(
