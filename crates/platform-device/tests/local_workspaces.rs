@@ -4437,7 +4437,7 @@ async fn a_signature_is_added_shown_replaced_and_followed_through_the_routes() {
     let (_, changes) = on.call("GET", "/files/custom:mark/changes", None).await;
     assert_eq!(
         changes,
-        json!({"signature": first, "tracked": true, "fields": []})
+        json!({"signature": first, "tracked": true, "fields": [], "unrecorded": false})
     );
     let (_, history) = on.call("GET", "/history", None).await;
     assert_eq!(history["data"][0]["version"], 2, "{history}");
@@ -4548,6 +4548,15 @@ async fn the_page_sends_only_a_signature_and_only_a_good_one() {
             "request.invalid",
         ),
         (with("replaces", json!("../x")), "request.invalid"),
+        (with("shown_version", json!("1")), "request.invalid"),
+        (
+            with("shown_version", json!(0)),
+            "records.shown_version_invalid",
+        ),
+        (
+            with("shown_version", json!(99)),
+            "records.shown_version_invalid",
+        ),
         (json!([]), "request.invalid"),
     ] {
         let (status, refused) = on.call("POST", "/files/custom:mark", Some(body)).await;

@@ -5,7 +5,7 @@
 //! to the request that brought it: from the moment it is accepted it is kept
 //! here, with the sweep's note, until its save is over. A page that goes
 //! away, a phone that locks or a workspace that closes ends the request and
-//! never the image. What could not be saved is tried again as the workspace
+//! never the image, also while a signature's image is still being made again. What could not be saved is tried again as the workspace
 //! opens, at each unlock and about once an hour.
 //!
 //! Everything is saved through the open workspace's own files. Another
@@ -16,12 +16,13 @@
 //! only in memory: it is lost if the app ends first, as ADR 0055 §7 accepts.
 
 use async_trait::async_trait;
-use platform_objects::file_fields::Unprepared;
+use platform_objects::file_fields::{Unprepared, SIGNATURE_BYTES_MAX};
 use platform_objects::record_files::{
-    FileError, FileVariant, RecordFile, RecordFileError, RecordFiles, Unsaved,
+    FileError, FileVariant, RecordFileError, RecordFiles, Unsaved,
 };
 use platform_objects::{
-    CleanImage, FileDetails, FileSave, FileTarget, ImageRefused, MutationContext, ObjectService,
+    AcceptedFile, CleanImage, FileDetails, FileSave, FileTarget, ImageRefused, MutationContext,
+    ObjectService,
 };
 use platform_objects_http::{FileKeeper, NotAdded, SignatureUpload};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,8 +31,12 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-/// The most images that wait at a time.
+/// The most images of one workspace that wait at a time, those being made
+/// again and saved included.
 const WAITING_MAX: usize = 20;
+/// The most of all workspaces, so that images left waiting in others neither
+/// fill the memory nor take this one's whole room at once.
+const WAITING_TOTAL_MAX: usize = 2 * WAITING_MAX;
 
 /// How long a workspace that closes waits for the saves under way. One cut
 /// short keeps its image.
@@ -47,7 +52,21 @@ struct Waiting {
     workspace: Uuid,
     file: Uuid,
     /// Locked through each try, so two never run at once.
-    save: tokio::sync::Mutex<FileSave>,
+    step: tokio::sync::Mutex<Step>,
+}
+
+/// How far an image is.
+enum Step {
+    /// As it came, still to be made again. Untrusted.
+    Received(Box<Received>),
+    Ready(Box<FileSave>),
+}
+
+struct Received {
+    accepted: AcceptedFile,
+    images: Arc<dyn SignatureImages>,
+    /// At most [`SIGNATURE_BYTES_MAX`] bytes.
+    image: Arc<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -63,6 +82,9 @@ struct State {
 pub(crate) struct FileSaves {
     state: Mutex<State>,
     signatures: OnceLock<Arc<dyn SignatureImages>>,
+    /// Held while an image is made again: one at a time, for the memory a
+    /// decoded one takes.
+    cleaning: Arc<tokio::sync::Mutex<()>>,
     /// The workspace changed since its last automatic backup.
     changed: Arc<AtomicBool>,
 }
@@ -72,6 +94,7 @@ impl FileSaves {
         Self {
             state: Mutex::default(),
             signatures: OnceLock::new(),
+            cleaning: Arc::default(),
             changed,
         }
     }
@@ -134,7 +157,9 @@ impl FileSaves {
             &mut state.tasks,
             tokio::spawn(async move {
                 for waiting in again {
-                    if let Err(Unsaved::Refused(_)) = me.save(&files, &waiting).await {
+                    if let Err(NotAdded::Refused(_) | NotAdded::Image) =
+                        me.save(&files, &waiting).await
+                    {
                         tracing::warn!("an image that waited was refused");
                     }
                 }
@@ -149,7 +174,10 @@ impl FileSaves {
             Some((open, files)) if *open == workspace => files.clone(),
             _ => return Err(NotAdded::Failed(FileError::Locked.into())),
         };
-        if state.waiting.len() >= WAITING_MAX {
+        let mine = |waiting: &&Arc<Waiting>| waiting.workspace == workspace;
+        if state.waiting.iter().filter(mine).count() >= WAITING_MAX
+            || state.waiting.len() >= WAITING_TOTAL_MAX
+        {
             return Err(NotAdded::TooManyWaiting);
         }
         Ok(files)
@@ -157,6 +185,7 @@ impl FileSaves {
 
     /// Saves an image that is safe to store, and keeps it until it is saved
     /// or refused, also when nobody waits for this answer any more.
+    #[cfg_attr(not(test), expect(dead_code, reason = "photos come with the capture"))]
     pub(crate) async fn add(
         self: &Arc<Self>,
         engine: &ObjectService,
@@ -165,24 +194,62 @@ impl FileSaves {
         details: FileDetails,
         context: MutationContext,
     ) -> Result<Uuid, NotAdded> {
-        let workspace = engine.caller().tenant_id();
+        self.keep(engine.caller().tenant_id(), |files| {
+            let save = engine.new_file(files, target, image, details, context)?;
+            Ok((save.id(), Step::Ready(Box::new(save))))
+        })
+        .await
+    }
+
+    /// Makes a signature's image again and saves it, as [`Self::add`].
+    pub(crate) async fn add_signature(
+        self: &Arc<Self>,
+        engine: &ObjectService,
+        target: FileTarget,
+        upload: SignatureUpload,
+        context: MutationContext,
+    ) -> Result<Uuid, NotAdded> {
+        let Some(images) = self.signatures.get().cloned() else {
+            return Err(NotAdded::Unavailable);
+        };
+        if upload.image.len() > SIGNATURE_BYTES_MAX {
+            return Err(NotAdded::Image);
+        }
+        self.keep(engine.caller().tenant_id(), |_| {
+            let details = FileDetails::Signature {
+                signer: upload.signer,
+                replaces: upload.replaces,
+            };
+            let accepted = engine.accept_file(target, details, context)?;
+            Ok((
+                accepted.id(),
+                Step::Received(Box::new(Received {
+                    accepted,
+                    images,
+                    image: Arc::new(upload.image),
+                })),
+            ))
+        })
+        .await
+    }
+
+    /// Takes one more image, if there is room, and starts its first try in a
+    /// task of its own.
+    async fn keep(
+        self: &Arc<Self>,
+        workspace: Uuid,
+        accept: impl FnOnce(&RecordFiles) -> Result<(Uuid, Step), Unprepared>,
+    ) -> Result<Uuid, NotAdded> {
         let (answer, answered) = tokio::sync::oneshot::channel();
         let file = {
             let mut state = self.state();
             let files = Self::room(&state, workspace)?;
-            let save = engine
-                .new_file(&files, target, image, details, context)
-                .map_err(|error| match error {
-                    Unprepared::Image(ImageRefused) => NotAdded::Image,
-                    Unprepared::File(error) => NotAdded::Failed(error.into()),
-                    Unprepared::Objects(error) => NotAdded::Refused(error),
-                })?;
+            let (file, step) = accept(&files).map_err(unprepared)?;
             let waiting = Arc::new(Waiting {
                 workspace,
-                file: save.id(),
-                save: tokio::sync::Mutex::new(save),
+                file,
+                step: tokio::sync::Mutex::new(step),
             });
-            let file = waiting.file;
             state.waiting.push(waiting.clone());
             let me = self.clone();
             track(
@@ -193,34 +260,87 @@ impl FileSaves {
             );
             file
         };
-        match answered.await {
-            Ok(Ok(saved)) => Ok(saved.id),
-            Ok(Err(Unsaved::Refused(error))) => Err(NotAdded::Refused(error)),
-            Ok(Err(Unsaved::Kept(error))) => Err(NotAdded::Kept { file, error }),
-            // The workspace closed meanwhile.
-            Err(_) => Err(NotAdded::Kept {
+        // No answer: the workspace closed meanwhile.
+        answered.await.unwrap_or_else(|_| {
+            Err(NotAdded::Kept {
                 file,
                 error: FileError::Locked.into(),
-            }),
+            })
+        })
+    }
+
+    /// One try. The image goes on waiting only when this answers
+    /// [`NotAdded::Kept`], or never answers.
+    async fn save(&self, files: &RecordFiles, waiting: &Waiting) -> Result<Uuid, NotAdded> {
+        let saved = self.try_save(files, waiting).await;
+        match &saved {
+            Err(NotAdded::Kept { error, .. }) => {
+                tracing::warn!(%error, "an image waits to be saved");
+            }
+            _ => self
+                .state()
+                .waiting
+                .retain(|other| other.file != waiting.file),
+        }
+        saved
+    }
+
+    async fn try_save(&self, files: &RecordFiles, waiting: &Waiting) -> Result<Uuid, NotAdded> {
+        let kept = |error| NotAdded::Kept {
+            file: waiting.file,
+            error,
+        };
+        let mut step = waiting.step.lock().await;
+        if let Step::Received(received) = &*step {
+            // Cut short, it is made again from what came at the next try.
+            let clean = self
+                .clean(received)
+                .await
+                .map_err(|error| error.unwrap_or_else(|| kept(FileError::Locked.into())))?;
+            let save = received.accepted.clone().with_image(files, clean);
+            *step = Step::Ready(Box::new(save.map_err(|error| match error {
+                Unprepared::File(error) => kept(error.into()),
+                error => unprepared(error),
+            })?));
+        }
+        let Step::Ready(save) = &mut *step else {
+            return Err(kept(FileError::Locked.into()));
+        };
+        // Before too, for a save cut short as it commits.
+        self.changed.store(true, Ordering::SeqCst);
+        let saved = save.save(files).await;
+        self.changed.store(true, Ordering::SeqCst);
+        match saved {
+            Ok(saved) => Ok(saved.id),
+            Err(Unsaved::Refused(error)) => Err(NotAdded::Refused(error)),
+            Err(Unsaved::Kept(error)) => Err(kept(error)),
         }
     }
 
-    async fn save(&self, files: &RecordFiles, waiting: &Waiting) -> Result<RecordFile, Unsaved> {
-        // Before too, for a save cut short as it commits.
-        self.changed.store(true, Ordering::SeqCst);
-        let saved = waiting.save.lock().await.save(files).await;
-        self.changed.store(true, Ordering::SeqCst);
-        match &saved {
-            Err(Unsaved::Kept(error)) => {
-                tracing::warn!(%error, "an image waits to be saved");
-            }
-            Ok(_) | Err(Unsaved::Refused(_)) => {
-                self.state()
-                    .waiting
-                    .retain(|other| other.file != waiting.file);
-            }
+    /// The image made again, away from the tasks that answer requests.
+    /// `None` when that did not come to an end.
+    async fn clean(&self, received: &Received) -> Result<CleanImage, Option<NotAdded>> {
+        let turn = self.cleaning.clone().lock_owned().await;
+        let (images, image) = (received.images.clone(), received.image.clone());
+        let clean = tokio::task::spawn_blocking(move || {
+            // Until it ends, though nobody may wait for it by then.
+            let _turn = turn;
+            images.clean(&image)
+        });
+        match clean.await {
+            Ok(clean) => clean.map_err(|ImageRefused| Some(NotAdded::Image)),
+            // It would do so every time.
+            Err(error) if error.is_panic() => Err(Some(NotAdded::Image)),
+            Err(_) => Err(None),
         }
-        saved
+    }
+}
+
+fn unprepared(error: Unprepared) -> NotAdded {
+    match error {
+        Unprepared::Image(ImageRefused) => NotAdded::Image,
+        Unprepared::File(error) => NotAdded::Failed(error.into()),
+        Unprepared::Objects(error) => NotAdded::Refused(error),
     }
 }
 
@@ -248,26 +368,8 @@ impl FileKeeper for WorkspaceFiles {
         upload: SignatureUpload,
         context: MutationContext,
     ) -> Result<Uuid, NotAdded> {
-        // Never what came, only what was made of it.
-        let Some(images) = self.saves.signatures.get().cloned() else {
-            return Err(NotAdded::Unavailable);
-        };
-        FileSaves::room(&self.saves.state(), engine.caller().tenant_id())?;
-        let clean = tokio::task::spawn_blocking(move || images.clean(&upload.image))
-            .await
-            .map_err(|_| NotAdded::Image)?
-            .map_err(|ImageRefused| NotAdded::Image)?;
         self.saves
-            .add(
-                engine,
-                target,
-                clean,
-                FileDetails::Signature {
-                    signer: upload.signer,
-                    replaces: upload.replaces,
-                },
-                context,
-            )
+            .add_signature(engine, target, upload, context)
             .await
     }
 }
@@ -286,6 +388,37 @@ mod tests {
 
     const NOTE: &str = "custom:note";
     const PICTURES: &str = "custom:pictures";
+    const MARK: &str = "custom:mark";
+
+    /// Makes images again only while its gate is open.
+    #[derive(Default)]
+    struct Gate {
+        open: AtomicBool,
+        entered: std::sync::atomic::AtomicUsize,
+    }
+
+    impl SignatureImages for Gate {
+        fn clean(&self, image: &[u8]) -> Result<CleanImage, ImageRefused> {
+            self.entered.fetch_add(1, Ordering::SeqCst);
+            // Not for ever: a test that failed must end.
+            for _ in 0..4_000 {
+                if self.open.load(Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_ne!(image, b"broken", "a decoder that fails");
+            CleanImage::signature([&b"\x89PNG\r\n\x1a\n"[..], image].concat(), (4, 3))
+        }
+    }
+
+    fn upload(image: &[u8]) -> SignatureUpload {
+        SignatureUpload {
+            image: image.to_vec(),
+            signer: "Ana".into(),
+            replaces: None,
+        }
+    }
 
     struct Device {
         _directory: tempfile::TempDir,
@@ -295,6 +428,7 @@ mod tests {
         saves: Arc<FileSaves>,
         workspace: Uuid,
         note: String,
+        gate: Arc<Gate>,
     }
 
     fn context() -> MutationContext {
@@ -333,15 +467,17 @@ mod tests {
                 )
                 .await
                 .expect("object");
-            let field = json!({"name": "pictures", "label": "Pictures", "field_type": "photos"});
-            engine
-                .create_field(
-                    NOTE,
-                    serde_json::from_value(field).expect("field"),
-                    context(),
-                )
-                .await
-                .expect("field");
+            for (name, kind) in [("pictures", "photos"), ("mark", "signature")] {
+                let field = json!({"name": name, "label": name, "field_type": kind});
+                engine
+                    .create_field(
+                        NOTE,
+                        serde_json::from_value(field).expect("field"),
+                        context(),
+                    )
+                    .await
+                    .expect("field");
+            }
             let name = json!({"name": "A"}).as_object().expect("object").clone();
             let note = engine
                 .create_record(NOTE, &name, context())
@@ -351,6 +487,8 @@ mod tests {
             let files = RecordFiles::new(store, Arc::new(databases.files().clone()), workspace);
             let saves = Arc::new(FileSaves::new(Arc::default()));
             saves.open(workspace, files.clone());
+            let gate = Arc::new(Gate::default());
+            saves.set_signature_images(gate.clone());
             Self {
                 _directory: directory,
                 databases,
@@ -359,6 +497,7 @@ mod tests {
                 saves,
                 workspace,
                 note,
+                gate,
             }
         }
 
@@ -380,6 +519,45 @@ mod tests {
             self.saves
                 .add(&self.engine, target, image, details, context())
                 .await
+        }
+
+        /// Sends a signature through the workspace's own route.
+        async fn sign(&self, image: &[u8]) -> Result<Uuid, NotAdded> {
+            let target = self
+                .engine
+                .file_target(NOTE, &self.note, MARK)
+                .await
+                .expect("target");
+            WorkspaceFiles {
+                saves: self.saves.clone(),
+                files: self.files.clone(),
+            }
+            .add_signature(&self.engine, target, upload(image), context())
+            .await
+        }
+
+        /// Starts one and answers once its image is being made again.
+        async fn signing(self: &Arc<Self>) -> JoinHandle<Result<Uuid, NotAdded>> {
+            let device = self.clone();
+            let before = self.gate.entered.load(Ordering::SeqCst);
+            let signing = tokio::spawn(async move { device.sign(b"one").await });
+            while self.gate.entered.load(Ordering::SeqCst) == before {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            signing
+        }
+
+        fn open_gate(&self) {
+            self.gate.open.store(true, Ordering::SeqCst);
+        }
+
+        async fn signed(&self) -> Option<Uuid> {
+            let note = self
+                .engine
+                .get_record(NOTE, &self.note, false)
+                .await
+                .expect("record");
+            Uuid::parse_str(note.values.get(MARK)?["id"].as_str()?).ok()
         }
 
         async fn held(&self) -> Vec<Uuid> {
@@ -511,6 +689,109 @@ mod tests {
             device.add(target, "more").await,
             Err(NotAdded::TooManyWaiting)
         ));
+        device.saves.close().await;
+        device.databases.close_all().await;
+    }
+
+    /// The page went away while the image was being made again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_that_ends_while_its_image_is_made_again_loses_nothing() {
+        let device = Arc::new(Device::new().await);
+        let signing = device.signing().await;
+        signing.abort();
+        let _ = signing.await;
+        device.open_gate();
+        device.settled().await;
+        assert!(device.signed().await.is_some());
+        device.saves.close().await;
+        device.databases.close_all().await;
+    }
+
+    /// The phone locks, or the workspace closes, while an image is being
+    /// made again: the page is told it is kept, and it is saved once after.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lock_or_a_close_while_an_image_is_made_again_keeps_it() {
+        let device = Arc::new(Device::new().await);
+        let signing = device.signing().await;
+        device.databases.suspend().await;
+        device.open_gate();
+        let Err(NotAdded::Kept { file, .. }) = signing.await.expect("answered") else {
+            panic!("kept through a lock");
+        };
+        device.databases.resume().await;
+        device.saves.retry();
+        device.settled().await;
+        assert_eq!(device.signed().await, Some(file));
+        device.saves.close().await;
+        device.databases.close_all().await;
+
+        let device = Arc::new(Device::new().await);
+        let signing = device.signing().await;
+        device.saves.close().await;
+        let Err(NotAdded::Kept { file, .. }) = signing.await.expect("answered") else {
+            panic!("kept through a close");
+        };
+        assert_eq!(device.signed().await, None);
+        device.open_gate();
+        device.saves.open(device.workspace, device.files.clone());
+        device.settled().await;
+        assert_eq!(device.signed().await, Some(file));
+        device.saves.close().await;
+        device.databases.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn an_image_that_is_refused_waits_for_nothing() {
+        let device = Device::new().await;
+        device.open_gate();
+        for image in [&b"broken"[..], &vec![b'a'; SIGNATURE_BYTES_MAX + 1]] {
+            assert!(matches!(device.sign(image).await, Err(NotAdded::Image)));
+            assert!(device.saves.state().waiting.is_empty());
+        }
+        device.sign(b"one").await.expect("the next is taken");
+        device.saves.close().await;
+        device.databases.close_all().await;
+    }
+
+    /// Images being made again have a place like those that wait, one is
+    /// made at a time, and each workspace has its own places, up to a total.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn images_being_made_again_count_and_workspaces_do_not_crowd_each_other() {
+        let device = Arc::new(Device::new().await);
+        let mut signing = vec![device.signing().await];
+        for _ in 1..WAITING_MAX {
+            let device = device.clone();
+            signing.push(tokio::spawn(async move { device.sign(b"one").await }));
+        }
+        while device.saves.state().waiting.len() < WAITING_MAX {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(matches!(
+            device.sign(b"more").await,
+            Err(NotAdded::TooManyWaiting)
+        ));
+        assert_eq!(device.gate.entered.load(Ordering::SeqCst), 1);
+        {
+            let mut state = device.saves.state();
+            let another = Uuid::now_v7();
+            state.open = Some((another, device.files.clone()));
+            FileSaves::room(&state, another).expect("another workspace's own places");
+            // As many again, of other workspaces.
+            let more: Vec<_> = state.waiting.clone();
+            state.waiting.extend(more);
+            assert!(matches!(
+                FileSaves::room(&state, another),
+                Err(NotAdded::TooManyWaiting)
+            ));
+            state.waiting.truncate(WAITING_MAX);
+            state.open = Some((device.workspace, device.files.clone()));
+        }
+        device.open_gate();
+        let mut saved = 0;
+        for signing in signing {
+            saved += usize::from(signing.await.expect("answered").is_ok());
+        }
+        assert_eq!(saved, 1, "the others were not asked to replace it");
         device.saves.close().await;
         device.databases.close_all().await;
     }

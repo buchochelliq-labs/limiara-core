@@ -461,3 +461,34 @@ fn object_meta(body: ObjectBody) -> ObjectMeta {
             .collect(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Photos and signatures are not offered to an assistant, though the
+    /// member may read and change them (ADR 0055 §1).
+    #[test]
+    fn an_assistant_is_not_offered_fields_that_hold_files() {
+        let fields: Vec<Value> = ["text", "photos", "signature"]
+            .iter()
+            .map(|kind| {
+                json!({"api_name": format!("custom:{kind}"), "label": kind,
+                    "field_type": kind, "access": {"read": true, "edit": true}})
+            })
+            .collect();
+        let body = json!({
+            "api_name": "custom:note", "label": "Note", "plural_label": "Notes",
+            "name_label": "Name", "fields": fields,
+            "access": {"read": true, "create": true, "edit": true, "delete": true},
+        });
+        let meta = object_meta(serde_json::from_value(body).expect("an object"));
+        let offered: Vec<&str> = meta
+            .fields
+            .iter()
+            .map(|field| field.api_name.as_str())
+            .collect();
+        assert_eq!(offered, ["custom:text"]);
+    }
+}
