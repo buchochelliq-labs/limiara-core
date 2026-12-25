@@ -437,6 +437,36 @@ home. It is presentational only.
 - **Without apps.** A workspace whose plugins declare no app gets one
   "All features" app listing every enabled feature, as today.
 
+Decided by the product owner (2026-12-25): with Field Service on, Limiara
+opens in Jobs rather than Sales; customers are in the Jobs menu; and each
+member can choose which app opens. As built:
+
+- **The first app.** An app may declare `order`, 1 to 1000. The host sends
+  the apps lowest first, those without an order after them, then by plugin
+  id, then as their plugin declares them, so a server and a phone agree.
+  The shell opens the first when the member has chosen none, and names no
+  plugin. Jobs declares 10 and Sales none: a workspace without Field Service
+  is unchanged. An order arranges; it grants nothing.
+- **The choice in Settings.** **Settings → Open the app in** lists the apps
+  the member can use and marks the default. It is hidden when there is only
+  one, as with only Field Service and Contacts on: Jobs then covers every
+  entry, so there is no **All features** either, and a stored choice of it is
+  skipped. The member's default is still kept in browser storage and not on the
+  server as **Default** above intends, so it and the device choice reach
+  equally far. Settings therefore shows one choice, and making it replaces
+  both. The app menu keeps its two. Switching apps is for the visit and
+  changes neither.
+- **Customers in Jobs.** Jobs lists Contacts' people and organisations after
+  its own items, as optional dependency items: absent while Contacts is off,
+  not yet on the engine or not readable by the member. They come last so the
+  phone's bar keeps Today, Requests, Jobs and Visits. The visits calendar,
+  which was the fifth tab, joins customers in **More** while they are listed.
+  A server workspace whose navigation keeps the Contacts pages (ADR 0035 §3)
+  has its apps' items for people and organisations opened there too.
+- **An app needs something of its own.** An app that lists its plugin's own
+  objects or reports is offered only to a member who can read one of them.
+  Otherwise reading people alone would offer Jobs, and open it first.
+
 ### 7. The Field Service plugin
 
 `plugins/field-service` (`platform.fieldservice`) is manifest-only, like

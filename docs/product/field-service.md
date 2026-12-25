@@ -30,19 +30,41 @@ deleted. Enabling it again brings everything back unchanged.
 
 ## The Jobs app
 
-Field Service brings the **Jobs** app (ADR 0041 §6), which a member picks
-from the app switcher next to the workspace name. Its rail holds, in order:
+Field Service brings the **Jobs** app (ADR 0041 §6). It is the app Limiara
+opens in while Field Service is on, unless you choose another in
+**Settings → Open the app in**. You can switch apps at any time from the
+switcher next to the workspace name, or at the top of the menu on a phone;
+that lasts until Limiara next starts. Jobs holds, in order:
 
 - **Requests**, the request list;
 - **Jobs**, the job list;
 - **Visits**, the visit list;
 - **Visits calendar**, the schedule: visits on the calendar from their
-  scheduled start to their end; moving one moves both.
+  scheduled start to their end; moving one moves both;
+- **People** and **Organisations**, your customers, while Contacts is on and
+  you may see them. In a workspace on a server they appear here once its
+  contacts have [moved to the object engine](../adr/0035-contacts-on-the-object-engine.md);
+  until then they stay under **All features**. They open the same pages as
+  there, so a workspace that arranged its Contacts pages keeps them.
+
+On a phone the bar at the bottom shows Today, Requests, Jobs and Visits.
+While your customers are listed, they and the calendar are under **More**,
+where **Edit tabs** puts any of them in the bar. Otherwise the calendar is
+the fifth button.
+
+Your choice of app is kept in this browser or on this device, for one
+workspace. A backup does not hold it: restored on another phone, the
+workspace opens in Jobs until you choose again.
+
+**All features** and **Open the app in** are there only while there is
+something else to open. With only Field Service and Contacts on, Jobs has
+everything, so neither is shown and the app opens in Jobs, whatever was
+chosen before.
 
 Like every app, Jobs only arranges navigation and grants nothing. Each
 member sees only the items whose objects they may read, and a member who
-may read none of them is not offered the app. Requests, jobs and visits
-stay under **All features** too.
+may read no requests, jobs or visits is not offered the app. Its items are
+under **All features** too, while that is shown.
 
 Jobs opens on its Today home (ADR 0041 §5, §7): the greeting, then its
 cards, then its items under **In Jobs**. It lists five cards, in this
@@ -387,7 +409,7 @@ take them from a plugin:
 - a visit's address filled from its job's site address, and the client's name and
   phone from the job's customer;
 - checklist items that follow their visit's sharing;
-- clients in the Jobs app, and a map of more than today's visits;
+- in the Jobs app, a map of more than today's visits;
 - areas and the Office and Technician role templates;
 - Portuguese labels;
 - signature and photos, which are being built ([ADR 0055](../adr/0055-photos-and-signatures.md)).
