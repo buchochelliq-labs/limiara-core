@@ -1600,7 +1600,8 @@ pub const FILE_KEYS_TABLE: &str = "record_files";
 
 /// Erases files of workspace `?1`, to be narrowed: the key goes, and what
 /// it says the file held. The row stays, as a marker.
-const ERASE: &str = "UPDATE record_files SET sealing_key = NULL, sha256 = NULL \
+const ERASE: &str = "UPDATE record_files SET sealing_key = NULL, sha256 = NULL, \
+     reference = NULL \
      WHERE tenant_id = ?1 AND sealing_key IS NOT NULL";
 
 /// The files that wait to be erased in workspace `?1` since before `?2`:
@@ -1633,7 +1634,7 @@ const NO_LIMIT: &str = "9999-12-31T23:59:59.999999Z";
 /// `?3`.
 pub(crate) fn erase_removed_sql() -> String {
     format!(
-        "{HELD} UPDATE record_files SET sealing_key = NULL, sha256 = NULL \
+        "{HELD} UPDATE record_files SET sealing_key = NULL, sha256 = NULL, reference = NULL \
          WHERE tenant_id = ?1 AND sealing_key IS NOT NULL \
            AND id IN ({WAITING_FILES} ORDER BY 1 LIMIT ?3) RETURNING id"
     )
@@ -3640,8 +3641,8 @@ impl ObjectTx for SqliteObjectTx {
             sqlx::query(
                 "INSERT INTO record_history (tenant_id, id, record_id, object_id, kind, field, \
                    old_value, new_value, changed_at, changed_by, correlation_id, source_kind, \
-                   source_detail) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                   source_detail, version) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             )
             .bind(&self.tenant)
             .bind(entry.id.to_string())
@@ -3656,10 +3657,28 @@ impl ObjectTx for SqliteObjectTx {
             .bind(text(entry.correlation_id))
             .bind(entry.source.map(|source| source.kind.as_str()))
             .bind(entry.source.as_ref().and_then(MutationSource::detail_str))
+            .bind(entry.version)
             .execute(&mut *self.tx)
             .await?;
         }
         Ok(())
+    }
+
+    async fn fields_changed_after(
+        &mut self,
+        record_id: Uuid,
+        after: i64,
+    ) -> Result<Vec<String>, ObjectError> {
+        Ok(sqlx::query_scalar(
+            "SELECT DISTINCT field FROM record_history \
+             WHERE tenant_id = ?1 AND record_id = ?2 AND version > ?3 \
+               AND field IS NOT NULL ORDER BY field",
+        )
+        .bind(&self.tenant)
+        .bind(record_id.to_string())
+        .bind(after)
+        .fetch_all(&mut *self.tx)
+        .await?)
     }
 
     async fn append_activity(&mut self, entries: &[RecordActivity]) -> Result<(), ObjectError> {
@@ -3740,7 +3759,7 @@ impl ObjectTx for SqliteObjectTx {
     ) -> Result<Vec<HistoryEntry>, ObjectError> {
         let mut sql: QueryBuilder<Sqlite> = QueryBuilder::new(
             "SELECT id, record_id, object_id, kind, field, old_value, new_value, changed_at, \
-             changed_by, correlation_id, source_kind, source_detail FROM record_history \
+             changed_by, correlation_id, source_kind, source_detail, version FROM record_history \
              WHERE tenant_id = ",
         );
         sql.push_bind(self.tenant.clone())
@@ -3781,6 +3800,7 @@ impl ObjectTx for SqliteObjectTx {
                         row.try_get::<Option<String>, _>("source_detail")?
                             .as_deref(),
                     ),
+                    version: row.try_get("version")?,
                 })
             })
             .collect()
@@ -7419,6 +7439,10 @@ impl ObjectTx for SqliteObjectTx {
         Ok(())
     }
 
+    fn keeps_files(&self) -> bool {
+        true
+    }
+
     async fn add_record_file(&mut self, file: &RecordFile) -> Result<(), ObjectError> {
         let size = |bytes: u64| i64::try_from(bytes).map_err(|_| ObjectError::Invariant);
         sqlx::query(
@@ -7487,7 +7511,7 @@ impl ObjectTx for SqliteObjectTx {
         at: Option<DateTime<Utc>>,
     ) -> Result<bool, ObjectError> {
         let changed = sqlx::query(
-            "UPDATE record_files SET removed_at = ?3 \
+            "UPDATE record_files SET removed_at = ?3, reference = NULL \
              WHERE tenant_id = ?1 AND id = ?2 AND sealing_key IS NOT NULL",
         )
         .bind(&self.tenant)
@@ -7497,6 +7521,47 @@ impl ObjectTx for SqliteObjectTx {
         .await?
         .rows_affected();
         Ok(changed == 1)
+    }
+
+    async fn keep_file_reference(
+        &mut self,
+        id: Uuid,
+        reference: &Value,
+    ) -> Result<(), ObjectError> {
+        sqlx::query(
+            "UPDATE record_files SET reference = ?3 WHERE tenant_id = ?1 AND id = ?2 \
+             AND sealing_key IS NOT NULL AND removed_at IS NOT NULL",
+        )
+        .bind(&self.tenant)
+        .bind(id.to_string())
+        .bind(encode(reference)?)
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn removed_files(
+        &mut self,
+        record_id: Uuid,
+        field_id: Uuid,
+    ) -> Result<Vec<(Value, DateTime<Utc>)>, ObjectError> {
+        let rows = sqlx::query(
+            "SELECT reference, removed_at FROM record_files \
+             WHERE tenant_id = ?1 AND record_id = ?2 AND field_id = ?3 \
+               AND reference IS NOT NULL ORDER BY removed_at DESC, id DESC",
+        )
+        .bind(&self.tenant)
+        .bind(record_id.to_string())
+        .bind(field_id.to_string())
+        .fetch_all(&mut *self.tx)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let reference = serde_json::from_str(&row.try_get::<String, _>("reference")?)
+                    .map_err(|_| ObjectError::Invariant)?;
+                Ok((reference, time(row, "removed_at")?))
+            })
+            .collect()
     }
 
     async fn keyed_files(&mut self, ids: &[Uuid]) -> Result<Vec<Uuid>, ObjectError> {

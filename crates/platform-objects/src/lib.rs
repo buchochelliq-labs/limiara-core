@@ -42,6 +42,8 @@ pub mod device_pins;
 pub mod drafts;
 pub mod events;
 pub mod field_security;
+pub mod file_fields;
+pub mod file_values;
 pub mod formula;
 pub mod formula_fields;
 pub mod guided_creates;
@@ -112,6 +114,10 @@ pub use drafts::{
     DRAFT_EXPIRY_DAYS_MIN,
 };
 pub use field_security::{FieldAccess, FieldSecurity, FIELD_NOT_WRITABLE};
+pub use file_fields::{
+    ChangedAfterSigning, CleanImage, FileDetails, FileSave, FileTarget, ImageRefused, PhotoSource,
+    RemovedFile, Unprepared,
+};
 pub use guided_creates::{
     PluginGuidedCreateIssue, ResolvedCreateOption, ResolvedCreateRecord, ResolvedGuidedCreate,
     ResolvedGuidedStep, ResolvedRelationship, ResolvedSet,

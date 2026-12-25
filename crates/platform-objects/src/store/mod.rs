@@ -307,6 +307,14 @@ pub trait ObjectTx: Send {
     async fn delete_shares(&mut self, record_id: Uuid) -> Result<u64, ObjectError>;
     /// Appends history entries (ADR 0017); history is never changed.
     async fn append_history(&mut self, entries: &[HistoryEntry]) -> Result<(), ObjectError>;
+    /// The fields a record's history says changed after version `after`, in
+    /// order of their names. Entries that do not say their version are not
+    /// among them.
+    async fn fields_changed_after(
+        &mut self,
+        record_id: Uuid,
+        after: i64,
+    ) -> Result<Vec<String>, ObjectError>;
     /// A record's history, newest first, strictly before `before`, fetching
     /// one more than `limit` so the service knows whether more follow.
     async fn record_history(
@@ -1235,6 +1243,11 @@ pub trait ObjectTx: Send {
     // Only a workspace whose database is on this device keeps files so far.
     // The defaults are a store without them: it takes none and has none.
 
+    /// Whether this store keeps files, and so fields that hold them.
+    fn keeps_files(&self) -> bool {
+        false
+    }
+
     /// Ties a sealed file to its record and field, with its key.
     async fn add_record_file(&mut self, _file: &RecordFile) -> Result<(), ObjectError> {
         Err(ObjectError::Conflict(FILES_UNAVAILABLE))
@@ -1253,6 +1266,24 @@ pub trait ObjectTx: Send {
         _at: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Result<bool, ObjectError> {
         Ok(false)
+    }
+    /// Keeps the reference a record held to a file it no longer holds, until
+    /// the file is held again or erased ([`ObjectTx::set_file_removed`]).
+    async fn keep_file_reference(
+        &mut self,
+        _id: Uuid,
+        _reference: &serde_json::Value,
+    ) -> Result<(), ObjectError> {
+        Ok(())
+    }
+    /// The references kept of the files a record's field no longer holds and
+    /// that are not erased, with when it stopped, the last first.
+    async fn removed_files(
+        &mut self,
+        _record_id: Uuid,
+        _field_id: Uuid,
+    ) -> Result<Vec<(serde_json::Value, chrono::DateTime<chrono::Utc>)>, ObjectError> {
+        Ok(Vec::new())
     }
     /// Which of `ids` still hold a key, so may be read.
     async fn keyed_files(&mut self, _ids: &[Uuid]) -> Result<Vec<Uuid>, ObjectError> {

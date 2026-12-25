@@ -434,7 +434,8 @@ fn object_meta(body: ObjectBody) -> ObjectMeta {
             .filter_map(|field| {
                 // Without an access entry the route gave no field rights:
                 // the field is left out rather than assumed readable.
-                let access = field.access?;
+                // Photos and signatures are never offered (ADR 0055 §1).
+                let access = field.access.filter(|_| !field.field_type.holds_files())?;
                 access.read.then(|| FieldMeta {
                     api_name: field.api_name,
                     label: field.label,

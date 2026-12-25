@@ -77,6 +77,12 @@ fn field_problem(
             "formula and roll-up summary fields are computed and cannot be chosen or preset".into(),
         ));
     }
+    if field.field_type.holds_files() {
+        return Some((
+            "quick_actions.field_not_allowed",
+            "a photo or a signature is saved at once, not with a form".into(),
+        ));
+    }
     if target_field == Some(api_name) {
         return Some((
             "quick_actions.field_not_allowed",

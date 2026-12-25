@@ -28,9 +28,14 @@ pub(crate) fn field_type(kind: FieldType) -> Type {
         FieldType::Date => Type::Date,
         FieldType::DateTime => Type::DateTime,
         FieldType::MultiPicklist | FieldType::TextList => Type::Multi,
+        FieldType::Photos | FieldType::Signature => Type::Files,
         _ => Type::Text,
     }
 }
+
+/// What a formula may ask of a field that holds files (ADR 0055 §1).
+pub(crate) const FILES_ONLY: &str =
+    "formulas can only ask ISBLANK and ISCHANGED of photos or a signature";
 
 /// Formulas cannot use a related-to field: its target may be a record of
 /// any of several objects (ADR 0033 §1).
@@ -404,6 +409,9 @@ impl<'a> Catalog<'a> {
             ExprKind::Binary(op, left, right) => {
                 let (left_node, left_ty) = self.check(left)?;
                 let (right_node, right_ty) = self.check(right)?;
+                if left_ty == Type::Files || right_ty == Type::Files {
+                    return Err(mismatch(FILES_ONLY.into()));
+                }
                 let ty = binary_type(*op, left_ty, right_ty).ok_or_else(|| {
                     mismatch(format!(
                         "'{}' cannot combine {} and {}",
@@ -681,6 +689,11 @@ impl<'a> Catalog<'a> {
         let mut types = Vec::new();
         for argument in arguments {
             let (node, ty) = self.check(argument)?;
+            // `NULL` matches any type, so a function that takes either
+            // would hand the files on.
+            if ty == Type::Files && function != Function::IsBlank {
+                return Err(FormulaError::new(argument.position, FILES_ONLY));
+            }
             nodes.push(node);
             types.push(ty);
         }
