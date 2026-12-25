@@ -4,7 +4,7 @@
 
 ## Status
 
-Proposed (2026-12-22). Both slices are built: the setting (slice 1) and
+Built (proposed 2026-12-22). Both slices are in: the setting (slice 1) and
 the New Contact screen from a record (slice 2); see As built.
 Builds on ADR 0040 (local capabilities), ADR 0041 (field service), ADR 0046
 (guided create, Pick from Contacts and the workspace settings it added) and

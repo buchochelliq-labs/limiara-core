@@ -1,5 +1,6 @@
 import React, {useEffect, useState} from 'react';
 import {AddressInput} from './AddressField';
+import {DeleteButton, keepOther, useSectionOutcome, type SectionDelete} from './AskedDelete';
 import {Alert, Badge, Button, Select, Skeleton, TagInput, TextField} from '../components/ui';
 import {useT} from '../i18n';
 import {formatValue, holdsReference, quickActionsMax, referenceTargets, type ObjectDescription, type ObjectField, type ObjectsClient, type QuickAction, type QuickActionKind, type ValidationIssue} from './api';
@@ -9,7 +10,7 @@ import {Issues, issuesText} from './issues';
 import {PhoneInput} from './PhoneInput';
 import {suggestName} from './names';
 
-type Client = Pick<ObjectsClient, 'quickActions' | 'createQuickAction' | 'updateQuickAction' | 'deleteQuickAction' | 'listObjects' | 'describe' | 'checkValue'>;
+type Client = Pick<ObjectsClient, 'quickActions' | 'createQuickAction' | 'updateQuickAction' | 'listObjects' | 'describe' | 'checkValue'>;
 type ActionLoad = {status: 'loading'} | {status: 'ready'; actions: QuickAction[]} | {status: 'failed'};
 
 /** A child object that can take a create action: one of its lookup or master-detail fields points at this object. */
@@ -46,7 +47,7 @@ function useTargets(client: Client, apiName: string): {status: 'loading' | 'read
 }
 
 /** Quick actions (ADR 0032): record-page shortcuts that update chosen fields or create a related record. */
-export function QuickActions({client, object, onNotice, onChanged}: {client: Client; object: ObjectDescription; onNotice: (message: string) => void; onChanged?: () => void}) {
+export function QuickActions({client, object, deletion, onNotice, onChanged}: {client: Client; object: ObjectDescription; deletion: SectionDelete<QuickAction>; onNotice: (message: string) => void; onChanged?: () => void}) {
   const [load, setLoad] = useState<ActionLoad>({status: 'loading'});
   const [attempt, setAttempt] = useState(0);
   const [editing, setEditing] = useState<QuickAction | 'new' | null>(null);
@@ -59,16 +60,9 @@ export function QuickActions({client, object, onNotice, onChanged}: {client: Cli
       .then(actions => { if (!controller.signal.aborted) setLoad({status: 'ready', actions}); })
       .catch(() => { if (!controller.signal.aborted) setLoad({status: 'failed'}); });
     return () => controller.abort();
-  }, [client, object.apiName, attempt]);
+  }, [client, object.apiName, attempt, deletion.revision]);
   const reload = (message: string) => { setEditing(null); onNotice(message); setAttempt(value => value + 1); onChanged?.(); };
-  const remove = async (action: QuickAction) => {
-    try {
-      await client.deleteQuickAction(object.apiName, action.name, action.version);
-      reload(`${action.label} was deleted.`);
-    } catch (reason) {
-      onNotice(issuesText(reason, `${action.label} could not be deleted.`).message);
-    }
-  };
+  const {heading, notice} = useSectionOutcome(deletion, load, action => setEditing(keepOther(action)));
   const targetOf = (action: QuickAction) => targets.targets.find(target => target.object.apiName === action.targetObject && target.field.apiName === action.targetField);
   const formOf = (action: QuickAction) => action.kind === 'update' ? object : targetOf(action)?.object;
   const fieldName = (form: ObjectDescription | undefined, apiName: string) => apiName === 'name' ? form?.nameLabel ?? 'Name' : form?.fields.find(field => field.apiName === apiName)?.label ?? apiName;
@@ -78,7 +72,8 @@ export function QuickActions({client, object, onNotice, onChanged}: {client: Cli
   };
   const full = load.status === 'ready' && load.actions.length >= quickActionsMax;
   return <section className="object-section" aria-labelledby="quick-actions-heading">
-    <div className="object-section__header"><h2 id="quick-actions-heading">Quick actions</h2>{editing === null && load.status === 'ready' && !full && <Button size="small" onClick={() => setEditing('new')}>New quick action</Button>}</div>
+    <div className="object-section__header"><h2 id="quick-actions-heading" ref={heading} tabIndex={-1}>Quick actions</h2>{editing === null && load.status === 'ready' && !full && <Button size="small" onClick={() => setEditing('new')}>New quick action</Button>}</div>
+    {notice}
     <p>Buttons on each {object.label.toLowerCase()} page, next to Edit and Delete. An action asks only for its fields and applies its presets. It grants nothing: members see it only where they could already edit the record or create the related one.</p>
     {full && <p className="object-form__meta">This object has the most quick actions it can have ({quickActionsMax}). Delete one to add another.</p>}
     {editing !== null && <QuickActionForm key={editing === 'new' ? 'new' : `${editing.name}@${editing.version}`} client={client} object={object} action={editing === 'new' ? null : editing} targets={targets} onCancel={() => setEditing(null)} onSaved={reload} />}
@@ -102,7 +97,7 @@ export function QuickActions({client, object, onNotice, onChanged}: {client: Cli
             ? <span className="object-form__meta">{t('objects.plugin.kept', {plugin: action.ownerPlugin})}</span>
             : <>
               <Button size="small" variant="quiet" aria-label={`Edit ${action.label}`} onClick={() => setEditing(action)}>Edit</Button>
-              <Button size="small" variant="quiet" aria-label={`Delete ${action.label}`} onClick={() => void remove(action)}>Delete</Button>
+              <DeleteButton deletion={deletion} item={action} itemKey={action.name} name={action.label} />
             </>}
           </td>
         </tr>;

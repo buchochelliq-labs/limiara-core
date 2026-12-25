@@ -1,9 +1,9 @@
 manifest_version = 1
 id = "platform.fieldservice"
 name = "Field Service"
-version = "0.1.15"
+version = "0.1.18"
 source_language = "en"
-description = "Requests, jobs, visits and their checklists, each on a path (ADR 0041)"
+description = "Requests, jobs, visits and their checklists, each on a path"
 # A manifest-only plugin, like Sales and Activities (ADR 0033 §3): it links no
 # backend code. Its objects are engine objects the kernel installs through
 # the object engine, so every read and write goes through the engine's
@@ -41,10 +41,10 @@ distribution = "core-oob"
 source_repository = "https://github.com/buchochelliq-labs/limiara-core"
 source_revision = "f503016005d488a5ead676f7aea899b5156703d9"
 build_provenance = "https://github.com/buchochelliq-labs/limiara-core/attestations/platform.fieldservice.intoto.jsonl"
-artifact_digest = "sha256:c3bb3f81ebbc6823a459a827218137096f4ab1c5dd0d04687f397eab05258788"
+artifact_digest = "sha256:b0e24de853c3612eb29d274c951d124b2953ff455de97160a9a086fe9468ca0c"
 artifact_path = "artifact/native.link"
-signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.15/platform.fieldservice.sig"
-sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.15/platform.fieldservice.spdx.json"
+signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.18/platform.fieldservice.sig"
+sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.18/platform.fieldservice.spdx.json"
 
 # Its records live in the object engine, which both stores host.
 [storage]

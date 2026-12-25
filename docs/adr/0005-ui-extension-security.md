@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed by issue #65. Accept after the executable spike and security review pass.
+Built in part (proposed by issue #65): `crates/ui-metadata*`, the web renderer, published page layers and the external host use it; the sandboxed frame for custom components and the visual editor are not built. No separate security review is recorded here.
 
 ## Context
 

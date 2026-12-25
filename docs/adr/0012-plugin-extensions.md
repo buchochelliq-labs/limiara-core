@@ -2,8 +2,9 @@
 
 ## Status
 
-Proposed. Accept after the extension declaration schema, the kernel field
-service, and the host-upgrade compatibility check have an executable spike.
+Built in part, for fields (sections, related lists, actions and lists follow the
+same pattern later): `crates/platform-extensions` and `apps/api/src/extensions.rs`, checked in
+CI by `scripts/test-plugin-extensions-acceptance.sh`.
 
 ## Context
 

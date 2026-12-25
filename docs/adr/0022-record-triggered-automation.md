@@ -117,6 +117,9 @@ automations. Owner changes, deletes and restores do (§5).
   `platform.objects.automation-created.v1` / `-updated.v1` / `-deleted.v1`.
   Formulas stay out of event payloads. The `automations` table carries
   `tenant_id` with forced row-level security.
+- The Object Manager asks before it deletes one, since that cannot be undone.
+  What the automation already did stays. Its runs (§5) can no longer be read,
+  and a job still waiting (§6) is cancelled when it comes up.
 
 ### 5. Owner change, delete and restore; evidence; run history (amendment)
 

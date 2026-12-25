@@ -2,7 +2,8 @@
 
 ## Status
 
-Proposed (2026-12-07). Builds on ADR 0005 (UI composition and extension
+Built in part (proposed 2026-12-07): `plugins/field-service` and the "as built"
+notes below (#358, #360, #364, #367, #379) say what is in. Builds on ADR 0005 (UI composition and extension
 security), ADR 0011 (the shell, Home and the `dashboard-card` slot),
 ADR 0015 (metadata-driven objects), ADR 0019 (the query language),
 ADR 0024 (Limiara on the device, §6 local-only capabilities), ADR 0030

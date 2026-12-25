@@ -3,7 +3,7 @@ id = "platform.themes"
 name = "Themes"
 version = "0.1.1"
 source_language = "en"
-description = "Tuga, Mãe, Avó, Hi-vis, Azulejo and Night shift: themes for how Limiara looks (ADR 0047)"
+description = "Tuga, Mãe, Avó, Hi-vis, Azulejo and Night shift: themes for how Limiara looks"
 # A manifest-only plugin: it declares themes and nothing else. A theme is
 # inert token data the host checks and draws (ADR 0047 §1), so the plugin
 # links no code, owns no objects and asks for no capability. The theme

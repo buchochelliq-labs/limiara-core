@@ -15,7 +15,7 @@ priority = { label = "Prioridade", options = { high = "Alta", normal = "Normal",
 type = { label = "Tipo", options = { to_do = "A fazer", call = "Chamada", email = "E-mail", meeting = "Reunião", other = "Outro" } }
 description = { label = "Descrição" }
 related_to = { label = "Relacionada com" }
-who = { label = "Com quem" }
+who = { label = "Pessoa de contacto" }
 
 [objects.task.related_actions.log_a_call]
 label = "Registar uma chamada"
@@ -32,4 +32,4 @@ ends_at = { label = "Fim" }
 location = { label = "Localização" }
 description = { label = "Descrição" }
 related_to = { label = "Relacionado com" }
-who = { label = "Com quem" }
+who = { label = "Pessoa de contacto" }

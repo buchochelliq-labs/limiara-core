@@ -1,5 +1,11 @@
 # Contacts UX benchmark and interaction brief
 
+::: info Background
+This page records research from an earlier stage. It is kept for the reasoning,
+not as a description of what Limiara does today. For that, see
+[What Limiara does](overview.md).
+:::
+
 **Status:** Accepted direction for the first secure Contacts vertical slice
 
 **Research date:** 2026-07-15

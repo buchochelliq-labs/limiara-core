@@ -135,7 +135,7 @@ reference_objects = [
 # are engine objects.
 [[objects.fields]]
 name = "who"
-label = "Who"
+label = "Contact person"
 field_type = "related_to"
 reference_objects = ["platform.sales:lead", "platform.contacts:person"]
 
@@ -202,7 +202,7 @@ reference_objects = [
 
 [[objects.fields]]
 name = "who"
-label = "Who"
+label = "Contact person"
 field_type = "related_to"
 reference_objects = ["platform.sales:lead", "platform.contacts:person"]
 

@@ -2,7 +2,8 @@
 
 ## Status
 
-Proposed (2026-11-10). Builds on ADR 0015 (metadata-driven objects; §6
+Built up to slice 5 (proposed 2026-11-10): slice 6 is in progress and slice 7 is
+to do, as below. Builds on ADR 0015 (metadata-driven objects; §6
 leaves Contacts on its typed store "until it is migrated"), ADR 0033 §2
 (plugin-declared engine objects), ADR 0012 (plugin extensions), ADR 0013
 (storage backends), ADR 0014 (standard record fields), ADR 0016 (sharing),

@@ -2,7 +2,9 @@
 
 ## Status
 
-Proposed (2026-12-07). Builds on ADR 0005 (UI composition and extension
+Built in part (proposed 2026-12-07): the catalogues and language choice (#371)
+and the Portuguese screens (#538); plugin and workspace labels are not
+translated yet. Builds on ADR 0005 (UI composition and extension
 security), ADR 0011 (the shell and its contributions), ADR 0015
 (metadata-driven objects), ADR 0019 (the query language, and time zones),
 ADR 0024 (Limiara on the device), ADR 0030 (content-free notifications),

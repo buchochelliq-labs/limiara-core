@@ -639,17 +639,15 @@ impl ObjectService {
         Ok(action)
     }
 
-    /// Removes a deleted field from the actions that use it, in the field
-    /// deletion's transaction: update actions on its object and create
-    /// actions whose child object it belongs to. A create action whose
-    /// reference field it is, or an action left with no fields, is deleted.
-    pub(crate) async fn quick_actions_after_field_deleted(
-        &self,
+    /// The actions a field's deletion touches: update actions on its object
+    /// and create actions whose child object it belongs to, each as it would
+    /// be without the field, and whether it goes instead. A create action
+    /// whose reference field it is, or an action left with no fields, goes.
+    async fn quick_actions_without(
         tx: &mut dyn ObjectTx,
         object: &ObjectDefinition,
         field: &FieldDefinition,
-        context: MutationContext,
-    ) -> Result<(), ObjectError> {
+    ) -> Result<Vec<(QuickAction, bool)>, ObjectError> {
         let mut affected: Vec<QuickAction> = tx
             .quick_actions(object.id)
             .await?
@@ -662,9 +660,9 @@ impl ObjectService {
                 .into_iter()
                 .filter(|action| action.kind == QuickActionKind::Create),
         );
-        let mut owners = BTreeMap::from([(object.id, object.clone())]);
+        let api_name = field.api_name.as_str();
+        let mut touched = Vec::new();
         for mut action in affected {
-            let api_name = field.api_name.as_str();
             let is_target = action.target_field.as_deref() == Some(api_name);
             let in_fields = action.fields.iter().any(|name| name == api_name);
             let in_presets = action.presets.contains_key(api_name);
@@ -679,6 +677,49 @@ impl ObjectService {
             if !is_target && !in_fields && !in_presets && !in_condition {
                 continue;
             }
+            action.fields.retain(|name| name != api_name);
+            action.presets.remove(api_name);
+            // An action that asked for fields and loses the last one goes,
+            // rather than quietly becoming one that runs at one press.
+            let empty = action.fields.is_empty()
+                && (in_fields
+                    || action.kind == QuickActionKind::Create
+                    || action.presets.is_empty());
+            touched.push((action, is_target || in_condition || empty));
+        }
+        Ok(touched)
+    }
+
+    /// How many actions the field's deletion would delete, of those on
+    /// objects the caller may customise: the others are not theirs to know.
+    pub(crate) async fn quick_actions_going_with(
+        &self,
+        tx: &mut dyn ObjectTx,
+        object: &ObjectDefinition,
+        field: &FieldDefinition,
+    ) -> Result<u64, ObjectError> {
+        let access = self.access(tx).await?;
+        let known = |id: Uuid| self.caller().can_manage() || access.customises(id);
+        let going = Self::quick_actions_without(tx, object, field)
+            .await?
+            .into_iter()
+            .filter(|(action, goes)| *goes && known(action.object_id))
+            .count();
+        u64::try_from(going).map_err(|_| ObjectError::Invariant)
+    }
+
+    /// Removes a deleted field from the actions that use it, in the field
+    /// deletion's transaction, and deletes those that go with it
+    /// ([`quick_actions_without`](Self::quick_actions_without)).
+    pub(crate) async fn quick_actions_after_field_deleted(
+        &self,
+        tx: &mut dyn ObjectTx,
+        object: &ObjectDefinition,
+        field: &FieldDefinition,
+        context: MutationContext,
+    ) -> Result<(), ObjectError> {
+        let mut owners = BTreeMap::from([(object.id, object.clone())]);
+        for (mut action, goes) in Self::quick_actions_without(tx, object, field).await? {
             let owner = match owners.get(&action.object_id) {
                 Some(owner) => owner.clone(),
                 None => {
@@ -690,15 +731,7 @@ impl ObjectService {
                     owner
                 }
             };
-            action.fields.retain(|name| name != api_name);
-            action.presets.remove(api_name);
-            // An action that asked for fields and loses the last one goes,
-            // rather than quietly becoming one that runs at one press.
-            let empty = action.fields.is_empty()
-                && (in_fields
-                    || action.kind == QuickActionKind::Create
-                    || action.presets.is_empty());
-            if is_target || in_condition || empty {
+            if goes {
                 if !tx.delete_quick_action(action.id, action.version).await? {
                     return Err(ObjectError::VersionConflict);
                 }

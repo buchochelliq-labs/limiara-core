@@ -744,6 +744,13 @@ async fn the_shell_reaches_the_replica_through_the_bridge() {
             "/apps/platform.sales:sales/layout",
             json!({"widgets": [], "hidden": []}),
         ),
+        // What deleting a field takes along: a replica does not hold every
+        // record, so only the server can count it (ADR 0055 §5).
+        (
+            "GET",
+            "/objects/custom:account/fields/custom:tier/delete/preview",
+            json!({}),
+        ),
         ("GET", "/apps/platform.sales:sales/layout", json!({})),
         ("GET", "/apps/platform.sales:sales/widgets", json!({})),
         (

@@ -341,6 +341,10 @@ mod tests {
                 .map(|text| text.path.clone())
                 .collect();
             assert_eq!(missing, Vec::<String>::new(), "{}", manifest.id);
+            // A member reads these: they name no design document.
+            for text in manifest.translatable_texts() {
+                assert!(!text.text.contains("ADR "), "{}", text.text);
+            }
         }
     }
 

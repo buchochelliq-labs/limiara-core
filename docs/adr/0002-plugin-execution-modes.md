@@ -1,4 +1,9 @@
-# 0002-plugin-execution-modes: plugin-execution-modes
+# 0002: Plugin execution modes
+
+## Status
+
+Built in part: native plugins run (ADR 0009); the WebAssembly runner only proves
+refusals, and external service plugins have a protocol only.
 
 ## Context
 Phase 0/1 needs a secure vertical slice without premature distributed-system complexity.

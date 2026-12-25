@@ -36,6 +36,16 @@ pub const PLUGIN_OWNED: &str = "objects.plugin_owned";
 pub const LIST_LIMIT_DEFAULT: u16 = 50;
 pub const LIST_LIMIT_MAX: u16 = 200;
 
+/// What deleting a field takes with it
+/// ([`ObjectService::field_deletion_preview`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FieldDeletionPreview {
+    /// Files the deletion would newly leave to be erased.
+    pub files: u64,
+    /// Quick actions the deletion would delete.
+    pub quick_actions: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MutationContext {
     pub correlation_id: Uuid,
@@ -1820,23 +1830,59 @@ impl ObjectService {
         field_api_name: Option<&str>,
     ) -> Result<u64, ObjectError> {
         let mut tx = self.begin_read().await?;
+        self.files_going_with_in(tx.as_mut(), api_name, field_api_name)
+            .await
+            .map(|(files, _)| files)
+    }
+
+    /// What deleting a field takes with it, for the member to be told before:
+    /// [`files_going_with`](Self::files_going_with), under its rules, and the
+    /// quick actions the deletion would delete (ADR 0032 §4). Those on
+    /// objects the caller may not customise are not among them.
+    pub async fn field_deletion_preview(
+        &self,
+        api_name: &str,
+        field_api_name: &str,
+    ) -> Result<FieldDeletionPreview, ObjectError> {
+        let mut tx = self.begin_read().await?;
+        let (files, object) = self
+            .files_going_with_in(tx.as_mut(), api_name, Some(field_api_name))
+            .await?;
+        let field = object.field(field_api_name).ok_or(ObjectError::NotFound)?;
+        let quick_actions = self
+            .quick_actions_going_with(tx.as_mut(), &object, field)
+            .await?;
+        Ok(FieldDeletionPreview {
+            files,
+            quick_actions,
+        })
+    }
+
+    async fn files_going_with_in(
+        &self,
+        tx: &mut dyn ObjectTx,
+        api_name: &str,
+        field_api_name: Option<&str>,
+    ) -> Result<(u64, ObjectDefinition), ObjectError> {
         let object = match field_api_name {
-            Some(_) => self.customisable_object(tx.as_mut(), api_name).await?,
+            Some(_) => self.customisable_object(tx, api_name).await?,
             None => {
                 self.caller.require_manage()?;
-                self.active_object(tx.as_mut(), api_name).await?
+                self.active_object(tx, api_name).await?
             }
         };
         let field = field_api_name
             .map(|name| object.field(name).ok_or(ObjectError::NotFound))
             .transpose()?;
-        let access = self.access(tx.as_mut()).await?;
-        let hidden = self.hidden_fields(tx.as_mut(), &access, &object).await?;
+        let access = self.access(tx).await?;
+        let hidden = self.hidden_fields(tx, &access, &object).await?;
         if field.map_or(!hidden.is_empty(), |field| hidden.contains(&field.api_name)) {
             return Err(ObjectError::PermissionDenied);
         }
-        tx.count_field_files(object.id, field.map(|field| field.id))
-            .await
+        let files = tx
+            .count_field_files(object.id, field.map(|field| field.id))
+            .await?;
+        Ok((files, object))
     }
 
     pub async fn delete_field(

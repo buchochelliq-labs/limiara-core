@@ -1,8 +1,8 @@
 # Events reference
 
-The Contacts v1 events on this page are Limiara's first repository-owned public event contracts. Every successful Contacts mutation writes one audit record and one event envelope to the transactional outbox in the same PostgreSQL transaction as the domain change. A failed domain, audit, or outbox write rolls the complete transaction back.
+The Contacts v1 events on this page are Limiara's oldest public event contracts; those of the [object engine](#object-engine-record-events) follow below. Every successful Contacts mutation writes one audit record and one event envelope to the transactional outbox in the same PostgreSQL transaction as the domain change. A failed domain, audit, or outbox write rolls the complete transaction back.
 
-The worker publishes committed envelopes to NATS JetStream with at-least-once semantics. The platform provides a tenant-scoped transactional inbox primitive for native consumers; subscription authorization, plugin lifecycle wiring, retention policy, and operator replay remain planned. Broker publication does not yet provide a public external subscription surface. The architecture boundary is recorded in [ADR 0004](../adr/0004-transactional-outbox-and-events.md).
+The worker publishes committed envelopes to NATS JetStream with at-least-once semantics. Native plugins receive events through the worker, once each per receiver, while the plugin is on and the workspace has approved the event ([ADR 0009](../adr/0009-plugin-worker-contributions.md), [ADR 0040](../adr/0040-plugin-capability-grants.md)). A retention policy and replay by an operator remain planned. Broker publication does not yet provide a public external subscription surface. The architecture boundary is recorded in [ADR 0004](../adr/0004-transactional-outbox-and-events.md).
 
 ## Envelope
 
@@ -65,7 +65,7 @@ The pure processing result maps to broker settlement as follows:
 | Temporarily unsupported schema | NAK during a bounded rollout window, then terminate | No marker or effects |
 | Malformed, oversized, unsafe, subject-mismatched, or permanently rejected event | TERM | No marker or effects |
 
-The `platform-inbox` crate defines this transaction and disposition contract. Mapping an unsupported schema error to a broker action requires the host to state whether its bounded compatibility retry budget remains; there is no implicit unbounded retry default. Issue #5 supplies authorised, enablement-aware subscription registration and that delivery-attempt policy; issue #10 proves the complete API, PostgreSQL, NATS, acknowledgement, redelivery, and lifecycle path. Until then there is no automatically registered public consumer.
+The `platform-inbox` crate defines this transaction and disposition contract. Mapping an unsupported schema error to a broker action requires the host to state whether its bounded compatibility retry budget remains; there is no implicit unbounded retry default. The worker registers the consumers that enabled native plugins declare and applies this policy to them. No receiver outside the platform can subscribe yet.
 
 A process failure before database commit leaves no durable marker or effect and the unacknowledged message is redelivered. A failure after commit but before ACK also redelivers, but the committed marker returns the duplicate outcome without repeating effects. This is idempotent at-least-once processing, not exactly-once delivery.
 

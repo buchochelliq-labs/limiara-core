@@ -265,6 +265,10 @@ pub fn routes<H: ObjectsHost>() -> Router<H> {
             patch(handlers::update_field::<H>).delete(handlers::delete_field::<H>),
         )
         .route(
+            "/api/v1/workspaces/:workspace_id/objects/:object/fields/:field/delete/preview",
+            get(handlers::preview_field_deletion::<H>),
+        )
+        .route(
             "/api/v1/workspaces/:workspace_id/objects/:object/validation-rules",
             get(handlers::list_validation_rules::<H>).post(handlers::create_validation_rule::<H>),
         )
