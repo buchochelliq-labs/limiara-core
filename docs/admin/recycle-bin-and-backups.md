@@ -39,10 +39,15 @@ earlier still holds the records.
 
 ## Backups
 
-### In a phone-only workspace
+### In a phone-only workspace, on an iPhone
 
 **Who may do this:** its owner. Each step asks for Face ID, Touch ID or the
 device's passcode, so the device needs one.
+
+::: warning Not on Android or a computer
+On Android and on a computer, a local workspace cannot be backed up, exported or deleted from the app: if the device is lost, so is the workspace.
+On Linux its key is kept only until you log out, or about three days where there is no login session, and the workspace is lost with it.
+:::
 
 1. Open the workspace and choose **Backups** in its bar.
 2. The first time, make the **recovery key** and write it down. It is shown
@@ -53,8 +58,8 @@ device's passcode, so the device needs one.
    to a folder**, such as one in iCloud Drive.
 
 Automatic backups run when the workspace changed and is closed or goes to the
-background, and at least once a day while it stays open. The newest five are
-kept.
+background. While it stays open they run at most once a day, and only after a
+change. The newest five are kept.
 
 **iCloud Keychain** can keep the key too, if you turn it on. Your other Apple
 devices can then restore without the recovery key. Keep the written key all the

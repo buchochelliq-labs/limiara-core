@@ -64,9 +64,11 @@ See [Native plugins](../plugins/native-plugin.md),
 ## On a device
 
 The app keeps each workspace in its own encrypted database. Its key is in the
-device's keychain. The web app inside talks to a small bridge in the same
+device's keychain; on Linux that keeps it only until the member logs out. The web app inside talks to a small bridge in the same
 process. The bridge answers the server's own routes, so the screens are the
-same, and nothing listens on the network.
+same, and nothing listens on the network. The one exception: while someone signs in
+on a computer, the app waits for the browser's answer on `127.0.0.1:47185`,
+which only that computer can reach.
 
 A workspace on a device is one of two kinds:
 

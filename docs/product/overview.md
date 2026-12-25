@@ -17,10 +17,25 @@ hand.
 | Where the data is | Only on the device, encrypted | On the server, with an encrypted copy on each device |
 | Who sees it | You | Members, as far as their access allows |
 | Without a signal | Everything works | Records you have can be read and changed; changes sync later |
-| Backups | You make them, or the app does to a folder you choose | The server's operator makes them |
+| Backups | On an iPhone: you make them, or the app does to a folder you choose. Elsewhere: none | The server's operator makes them |
 
 A workspace on one device is called a **local workspace**. It cannot yet be
 moved to a server.
+
+## What works on which device
+
+| | iPhone | Android | Computer app | Browser |
+| --- | --- | --- | --- | --- |
+| Work with a server | Yes | Yes | Yes | Yes |
+| Work offline | Yes | Yes | Yes | No |
+| Keep a local workspace | Yes | Yes | Yes; on Linux only to try it | No |
+| Back up, restore, export or delete a local workspace | Yes | No | No | |
+| Speech, Contacts, address suggestions, map, reminders and the lock screen | Yes | No | No | No |
+
+**On Android and on a computer, if the device is lost, so is its local
+workspace.** On Linux it is lost sooner: its key is kept only until you log out,
+or for about three days where there is no login session. Do not keep real data
+there.
 
 ## What works now
 

@@ -22,7 +22,7 @@ features:
   - title: Shaped by you
     details: Add objects, fields, rules, automations and reports without writing code.
   - title: Yours to keep
-    details: Your data stays on your server or your phone. Back it up, export it, and read every line of the code.
+    details: Your data stays on your server or your device. A server and an iPhone can back it up. Read every line of the code.
 ---
 
 ## Where do you want to go?

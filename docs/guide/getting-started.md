@@ -17,6 +17,11 @@ cd limiara-core
 
 ## Use it without a server
 
+::: warning Only an iPhone can back up what you keep without a server
+On Android and on a computer, a workspace kept on the device cannot be backed up, exported or deleted from the app: if the device is lost, so is the workspace.
+On Linux its key is kept only until you log out, or about three days where there is no login session, and the workspace is lost with it. Do not keep real data there.
+:::
+
 You need the app. Build it as its
 [README](https://github.com/buchochelliq-labs/limiara-core/blob/main/apps/device-shell/README.md)
 says, or, if you work on the project, install a
@@ -26,9 +31,11 @@ says, or, if you work on the project, install a
 2. Choose **Create a local workspace** and give it a name and your own name.
 3. Under **Start with**, choose the features you want. You can change them
    later under **Features**, in the bar of the open workspace.
-4. Make a backup soon: open **Backups**, make the recovery key and write it
+4. On an iPhone, make a backup soon: open **Backups**, make the recovery key and write it
    down. It is shown once. See
    [Recycle bin and backups](../admin/recycle-bin-and-backups.md).
+
+See [what works on which device](../product/overview.md#what-works-on-which-device).
 
 To look around first, the same screen opens a demonstration workspace. It
 starts afresh each time the app opens.

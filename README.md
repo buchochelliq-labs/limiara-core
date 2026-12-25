@@ -24,8 +24,9 @@ Limiara is in active development. There is no stable release yet.
   of a server workspace and works offline, or holds a workspace of its own
   that never leaves the device. The iPhone app has the most built and is the
   one measured and packaged for testing.
-- **Encrypted backups** of a workspace kept on a phone, and checked backup
-  and restore for a server.
+- **Encrypted backups** of a workspace kept on an iPhone, and checked backup
+  and restore for a server. A workspace kept on Android or a computer
+  [cannot be backed up](docs/product/overview.md#what-works-on-which-device).
 - **APIs**: records, queries, bulk jobs, a change feed, and API clients.
 
 ## What does not work yet

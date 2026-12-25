@@ -54,6 +54,14 @@ set it. It refuses while something else still needs the field or the object. A
 deleted field, or a deleted object with its records, **cannot be brought
 back**: the recycle bin only holds records.
 
+::: warning Deleting does not erase the values
+They are hidden, but stay in the database, on a server and in a phone-only
+workspace alike. If they must go, clear the field on every record, or delete the
+records [for good](recycle-bin-and-backups.md#delete-for-good), first. A tracked
+field's old values stay in each record's history until that record is deleted for
+good. See [Privacy](../security/gdpr-and-privacy.md#deleting-a-field-or-an-object).
+:::
+
 ## Fields of a plugin
 
 Objects a plugin brings, such as Job, keep the plugin's fields. You can add

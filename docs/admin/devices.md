@@ -34,6 +34,11 @@ the copy in other ways: the copy is encrypted, and it locks after 14 days
 without reaching the server. Your operator can change that time. See
 [Security](../security/index.md#on-a-phone-or-computer).
 
+::: warning Connect at least every 30 days
+A device that has not connected for 30 days must sign in again. When it next
+connects, the app erases its copy, **with any changes not yet sent**.
+:::
+
 ## What a phone may do offline
 
 It can read and change the records it holds, run quick actions and sort out

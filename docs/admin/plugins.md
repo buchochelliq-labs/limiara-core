@@ -37,8 +37,8 @@ as your password while it lasts, so do not share it or save it in a file.
 | Field Service | `platform.fieldservice` |
 | Themes | `platform.themes` |
 
-Then give your roles access: nobody but members with `records.view_all` sees a
-new plugin's records until you do
+Then give your roles access: nobody but members with `records.view_all` or
+`records.modify_all` sees a new plugin's records until you do
 ([Access by role](people-and-access.md#access-by-role)).
 
 ### What a plugin may use

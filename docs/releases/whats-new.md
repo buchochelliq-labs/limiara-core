@@ -11,9 +11,11 @@ notifications, the lock screen and the map among them.
 
 - Create a workspace that lives only on your device. Choose which features it
   starts with, and turn them on or off later.
-- Back it up to a file or, by itself, to a folder you choose. Restore it on
-  another device with a recovery key, or let iCloud Keychain hold the key.
-- Export everything as spreadsheets.
+- On an iPhone, back it up to a file or, by itself, to a folder you choose.
+  Restore it on another iPhone with a recovery key, or let iCloud Keychain hold
+  the key. Export everything as spreadsheets.
+- On Android and on a computer it cannot be backed up, exported or deleted from
+  the app yet.
 
 **Your day**
 

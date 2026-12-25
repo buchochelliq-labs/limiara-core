@@ -21,7 +21,7 @@ its settings. Each says who may do a task, and whether it works in a
 | [See and revoke devices](devices.md) | `devices.manage`; your own needs nothing | No |
 | [Restore deleted records](recycle-bin-and-backups.md) | The right to delete that record | Yes |
 | [Delete records for good](recycle-bin-and-backups.md#delete-for-good) | `records.modify_all` | Yes |
-| [Back up](recycle-bin-and-backups.md#backups) | The server's operator | Yes, by its owner |
+| [Back up](recycle-bin-and-backups.md#backups) | The server's operator | On an iPhone only, by its owner |
 | [Create API clients](plugins.md#api-clients) | `api_clients.manage` | No |
 
 Names such as `objects.manage` are **permissions**. A member has the
