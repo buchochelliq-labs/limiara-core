@@ -7,8 +7,10 @@ approved the screens and the points under [As decided](#as-decided).
 Slice 1 is built: the file port and storage, and the recycle bin's purge on
 the phone with its notice, with the changes under
 [As built, slice 1](#as-built-slice-1). Slice 2 is built too: the two field
-types with their routes, as [As built, slice 2](#as-built-slice-2) says. No
-released app can create such a field yet.
+types with their routes, as [As built, slice 2](#as-built-slice-2) says. So
+is slice 3, capture, in development builds only, as
+[As built, slice 3](#as-built-slice-3) says. No released app can create, show
+or use such a field yet.
 
 Chosen by the product owner: photos and a customer's signature on a visit,
 on the iPhone first, for one person offline with no server, and behaving
@@ -763,6 +765,73 @@ open:
 - **The notice still counts by object,** as in slice 1, for whoever may see it:
   it says how many files go, also those of a field that member may not
   read, and names no field.
+
+## As built, slice 3
+
+Where capture differs from the text above, or settles what it left open:
+
+- **Three gates keep it out of a released app.** The engine's `file-fields`
+  feature is on only in the device shell's `development-file-fields`, which
+  does not compile without debug assertions, and a test reads every manifest
+  and the TestFlight workflow. The native plugin starts in debug builds only.
+  The web screens are left out of every build but the development server's
+  and `pnpm build:development`, and the release check looks for them in the
+  web build, in CI as well as before TestFlight.
+- **The picker and the camera give the app a reduced copy only.** ImageIO
+  reads the size from the header, refuses more than 100 MB or 100
+  megapixels and any type but HEIC, HEIF, JPEG, PNG and WebP, and makes a
+  smaller image straight from the file, turned the right way up. It is drawn
+  again in sRGB on white, at quality 0.8, or 0.6 when that is over the
+  limit. The preview is 320 pixels.
+- **The shell checks the copy again, in Rust,** segment by segment: baseline
+  JPEG only, with the tables and the picture kept and everything else dropped,
+  comments and colour profiles included. A size that is not the picture's, a
+  second picture, a segment out of place or bytes after the end refuse it. It
+  does not decode the picture.
+- **A signature is a PNG** of at most 200 KB and 1200 by 600 pixels, read
+  from its header before anything is decoded, with 8 MB for the decoder. It
+  is decoded and written again. An animated or a blank one is refused. The
+  `png` crate, already in the shell's lock file, does this.
+- **Photos already on their way count** towards what the field may hold, and
+  the picker offers no more than there is room for, at most 10.
+- **A photo that iCloud does not deliver in a minute** is said not to have
+  been fetched, and the rest go on.
+- **A refusal in the background is told on every page** until the member hides
+  it: what it was, when, why, and a way to the record. It is kept in memory, up
+  to 100, and goes with the app, like the images themselves.
+- **A signature carries the version of the record that was on the screen**
+  when the space to sign was opened, so that a change made while the person
+  signed counts as one after it.
+- **The screens sit on the ordinary record page,** after Details, one section
+  for each field. The way back says what the record is called ("Visit"). The
+  signing screen shows the record's name and the day its object says it
+  starts. The completion notes and the client's name wait for a declaration of
+  what a person signs, in slice 5.
+- **Beyond the approved screens:** Previous and Next buttons over a photo, for
+  whoever cannot swipe; Replace and Remove under a signature, which ask first;
+  the removed photos and the earlier signatures, closed until asked for;
+  a photo keeps its whole height and width, with the dark around it.
+- **A caption that cannot be saved keeps the member on the photo,** with a
+  button to leave without it.
+- **Return in the signer's name does not save.** Only the button does.
+- **While the phone is locked** the page holds no image: it takes them out, and
+  asks for them again after the unlock. A long press offers no saving of a
+  picture elsewhere.
+- **The space to sign is one element with a name,** "Signature area, empty" or
+  "signed". A web page cannot ask VoiceOver to let touches through, as
+  a native view can: a member who uses VoiceOver and signs double-taps and
+  holds first.
+- **The camera's reason is in English** in every build, and in draft Portuguese
+  in those that preview languages.
+- **The simulator has no camera,** so a debug build there makes a picture up,
+  with a place, a camera's name and a comment in it, and takes it through all the
+  rest. The `ios` workflow checks what was stored, then drives the picker and
+  the signature by the names VoiceOver reads.
+
+**Still to be shown on an iPhone:** the camera, its permission and a lock while
+it is open; memory with 48-megapixel HEIC photos; and the sizes of real photos,
+which the simulator's made-up one does not tell. The sizes of §3 stay an
+assumption until then.
 
 ## Alternatives considered
 

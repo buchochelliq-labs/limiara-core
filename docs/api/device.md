@@ -560,3 +560,43 @@ it. The web app in a browser offers no microphone.
   off for the app in Settings), `speech.unavailable` (`503`, the device
   cannot recognise the language on the device), `speech.busy` (`409`) and
   `speech.failed` (`502`, the phone could not listen).
+
+## Photos on a device
+
+A record's photos ([record files](record-files.md), ADR 0055) are taken or
+chosen by the app, never sent by the page. These routes exist on an iPhone with a
+[local workspace](#local-workspaces-on-a-device) open. Elsewhere `GET` answers that
+there is neither a camera nor a library, and `POST` answers `503
+photos.unavailable`. No released app offers them yet.
+
+- `GET /api/device/photos` answers `{"camera": bool, "library": bool}` and
+  asks the member nothing.
+- `POST /api/device/photos` with `{"object", "record", "field", "from"}`, where
+  `from` is `camera` or `library`, first checks that the member may change the
+  field and that it has room. Then it opens the camera or the system's photo
+  picker and answers once the member is done:
+  `{"cancelled": bool, "added": [id], "kept": [id], "not_added": [{"code"}]}`.
+  `kept` ones are held by the app, which saves them itself after the
+  unlock. Each photo is made smaller, turned the right way up and freed of
+  everything but the picture before it is stored.
+- `GET /api/device/files` answers `{"waiting": [...], "refused": [...]}`: the
+  photos and signatures of the open workspace still to be saved, and those that
+  could not be. Each is `{"file", "object", "record", "field", "kind", "at"}`,
+  and a refused one has a problem's `code` and `errors` as well.
+- `DELETE /api/device/files/refused/{file}` answers `204`: the member saw it.
+
+Both lists are in memory and end with the app.
+
+| Code | When |
+| --- | --- |
+| `photos.denied` (403) | The member has not allowed the camera; the library still works |
+| `photos.unavailable` (503) | There is no camera or picker here |
+| `photos.busy` (409) | One of them is open already |
+| `photos.failed` (502) | The phone answered nothing usable |
+| `photos.not_fetched` | A chosen photo is kept online and did not come within a minute |
+| `photos.too_large` | It is over 100 MB or 100 megapixels |
+| `photos.not_an_image` | It is not a picture of a type the app takes |
+
+The last three stand in `not_added`, as does the engine's own code for a photo
+it refused. A field without room answers `records.too_many_files`, and with too
+many images waiting `409 files.too_many_waiting`.

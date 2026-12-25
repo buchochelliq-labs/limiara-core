@@ -3,9 +3,10 @@
 **Status:** experimental
 
 The field types `photos` and `signature` of the [Objects API](objects.md)
-(ADR 0055) hold sealed files. **No workspace can have such a field yet:** the
+(ADR 0055) hold sealed files. **No released app can have such a field yet:** its
 Object Manager does not list the types, and creating one answers `400 validation.failed` with
-`objects.field_type_unavailable`. What follows is how they behave once they
+`objects.field_type_unavailable`. A development build of the app can, in a
+local workspace on a device. What follows is how they behave once they
 are offered, first in a [local workspace](device.md).
 
 ## Values
@@ -59,10 +60,11 @@ The routes, under `/objects/{api_name}/records/{id}/files/{field}`:
   `404 resource.unavailable`.
 - **The image** in a `POST` is a PNG in base64, at most 200 KB and 1200 by 600
   pixels. It is decoded and made again before it is stored; one that cannot
-  be answers `400` with `files.image_invalid`. No app does that yet, so the
-  route answers `409 files.unavailable`. It answers `201 {"id"}`. A photo is
-  only ever added by the app: its field answers `403
-  files.added_by_app_only`, whatever is sent.
+  be, or that shows nothing, answers `400` with `files.image_invalid`. Where no
+  app does that, the route answers `409 files.unavailable`. It answers `201 {"id"}`. A photo is
+  only ever added by the app, through its
+  [own route](device.md#photos-on-a-device): this one answers `403
+  files.added_by_app_only` for its field, whatever is sent.
 - **Replacing.** `replaces` names the signature the field holds, which the
   member was asked about. Without it, or with another,
   `409 records.signature_changed` and nothing is stored. A signature that
@@ -79,7 +81,8 @@ The routes, under `/objects/{api_name}/records/{id}/files/{field}`:
   after the unlock, so it must not be sent again. The same holds while the
   image is still being made again, and if that takes too long (`503
   files.storage_failed`); one that then turns out not to be an image
-  is dropped. With 20 of the workspace waiting, or 40 of all workspaces, a
+  is dropped, and the app
+  [says so](device.md#photos-on-a-device). With 20 of the workspace waiting, or 40 of all workspaces, a
   new one answers `409 files.too_many_waiting`.
 - **Showing.** The answer has `Content-Type` `image/jpeg` or `image/png`,
   `nosniff` and `Cache-Control: no-store`. A file that does not open answers
