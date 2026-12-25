@@ -2209,7 +2209,8 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
         .await
         .expect("put back");
     assert_eq!(value(&back, "set_off_at"), None);
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    // Times are noted to the second.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     let on_the_way = move_to(&ana, VISIT, &back, "on_the_way")
         .await
         .expect("on the way again");
