@@ -476,7 +476,7 @@ pub(crate) enum Usable {
         /// For a `list`: the paths read before some of its fields.
         prefer: BTreeMap<String, Vec<String>>,
         /// For a `list`: how its records are shown on a map.
-        map: Option<MapPlan>,
+        map: Option<Box<MapPlan>>,
         compare: Option<Box<Comparison>>,
         next: Box<NextPlan>,
     },
@@ -762,7 +762,7 @@ impl ObjectService {
                     }
                     1
                 } else {
-                    map = map_plan(decl, &definition, &hidden);
+                    map = map_plan(decl, &definition, &hidden).map(Box::new);
                     if let Some(plan) = &map {
                         let fields = &plan.map;
                         for key in [&plan.address.own, &fields.starts, &fields.status]
@@ -1310,7 +1310,7 @@ impl ObjectService {
                             let value = |key: &String| row.get(key).cloned().unwrap_or(Value::Null);
                             let mut shown = record(row, map.as_ref().map(|plan| &plan.address));
                             let through = map.as_ref().and_then(|plan| plan.through.as_ref());
-                            if let Some(MapPlan { map, .. }) = &map {
+                            if let Some(map) = map.as_ref().map(|plan| &plan.map) {
                                 shown.map = Some(CardRecordOnMap {
                                     starts: value(&map.starts),
                                     ends: map.ends.as_ref().map(value),
