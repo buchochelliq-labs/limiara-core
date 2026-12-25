@@ -7,7 +7,8 @@
 //!   phone's own settings (`system`), what the open workspace declares
 //!   for this member (`activities`, each with the member's switch
 //!   `enabled`, and with the object, the picklist values and the start
-//!   field a record's page needs to show the same time), and whether the
+//!   field a record's page needs to show the same time, and the same of
+//!   the state before it, `earlier`, or `null`), and whether the
 //!   phone is asked to show one now (`showing`). With `?language=<tag>`
 //!   the words are in that language, whatever the lock screen's is.
 //! - `PUT /api/device/activity` with `{"activity", "enabled"}` turns one
@@ -93,32 +94,33 @@ pub fn is_tap(url: &str) -> bool {
 /// handed again, since "nothing" must arrive: it is what ends the
 /// activity.
 pub async fn follow(mut handle: ActivityHandle, screen: Arc<dyn LockScreen>) {
-    let mut refused: Option<device_notices::Show> = None;
+    let mut refused: Option<Option<Showing>> = None;
     loop {
-        let show = tokio::select! {
+        let showing = tokio::select! {
             changed = handle.changed() => match changed {
-                Ok(showing) => shown(showing.as_ref()),
+                Ok(showing) => showing,
                 Err(_) => return,
             },
             () = tokio::time::sleep(RETRY_AFTER), if refused.is_some() => {
                 match refused.take() {
-                    Some(show) => show,
+                    Some(showing) => showing,
                     None => continue,
                 }
             }
         };
         let native = screen.clone();
-        let handed = show.clone();
-        match tokio::task::spawn_blocking(move || native.show(&handed)).await {
+        let show = shown(showing.as_ref());
+        match tokio::task::spawn_blocking(move || native.show(&show)).await {
             // An activity the phone could not start now is handed again
             // when the app next comes in front.
             Ok(Ok(_)) => refused = None,
             Ok(Err(error)) => {
                 eprintln!("{}", failure_line(&error));
-                refused = Some(show);
+                refused = Some(showing.clone());
             }
-            Err(_) => refused = Some(show),
+            Err(_) => refused = Some(showing.clone()),
         }
+        handle.handed(showing);
     }
 }
 
@@ -189,6 +191,19 @@ impl Activities {
         Self {
             screen: None,
             handle: None,
+        }
+    }
+
+    /// The app is about to open another app over itself: the phone is
+    /// handed what is true now while it still starts an activity. Bounded,
+    /// and nothing on a device without the phone's half.
+    pub async fn before_leaving(&self, controller: &Controller) {
+        if self.handle.is_some() {
+            controller
+                .local_services()
+                .activity()
+                .before_leaving()
+                .await;
         }
     }
 

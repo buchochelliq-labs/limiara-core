@@ -23,8 +23,9 @@
 //!   install and offered to the objects its related-to fields allow when it
 //!   resumes (`crate::related_actions`).
 //! - **Starting automations** a plugin object declares are added as
-//!   workspace automations when the object is created, and left to the
-//!   workspace's administrators afterwards (`crate::automation`).
+//!   workspace automations when the object is created, or by the upgrade
+//!   that adds every field they set, and left to the workspace's
+//!   administrators afterwards (`crate::automation`).
 //! - **Timeline sources** a plugin object declares are kept with it on
 //!   install, replaced on upgrade and dropped with the declaration
 //!   (`crate::timeline`).
@@ -50,7 +51,9 @@ use crate::{
 };
 use crate::{DataClassification, FieldGovernance};
 use chrono::Utc;
-use plugin_contract::objects::{ObjectDataClassification, ObjectOptionOutcome};
+use plugin_contract::objects::{
+    ObjectAutomationDecl, ObjectDataClassification, ObjectOptionOutcome,
+};
 use plugin_contract::{Manifest, ObjectDecl, ObjectFieldDecl};
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -83,14 +86,17 @@ pub struct PluginObjectsInstalled {
     /// Fields as `object/field`.
     pub created_fields: Vec<String>,
     pub updated_fields: Vec<String>,
-    /// Quick actions and validation rules the manifest declares that the
-    /// installation could not add, as `object/quick_actions/name` or
-    /// `object/validation_rules/name`: the object has as many as it may.
-    /// Each is audited.
+    /// Quick actions, validation rules and starting automations the
+    /// manifest declares that the installation could not add, as
+    /// `object/quick_actions/name`, `object/validation_rules/name` or
+    /// `object/automations/name`: the object has as many as it may. Each is
+    /// audited.
     pub skipped: Vec<String>,
-    /// Declarations whose name a workspace action or rule held, named as
-    /// in `skipped`: the plugin's took the name, and the workspace's was
-    /// kept under a free one. Each is audited.
+    /// Declarations whose name the workspace's own held, named as in
+    /// `skipped`. A quick action or rule took the name, and the
+    /// workspace's was kept under a free one; a starting automation, which
+    /// is the workspace's once added, took the free one itself. Each is
+    /// audited.
     pub renamed: Vec<String>,
 }
 
@@ -105,6 +111,13 @@ pub const VALIDATION_RULE_DECLARATION_SKIPPED: &str = "objects.validation_rule.s
 pub const QUICK_ACTION_RENAMED: &str = "objects.quick_action.renamed";
 /// The audit action of a workspace validation rule kept under a free name.
 pub const VALIDATION_RULE_RENAMED: &str = "objects.validation_rule.renamed";
+
+/// The audit action of a plugin's starting automation the installation
+/// could not add.
+pub const AUTOMATION_DECLARATION_SKIPPED: &str = "objects.automation.skipped";
+/// The audit action of a plugin's starting automation added under a free
+/// name, because the workspace has one of its own.
+pub const AUTOMATION_RENAMED: &str = "objects.automation.renamed";
 
 /// The first of `name_2`, `name_3`, ... that `taken` does not hold, within
 /// the 63 characters a name may have; `None` past `name_99`.
@@ -364,21 +377,44 @@ impl ObjectService {
                 self.rename_records(tx.as_mut(), &object, context).await?;
             }
         }
-        // Starting automations come with a new object only: afterwards they
-        // belong to the workspace's administrators. They are checked once
-        // every object's fields are installed, so a formula may follow a
-        // lookup to an object declared later in the manifest.
+        // Starting automations come with a new object, and on one the
+        // workspace already has, with the fields they set: one that sets
+        // only fields this upgrade has just added cannot have been changed
+        // or deleted by anyone. Afterwards they belong to the workspace's
+        // administrators. They are checked once every object's fields are
+        // installed, so a formula may follow a lookup to an object declared
+        // later in the manifest.
         for declared in &manifest.objects {
             let api_name = format!("{plugin_id}:{}", declared.name);
-            if !installed.created_objects.contains(&api_name) {
+            let created = installed.created_objects.contains(&api_name);
+            let created_fields = &installed.created_fields;
+            let wanted: Vec<&ObjectAutomationDecl> = declared
+                .automations
+                .iter()
+                .filter(|decl| {
+                    created
+                        || decl.set.iter().all(|value| {
+                            created_fields
+                                .contains(&format!("{api_name}/{plugin_id}:{}", value.field))
+                        })
+                })
+                .collect();
+            if wanted.is_empty() {
                 continue;
             }
             let object = tx
                 .object_by_api_name(&api_name)
                 .await?
                 .ok_or(ObjectError::Invariant)?;
-            self.put_plugin_automations(tx.as_mut(), plugin_id, &object, declared, context)
-                .await?;
+            self.put_plugin_automations(
+                tx.as_mut(),
+                (plugin_id, &declared.name),
+                &object,
+                &wanted,
+                context,
+                &mut installed,
+            )
+            .await?;
         }
         // Quick actions and validation rules stay the plugin's own (ADR 0041
         // §7): every installation and upgrade keeps them in line with the

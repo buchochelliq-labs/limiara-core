@@ -49,6 +49,7 @@ scheduled_start = { label = "Início agendado" }
 scheduled_end = { label = "Fim agendado" }
 status = { label = "Estado", options = { scheduled = "Agendada", on_the_way = "A caminho", in_progress = "Em curso", done = "Concluída", cancelled = "Cancelada" } }
 address = { label = "Morada" }
+set_off_at = { label = "A caminho desde" }
 started_at = { label = "Iniciada em" }
 finished_at = { label = "Terminada em" }
 completion_notes = { label = "Notas de conclusão" }
