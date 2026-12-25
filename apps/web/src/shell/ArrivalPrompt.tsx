@@ -127,7 +127,7 @@ export function ArrivalPromptWatcher({run, retryAfterMs = 5000}: {run: RunArriva
       <ul className="arrival-prompt__records">
         {prompt.records.map(record => <li key={`${record.object}:${record.id}`}>
           <span className="arrival-prompt__name">{record.name}</span>
-          <Button variant="secondary" loading={busy === record.id} disabled={busy !== null} aria-label={t('arrival.prompt.choose', {action: prompt.accept, name: record.name})} onClick={() => void start(record)}>{prompt.accept}</Button>
+          <Button variant="secondary" loading={busy === record.id} disabled={busy !== null} aria-label={t.accessibleName('arrival.prompt.choose', {action: prompt.accept, name: record.name})} onClick={() => void start(record)}>{prompt.accept}</Button>
         </li>)}
       </ul>
       <div className="arrival-prompt__actions"><Button variant="secondary" disabled={busy !== null} onClick={close}>{prompt.decline}</Button></div>

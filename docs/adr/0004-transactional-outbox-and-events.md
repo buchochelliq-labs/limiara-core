@@ -1,4 +1,9 @@
-# 0004-transactional-outbox-and-events: transactional-outbox-and-events
+# 0004: Transactional outbox and events
+
+## Status
+
+Built: the worker's publisher and the `platform-inbox` crate, checked in CI by
+`scripts/test-outbox-publisher.sh` and `scripts/test-inbox-consumer.sh`.
 
 ## Context
 Gate 2 needs a secure event path without premature distributed-system complexity. PostgreSQL is the transaction boundary for domain changes, audit evidence, the outbox, inbox markers, and native consumer effects. JetStream provides at-least-once delivery, so acknowledgement cannot make the database and broker one atomic system.

@@ -51,6 +51,9 @@ async function storeFor(id = member, space = workspace, writer = 'tab-a', keyFil
   return database.store(id, space, await workspaceKey(keyFill, space), {...limits, ...overrides}, writer);
 }
 
+/** Text without the isolates a message puts round a value (ADR 0042 §9). */
+const plain = (text: string) => text.replace(/[\u2068\u2069]/g, '');
+
 describe('draft encryption (ADR 0036 §4)', () => {
   it('round-trips a payload under the member, workspace and draft it names', async () => {
     const key = await workspaceKey();
@@ -330,7 +333,7 @@ describe('autosave (ADR 0036 §7)', () => {
 
   it('words each state, announcing changes of state rather than each save', () => {
     expect(draftStatusText({kind: 'saving'})).toBe('Saving draft…');
-    expect(draftStatusText({kind: 'saved', at: 0}, () => '14:32')).toBe('Draft saved at 14:32');
+    expect(plain(draftStatusText({kind: 'saved', at: 0}, () => '14:32'))).toBe('Draft saved at 14:32');
     expect(draftStatusText({kind: 'failed', reason: 'too_large'})).toBe('Draft not saved: Too large to keep as a draft');
     expect(draftStatusText({kind: 'failed', reason: 'quota'})).toBe('Draft not saved: Too large to keep as a draft');
     expect(draftStatusText('unavailable')).toBe('Drafts are unavailable');
@@ -441,7 +444,7 @@ describe('restoring a draft (ADR 0036 §5, §6)', () => {
   it('keeps only changed fields with their start values, and titles drafts as inert text', () => {
     expect(changedFields({name: 'A', 'custom:code': 'X'}, {name: 'A', 'custom:code': 'Y'}, {'custom:code': 'text'})).toEqual({'custom:code': {start: 'X', value: 'Y', type: 'text'}});
     expect(draftTitle(documentFor(createKey(), {name: {start: '', value: '<img src=x onerror=alert(1)>', type: 'text'}}))).toBe('<img src=x onerror=alert(1)>');
-    expect(draftTitle(documentFor(createKey(), {}))).toBe('New project');
+    expect(plain(draftTitle(documentFor(createKey(), {})))).toBe('New project');
   });
 });
 

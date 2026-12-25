@@ -1,4 +1,5 @@
 import {formatExtensionResourceValue, placeExtensionFields, type ExtensionFieldSet} from '../plugin-ui/extension-fields/model';
+import {activeAccessibleName, activeText} from '../i18n';
 import peoplePageDocument from '../../../../plugins/contacts/ui/pages/people-directory.json';
 import type {
   CallerSafeFieldDescriptor,
@@ -173,47 +174,60 @@ function recordSummary(person: PersonRecord, fields: readonly CallerSafeFieldDes
 }
 
 function previewNode(selected: PersonRecord | undefined, selectedId: string | undefined, pending: boolean, fields: readonly CallerSafeFieldDescriptor[], fieldNames: ReadonlySet<string>): UiNode {
-  if (!selectedId) return {id: 'person-preview', component: 'platform.ui.record-preview', props: {label: 'Person preview', empty_title: 'Select a person', empty_description: 'Choose a person to keep key contact details visible while you scan the directory.'}};
+  if (!selectedId) return {id: 'person-preview', component: 'platform.ui.record-preview', props: {label: activeText('contacts.person.preview'), empty_title: activeText('contacts.person.select'), empty_description: activeText('contacts.person.select_help')}};
   if (!selected) return {
     id: 'person-preview',
     component: 'platform.ui.record-preview',
-    props: {label: 'Person preview'},
+    props: {label: activeText('contacts.person.preview')},
     children: [pending
-      ? stateNode('pending-person-selection', 'loading', 'Loading person', 'The selected person is loading.')
-      : stateNode('stale-person-selection', 'unavailable', 'Person unavailable', 'This person may have been archived, removed, or belong to another workspace.')],
+      ? stateNode('pending-person-selection', 'loading', activeText('contacts.person.loading'), activeText('contacts.person.selection_loading'))
+      : stateNode('stale-person-selection', 'unavailable', activeText('contacts.person.unavailable'), activeText('contacts.person.not_found_help'))],
   };
   const summaryFields = [
-    {key: 'organisation_id', label: 'Organisation'},
-    {key: 'email', label: 'Email', format: 'email'},
-    {key: 'telephone', label: 'Phone', format: 'phone'},
-    {key: 'relationship_type__c', label: 'Relationship'},
+    {key: 'organisation_id', label: activeText('contacts.organisation')},
+    {key: 'email', label: activeText('user_record.email'), format: 'email'},
+    {key: 'telephone', label: activeText('contacts.phone'), format: 'phone'},
+    {key: 'relationship_type__c', label: activeText('contacts.relationship')},
   ].filter(field => fieldNames.has(field.key));
   return {
     id: 'person-preview',
     component: 'platform.ui.record-preview',
-    props: {label: `${selected.name} preview`},
+    props: {label: activeAccessibleName('contacts.preview_of', {name: selected.name})},
     children: [
-      {id: 'selected-person-summary', component: 'platform.ui.record-summary', props: {label: `${selected.name} summary`, resource: 'platform.contacts.person', record: recordSummary(selected, fields, fieldNames), fields: summaryFields}},
-      {id: 'selected-person-actions', component: 'platform.ui.action-bar', props: {label: 'Selected person actions'}, children: [
-        ...(selected.archived ? [] : [actionNode('edit-selected-person', 'edit-person', 'Edit person', 'primary')]),
-        actionNode('open-selected-person', 'open-person', 'Open full record', 'quiet'),
+      {id: 'selected-person-summary', component: 'platform.ui.record-summary', props: {label: activeAccessibleName('contacts.summary_of', {name: selected.name}), resource: 'platform.contacts.person', record: recordSummary(selected, fields, fieldNames), fields: summaryFields}},
+      {id: 'selected-person-actions', component: 'platform.ui.action-bar', props: {label: activeText('contacts.person.selected_actions')}, children: [
+        ...(selected.archived ? [] : [actionNode('edit-selected-person', 'edit-person', activeText('contacts.person.edit'), 'primary')]),
+        actionNode('open-selected-person', 'open-person', activeText('contacts.open_full'), 'quiet'),
       ]},
     ],
   };
 }
 
 function contentState(root: UiNode, state: PeopleDirectoryState, noResults: boolean, empty: boolean) {
-  if (state === 'loading') return replaceNode(root, 'people-content', stateNode('people-loading', 'loading', 'Loading people', 'The directory is loading.'));
-  if (state === 'error') return replaceNode(root, 'people-content', stateNode('people-error', 'error', 'People could not be loaded', 'Check your connection and try again. Your search has been preserved.'));
-  if (state === 'empty' || empty) return replaceNode(root, 'people-content', stateNode('people-empty', 'empty', 'Add your first person', 'People you add to this workspace will appear here.', [actionNode('empty-add-person', 'add-person', 'Add person', 'primary')]));
-  if (noResults) return replaceNode(root, 'people-content', stateNode('people-no-results', 'empty', 'No people match this search', 'Try a different name or clear the relationship filter.', [actionNode('no-results-clear', 'clear-people-query', 'Clear filters')]));
+  if (state === 'loading') return replaceNode(root, 'people-content', stateNode('people-loading', 'loading', activeText('contacts.people.loading'), activeText('contacts.directory_loading')));
+  if (state === 'error') return replaceNode(root, 'people-content', stateNode('people-error', 'error', activeText('contacts.people.load_failed'), activeText('contacts.directory_failed')));
+  if (state === 'empty' || empty) return replaceNode(root, 'people-content', stateNode('people-empty', 'empty', activeText('contacts.people.first'), activeText('contacts.people.first_help'), [actionNode('empty-add-person', 'add-person', activeText('shell.title.add_person'), 'primary')]));
+  if (noResults) return replaceNode(root, 'people-content', stateNode('people-no-results', 'empty', activeText('contacts.people.no_match'), activeText('contacts.people.no_match_help'), [actionNode('no-results-clear', 'clear-people-query', activeText('contacts.clear_filters'))]));
   return root;
 }
 
-function describeResults(page: PeoplePage | undefined): {heading: string; description: string} {
+function describeResults(page: PeoplePage | undefined): {heading: string; description: string; found: string} {
   const shown = page?.records.length ?? 0;
-  if (page?.total !== undefined) return {heading: `${page.total} ${page.total === 1 ? 'person' : 'people'}`, description: `Showing ${shown} of ${page.total}`};
-  return {heading: `${shown} ${shown === 1 ? 'person' : 'people'}${page?.nextCursor ? ' on this page' : ''}`, description: page?.nextCursor ? `Showing ${shown}, more available` : `Showing ${shown}`};
+  if (page?.total !== undefined) return {
+    heading: activeText('contacts.people.count', {count: page.total}),
+    description: activeText('contacts.showing_of', {shown, total: page.total}),
+    found: activeText('contacts.people.found_of', {count: page.total, shown}),
+  };
+  if (page?.nextCursor) return {
+    heading: activeText('contacts.people.count_page', {count: shown}),
+    description: activeText('contacts.showing_more', {shown}),
+    found: activeText('contacts.people.found_page', {count: shown}),
+  };
+  return {
+    heading: activeText('contacts.people.count', {count: shown}),
+    description: activeText('contacts.showing', {shown}),
+    found: activeText('contacts.people.found', {count: shown, shown}),
+  };
 }
 
 export function resolveContactsPeopleDirectory({query, selectedId, state = 'ready', page, selected, selectedPending = false, previousCursor, labelFilter = true, pluginEnabled = true, permissions, configuredFields, configuredCustomFields, extensions, notice = ''}: ResolveOptions): ResolvedPeopleDirectory {
@@ -225,9 +239,9 @@ export function resolveContactsPeopleDirectory({query, selectedId, state = 'read
   let root = cloneNode(extensions ? placeExtensionFields(pageDefinition.root, pageDefinition.id, extensions) : pageDefinition.root);
 
   if (!pluginEnabled || state === 'disabled') {
-    root = {...root, children: [stateNode('contacts-disabled', 'unavailable', 'Contacts is disabled', 'Enable the Contacts plugin to use the people directory.')]};
+    root = {...root, children: [stateNode('contacts-disabled', 'unavailable', activeText('contacts.disabled'), activeText('contacts.people.enable'))]};
   } else if (!permitted || state === 'denied') {
-    root = {...root, children: [stateNode('people-denied', 'denied', 'People are unavailable', 'You do not have permission to view people in this workspace.')]};
+    root = {...root, children: [stateNode('people-denied', 'denied', activeText('contacts.people.unavailable'), activeText('contacts.people.denied'))]};
   }
 
   const readableFields = resource?.fields.filter(field => field.readable !== false) ?? [];
@@ -261,7 +275,7 @@ export function resolveContactsPeopleDirectory({query, selectedId, state = 'read
     root = replaceNode(root, 'person-preview', previewNode(previewSelected, selectedId, selectedPending && canExposeRecords, readableFields, fieldNames));
     root = contentState(root, state, noResults, empty);
   }
-  root = filterCallerSafeNode(root, permissions, actionIds, fieldNames) ?? stateNode('people-denied', 'denied', 'People are unavailable', 'You do not have permission to view people.');
+  root = filterCallerSafeNode(root, permissions, actionIds, fieldNames) ?? stateNode('people-denied', 'denied', activeText('contacts.people.unavailable'), activeText('contacts.people.denied_short'));
 
   const selectedVariant = !pluginEnabled || state === 'disabled' ? 'plugin-disabled'
     : !permitted || state === 'denied' ? 'denied'
@@ -275,8 +289,8 @@ export function resolveContactsPeopleDirectory({query, selectedId, state = 'read
     : 'ready';
   const results = describeResults(visiblePage);
   const chips = [
-    ...(needle ? [{id: 'query', label: `Search: ${needle}`, action: 'search-people', parameter: 'query', value: ''}] : []),
-    ...(effectiveLabel !== 'All' ? [{id: 'label', label: `Relationship: ${effectiveLabel}`, action: 'filter-people', parameter: 'label', value: 'All'}] : []),
+    ...(needle ? [{id: 'query', label: activeText('contacts.chip.search', {query: needle}), action: 'search-people', parameter: 'query', value: ''}] : []),
+    ...(effectiveLabel !== 'All' ? [{id: 'label', label: activeText('contacts.chip.relationship', {label: effectiveLabel}), action: 'filter-people', parameter: 'label', value: 'All'}] : []),
   ];
   const dataSources = {
     directory: {
@@ -314,6 +328,6 @@ export function resolveContactsPeopleDirectory({query, selectedId, state = 'read
     },
     resources: resource ? [resource] : [],
     dataSources,
-    announcement: selectedVariant === 'ready' || selectedVariant === 'selected' ? `${results.heading} found. ${results.description}.` : '',
+    announcement: selectedVariant === 'ready' || selectedVariant === 'selected' ? results.found : '',
   };
 }

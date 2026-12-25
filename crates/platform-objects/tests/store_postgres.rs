@@ -2686,6 +2686,64 @@ async fn postgres_store_takes_no_files() {
     tx.commit().await.expect("commit");
 }
 
+/// Nor does it take a field that would hold one, whoever asks: an engine
+/// that may create them, or anything that writes to the store itself.
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn postgres_store_refuses_the_field_types_that_hold_files() {
+    use platform_objects::record_files::FILES_UNAVAILABLE;
+    use platform_objects::{FieldType, ObjectError};
+    let tenant = Uuid::now_v7();
+    sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'No files')")
+        .bind(tenant)
+        .execute(&pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await)
+        .await
+        .expect("tenant");
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(
+        pool("PLATFORM_TEST_DATABASE_URL").await,
+    ));
+    let admin = conformance::service(
+        &store,
+        conformance::caller(tenant, Uuid::now_v7(), &conformance::ADMIN_PERMISSIONS, &[]),
+    )
+    .with_file_fields();
+    admin
+        .create_object(conformance::object("note", "Note"), conformance::context())
+        .await
+        .expect("object");
+    let text = admin
+        .create_field(
+            "custom:note",
+            conformance::field("text", FieldType::Text),
+            conformance::context(),
+        )
+        .await
+        .expect("text");
+    for kind in [FieldType::Photos, FieldType::Signature] {
+        let refused = admin
+            .create_field(
+                "custom:note",
+                conformance::field("held", kind),
+                conformance::context(),
+            )
+            .await
+            .expect_err("refused");
+        assert_eq!(
+            conformance::codes(&refused),
+            [platform_objects::service::FILE_FIELDS_UNAVAILABLE]
+        );
+        let mut field = text.clone();
+        field.id = Uuid::now_v7();
+        field.api_name = "custom:held".into();
+        field.field_type = kind;
+        let mut tx = store.begin(tenant).await.expect("transaction");
+        assert!(matches!(
+            tx.insert_field(&field).await,
+            Err(ObjectError::Conflict(FILES_UNAVAILABLE))
+        ));
+    }
+}
+
 /// A workspace with a plugin turned off, `binned` records in its recycle
 /// bin and `live` others, analysed as the server's own upkeep would.
 async fn big_bin(

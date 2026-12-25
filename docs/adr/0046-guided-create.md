@@ -2,7 +2,10 @@
 
 ## Status
 
-Proposed (2026-12-13). A design decision only: nothing in it is built yet.
+Built in part (proposed 2026-12-13): slices 1 and 2, with New job and New visit too
+(#394, #457), address lookup on iPhone (#433), and offering people already there by
+email, phone and name. Not built: the steps on ADR 0045's customer model, matching
+rules, workspace changes, Portuguese address data, lookup elsewhere and Sales.
 Builds on ADR 0045 (the customer model), ADR 0041 (field service: §2 the
 address field, §12 the map provider, §13 location privacy), ADR 0023
 (composite writes), ADR 0036 (record drafts), ADR 0038 (personal data

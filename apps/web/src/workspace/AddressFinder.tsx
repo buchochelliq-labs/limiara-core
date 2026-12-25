@@ -158,7 +158,7 @@ export function AddressFinder({onFound}: {onFound: (address: FoundAddress) => vo
     {shownProblem && <p className="address-finder__note" data-tone={problem === 'failed' || problem === 'unavailable' ? 'danger' : undefined} role="status">{t(shownProblem, {provider})}</p>}
     {filled && <p className="address-finder__note" role="status">{t('address_lookup.find.filled', {provider})}</p>}
     {suggestions.length > 0 && <div className="address-finder__results">
-      <ul id={listId} className="address-finder__list" aria-label={t('address_lookup.find.suggestions', {provider})}>
+      <ul id={listId} className="address-finder__list" aria-label={t.accessibleName('address_lookup.find.suggestions', {provider})}>
         {suggestions.map((suggestion, position) => <li key={`${position}:${suggestion.title}:${suggestion.subtitle}`}>
           <Button type="button" variant="quiet" className="address-finder__suggestion" loading={filling === position} disabled={filling !== null} onClick={() => void choose(suggestion, position)}>
             <span className="address-finder__title">{suggestion.title}</span>

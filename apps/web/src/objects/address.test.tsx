@@ -236,7 +236,7 @@ describe('the door of an address (ADR 0053)', () => {
 
   it('labels the new parts in Portuguese', async () => {
     const markup = renderToStaticMarkup(<LanguageProvider preferred={['pt-PT']} initial={{language: 'pt-PT', messages: await loadMessages('pt-PT')}}><AddressInput label="Morada" locale="pt-PT" position={false} value={addressDraft({...flores, ...uprn})} onChange={() => undefined} /></LanguageProvider>);
-    expect(labels(markup)).toEqual(expect.arrayContaining(['Nome do edifício ou da casa', 'Andar', 'Fração']));
+    expect(labels(markup)).toEqual(expect.arrayContaining(['Nome do edifício ou da casa', 'Andar', 'Apartamento ou fração']));
     expect(markup).toContain('Referência do imóvel');
   });
 

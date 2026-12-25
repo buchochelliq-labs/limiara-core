@@ -14,12 +14,14 @@ on:
     paths:
       - "docs/**"
       - "apps/docs-zensical/**"
+      - "apps/docs/.vitepress/theme/document-status.json"
       - ".github/workflows/docs-zensical-deploy.yml"
   push:
     branches: [main]
     paths:
       - "docs/**"
       - "apps/docs-zensical/**"
+      - "apps/docs/.vitepress/theme/document-status.json"
       - ".github/workflows/docs-zensical-deploy.yml"
   workflow_dispatch:
     inputs:

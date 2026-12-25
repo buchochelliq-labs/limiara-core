@@ -1,6 +1,6 @@
 import React from 'react';
-import {useT, type MessageId} from '../i18n';
-import {ObjectsApiError, type ValidationIssue} from './api';
+import {useT, type MessageId, type MessageValues} from '../i18n';
+import {ObjectsApiError, type ObjectDescription, type ValidationIssue} from './api';
 
 /** The issue codes the shell words itself, in the member's language; any other issue shows the server's own detail. */
 const ISSUE_MESSAGES: Readonly<Record<string, MessageId>> = {
@@ -29,6 +29,19 @@ export type Translate = (id: MessageId) => string;
 export function issueMessage(issue: ValidationIssue, t: Translate): string {
   const id = Object.hasOwn(ISSUE_MESSAGES, issue.code) ? ISSUE_MESSAGES[issue.code] : undefined;
   return id ? t(id) : issue.detail;
+}
+
+/**
+ * An issue on its own, away from its field: the shell's words name no
+ * field ("This field is required."), so the field's label goes before them,
+ * as in the form's list. The server's own detail, a rule's message for
+ * example, is already a whole sentence, and stands as it is.
+ */
+export function fieldIssueMessage(issue: ValidationIssue, object: Pick<ObjectDescription, 'fields' | 'nameLabel'>, t: (id: MessageId, values?: MessageValues) => string): string {
+  const words = issueMessage(issue, t);
+  if (issue.field === 'record' || !Object.hasOwn(ISSUE_MESSAGES, issue.code)) return words;
+  const label = object.fields.find(field => field.apiName === issue.field)?.label ?? (issue.field === 'name' ? object.nameLabel : issue.field);
+  return t('common.label_value', {label, value: words});
 }
 
 /** A failed save as a summary message and the issues to list under it. */

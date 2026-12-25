@@ -1507,8 +1507,14 @@ fn literal(field: &FieldMeta, value: &Value, like: bool) -> Option<String> {
                     .to_string()
             })
         }
-        // An address is only tested for a value (ADR 0041).
-        FieldType::Formula | FieldType::Rollup | FieldType::RelatedTo | FieldType::Address => None,
+        // An address is only tested for a value (ADR 0041), and photos and
+        // signatures are never offered (ADR 0055 §1).
+        FieldType::Formula
+        | FieldType::Rollup
+        | FieldType::RelatedTo
+        | FieldType::Address
+        | FieldType::Photos
+        | FieldType::Signature => None,
     }
 }
 

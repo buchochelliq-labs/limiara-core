@@ -111,7 +111,9 @@ already keeps without moving a platform boundary.
    summary that changes its parent's value is an update of the parent.
 2. **No field, no value.** An entry names no field, so whoever can read
    the record reads all of its activity, whatever fields they can read;
-   values stay in history alone. Like history, activity has forced
+   values stay in history alone. Beside it, and in no answer, the row keeps
+   the names of the changed fields that history did not record, from which
+   ADR 0055 (§8) says whether a signed record changed without a trace. Like history, activity has forced
    row-level security, is append-only for the application role and goes
    with its record when the record is purged.
 3. **Imported versions.** An imported history entry may carry the version

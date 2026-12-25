@@ -18,16 +18,16 @@
 //! **The sweep** ([`RecordFiles::sweep`]) deletes the files no key opens.
 //!
 //! Nothing here checks who may read or change a record: the engine does,
-//! before it calls. No field uses files yet (ADR 0055, slice 2).
+//! before it calls ([`crate::file_fields`]).
 
 use crate::service::ARCHIVE_DELETED;
 use crate::{ObjectError, ObjectStore, ObjectTx};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use platform_storage::files::{
-    new_file_id, open, seal, EnteredFiles, FileError, FileKey, FileName, FileNote, FileStore,
-    FileVariant,
+    new_file_id, open, seal, EnteredFiles, FileKey, FileName, FileNote, FileStore,
 };
+pub use platform_storage::files::{FileError, FileVariant};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -102,6 +102,12 @@ enum Stage {
 impl PendingFile {
     pub fn id(&self) -> Uuid {
         self.file.id
+    }
+
+    /// Says it was added at the engine's own time.
+    pub(crate) fn added_at(mut self, at: DateTime<Utc>) -> Self {
+        self.file.added_at = at;
+        self
     }
 
     fn refusal(&self) -> Option<ObjectError> {
@@ -189,6 +195,18 @@ impl RecordFiles {
         original: Vec<u8>,
         preview: Option<Vec<u8>>,
     ) -> Result<PendingFile, FileError> {
+        self.prepare_as(new_file_id()?, record_id, field_id, original, preview)
+    }
+
+    /// [`Self::prepare`], under an id [`new_file_id`] gave.
+    pub(crate) fn prepare_as(
+        &self,
+        id: Uuid,
+        record_id: Uuid,
+        field_id: Uuid,
+        original: Vec<u8>,
+        preview: Option<Vec<u8>>,
+    ) -> Result<PendingFile, FileError> {
         let too_large = |content: &[u8], variant: FileVariant| content.len() > variant.max_bytes();
         if too_large(&original, FileVariant::Original)
             || preview
@@ -197,7 +215,6 @@ impl RecordFiles {
         {
             return Err(FileError::TooLarge);
         }
-        let id = new_file_id()?;
         let key = FileKey::generate()?;
         Ok(PendingFile {
             file: RecordFile {
@@ -415,11 +432,13 @@ impl WatchSweep for Unwatched {}
 
 /// The conflicts a save of a record answers that another try of the same save
 /// would meet again: a unique value another record holds, and a record or
-/// its master in the recycle bin.
-const FINAL_CONFLICTS: [&str; 3] = [
+/// its master in the recycle bin. And a signature that would replace another
+/// than the member was asked about, which must not be tried until it can.
+const FINAL_CONFLICTS: [&str; 4] = [
     "records.duplicate_value",
     ARCHIVE_DELETED,
     "records.master_deleted",
+    crate::file_fields::SIGNATURE_CHANGED,
 ];
 
 /// The refusal, to give again on another try, if a save was refused for good

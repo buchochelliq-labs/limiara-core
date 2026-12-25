@@ -8,6 +8,9 @@ import {shellFixture} from '../shell/data';
 import {DeviceEnergyPage, DeviceEnergyView, deviceEnergyRoute, type DeviceEnergyLoad} from './DeviceEnergyPage';
 import {createSharedEnergyApiClient, SharedEnergyApiError, sharedEnergyPageFromApi, type SharedDay, type SharedEnergyClient, type SharedEnergyPage} from './energy';
 
+/** Text without the marks that isolate a value inside a message. */
+const plain = (text: string) => text.replace(/[\u2068\u2069]/g, '');
+
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
 const workspace = '018f0000-0000-7000-8000-000000000001';
@@ -76,7 +79,7 @@ describe('the battery use devices shared', () => {
   });
 
   it('compares devices per action, with names only when the answer carries them, as text', () => {
-    const html = view(ready(identified));
+    const html = plain(view(ready(identified)));
     expect(html).toContain('<h1 tabindex="-1">Battery use by device</h1>');
     expect(html).toContain('Ada&#x27;s &lt;b&gt;phone&lt;/b&gt;');
     expect(html).toContain('Ada &lt;i&gt;Lovelace&lt;/i&gt;');
@@ -100,7 +103,7 @@ describe('the battery use devices shared', () => {
   });
 
   it('compares devices per day', () => {
-    const html = view(ready(identified), 'day');
+    const html = plain(view(ready(identified), 'day'));
     expect(html).toContain('Each device’s processor time and time on screen, by day');
     expect(html).toContain('40 s processor time');
     expect(html).toContain('1.3 min processor time');

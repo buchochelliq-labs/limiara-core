@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode} from 'react';
 import {Alert, Button} from '../../components/ui';
+import {activeText, useT} from '../../i18n';
 import type {
   Binding,
   CallerSafeFieldDescriptor,
@@ -242,7 +243,7 @@ function useMetadataInteraction(options: RuntimeOptions): MetadataInteractionRun
       const nodeState = state(node);
       if (!nodeState.visible) return;
       const current = values[descriptor.api_name];
-      if ((descriptor.required || nodeState.required) && (current === undefined || current === null || current === '')) errors[descriptor.api_name] = `${descriptor.label} is required.`;
+      if ((descriptor.required || nodeState.required) && (current === undefined || current === null || current === '')) errors[descriptor.api_name] = activeText('page_parts.form.required', {field: descriptor.label});
     });
     setFieldErrors(errors);
     focusFirstError(errors);
@@ -253,7 +254,7 @@ function useMetadataInteraction(options: RuntimeOptions): MetadataInteractionRun
   const invoke = useCallback(async (actionId: string, parameterOverrides: MetadataValues = {}) => {
     const action = options.page.actions.find(candidate => candidate.id === actionId);
     if (!action) {
-      setFormError('This action is no longer available. Refresh the page and try again.');
+      setFormError(activeText('page_parts.form.action_gone'));
       return;
     }
     if (action.target === 'form.next') { setStep(current => current + 1); return; }
@@ -277,7 +278,7 @@ function useMetadataInteraction(options: RuntimeOptions): MetadataInteractionRun
       } else if (result.status === 'validation') {
         const errors = result.fieldErrors ?? {};
         setFieldErrors(errors);
-        setFormError(result.formError ?? 'Check the highlighted fields and try again.');
+        setFormError(result.formError ?? activeText('page_parts.form.check_fields'));
         focusFirstError(errors);
       } else if (result.status === 'conflict') {
         setConflictState({latestValues: result.latestValues, latestEtag: result.latestEtag});
@@ -286,7 +287,7 @@ function useMetadataInteraction(options: RuntimeOptions): MetadataInteractionRun
         setFormError(result.message);
       }
     } catch {
-      setFormError('The request could not be completed. Check your connection and try again.');
+      setFormError(activeText('page_parts.form.request_failed'));
     } finally {
       setSubmitting(false);
     }
@@ -302,7 +303,7 @@ function useMetadataInteraction(options: RuntimeOptions): MetadataInteractionRun
     if (action) await invoke(action.id);
   }, [invoke, options.mode, options.page.actions, options.resource?.operations]);
   const cancel = useCallback((target?: string) => {
-    if (dirty && typeof window !== 'undefined' && !window.confirm('Discard your unsaved changes?')) return;
+    if (dirty && typeof window !== 'undefined' && !window.confirm(activeText('page_parts.form.discard'))) return;
     options.adapter?.navigate?.(target ?? 'back', {});
   }, [dirty, options.adapter]);
   const reviewLatest = useCallback(() => {
@@ -311,13 +312,13 @@ function useMetadataInteraction(options: RuntimeOptions): MetadataInteractionRun
     setEtag(conflictState.latestEtag);
     setConflictState(null);
     setDirty(false);
-    setFormError('The latest saved version is shown. Review it before saving again.');
+    setFormError(activeText('page_parts.form.latest_shown'));
   }, [conflictState]);
   const keepMyChanges = useCallback(() => {
     if (!conflictState) return;
     setEtag(conflictState.latestEtag);
     setConflictState(null);
-    setFormError('Your changes are preserved and can be saved over the latest version.');
+    setFormError(activeText('page_parts.form.changes_kept'));
   }, [conflictState]);
 
   const open = useCallback((target: string, parameters: MetadataValues) => options.adapter?.navigate?.(target, parameters), [options.adapter]);
@@ -329,14 +330,15 @@ export function MetadataInteractionBoundary({children, ...options}: RuntimeOptio
 }
 
 export function MetadataFormShell({runtime, children, label}: {runtime: MetadataInteractionRuntime; children: ReactNode; label: string}) {
+  const t = useT();
   const submit = (event: FormEvent) => {
     event.preventDefault();
     void runtime.submitDefault();
   };
   return <form aria-label={label} className={`meta-form meta-form--${runtime.mode}`} noValidate onSubmit={submit} ref={runtime.formRef}>
-    {runtime.conflict && <Alert title="This record changed elsewhere" variant="warning">Your changes are still here.<div className="meta-form__recovery"><Button onClick={runtime.reviewLatest} size="small" type="button" variant="secondary">Review latest</Button><Button onClick={runtime.keepMyChanges} size="small" type="button">Keep my changes</Button></div></Alert>}
-    {runtime.formError && <Alert title="The form was not saved" variant="danger">{runtime.formError}</Alert>}
+    {runtime.conflict && <Alert title={t('page_parts.form.conflict_title')} variant="warning">{t('page_parts.form.conflict')}<div className="meta-form__recovery"><Button onClick={runtime.reviewLatest} size="small" type="button" variant="secondary">{t('page_parts.form.review_latest')}</Button><Button onClick={runtime.keepMyChanges} size="small" type="button">{t('page_parts.form.keep_mine')}</Button></div></Alert>}
+    {runtime.formError && <Alert title={t('page_parts.form.not_saved')} variant="danger">{runtime.formError}</Alert>}
     {children}
-    <p aria-live="polite" className="sr-only">{runtime.submitting ? 'Saving.' : runtime.dirty ? 'You have unsaved changes.' : 'No unsaved changes.'}</p>
+    <p aria-live="polite" className="sr-only">{t(runtime.submitting ? 'page_parts.form.saving' : runtime.dirty ? 'page_parts.form.unsaved' : 'page_parts.form.clean')}</p>
   </form>;
 }

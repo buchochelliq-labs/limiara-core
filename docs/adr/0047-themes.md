@@ -2,7 +2,8 @@
 
 ## Status
 
-Proposed (2026-12-20). A design decision only: nothing in it is built yet.
+Built (proposed 2026-12-20): the theme contract and Original (#402), the Themes
+plugin (#409) and the native parts on iPhone (#432).
 Builds on ADR 0011 (the platform UX direction and its customisation
 layers), ADR 0005 (UI extension security), ADR 0006 (entitlements and the
 open-core boundary), ADR 0024 (Limiara on the device), ADR 0040 (plugin

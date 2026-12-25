@@ -1570,13 +1570,19 @@ async fn changes(stream: &mut IndexStream) -> Vec<IndexUpdate> {
         .collect()
 }
 
-/// Every update the stream has ready, waiting briefly for each.
+/// Every update the stream has ready, leaving changes `WAIT` to arrive. A
+/// change being read is never cut short: on a slow machine a time limit on
+/// the read itself would drop it.
 async fn drain(stream: &mut IndexStream) -> Vec<IndexUpdate> {
     let mut updates = Vec::new();
-    while let Some(update) = stream.next_within(WAIT).await {
-        updates.push(update);
+    loop {
+        tokio::time::sleep(WAIT).await;
+        let ready = stream.ready().await;
+        if ready.is_empty() {
+            return updates;
+        }
+        updates.extend(ready);
     }
-    updates
 }
 
 fn upserts(updates: &[IndexUpdate]) -> Vec<&platform_device::assistant::index::IndexEntry> {

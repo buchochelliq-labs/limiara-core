@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed (2026-11-10). Builds on ADR 0024 (Limiara on the device: §3
+Built (proposed 2026-11-10): all four slices are delivered, as below. Builds on ADR 0024 (Limiara on the device: §3
 sync, §4 access on the device, §5 the local command bridge, §6 local-only
 capabilities, and "Encryption at rest"), ADR 0029 (device sign-in, the
 offline lease and wipe), ADR 0030 (the `device-push` plugin pattern),

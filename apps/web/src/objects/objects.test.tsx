@@ -1,5 +1,6 @@
 import {renderToStaticMarkup} from 'react-dom/server';
 import {describe, expect, it, vi} from 'vitest';
+import {idleDelete} from './idleDelete.testing';
 import {AppShell} from '../shell/AppShell';
 import {shellFixture} from '../shell/data';
 import {sourceText} from '../i18n';
@@ -34,6 +35,9 @@ const project: ObjectDescription = {
     {apiName: 'custom:notes', label: 'Notes <i>', description: null, type: 'long_text', origin: 'workspace', required: false, unique: false, indexed: false, options: [], referenceObject: null, deleteBehaviour: null, trackHistory: false, version: 1},
   ],
 };
+
+/** Markup or text without what a message puts round a value: isolates, or `<bdi>` (ADR 0042 §9). */
+const plain = (text: string | null) => (text ?? '').replace(/[\u2068\u2069]|<\/?bdi>/g, '');
 
 describe('workspace objects client', () => {
   it('addresses objects by API name and keeps record values apart from standard fields', async () => {
@@ -294,12 +298,14 @@ describe('field history (ADR 0017)', () => {
     expect(describeSource({kind: 'web', detail: null})).toBe('via web app');
     expect(describeSource({kind: 'api_client', detail: 'c1'})).toBe('via API client');
     expect(describeSource({kind: 'device', detail: 'd1'})).toBe('via device');
-    expect(describeSource({kind: 'automation', detail: 'follow_up'})).toBe('via automation follow_up');
+    expect(plain(describeSource({kind: 'automation', detail: 'follow_up'}))).toBe('via automation follow_up');
     expect(describeSource({kind: 'quick_action', detail: null})).toBe('via quick action');
     expect(describeSource({kind: 'assistant', detail: 'siri'})).toBe('via Siri');
     expect(describeSource({kind: 'assistant', detail: 'other'})).toBe('via assistant');
     expect(describeSource({kind: 'import', detail: 'j1'})).toBe('via import');
     expect(describeSource({kind: 'system', detail: null})).toBe('via system');
+    // A source this build does not know says nothing, rather than the wrong thing.
+    for (const kind of ['fax', 'siri', 'other', 'constructor']) expect(describeSource({kind, detail: 'x'} as unknown as Parameters<typeof describeSource>[0])).toBeFalsy();
   });
 
   it('carries sources in the fixture history', async () => {
@@ -373,7 +379,7 @@ describe('workspace object pages', () => {
     ]};
     const markup = renderToStaticMarkup(<RecordForm client={createFixtureObjectsClient()} object={task} presets={{'custom:project': {value: '000abc', label: 'Apollo <b>'}}} onCancel={noop} onSaved={noop} />);
     expect(markup).toMatch(/<input[^>]*readOnly=""[^>]*value="Apollo &lt;b&gt;"/);
-    expect(markup).toContain('Set to Apollo &lt;b&gt;.');
+    expect(plain(markup)).toContain('Set to Apollo &lt;b&gt;.');
     expect(markup).not.toContain('Search project');
   });
 
@@ -397,11 +403,11 @@ describe('workspace object pages', () => {
     const create = renderToStaticMarkup(<RecordModal client={createFixtureObjectsClient()} object={project} onClose={noop} onSaved={noop} onNavigate={noop} />);
     expect(create).toMatch(/role="dialog" aria-modal="true" aria-labelledby="([^"]+)"/);
     const titleId = /aria-labelledby="([^"]+)"/.exec(create)?.[1];
-    expect(create).toContain(`<h2 id="${titleId}">New project</h2>`);
+    expect(plain(create)).toContain(`<h2 id="${titleId}">New project</h2>`);
     expect(create).toContain('aria-label="Close"');
     const record = recordFromApi({id: '000abc', name: 'Apollo <b>', owner: null, created_at: '', created_by: null, updated_at: '', updated_by: null, version: 2, is_deleted: false});
     const edit = renderToStaticMarkup(<RecordModal client={createFixtureObjectsClient()} object={project} record={record} onClose={noop} onSaved={noop} onNavigate={noop} />);
-    expect(edit).toContain('Edit Apollo &lt;b&gt;');
+    expect(plain(edit)).toContain('Edit Apollo &lt;b&gt;');
     expect(edit).toContain('value="Apollo &lt;b&gt;"');
   });
 });
@@ -543,7 +549,7 @@ describe('validation rules', () => {
   });
 
   it('renders the section with a labelled loading state', () => {
-    const markup = renderToStaticMarkup(<ValidationRules client={createFixtureObjectsClient()} object={project} onNotice={noop} />);
+    const markup = renderToStaticMarkup(<ValidationRules client={createFixtureObjectsClient()} object={project} deletion={idleDelete('rule')} onNotice={noop} />);
     expect(markup).toContain('Validation rules');
     expect(markup).toContain('New rule');
     expect(markup).toContain('Loading validation rules');
@@ -621,7 +627,7 @@ describe('automations (ADR 0022)', () => {
   });
 
   it('renders the section with a labelled loading state', () => {
-    const markup = renderToStaticMarkup(<Automations client={createFixtureObjectsClient()} object={project} onNotice={noop} />);
+    const markup = renderToStaticMarkup(<Automations client={createFixtureObjectsClient()} object={project} deletion={idleDelete('automation')} onNotice={noop} />);
     expect(markup).toContain('Automations');
     expect(markup).toContain('New automation');
     expect(markup).toContain('Loading automations');
@@ -892,7 +898,7 @@ describe('related-to fields (ADR 0033)', () => {
     expect(markup).toContain('Search regarding: custom:account');
     // A preset (related-list New or a create action) shows read-only.
     const preset = renderToStaticMarkup(<RecordForm client={createFixtureObjectsClient()} object={task} presets={{'custom:regarding': {value: 'a1', label: 'Acme'}}} onCancel={noop} onSaved={noop} />);
-    expect(preset).toContain('Set to Acme.');
+    expect(plain(preset)).toContain('Set to Acme.');
     expect(preset).not.toContain('Regarding: object');
   });
 });
@@ -966,8 +972,8 @@ describe('quick actions (ADR 0032)', () => {
   });
 
   it('renders the Object Manager section and its form with labelled states', () => {
-    const section = renderToStaticMarkup(<QuickActions client={createFixtureObjectsClient()} object={project} onNotice={noop} />);
-    expect(section).toContain('<h2 id="quick-actions-heading">Quick actions</h2>');
+    const section = renderToStaticMarkup(<QuickActions client={createFixtureObjectsClient()} object={project} deletion={idleDelete('action')} onNotice={noop} />);
+    expect(section).toContain('<h2 id="quick-actions-heading" tabindex="-1">Quick actions</h2>');
     expect(section).toContain('Loading quick actions');
     const ready = {status: 'ready' as const, targets: actionTargets([contact], 'custom:account')};
     const blank = renderToStaticMarkup(<QuickActionForm client={createFixtureObjectsClient()} object={project} action={null} targets={ready} onCancel={noop} onSaved={noop} />);
@@ -1040,7 +1046,7 @@ describe('activity timeline (ADR 0033 §4)', () => {
     expect(markup.indexOf('Open and upcoming')).toBeLessThan(markup.indexOf('>Past<'));
     expect(markup).toContain('Call &lt;b&gt;Acme&lt;/b&gt;');
     expect(markup).not.toContain('<b>Acme</b>');
-    expect(markup).toContain('Type: Call &lt;i&gt;');
+    expect(plain(markup)).toContain('Type: Call &lt;i&gt;');
     expect(markup).toContain('href="/o/platform.activities%3Atask/tsk1"');
     expect(markup).toContain('>Task</span>');
     expect(markup.match(/Overdue/g)).toHaveLength(1);
