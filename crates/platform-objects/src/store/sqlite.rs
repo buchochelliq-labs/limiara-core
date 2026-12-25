@@ -5768,6 +5768,12 @@ impl ObjectTx for SqliteObjectTx {
              WHERE tenant_id = ?1 AND object_id = ?2 AND EXISTS (SELECT 1 \
                FROM json_each(record_changes.fields) AS named WHERE named.value = ?3)"
                 .to_owned(),
+            // What a write changed that history did not record.
+            "UPDATE record_activity SET unrecorded = (SELECT json_group_array(named.value) \
+               FROM json_each(record_activity.unrecorded) AS named WHERE named.value <> ?3) \
+             WHERE tenant_id = ?1 AND object_id = ?2 AND EXISTS (SELECT 1 \
+               FROM json_each(record_activity.unrecorded) AS named WHERE named.value = ?3)"
+                .to_owned(),
             format!(
                 "UPDATE replica_conflicts SET remote = json_remove(remote, ?5) \
                  WHERE tenant_id = ?1 AND json_type(remote, ?5) IS NOT NULL \

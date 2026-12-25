@@ -764,7 +764,8 @@ pub trait ObjectTx: Send {
     ) -> Result<Vec<FieldDefinition>, ObjectError>;
     /// Removes what a replica holds of one field's values (ADR 0024 §4):
     /// from the object's records, their merge bases, held conflicts,
-    /// queued changes (the values and the field's name), history entries,
+    /// queued changes (the values and the field's name), history entries, the
+    /// lists of what history did not record,
     /// cleared lookups, the ids its lookups waited for and the form and
     /// kept drafts of the object. Index
     /// rows go with `drop_field_index`. The unsent changes that go with it

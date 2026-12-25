@@ -6963,6 +6963,39 @@ async fn nothing_of_a_field_made_unreadable_stays_in_the_replica() {
     );
 }
 
+/// Nor does the list of what history did not record name such a field, while
+/// it goes on naming the others (ADR 0055 §8).
+#[tokio::test]
+async fn an_unreadable_field_leaves_the_list_of_unrecorded_changes() {
+    let world = World::new().await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "Sapphire", "custom:notes": "Back door"}),
+        )
+        .await;
+    world.sync().await;
+    device_edit(
+        &world,
+        &acme.public_id,
+        json!({"custom:tier": "Emerald", "custom:notes": "Side door"}),
+    )
+    .await
+    .expect("offline edit");
+    let list = "record_activity.unrecorded".to_owned();
+    for field in ["custom:tier", "custom:notes"] {
+        let cells = replica_cells_holding(&world, field).await;
+        assert!(cells.contains(&list), "{field}: {cells:?}");
+    }
+    change_field(&world, "custom:tier", json!({"read_permission": TIER_READ})).await;
+    world.sync().await;
+    let cells = replica_cells_holding(&world, "custom:tier").await;
+    assert!(!cells.contains(&list), "{cells:?}");
+    let cells = replica_cells_holding(&world, "custom:notes").await;
+    assert!(cells.contains(&list), "{cells:?}");
+}
+
 /// The member's unsent edit to a field goes when the field leaves the
 /// device. When the field comes back, nothing of it is pushed: not the
 /// value typed, and not a clearing of the server's value.

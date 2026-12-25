@@ -233,6 +233,14 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .expect("account again");
     assert_eq!(recounted.values.get("custom:lines"), Some(&json!(1)));
     assert!(recounted.version > account.version, "the count moved it");
+    // No history tells of a roll-up (ADR 0055 §8).
+    let mut tx = store.begin_read(tenant).await.expect("read");
+    let told = tx.unrecorded_after(account.id, account.version).await;
+    assert_eq!(
+        told.expect("told"),
+        Some(["custom:lines".to_owned()].into())
+    );
+    drop(tx);
     let entries = activity(&admin, "custom:account", &account.public_id).await;
     assert_eq!(
         entries
