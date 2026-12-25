@@ -2760,6 +2760,8 @@ dependencies = [
  "serde_json",
  "thiserror 1.0.69",
  "toml",
+ "unicode-normalization",
+ "unicode-properties",
 ]
 
 [[package]]

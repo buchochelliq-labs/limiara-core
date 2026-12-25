@@ -3,12 +3,14 @@ pub mod apps;
 pub mod arrival;
 pub mod cards;
 pub mod guided;
+pub mod languages;
 pub mod messages;
 pub mod objects;
 pub mod progress;
 pub mod reminders;
 pub mod reports;
 pub mod themes;
+pub mod translations;
 pub mod ui;
 
 pub use apps::{AppDecl, AppItem, AppItemDecl, AppPageDecl, AppViewDecl};
@@ -385,6 +387,13 @@ pub struct Manifest {
     pub checksum: Option<String>,
     pub signature: Option<String>,
     pub sbom: Option<String>,
+    /// The language the manifest's own labels are in (ADR 0042 §4).
+    #[serde(default = "Manifest::default_source_language")]
+    pub source_language: String,
+    /// The labels in other languages, read from the package's
+    /// `locales/<language>.toml`, never written in `plugin.toml`.
+    #[serde(default, skip_serializing_if = "translations::Translations::is_empty")]
+    pub translations: translations::Translations,
 }
 #[derive(Debug, Error)]
 pub enum ManifestError {
@@ -456,6 +465,9 @@ pub enum ManifestError {
     /// A theme refused under ADR 0047 §6, with its stable reason and where.
     #[error("invalid theme {theme}: {reason}")]
     InvalidTheme { theme: String, reason: String },
+    /// Translations refused under ADR 0042 §4, with their stable code.
+    #[error("{0}")]
+    Translation(translations::TranslationIssue),
     #[error("invalid object field {object}/{field}: {reason}")]
     InvalidObjectField {
         object: String,
@@ -463,9 +475,38 @@ pub enum ManifestError {
         reason: &'static str,
     },
 }
+impl From<translations::TranslationIssue> for ManifestError {
+    fn from(issue: translations::TranslationIssue) -> Self {
+        Self::Translation(issue)
+    }
+}
+impl ManifestError {
+    /// The stable code a refusal carries: a translation's own, or
+    /// `plugin.manifest`.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Translation(issue) => issue.code,
+            _ => "plugin.manifest",
+        }
+    }
+}
 impl Manifest {
+    fn default_source_language() -> String {
+        languages::Language::ENGLISH.as_str().to_owned()
+    }
+    /// Reads a `plugin.toml` alone, without the package's locale files.
+    /// [`Self::parse_package`] reads both.
     pub fn parse_toml(input: &str) -> Result<Self, ManifestError> {
         let m: Manifest = toml::from_str(input)?;
+        if !m.translations.is_empty() {
+            return Err(translations::TranslationIssue {
+                code: translations::INVALID_FILE,
+                language: String::new(),
+                key: "translations".to_owned(),
+                reason: "translations are given in locales/<language>.toml",
+            }
+            .into());
+        }
         m.validate(&Version::new(0, 1, 0))?;
         Ok(m)
     }
@@ -483,6 +524,7 @@ impl Manifest {
                 requirement: self.compatibility.platform.clone(),
             });
         }
+        self.check_source_language()?;
         if self.supply_chain.distribution == Some(PluginDistribution::CoreOob) {
             for (field, value) in [
                 ("source_repository", &self.supply_chain.source_repository),
