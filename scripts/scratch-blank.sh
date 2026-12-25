@@ -78,6 +78,7 @@ runtimes=$(xcrun simctl list runtimes --json | jq '[.runtimes[]|select(.isAvaila
 newest=$(jq -r 'last|.identifier' <<<"$runtimes"); oldest=$(jq -r 'first|.identifier' <<<"$runtimes")
 now=$(jq -r 'last|[.supportedDeviceTypes[]|select(.productFamily=="iPhone")]|last|.identifier' <<<"$runtimes")
 new=com.apple.CoreSimulator.SimDeviceType.iPhone-17
+command -v xcodegen >/dev/null || brew install xcodegen
 xcodegen generate --spec apps/device-shell/ui-tests/project.yml --project "$root/target/ios"
 
 windows() { echo "WINDOWS $name $1"; ask scratch.cmd windows; }
