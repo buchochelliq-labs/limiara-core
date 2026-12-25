@@ -2,8 +2,12 @@
 //! member, with only what they can read, and not at all for a member who
 //! can read none of it; labels are the objects' and reports' own; the
 //! plugin's apps go with it when it is disabled; and dependency items the
-//! workspace lacks are reported when it is enabled.
+//! workspace lacks are reported when it is enabled. With several plugins,
+//! the apps come in the order their manifests ask for, and an app lists
+//! another plugin's objects only while the member can read them.
 
+use super::contacts::contacts;
+use super::field_service::field_service;
 use super::sales::sales;
 use super::{caller, context, service, ADMIN_PERMISSIONS};
 use platform_objects::*;
@@ -231,4 +235,208 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .await
         .expect("apps")
         .is_empty());
+}
+
+const FIELD_SERVICE: &str = "platform.fieldservice";
+const CONTACTS: &str = "platform.contacts";
+const PERSON: &str = "platform.contacts:person";
+const ORGANISATION: &str = "platform.contacts:organisation";
+
+fn app_ids(apps: &[ResolvedApp]) -> Vec<&str> {
+    apps.iter().map(|app| app.id.as_str()).collect()
+}
+
+/// Which app comes first when several plugins declare one, and an app's
+/// items of a plugin it does not need (ADR 0041 §6).
+pub async fn several_plugins(store: Arc<dyn ObjectStore>, tenant: Uuid) {
+    let admin_id = Uuid::now_v7();
+    let admin = service(&store, caller(tenant, admin_id, &ADMIN_PERMISSIONS, &[]));
+    let installer = |plugin: &str| {
+        service(
+            &store,
+            ObjectCaller::plugin_installer(tenant, admin_id, plugin),
+        )
+    };
+    let (sales, jobs, contacts) = (sales(), field_service(), contacts());
+    for manifest in [&sales, &jobs] {
+        let engine = installer(&manifest.id);
+        engine
+            .install_plugin_objects(manifest, context())
+            .await
+            .expect("install");
+        engine
+            .resume_plugin_objects(&manifest.id, context())
+            .await
+            .expect("resume");
+    }
+    let every_plugin = [&sales, &contacts, &jobs];
+
+    // --- The apps' order, whatever order the host names the plugins in ------
+    let office_role = Uuid::now_v7();
+    for object in [
+        LEAD,
+        "platform.fieldservice:request",
+        "platform.fieldservice:job",
+        "platform.fieldservice:visit",
+    ] {
+        admin
+            .set_object_permission(object, office_role, reading(), context())
+            .await
+            .expect("grant");
+    }
+    let office = service(&store, caller(tenant, Uuid::now_v7(), &[], &[office_role]));
+    for plugins in [[&sales, &jobs], [&jobs, &sales]] {
+        assert_eq!(
+            app_ids(&office.resolve_apps(&plugins, true).await.expect("apps")),
+            ["platform.fieldservice:jobs", "platform.sales:sales"],
+            "the app that names an order comes before one that names none"
+        );
+    }
+    // Lowest first; the same order, or none, by plugin id, then as declared.
+    let mut ordered = (sales.clone(), jobs.clone());
+    ordered.0.apps[0].order = Some(1);
+    ordered.1.apps[0].order = Some(2);
+    for (sales_order, jobs_order, first) in [
+        (Some(1), Some(2), "platform.sales:sales"),
+        (Some(2), Some(1), "platform.fieldservice:jobs"),
+        (Some(5), Some(5), "platform.fieldservice:jobs"),
+        (Some(1000), None, "platform.sales:sales"),
+        (None, None, "platform.fieldservice:jobs"),
+    ] {
+        ordered.0.apps[0].order = sales_order;
+        ordered.1.apps[0].order = jobs_order;
+        for plugins in [[&ordered.0, &ordered.1], [&ordered.1, &ordered.0]] {
+            let apps = office.resolve_apps(&plugins, true).await.expect("apps");
+            assert_eq!(app_ids(&apps)[0], first, "{sales_order:?} {jobs_order:?}");
+        }
+    }
+    let mut two = sales.clone();
+    let mut second = two.apps[0].clone();
+    second.name = "another".into();
+    two.apps.push(second);
+    assert_eq!(
+        app_ids(&office.resolve_apps(&[&two], true).await.expect("apps")),
+        ["platform.sales:sales", "platform.sales:another"],
+        "a plugin's own apps keep the order it declares them in"
+    );
+
+    // --- Contacts' items in the Jobs app, without needing Contacts -----------
+    let jobs_items = |apps: Vec<ResolvedApp>| -> Vec<String> {
+        apps.into_iter()
+            .filter(|app| app.id == "platform.fieldservice:jobs")
+            .flat_map(|app| app.items.into_iter().map(|item| item.id))
+            .collect()
+    };
+    let own = [
+        "objects.platform.fieldservice:request",
+        "objects.platform.fieldservice:job",
+        "objects.platform.fieldservice:visit",
+        "objects.platform.fieldservice:visit.calendar",
+    ];
+    let person = format!("objects.{PERSON}");
+    let organisation = format!("objects.{ORGANISATION}");
+    // Contacts is not in the workspace: reported to the host, not shown.
+    let absent = installer(FIELD_SERVICE)
+        .check_plugin_apps(&jobs)
+        .await
+        .expect("check");
+    assert_eq!(
+        absent
+            .iter()
+            .map(|issue| issue.item.as_str())
+            .collect::<Vec<_>>(),
+        [PERSON, ORGANISATION]
+    );
+    let resolved = admin.resolve_apps(&every_plugin, true).await.expect("apps");
+    assert_eq!(jobs_items(resolved), own);
+    // Installed but still asleep, as before a workspace's cutover (ADR 0035).
+    let engine = installer(CONTACTS);
+    engine
+        .install_plugin_objects(&contacts, context())
+        .await
+        .expect("install Contacts");
+    engine
+        .resume_plugin_objects(CONTACTS, context())
+        .await
+        .expect("resume Contacts");
+    let resolved = admin.resolve_apps(&every_plugin, true).await.expect("apps");
+    assert_eq!(jobs_items(resolved), own);
+    engine
+        .wake_plugin_objects(CONTACTS, &[PERSON, ORGANISATION], context())
+        .await
+        .expect("wake");
+    // In service, but not for a member who may not read them.
+    let resolved = office
+        .resolve_apps(&every_plugin, true)
+        .await
+        .expect("apps");
+    assert_eq!(jobs_items(resolved), own);
+    // A member who may read people only is offered them only.
+    admin
+        .set_object_permission(PERSON, office_role, reading(), context())
+        .await
+        .expect("grant");
+    let resolved = office
+        .resolve_apps(&every_plugin, true)
+        .await
+        .expect("apps");
+    assert_eq!(
+        jobs_items(resolved),
+        [&own[..], &[person.as_str()]].concat(),
+        "after the app's own"
+    );
+    let people_role = Uuid::now_v7();
+    for (object, role) in [
+        (ORGANISATION, office_role),
+        (PERSON, people_role),
+        (ORGANISATION, people_role),
+    ] {
+        admin
+            .set_object_permission(object, role, reading(), context())
+            .await
+            .expect("grant");
+    }
+    let resolved = office
+        .resolve_apps(&every_plugin, true)
+        .await
+        .expect("apps");
+    assert_eq!(
+        jobs_items(resolved),
+        [&own[..], &[person.as_str(), organisation.as_str()]].concat()
+    );
+    // Reading people alone does not offer the Jobs app: none of its own
+    // objects is there to open.
+    let people_only = service(&store, caller(tenant, Uuid::now_v7(), &[], &[people_role]));
+    assert!(people_only
+        .resolve_apps(&every_plugin, true)
+        .await
+        .expect("apps")
+        .is_empty());
+    // An app that lists none of its plugin's own is offered by what it has.
+    let mut directory = jobs.clone();
+    directory.apps[0].items.retain(|item| {
+        item.object
+            .as_deref()
+            .is_some_and(|name| name.contains(':'))
+    });
+    directory.apps[0].cards.clear();
+    assert_eq!(
+        jobs_items(
+            people_only
+                .resolve_apps(&[&directory], true)
+                .await
+                .expect("apps")
+        ),
+        [person.as_str(), organisation.as_str()]
+    );
+    // Switched off, Contacts takes its items with it and the app stays.
+    engine
+        .suspend_plugin_objects(CONTACTS, context())
+        .await
+        .expect("suspend");
+    let resolved = office
+        .resolve_apps(&every_plugin, true)
+        .await
+        .expect("apps");
+    assert_eq!(jobs_items(resolved), own);
 }

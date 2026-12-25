@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "platform.fieldservice"
 name = "Field Service"
-version = "0.1.14"
+version = "0.1.17"
 description = "Requests, jobs, visits and their checklists, each on a path (ADR 0041)"
 # A manifest-only plugin, like Sales and Activities (ADR 0033 §3): it links no
 # backend code. Its objects are engine objects the kernel installs through
@@ -33,17 +33,17 @@ platform = ">=0.1.0,<0.2.0"
 [optional_dependencies."platform.contacts"]
 version = ">=0.1.0"
 reasons = ["composition"]
-description = "Customers and properties in New request and New job"
+description = "Customers and properties in New request and New job, and customers in the Jobs app"
 
 [supply_chain]
 distribution = "core-oob"
 source_repository = "https://github.com/buchochelliq-labs/limiara-core"
 source_revision = "f503016005d488a5ead676f7aea899b5156703d9"
 build_provenance = "https://github.com/buchochelliq-labs/limiara-core/attestations/platform.fieldservice.intoto.jsonl"
-artifact_digest = "sha256:f8423832f5c34f9ad57eeef1cce89655d0a143b0be21910bc836df12b878316d"
+artifact_digest = "sha256:372e11e6c146906fe66108889ad933a0ae015f872a922f39d37e283955787862"
 artifact_path = "artifact/native.link"
-signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.14/platform.fieldservice.sig"
-sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.14/platform.fieldservice.spdx.json"
+signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.17/platform.fieldservice.sig"
+sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.17/platform.fieldservice.spdx.json"
 
 # Its records live in the object engine, which both stores host.
 [storage]
@@ -613,18 +613,26 @@ fields = ["platform.fieldservice:client_name", "created_at"]
 target = { report = "unscheduled_jobs" }
 
 # The Jobs app (ADR 0041 §6): Today is its home; then requests, jobs,
-# visits and the schedule. Clients and the map join once Contacts is a
-# dependency and a map view exists (docs/roadmap).
+# visits, the schedule and the customers. The map joins once a map view
+# exists (docs/roadmap).
 [[apps]]
 name = "jobs"
 label = "Jobs"
 description = "Requests, jobs, visits and the schedule"
 icon = "jobs"
+# Before apps that ask for no place, so a workspace with Field Service opens
+# here until its member chooses another app.
+order = 10
+# The customers are Contacts' and optional: absent while it is off, before a
+# workspace's are in service, and for a member who may not read them. They
+# come last, so a phone's tab bar keeps the work.
 items = [
   { object = "request" },
   { object = "job" },
   { object = "visit" },
   { object = "visit", view = "calendar" },
+  { object = "platform.contacts:person" },
+  { object = "platform.contacts:organisation" },
 ]
 cards = ["next_visit", "done_today", "todays_visits", "requests_to_assess", "unscheduled_jobs"]
 
