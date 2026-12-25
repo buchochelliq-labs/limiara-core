@@ -12,6 +12,10 @@ docker compose up --detach --wait keycloak
 docker compose logs keycloak
 ```
 
+If you started the stack with `scripts/integration-stack.sh`, set
+`COMPOSE_PROJECT_NAME=limiara-integration` first, so that these commands reach
+it.
+
 The local issuer is `http://auth.localhost:8081/realms/local`. The
 `auth.localhost` name resolves to loopback in browsers and is also a Compose
 network alias, so front-channel and back-channel issuer validation agree. The
@@ -20,11 +24,12 @@ administrative console is at `http://auth.localhost:8081/admin/` with
 These checked-in credentials are deliberately public and must never be reused
 outside an isolated development environment.
 
-Two enabled identities support membership and denial tests:
+Three enabled identities support membership and denial tests:
 
 | Username | Password | Intended fixture role |
 | --- | --- | --- |
 | `member` | `local-password` | User with a seeded workspace membership |
+| `operator` | `local-password` | Administrator of the second workspace, and a member of both |
 | `nonmember` | `local-password` | Authenticated user without membership |
 
 The public `platform-web` client enables the authorization-code flow, requires

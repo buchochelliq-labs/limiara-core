@@ -2,8 +2,8 @@
 
 ## Status
 
-Accepted (2026-12-24). Slices 1 and 2 are built, and so are the engine and
-routes of slice 3, with the points under [As built](#as-built). The product
+Accepted (2026-12-24). All three slices are built (the page's part of slice 3
+with `ab41660`), with the points under [As built](#as-built). The product
 owner approved the screens and the points under [As decided](#as-decided).
 
 Asked for by the product owner: a generic recycle bin like Salesforce's, "across the

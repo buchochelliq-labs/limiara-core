@@ -1,5 +1,11 @@
 # Documentation platform evaluation
 
+::: info Background
+This page records research from an earlier stage. It is kept for the reasoning,
+not as a description of what Limiara does today. For that, see
+[Contributing documentation](../contributing/documentation.md).
+:::
+
 ## Outcome
 
 Select **VitePress 1.6.4** with repository Markdown as the source of truth. Use Cloudflare Pages as the initial static deployment target, subject to a separate access and deployment setup review. Do not connect GitBook to the production repository.

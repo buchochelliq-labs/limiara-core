@@ -1,5 +1,11 @@
 # Salesforce as an architecture oracle
 
+::: info Background
+This page records research from an earlier stage. It is kept for the reasoning,
+not as a description of what Limiara does today. For that, see
+[How the parts fit together](index.md).
+:::
+
 Salesforce is a useful architectural oracle because it has spent decades evolving a metadata-driven CRM platform with standard objects, custom objects, custom fields, relationship fields, packaged extensions, events, APIs, reporting, and governance. Limiara should learn from those patterns without becoming a clone or inheriting every Salesforce trade-off.
 
 ## Salesforce concepts to learn from
