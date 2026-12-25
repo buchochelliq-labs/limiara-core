@@ -361,6 +361,9 @@ function checkedFromApi(body: {value?: unknown; phone?: unknown}): CheckedValue 
   return {value: body.value ?? null, phone: kind ? {kind, country: typeof phone?.country === 'string' ? phone.country : null} : null};
 }
 
+/** What deleting a field takes with it: files erased later (ADR 0055 §5), and quick actions deleted at once (ADR 0032 §4). */
+export type FieldDeletionPreview = {files: number; quickActions: number};
+
 export type ObjectsErrorReason = 'missing' | 'denied' | 'invalid' | 'conflict' | 'unavailable';
 
 export class ObjectsApiError extends Error {
@@ -571,7 +574,9 @@ export type ObjectsClient = {
   updateObject(apiName: string, version: number, changes: ObjectChanges): Promise<ObjectDescription>;
   createField(apiName: string, input: NewField): Promise<ObjectField>;
   updateField(apiName: string, field: string, version: number, changes: FieldChanges): Promise<ObjectField>;
-  deleteField(apiName: string, field: string, version: number): Promise<void>;
+  deleteField(apiName: string, field: string, version: number, signal?: AbortSignal): Promise<void>;
+  /** What deleting the field would take with it: to tell the member, never to decide by. */
+  previewFieldDeletion(apiName: string, field: string, signal?: AbortSignal): Promise<FieldDeletionPreview>;
   /** The permissions a field may name (G5), for administrators who manage objects. */
   fieldPermissions(signal?: AbortSignal): Promise<FieldPermissionChoice[]>;
   permissions(apiName: string, signal?: AbortSignal): Promise<RolePermission[]>;
@@ -625,12 +630,12 @@ export type ObjectsClient = {
   validationRules(apiName: string, signal?: AbortSignal): Promise<ValidationRule[]>;
   createValidationRule(apiName: string, input: NewValidationRule): Promise<ValidationRule>;
   updateValidationRule(apiName: string, name: string, version: number, changes: ValidationRuleChanges): Promise<ValidationRule>;
-  deleteValidationRule(apiName: string, name: string, version: number): Promise<void>;
+  deleteValidationRule(apiName: string, name: string, version: number, signal?: AbortSignal): Promise<void>;
   /** An object's quick actions, by position then name (ADR 0032). */
   quickActions(apiName: string, signal?: AbortSignal): Promise<QuickAction[]>;
   createQuickAction(apiName: string, input: NewQuickAction): Promise<QuickAction>;
   updateQuickAction(apiName: string, name: string, version: number, changes: QuickActionChanges): Promise<QuickAction>;
-  deleteQuickAction(apiName: string, name: string, version: number): Promise<void>;
+  deleteQuickAction(apiName: string, name: string, version: number, signal?: AbortSignal): Promise<void>;
   /** The messages an object's actions prepare (ADR 0041 §9), for whoever may customise it. */
   actionMessages?(apiName: string, signal?: AbortSignal): Promise<ActionMessageTemplate[]>;
   /** Saves the workspace's own text for an action's message; null goes back to the plugin's. */
@@ -648,7 +653,7 @@ export type ObjectsClient = {
   automations(apiName: string, signal?: AbortSignal): Promise<Automation[]>;
   createAutomation(apiName: string, input: NewAutomation): Promise<Automation>;
   updateAutomation(apiName: string, name: string, version: number, changes: AutomationChanges): Promise<Automation>;
-  deleteAutomation(apiName: string, name: string, version: number): Promise<void>;
+  deleteAutomation(apiName: string, name: string, version: number, signal?: AbortSignal): Promise<void>;
   automationRuns(apiName: string, name: string, cursor?: string, signal?: AbortSignal): Promise<AutomationRunPage>;
   automationJobs(apiName: string, name: string, signal?: AbortSignal): Promise<AutomationJob[]>;
   changeAutomationJob(apiName: string, name: string, id: string, change: 'retry' | 'cancel'): Promise<AutomationJob>;
@@ -872,8 +877,16 @@ export function createObjectsApiClient(workspaceId: string, fetcher: typeof fetc
     async createField(apiName, input) {
       return fieldFromApi(await request<ApiField>(`${object(apiName)}/fields`, {method: 'POST', json: input}));
     },
-    async deleteField(apiName, field, version) {
-      await request<unknown>(`${object(apiName)}/fields/${encodeURIComponent(field)}?expected_version=${version}`, {method: 'DELETE'});
+    async deleteField(apiName, field, version, signal) {
+      await request<unknown>(`${object(apiName)}/fields/${encodeURIComponent(field)}?expected_version=${version}`, {method: 'DELETE', signal});
+    },
+    async previewFieldDeletion(apiName, field, signal) {
+      const body = await request<{files?: unknown; quick_actions?: unknown} | null>(`${object(apiName)}/fields/${encodeURIComponent(field)}/delete/preview`, {signal});
+      const counted = (value: unknown) => {
+        if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) throw new ObjectsApiError('unavailable');
+        return value;
+      };
+      return {files: counted(body?.files), quickActions: counted(body?.quick_actions)};
     },
     async fieldPermissions(signal) {
       const body = await request<{data?: unknown}>(`${workspaceBase}/field-permissions`, {signal});
@@ -1002,8 +1015,8 @@ export function createObjectsApiClient(workspaceId: string, fetcher: typeof fetc
     async updateValidationRule(apiName, name, version, changes) {
       return ruleFromApi(await request<ApiRule>(`${object(apiName)}/validation-rules/${encodeURIComponent(name)}`, {method: 'PATCH', json: {...changes, expected_version: version}}));
     },
-    async deleteValidationRule(apiName, name, version) {
-      await request<unknown>(`${object(apiName)}/validation-rules/${encodeURIComponent(name)}?expected_version=${version}`, {method: 'DELETE'});
+    async deleteValidationRule(apiName, name, version, signal) {
+      await request<unknown>(`${object(apiName)}/validation-rules/${encodeURIComponent(name)}?expected_version=${version}`, {method: 'DELETE', signal});
     },
     async quickActions(apiName, signal) {
       const body = await request<{data: ApiQuickAction[]}>(`${object(apiName)}/quick-actions`, {signal});
@@ -1015,8 +1028,8 @@ export function createObjectsApiClient(workspaceId: string, fetcher: typeof fetc
     async updateQuickAction(apiName, name, version, changes) {
       return quickActionFromApi(await request<ApiQuickAction>(`${object(apiName)}/quick-actions/${encodeURIComponent(name)}`, {method: 'PATCH', json: {...changes, expected_version: version}}));
     },
-    async deleteQuickAction(apiName, name, version) {
-      await request<unknown>(`${object(apiName)}/quick-actions/${encodeURIComponent(name)}?expected_version=${version}`, {method: 'DELETE'});
+    async deleteQuickAction(apiName, name, version, signal) {
+      await request<unknown>(`${object(apiName)}/quick-actions/${encodeURIComponent(name)}?expected_version=${version}`, {method: 'DELETE', signal});
     },
     async actionMessages(apiName, signal) {
       const body = await request<{data?: ApiActionMessage[]}>(`${object(apiName)}/action-messages`, {signal});
@@ -1058,8 +1071,8 @@ export function createObjectsApiClient(workspaceId: string, fetcher: typeof fetc
     async updateAutomation(apiName, name, version, changes) {
       return automationFromApi(await request<ApiAutomation>(`${object(apiName)}/automations/${encodeURIComponent(name)}`, {method: 'PATCH', json: {...changes, expected_version: version}}));
     },
-    async deleteAutomation(apiName, name, version) {
-      await request<unknown>(`${object(apiName)}/automations/${encodeURIComponent(name)}?expected_version=${version}`, {method: 'DELETE'});
+    async deleteAutomation(apiName, name, version, signal) {
+      await request<unknown>(`${object(apiName)}/automations/${encodeURIComponent(name)}?expected_version=${version}`, {method: 'DELETE', signal});
     },
     async automationRuns(apiName, name, cursor, signal) {
       const params = new URLSearchParams({limit: '20'});
@@ -1219,6 +1232,7 @@ export function createFixtureObjectsClient(options: {timelines?: Record<string, 
       const object = find(apiName);
       object.fields = object.fields.filter(item => item.apiName !== fieldName);
     },
+    async previewFieldDeletion() { return {files: 0, quickActions: 0}; },
     async fieldPermissions() {
       return [{id: 'objects.manage', description: 'Manage objects and fields'}, {id: 'projects.budget.read', description: 'Read project budgets'}, {id: 'projects.budget.write', description: 'Change project budgets'}];
     },

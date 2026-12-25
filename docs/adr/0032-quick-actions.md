@@ -81,7 +81,9 @@ actions that depend on it.
 Quick actions are created, changed and deleted by administrators with
 `objects.manage`. They are versioned, audited, and published as
 `platform.objects.quick-action-created.v1` / `-updated.v1` / `-deleted.v1`
-in the same transaction. Like other engine tables, they carry `tenant_id`
+in the same transaction. The Object Manager asks before it deletes one, since
+that cannot be undone; records the action changed or made stay as they are.
+Like other engine tables, they carry `tenant_id`
 with forced row-level security. Both storage backends keep them, and they
 are part of the object definitions a device replica receives (ADR 0024), so
 the phone app can offer the same actions.
