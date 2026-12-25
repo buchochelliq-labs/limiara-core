@@ -109,7 +109,7 @@ final class PhotosUITests: XCTestCase {
     /// How many photos the record has, once that is more than `before`: a tap
     /// the picker took late may have chosen a second one.
     private func photosOnRecord(moreThan before: Int) -> Int {
-        let first = starting("Photo 1 of ", in: app.buttons)
+        let first = starting("Photo 1 of ", in: app.descendants(matching: .any))
         var count = 0
         let added = becomes(slow) {
             let last = first.exists ? first.label.split(separator: " ").last : nil
