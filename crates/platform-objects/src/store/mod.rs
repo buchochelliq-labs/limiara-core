@@ -1267,13 +1267,38 @@ pub trait ObjectTx: Send {
     /// Erases up to `limit` files whose record stopped holding them, or
     /// whose field or object was deleted, before `before`. Those of an
     /// object or a field out of service, as while its plugin is turned off,
-    /// are passed over. Returns how many were erased.
+    /// are passed over, and so are those of a record the bin holds for one
+    /// ([`ObjectTx::held_in_bin`]). Returns how many were erased.
     async fn erase_removed_files(
         &mut self,
         _before: chrono::DateTime<chrono::Utc>,
         _limit: u32,
     ) -> Result<u64, ObjectError> {
         Ok(0)
+    }
+    /// The files [`ObjectTx::erase_removed_files`] would erase, counted by
+    /// object and in order of its label; with no `before`, all that wait,
+    /// however short a time.
+    async fn waiting_files(
+        &mut self,
+        _before: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<Vec<crate::RemovalFiles>, ObjectError> {
+        Ok(Vec::new())
+    }
+    /// How many files deleting this field, or the object without one, would
+    /// add to [`waiting_files`](Self::waiting_files). Files that wait
+    /// already, of suspended fields and of records the purge passes over
+    /// ([`held_in_bin`](Self::held_in_bin)) are not among them.
+    async fn count_field_files(
+        &mut self,
+        _object_id: Uuid,
+        _field_id: Option<Uuid>,
+    ) -> Result<u64, ObjectError> {
+        Ok(0)
+    }
+    /// How many files this transaction has erased so far.
+    fn files_erased(&self) -> u64 {
+        0
     }
     /// Erases the files whose record is gone. Returns how many.
     async fn erase_files_without_record(&mut self) -> Result<u64, ObjectError> {

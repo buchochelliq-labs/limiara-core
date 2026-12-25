@@ -1,11 +1,12 @@
-//! The open local workspace's file sweep (ADR 0055 §4): as it opens, and
-//! about once a day while it stays open.
+//! The open local workspace's file sweep (ADR 0055 §4): as it opens, when
+//! the phone is unlocked, and about once a day while it stays open.
 
 use crate::backup::BackupKeyStore;
 use chrono::{DateTime, TimeDelta, Utc};
 use platform_objects::record_files::{Markers, RecordFiles};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -16,7 +17,10 @@ const LOOK_EVERY: Duration = Duration::from_secs(3_600);
 
 /// The sweep of the workspace that is open, if one is.
 #[derive(Default)]
-pub(crate) struct FileSweep(Mutex<Option<JoinHandle<()>>>);
+pub(crate) struct FileSweep {
+    task: Mutex<Option<JoinHandle<()>>>,
+    asked: Arc<Notify>,
+}
 
 impl FileSweep {
     pub(crate) fn start(
@@ -25,18 +29,30 @@ impl FileSweep {
         files: RecordFiles,
         backup_keys: Arc<dyn BackupKeyStore>,
     ) {
+        let asked = self.asked.clone();
         let task = tokio::spawn(async move {
             let mut last = None;
             loop {
                 if due(last, Utc::now()) && sweep(workspace, &files, backup_keys.as_ref()).await {
                     last = Some(Utc::now());
                 }
-                tokio::time::sleep(LOOK_EVERY).await;
+                if tokio::time::timeout(LOOK_EVERY, asked.notified())
+                    .await
+                    .is_ok()
+                {
+                    // Due now, and still due if this one fails.
+                    last = None;
+                }
             }
         });
         if let Some(earlier) = self.replace(Some(task)) {
             earlier.abort();
         }
+    }
+
+    /// Sweeps the open workspace now, or once more after the sweep under way.
+    pub(crate) fn ask(&self) {
+        self.asked.notify_one();
     }
 
     /// Stops the sweep, and answers once it has let go of the files.
@@ -49,7 +65,7 @@ impl FileSweep {
 
     fn replace(&self, task: Option<JoinHandle<()>>) -> Option<JoinHandle<()>> {
         std::mem::replace(
-            &mut *self.0.lock().unwrap_or_else(PoisonError::into_inner),
+            &mut *self.task.lock().unwrap_or_else(PoisonError::into_inner),
             task,
         )
     }

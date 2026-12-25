@@ -1603,25 +1603,54 @@ pub const FILE_KEYS_TABLE: &str = "record_files";
 const ERASE: &str = "UPDATE record_files SET sealing_key = NULL, sha256 = NULL \
      WHERE tenant_id = ?1 AND sealing_key IS NOT NULL";
 
+/// The files that wait to be erased in workspace `?1` since before `?2`:
+/// those a record stopped holding, and those of a deleted field or object.
+/// Left alone are the ones a turned-off plugin hides, and those of a record
+/// in `held` ([`HELD`], which goes before it). Each half finds its files by an
+/// index of its own; `CROSS JOIN` keeps SQLite from starting with the files.
+/// Erasing them and telling the member of them both read this, so that
+/// nothing goes that was not told.
+const WAITING_FILES: &str = "\
+     SELECT h.id FROM record_files h \
+     LEFT JOIN field_definitions f ON f.tenant_id = h.tenant_id AND f.id = h.field_id \
+     LEFT JOIN object_definitions o ON o.tenant_id = f.tenant_id AND o.id = f.object_id \
+     WHERE h.tenant_id = ?1 AND h.sealing_key IS NOT NULL AND h.removed_at < ?2 \
+       AND coalesce(f.suspended, 0) = 0 AND coalesce(o.suspended, 0) = 0 \
+       AND h.record_id NOT IN (SELECT id FROM held) \
+     UNION \
+     SELECT h.id FROM field_definitions f \
+     LEFT JOIN object_definitions o ON o.tenant_id = f.tenant_id AND o.id = f.object_id \
+     CROSS JOIN record_files h ON h.tenant_id = f.tenant_id AND h.field_id = f.id \
+     WHERE f.tenant_id = ?1 AND h.sealing_key IS NOT NULL \
+       AND (f.deleted_at < ?2 OR o.deleted_at < ?2) \
+       AND f.suspended = 0 AND coalesce(o.suspended, 0) = 0 \
+       AND h.record_id NOT IN (SELECT id FROM held)";
+
+/// After every time the store writes.
+const NO_LIMIT: &str = "9999-12-31T23:59:59.999999Z";
+
 /// [`ObjectTx::erase_removed_files`]: workspace `?1`, before `?2`, at most
-/// `?3`. Each half finds its files by an index of its own; `CROSS JOIN`
-/// keeps SQLite from starting with the files.
-pub(crate) const ERASE_REMOVED: &str = "UPDATE record_files \
-     SET sealing_key = NULL, sha256 = NULL \
-     WHERE tenant_id = ?1 AND sealing_key IS NOT NULL AND id IN ( \
-       SELECT h.id FROM record_files h \
-       LEFT JOIN field_definitions f ON f.tenant_id = h.tenant_id AND f.id = h.field_id \
-       LEFT JOIN object_definitions o ON o.tenant_id = f.tenant_id AND o.id = f.object_id \
-       WHERE h.tenant_id = ?1 AND h.sealing_key IS NOT NULL AND h.removed_at < ?2 \
-         AND coalesce(f.suspended, 0) = 0 AND coalesce(o.suspended, 0) = 0 \
-       UNION \
-       SELECT h.id FROM field_definitions f \
-       LEFT JOIN object_definitions o ON o.tenant_id = f.tenant_id AND o.id = f.object_id \
-       CROSS JOIN record_files h ON h.tenant_id = f.tenant_id AND h.field_id = f.id \
-       WHERE f.tenant_id = ?1 AND h.sealing_key IS NOT NULL \
-         AND (f.deleted_at < ?2 OR o.deleted_at < ?2) \
-         AND f.suspended = 0 AND coalesce(o.suspended, 0) = 0 \
-       ORDER BY 1 LIMIT ?3) RETURNING id";
+/// `?3`.
+pub(crate) fn erase_removed_sql() -> String {
+    format!(
+        "{HELD} UPDATE record_files SET sealing_key = NULL, sha256 = NULL \
+         WHERE tenant_id = ?1 AND sealing_key IS NOT NULL \
+           AND id IN ({WAITING_FILES} ORDER BY 1 LIMIT ?3) RETURNING id"
+    )
+}
+
+/// [`ObjectTx::waiting_files`]: workspace `?1`, before `?2`.
+pub(crate) fn waiting_files_sql() -> String {
+    format!(
+        "{HELD}, waiting (id) AS MATERIALIZED ({WAITING_FILES}) \
+         SELECT b.api_name, b.plural_label, count(*) AS files \
+         FROM waiting w \
+         CROSS JOIN record_files h ON h.tenant_id = ?1 AND h.id = w.id \
+         CROSS JOIN records r ON r.tenant_id = ?1 AND r.id = h.record_id \
+         CROSS JOIN object_definitions b ON b.tenant_id = ?1 AND b.id = r.object_id \
+         GROUP BY b.id, b.api_name, b.plural_label ORDER BY b.plural_label, b.api_name"
+    )
+}
 
 fn ids_json(ids: &[Uuid]) -> Result<String, ObjectError> {
     serde_json::to_string(ids).map_err(|_| ObjectError::Invariant)
@@ -7501,13 +7530,59 @@ impl ObjectTx for SqliteObjectTx {
         before: DateTime<Utc>,
         limit: u32,
     ) -> Result<u64, ObjectError> {
-        let erased = sqlx::query_scalar(ERASE_REMOVED)
+        let erased = sqlx::query_scalar(&erase_removed_sql())
             .bind(&self.tenant)
             .bind(timestamp(before))
             .bind(i64::from(limit))
             .fetch_all(&mut *self.tx)
             .await?;
         self.erase_after_commit(erased)
+    }
+
+    async fn waiting_files(
+        &mut self,
+        before: Option<DateTime<Utc>>,
+    ) -> Result<Vec<crate::RemovalFiles>, ObjectError> {
+        let rows = sqlx::query(&waiting_files_sql())
+            .bind(&self.tenant)
+            .bind(before.map_or_else(|| NO_LIMIT.to_owned(), timestamp))
+            .fetch_all(&mut *self.tx)
+            .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(crate::RemovalFiles {
+                    object: row.try_get("api_name")?,
+                    plural_label: row.try_get("plural_label")?,
+                    files: row.try_get("files")?,
+                })
+            })
+            .collect()
+    }
+
+    async fn count_field_files(
+        &mut self,
+        object_id: Uuid,
+        field_id: Option<Uuid>,
+    ) -> Result<u64, ObjectError> {
+        // What [`WAITING_FILES`] gains by the deletion.
+        let count: i64 = sqlx::query_scalar(&format!(
+            "{HELD} SELECT count(*) FROM field_definitions f \
+             CROSS JOIN record_files h ON h.tenant_id = f.tenant_id AND h.field_id = f.id \
+             WHERE f.tenant_id = ?1 AND f.object_id = ?2 AND (?3 IS NULL OR f.id = ?3) \
+               AND f.deleted_at IS NULL AND f.suspended = 0 \
+               AND h.sealing_key IS NOT NULL AND h.removed_at IS NULL \
+               AND h.record_id NOT IN (SELECT id FROM held)"
+        ))
+        .bind(&self.tenant)
+        .bind(object_id.to_string())
+        .bind(field_id.map(|id| id.to_string()))
+        .fetch_one(&mut *self.tx)
+        .await?;
+        u64::try_from(count).map_err(|_| ObjectError::Invariant)
+    }
+
+    fn files_erased(&self) -> u64 {
+        self.erased.len() as u64
     }
 
     async fn erase_files_without_record(&mut self) -> Result<u64, ObjectError> {
@@ -7559,6 +7634,10 @@ impl ObjectTx for SqliteObjectTx {
         self.tx.commit().await?;
         // Only now: a file goes after the commit that took its key.
         self.files.remove_erased(self.tenant_id, &self.erased);
+        if !self.erased.is_empty() {
+            // How many, and nothing that tells which.
+            tracing::info!(files = self.erased.len(), "files erased");
+        }
         Ok(())
     }
 }
