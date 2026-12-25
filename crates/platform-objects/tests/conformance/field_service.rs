@@ -1766,11 +1766,14 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
     assert!(upgraded.created_objects.is_empty());
     assert!(upgraded.skipped.is_empty() && upgraded.renamed.is_empty());
     let actions = office.quick_actions(VISIT).await.expect("actions");
+    assert_eq!(actions.len(), shipped.len() + 1);
     for action in &actions {
-        let before = shipped
-            .iter()
-            .find(|earlier| earlier.name == action.name)
-            .expect("the same actions");
+        let Some(before) = shipped.iter().find(|earlier| earlier.name == action.name) else {
+            // The one that takes a journey back came later.
+            assert_eq!(action.name, "not_going");
+            assert!(action.confirm);
+            continue;
+        };
         assert_eq!(
             action.id, before.id,
             "{} kept, changed in place",
@@ -2940,6 +2943,13 @@ pub async fn replica_keeps_visit_actions(store: Arc<dyn ObjectStore>, tenant: Uu
             (
                 "done".to_owned(),
                 false,
+                true,
+                false,
+                Some(PLUGIN.to_owned())
+            ),
+            (
+                "not_going".to_owned(),
+                true,
                 true,
                 false,
                 Some(PLUGIN.to_owned())

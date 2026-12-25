@@ -33,10 +33,10 @@
 	     addresses (§10) asks for the same permission the first time the
 	     member taps "Show where I am" or asks for the way to a visit: iOS
 	     draws the position itself, and the app never reads it. For the way
-	     there, Apple Maps is sent the position and the address, once, after
+	     there, Apple Maps is sent the position and the address, once a route, after
 	     the app's own explanation. -->
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Limiara shows you on the map when you ask it to, shows you the way to an address, and asks a question you turned on when you reach an address on today's schedule. For the way there, your position and that address are sent once to Apple Maps. Limiara never receives or stores your position.</string>
+	<string>Limiara shows you on the map when you ask it to, shows you the way to an address, and asks a question you turned on when you reach an address on today's schedule. For the way there, your position and that address are sent to Apple Maps when you open it. Limiara never receives or stores your position.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>Allow "Always" so Limiara can ask the question you turned on when you reach an address on today's schedule, even with the app closed. For that question your position stays on this iPhone. Limiara never receives or stores it.</string>
 	<!-- The activity in progress on the lock screen and in the Dynamic

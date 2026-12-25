@@ -157,7 +157,7 @@ describe('the way to the next record', () => {
   it('says why there is no route, and navigation still works from the address', async () => {
     agreed();
     const cases: [MapRoute['outcome'], string][] = [
-      ['denied', 'may not use the phone\u2019s position'], ['off', 'Location Services are off'], ['imprecise', 'Allow Precise Location'],
+      ['denied', 'may not use the phone\u2019s position'], ['off', 'Check that Location Services are on'], ['imprecise', 'Allow Precise Location'],
       ['not_found', 'No route by car'], ['failed', 'could not be worked out'], ['no_pin', 'has no position on the map'], ['lookup_off', 'Looking up map positions is not turned on'],
     ];
     const device = phone();

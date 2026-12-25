@@ -546,7 +546,8 @@ position.
   ([ADR 0041 §10](../adr/0041-field-service.md)). The first time, the phone
   asks the member for their position. It answers `{"outcome", "seconds",
   "metres"}`. `outcome` is `found`, or why there is none, with the other two
-  null: `denied`, `off` (Location Services), `imprecise` (only a rough
+  null: `denied`, `off` (the phone's question was never answered, as with
+  Location Services off), `imprecise` (only a rough
   position is allowed), `not_found`, `failed` or `later` (the app went
   behind). Where the way starts is never answered. `409
   device.map_lookup_off` says that nobody allowed saved addresses to be
