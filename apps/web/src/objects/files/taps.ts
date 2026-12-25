@@ -1,5 +1,5 @@
 import {useEffect, useLayoutEffect, useRef, useState, type RefObject} from 'react';
-import {SETTLE_MS} from '../Question';
+import {SECOND_PRESS_MS} from '../secondPress';
 
 /**
  * Whether what is under a finger has been there long enough to be meant. A
@@ -10,7 +10,7 @@ export function useSettled() {
   const since = useRef(0);
   const [self] = useState(() => ({
     restart: () => { since.current = performance.now(); },
-    settled: () => performance.now() - since.current >= SETTLE_MS,
+    settled: () => performance.now() - since.current >= SECOND_PRESS_MS,
   }));
   useLayoutEffect(self.restart, [self]);
   return self;

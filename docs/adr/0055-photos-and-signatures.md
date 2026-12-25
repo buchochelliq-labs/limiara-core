@@ -684,8 +684,10 @@ it left open:
   that would newly leave to be erased, to those who may delete it and may read
   the field. It leaves out files that wait already, and those a plugin that
   is off keeps. The
-  Object Manager does not ask yet: it deletes a field at the first tap, with
-  no question to put the number in.
+  Object Manager asks before it deletes any field, whether or not it holds
+  files, and says the number when there are some, and how many quick actions
+  are deleted with it, or that this could not be checked. It only informs: the deletion makes its own checks. No
+  page deletes an object.
 - **Erased files are counted and logged,** by number only: no id, name or path.
 - **A backup copy is asked itself whether it holds a file's key,** before it
   is committed, since the purge and the sweep can erase the last one while

@@ -4855,3 +4855,60 @@ async fn the_notice_the_list_and_the_purge_agree_on_a_replaced_signature() {
     assert_eq!(shown.status(), 200);
     on.phone.shut_down().await;
 }
+
+/// ADR 0055 §5: what the question before a field is deleted has to say.
+#[tokio::test]
+async fn the_page_is_told_how_many_files_go_with_a_field() {
+    let on = WithFiles::new().await;
+    let (_, added) = on.sign("good one", None).await;
+    let first = added["id"].as_str().expect("id").to_owned();
+    // The replaced one waits to be erased already.
+    on.sign("good two", Some(&first)).await;
+    let object = format!("/api/v1/workspaces/{}/objects/custom:note", on.workspace);
+    let ask = |field: &'static str| {
+        let path = format!("{object}/fields/{field}/delete/preview");
+        let controller = on.controller.clone();
+        async move { call(&controller, "GET", &path, None).await }
+    };
+    assert_eq!(
+        ask("custom:mark").await,
+        (200, json!({"files": 1, "quick_actions": 0}))
+    );
+    assert_eq!(
+        ask("custom:pictures").await,
+        (200, json!({"files": 0, "quick_actions": 0}))
+    );
+    let (status, missing) = ask("custom:none").await;
+    assert_eq!(
+        (status, &missing["code"]),
+        (404, &json!("resource.unavailable"))
+    );
+
+    // It only tells: the field is there still, and the deletion checks for
+    // itself.
+    let (_, defined) = call(&on.controller, "GET", &object, None).await;
+    let version = defined["fields"]
+        .as_array()
+        .expect("fields")
+        .iter()
+        .find(|field| field["api_name"] == "custom:mark")
+        .expect("mark")["version"]
+        .as_i64()
+        .expect("version");
+    let delete = |version: i64| format!("{object}/fields/custom:mark?expected_version={version}");
+    let (status, stale) = call(&on.controller, "DELETE", &delete(version + 1), None).await;
+    assert_eq!(status, 409, "{stale}");
+
+    // A field its reader may not read is not counted for them.
+    let hidden = json!({"expected_version": version, "read_permission": "notes.secret.read"});
+    let field = format!("{object}/fields/custom:mark");
+    let (status, body) = call(&on.controller, "PATCH", &field, Some(hidden)).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, refused) = ask("custom:mark").await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (403, &json!("auth.permission_denied")),
+        "{refused}"
+    );
+    on.phone.shut_down().await;
+}
