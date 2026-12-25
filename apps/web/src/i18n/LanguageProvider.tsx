@@ -71,6 +71,11 @@ export function activeText(id: MessageId, values?: MessageValues): string {
   return formatText(activeIntl, id, values);
 }
 
+/** `activeText` for a name that is never drawn, such as an `aria-label`: without isolation marks. */
+export function activeAccessibleName(id: MessageId, values?: MessageValues): string {
+  return formatAccessibleName(activeIntl, id, values);
+}
+
 const LanguageContext = React.createContext<LanguageState>({
   intl: sourceIntl,
   language: sourceLanguage,

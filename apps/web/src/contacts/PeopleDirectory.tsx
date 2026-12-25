@@ -1,4 +1,5 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
+import {useT} from '../i18n';
 import {MetadataPageRenderer} from '../plugin-ui/renderer/MetadataPageRenderer';
 import type {MetadataInteractionAdapter} from '../plugin-ui/renderer/interactions';
 import {responsiveQueries, useResponsiveFormFactor} from '../hooks/useResponsiveFormFactor';
@@ -92,6 +93,7 @@ type PeopleDirectoryProps = {
 };
 
 export function PeopleDirectory({onNavigate, client, permissions = allPermissions, pluginEnabled = true, forcedState, search}: PeopleDirectoryProps) {
+  const t = useT();
   const initial = useMemo(() => readPeopleDirectoryLocation(search), [search]);
   const [query, setQuery] = useState(initial.query);
   const [notice, setNotice] = useState('');
@@ -143,8 +145,8 @@ export function PeopleDirectory({onNavigate, client, permissions = allPermission
   }, [client, load.status, selectedId, selectedOnPage]);
 
   useEffect(() => {
-    document.title = 'People - Limiara';
-  }, []);
+    document.title = t('shell.document_title', {page: t('contacts.people.title')});
+  }, [t]);
 
   useEffect(() => {
     const restore = () => {
@@ -177,7 +179,7 @@ export function PeopleDirectory({onNavigate, client, permissions = allPermission
   const selected = selectedOnPage ?? settledSelection?.record;
   const selectedPending = Boolean(selectedId) && !selectedOnPage && (load.status === 'loading' || !settledSelection || settledSelection.status === 'pending');
   const previousCursor = cursorHistory.current.length ? cursorHistory.current[cursorHistory.current.length - 1] || firstPageCursor : firstPageCursor;
-  const resolved = useMemo(() => resolveContactsPeopleDirectory({query: effectiveQuery, selectedId, state, page, selected, selectedPending, previousCursor, labelFilter: client.capabilities?.labelFilter === true, pluginEnabled, permissions, configuredCustomFields, extensions: extensionLoad.set, notice}), [client, configuredCustomFields, effectiveQuery, extensionLoad.set, notice, page, permissions, pluginEnabled, previousCursor, selected, selectedId, selectedPending, state]);
+  const resolved = useMemo(() => resolveContactsPeopleDirectory({query: effectiveQuery, selectedId, state, page, selected, selectedPending, previousCursor, labelFilter: client.capabilities?.labelFilter === true, pluginEnabled, permissions, configuredCustomFields, extensions: extensionLoad.set, notice}), [client, configuredCustomFields, effectiveQuery, extensionLoad.set, notice, page, permissions, pluginEnabled, previousCursor, selected, selectedId, selectedPending, state, t]);
 
   const commit = (pathname: string, next: PeopleDirectoryQuery, resetHistory = true) => {
     const safe = relationshipAvailable ? next : {...next, label: 'All'};

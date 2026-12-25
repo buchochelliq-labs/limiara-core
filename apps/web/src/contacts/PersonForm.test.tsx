@@ -7,6 +7,9 @@ import {extensionChanges, mapPersonWriteError, personInput, personValues, Person
 import {loyaltyDefaultSet, loyaltyPersonFields} from '../plugin-ui/extension-fields/fixtures';
 import {contactsPersonPermissions, resolveContactsPersonForm} from './person-metadata';
 
+/** Text without the marks and tags that isolate a name inside a message. */
+const plain = (text: string | null | undefined) => (text ?? '').replace(/[\u2068\u2069]|<\/?bdi>/g, '');
+
 const noop = () => undefined;
 const allPermissions = new Set<string>(Object.values(contactsPersonPermissions));
 const client = createFixtureContactsClient();
@@ -29,7 +32,7 @@ describe('metadata-driven person form', () => {
 
   it('uses the same definition for an existing person and preserves the deep link values', () => {
     const markup = renderToStaticMarkup(<PersonForm client={client} personId="maya-patel" onNavigate={noop} />);
-    expect(markup).toContain('Edit Maya Patel');
+    expect(plain(markup)).toContain('Edit Maya Patel');
     expect(markup).toContain('value="maya@northstar.example"');
     expect(markup).toContain('value="northstar" selected=""');
     expect(markup).toContain('value="priority" selected=""');
@@ -190,7 +193,9 @@ describe('fields other plugins add to the person form', () => {
   });
 
   it('validates numbers before saving', () => {
-    expect(validatePerson({full_name: 'Maya', 'example.loyalty.points': 'many'}, loyaltyPersonFields)).toEqual({'example.loyalty.points': 'Enter a number for Points balance.'});
+    const errors = validatePerson({full_name: 'Maya', 'example.loyalty.points': 'many'}, loyaltyPersonFields);
+    expect(Object.keys(errors)).toEqual(['example.loyalty.points']);
+    expect(plain(errors['example.loyalty.points'])).toBe('Enter a number for Points balance.');
   });
 
   it('saves extension values with the person in one request', async () => {

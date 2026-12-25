@@ -36,7 +36,7 @@ const button = (name: string) => [...container.querySelectorAll('button')].find(
 const click = async (element: Element | undefined | null) => { await act(async () => { (element as HTMLElement).click(); }); await settle(); };
 const names = () => [...container.querySelectorAll('.record-calendar__name')].map(item => item.textContent);
 const cell = (key: string) => container.querySelector(`[data-cell="${key}"]`) as HTMLElement;
-const title = () => container.querySelector('.record-calendar__title')?.textContent;
+const title = () => container.querySelector('.record-calendar__title')?.textContent?.replace(/[\u2068\u2069]/g, '');
 
 async function calendar(client: ObjectsClient, options: {locale?: string; onOpen?: (id: string) => void; onNew?: (presets: Record<string, {value: string; label: string}>) => void; field?: string; dir?: 'rtl'; scope?: {workspaceId: string; memberId?: string}} = {}) {
   const object = await client.describe(VISIT);
