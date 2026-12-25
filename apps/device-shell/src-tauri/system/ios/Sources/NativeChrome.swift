@@ -49,24 +49,37 @@ enum NativeChrome {
         }
     }
 
-    /// Applies `args` to every window. Main thread only.
-    static func apply(_ args: AppearanceArgs) -> Bool {
+    /// Applies `args`: the style and the accent to every window, so that the
+    /// keyboard and the edit menu, which iOS draws in its own, follow too, and
+    /// the canvas only to the window that holds the page. Main thread only.
+    /// Returns nil, or the code of what kept it from the page.
+    static func apply(_ args: AppearanceArgs) -> String? {
         guard let style = style(args.mode),
             let lightCanvas = colour(args.light.canvas),
             let darkCanvas = colour(args.dark.canvas),
             let lightPrimary = colour(args.light.primary),
             let darkPrimary = colour(args.dark.primary)
-        else { return false }
+        else { return "appearance_invalid" }
         let canvas = dynamic(light: lightCanvas, dark: darkCanvas)
         let primary = dynamic(light: lightPrimary, dark: darkPrimary)
         let windows = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap { $0.windows }
+        var held = false
         for window in windows {
             window.overrideUserInterfaceStyle = style
             window.tintColor = primary
+            // Never the canvas on a window of iOS's own: once a keyboard has
+            // shown, a clear one stays over the whole app
+            // (UITextEffectsWindow), and painted it hides everything until
+            // the app is closed. The root view is asked, not the window:
+            // while a full-screen sheet is up, the page is in no window.
+            guard let root = window.rootViewController?.viewIfLoaded else { continue }
+            let pages = webViews(in: root)
+            if pages.isEmpty { continue }
+            held = true
             window.backgroundColor = canvas
-            for webView in webViews(in: window) {
+            for webView in pages {
                 // Transparent until the page paints, so the window's canvas
                 // shows instead of white.
                 webView.isOpaque = false
@@ -74,7 +87,7 @@ enum NativeChrome {
                 webView.scrollView.backgroundColor = canvas
             }
         }
-        return true
+        return held ? nil : "no_window"
     }
 
     private static func webViews(in view: UIView) -> [WKWebView] {
