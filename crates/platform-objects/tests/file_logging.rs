@@ -1,13 +1,12 @@
 //! What a log says of erased files: how many, and never which (ADR 0055
-//! §5). Its own test binary, because it installs the process's global
-//! subscriber.
+//! §5). The only test of its binary: it installs the process's global
+//! subscriber, which hears whatever else runs beside it.
 
 use async_trait::async_trait;
 use platform_objects::record_files::{AttachFile, Markers, RecordFile, RecordFiles};
 use platform_objects::store::{SqliteObjectStore, SQLITE_MIGRATIONS};
 use platform_objects::*;
 use platform_storage::sqlite::SqliteTenantDatabases;
-use serde_json::json;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -94,49 +93,4 @@ async fn erased_files_are_logged_by_number_alone() {
     }
     let path = directory.path().to_string_lossy().into_owned();
     assert!(!logs.contains(&path), "{logs}");
-}
-
-#[tokio::test]
-async fn a_workspaces_purge_counts_the_files_that_went() {
-    let directory = tempfile::tempdir().expect("dir");
-    let databases = Arc::new(SqliteTenantDatabases::new(
-        directory.path(),
-        SQLITE_MIGRATIONS,
-    ));
-    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases.clone()));
-    let tenant = Uuid::now_v7();
-    let caller = ObjectCaller::new(
-        tenant,
-        Uuid::now_v7(),
-        [OBJECTS_MANAGE_PERMISSION, RECORDS_MODIFY_ALL_PERMISSION]
-            .map(str::to_owned)
-            .into(),
-        Vec::new(),
-    );
-    let owner = ObjectService::new(store.clone(), caller);
-    let context = || MutationContext::new(Uuid::now_v7());
-    let object = json!({"name": "note", "label": "Note", "plural_label": "Notes"});
-    let object = serde_json::from_value(object).expect("object");
-    owner.create_object(object, context()).await.expect("note");
-    let body = json!({"name": "Old"});
-    let body = body.as_object().expect("body");
-    let note = owner.create_record("custom:note", body, context());
-    let note = note.await.expect("record");
-    let files = RecordFiles::new(store.clone(), Arc::new(databases.files().clone()), tenant);
-    for _ in 0..2 {
-        let mut pending = files
-            .prepare(note.id, Uuid::now_v7(), b"content".to_vec(), None)
-            .expect("prepared");
-        let saved = files.save(&mut pending, &mut NoReference).await;
-        saved.expect("saved");
-    }
-    owner
-        .delete_record("custom:note", &note.public_id, note.version, context())
-        .await
-        .expect("deleted");
-    let later = chrono::Utc::now() + chrono::TimeDelta::days(16);
-    let budget = platform_objects::recycle_bin::PURGE_BUDGET;
-    let pass = purge_recycle_bin(store, tenant, later, budget).await;
-    let pass = pass.expect("purge");
-    assert_eq!((pass.purged, pass.files), (1, 2));
 }

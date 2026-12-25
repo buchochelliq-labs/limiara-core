@@ -192,6 +192,31 @@ describe('the notice that recycle bins are emptied (ADR 0055 §5)', () => {
     expect(container.querySelector('[role="status"]')).toBeNull();
   });
 
+  it('does not report files alone until their text and every type were on screen', async () => {
+    for (const cut of [130, 180]) {
+      const removal = client({...untold, bins: [], files: [boatFiles]});
+      fold = cut;
+      await show(removal);
+      await pass(60_000);
+      expect(removal.told, `cut at ${cut}`).not.toHaveBeenCalled();
+      act(() => root.unmount());
+      root = createRoot(container);
+    }
+  });
+
+  it('reports nothing it does not show, whatever the answer names', async () => {
+    const removal = client({...untold, notice: false, bins: [], files: [boatFiles]});
+    await show(removal);
+    await pass(60_000);
+    expect(container.querySelector('[role="status"]')).toBeNull();
+    expect(removal.told).not.toHaveBeenCalled();
+  });
+
+  it('keeps a right-to-left label from reordering the count beside it', async () => {
+    await show(client({...untold, bins: [boats], files: [{...boatFiles, pluralLabel: 'قوارب'}]}));
+    expect([...container.querySelectorAll('.removal-notice__bins bdi')].map(label => label.textContent)).toEqual(['Boats', 'قوارب']);
+  });
+
   it('does not count a glimpse', async () => {
     const removal = client(untold);
     await show(removal);

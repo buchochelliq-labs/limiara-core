@@ -138,8 +138,9 @@ pub struct RemovalStatus {
     /// The bins the notice names: those holding records that go once the
     /// date comes.
     pub bins: Vec<RemovalBin>,
-    /// The files it names, by object: those erased once the date comes,
-    /// beyond the ones that go with their records.
+    /// The files it names, by object: those erased once the date comes even
+    /// if their record is restored or was never deleted. A record in `bins`
+    /// can have some; the ones it still holds go with it and are not here.
     pub files: Vec<RemovalFiles>,
 }
 

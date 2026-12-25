@@ -114,9 +114,11 @@ holding, and those of a deleted field or object, 15 days after.
   directly or through other deleted records, are left out. `restorable` is
   false once the object itself was deleted: its bin no longer opens.
   `files` counts, by object, the sealed files that are erased once the date
-  comes and do not go with a record in `bins`: those a record stopped
-  holding, and those of a deleted field or object. Files a turned-off plugin
-  hides, and those of the records left out of `bins`, are left out too.
+  comes, whatever becomes of their record: those a record stopped holding,
+  and those of a deleted field or object. The record can be one that `bins`
+  counts too. The files a record in `bins` still holds are not counted: they
+  go with it, or come back with it. Files a turned-off plugin hides, and those
+  of the records left out of `bins`, are left out.
   `notice` asks the page to show the member the notice.
 - `POST .../recycle-bin/told` with `{"bins": [...], "files": [...], "dismissed":
   false}` reports that the page showed that notice in front, naming those

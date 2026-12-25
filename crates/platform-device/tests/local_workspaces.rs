@@ -4112,6 +4112,49 @@ async fn a_purge_cut_short_after_it_committed_is_backed_up() {
     panic!("no pass was cut short after its commit");
 }
 
+/// A pass that erases only files, and removes no record, is a change to back
+/// up too.
+#[tokio::test]
+async fn a_purge_of_files_alone_is_backed_up() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let clock = TestClock::new();
+    controller.set_wall_clock(clock.clone());
+    let local = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("created");
+    let live = define_and_save(&controller, local.id).await;
+    controller.new_recovery_key().await.expect("key");
+    let folder = tempfile::tempdir().expect("folder");
+    controller
+        .choose_backup_folder(folder_of(folder.path()))
+        .await
+        .expect("chosen");
+    opening_pass(&controller, &clock).await;
+    controller.close_local().await;
+    let file = add_sealed(&phone, &clock, local.id, &live, true).await;
+    clock.1.store(0, std::sync::atomic::Ordering::SeqCst);
+    controller.open_local(local.id).await.expect("open");
+    opening_pass(&controller, &clock).await;
+    let status = told_files(&controller, local.id, json!([]), json!(["custom:note"])).await;
+    assert_eq!(status["set"], true, "{status}");
+    three_weeks_and_a_day(&controller, &clock, local.id).await;
+    assert_eq!(backups_in(folder.path()).len(), 1);
+
+    let pass = controller.empty_recycle_bins().await.expect("pass");
+    let pass = pass.expect("a workspace is open");
+    assert_eq!((pass.purged, pass.files), (0, 1));
+    assert!(file.iter().all(|path| !path.exists()));
+    controller
+        .auto_backup(platform_device::auto_backup::BackupTrigger::Background)
+        .await
+        .expect("background");
+    assert_eq!(backups_in(folder.path()).len(), 2);
+    controller.close_local().await;
+    phone.shut_down().await;
+}
+
 /// Deleting another workspace closes nothing of the open one, so neither its
 /// purge nor the member's own emptying of its bin stops for that.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

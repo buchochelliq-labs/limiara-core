@@ -31,7 +31,7 @@ export type RemovalStatus = {
   /** Whether to show the notice. */
   notice: boolean;
   bins: RemovalBin[];
-  /** Beyond those that go with the records in `bins`. */
+  /** Erased whatever becomes of their record, which can be one in `bins`; those such a record still holds are not counted. */
   files: RemovalFiles[];
 };
 
