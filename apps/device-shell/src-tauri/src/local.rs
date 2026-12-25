@@ -5,7 +5,8 @@
 //!
 //! - `GET /api/device/local`: the list, whether this device can delete
 //!   (it has an owner check), and why local workspaces are unavailable, if
-//!   they are.
+//!   they are. Each says when its last backup was made, if the device
+//!   knows of one.
 //! - `POST /api/device/local` with `{"name", "owner_name"}`: creates one
 //!   and opens it.
 //! - `POST /api/device/local/{id}`: opens it.
@@ -236,6 +237,8 @@ impl LocalRoutes<'_> {
                     "owner_name": local.owner_name,
                     "created_at": local.created_at,
                     "opened_at": local.opened_at,
+                    "last_backup_at": local.last_backup_at(),
+                    "last_backup_earlier_key": local.last_backup_needs_earlier_key(),
                 })
             })
             .collect();

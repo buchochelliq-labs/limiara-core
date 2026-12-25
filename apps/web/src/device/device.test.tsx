@@ -109,7 +109,8 @@ describe('device sign-in', () => {
     const html = render(signedOut, {locals: {workspaces: [notebook], canDelete: true, canExport: false, unavailable: null}});
     expect(html).toContain('Local workspaces');
     expect(html).toContain('lives only on this device');
-    expect(html).toContain('There is no backup on this device');
+    expect(html).toContain('The app cannot make backups on this device');
+    expect(html).not.toContain('There is no backup');
     expect(html).toContain('aria-label="Open Notebook"');
     expect(html).toContain('aria-label="Delete Notebook"');
     expect(html).toContain('Create a local workspace');
@@ -144,7 +145,7 @@ describe('device sign-in', () => {
     expect(html).not.toContain('Sign out of this device');
     const confirming = render(localOpen, {locals: {workspaces: [notebook], canDelete: true, canExport: false, unavailable: null}, confirmingDelete: 'l1'});
     expect(confirming).toContain('Delete “<bdi>Notebook</bdi>” and everything in it');
-    expect(confirming).toContain('cannot be undone, and there is no backup');
+    expect(confirming).toContain('cannot be undone, and the app knows of no backup');
     expect(confirming).toContain('Face ID, Touch ID or its passcode');
     const unnamed = render({...localOpen, workspace: null}, {locals: {workspaces: [notebook], canDelete: true, canExport: false, unavailable: null}, confirmingDelete: 'l1'});
     expect(unnamed).toContain('aria-label="Confirm deleting this workspace"');
@@ -174,14 +175,55 @@ describe('device sign-in', () => {
     expect(statusFromApi({phase: 'local'}).keySharing).toBeNull();
   });
 
+  it('says before a delete when the last backup was made, that backups stay, and what restoring then needs', () => {
+    const backedUp = {workspaces: [{...notebook, lastBackupAt: '2026-12-20T09:00:00Z'}], canDelete: true, canExport: true, unavailable: null};
+    for (const html of [render(localOpen, {locals: backedUp, confirmingDelete: 'l1'}), render(signedOut, {locals: backedUp, confirmingDelete: 'l1'}), render({...localOpen, workspace: null}, {locals: backedUp, confirmingDelete: 'l1'})]) {
+      expect(html).toMatch(/This cannot be undone\. Its backups stay where they were saved; the last was made [^.]*Dec 20, 2026[^.]*\. To restore one, you will need its recovery key\./);
+      expect(html).not.toContain('no backup');
+    }
+    // The open workspace's own automatic backup counts too, when the list is older.
+    const automatic = render({...localOpen, autoBackup: {on: true, folderName: 'Backups', lastBackupAt: '2026-12-24T09:00:00Z', failure: null}}, {locals: backedUp, confirmingDelete: 'l1'});
+    expect(automatic).toMatch(/the last was made [^.]*Dec 24, 2026/);
+  });
+
+  it('says when the last backup was, in place of that there is none', () => {
+    const old = {workspaces: [{...notebook, lastBackupAt: '2026-12-01T09:00:00Z'}], canDelete: true, canExport: true, unavailable: null};
+    const html = render(localOpen, {locals: old, backupReminder: true});
+    expect(html).toMatch(/The last backup of this workspace is from [^<]*Dec 1, 2026/);
+    expect(html).toContain('Whatever changed since then lives only on this device');
+    expect(html).not.toContain('The app knows of no backup of this workspace');
+  });
+
+  it('says which recovery key the last backup needs when it was made under an earlier one', () => {
+    const earlier = {workspaces: [{...notebook, lastBackupAt: '2026-12-20T09:00:00Z', lastBackupEarlierKey: true}], canDelete: true, canExport: true, unavailable: null};
+    for (const html of [render(localOpen, {locals: earlier, confirmingDelete: 'l1'}), render(signedOut, {locals: earlier, confirmingDelete: 'l1'}), render({...localOpen, workspace: null}, {locals: earlier, confirmingDelete: 'l1'})]) {
+      expect(html).toMatch(/the last was made [^.]*Dec 20, 2026[^.]*, and it needs the recovery key you had when it was made, not your current one\./);
+      expect(html).not.toContain('its recovery key');
+    }
+    const html = render(localOpen, {locals: earlier, backupReminder: true});
+    expect(html).toContain('Your current recovery key does not open the last backup of this workspace');
+    expect(html).toMatch(/It was made [^<]*Dec 20, 2026[^<]* and needs the recovery key you had then\./);
+    // A newer automatic backup is under the current key.
+    const newer = render({...localOpen, autoBackup: {on: true, folderName: 'Backups', lastBackupAt: '2026-12-24T09:00:00Z', failure: null}}, {locals: earlier, confirmingDelete: 'l1'});
+    expect(newer).toContain('its recovery key');
+    expect(newer).not.toContain('your current one');
+  });
+
+  it('reads when the last backup was made', () => {
+    const listed = localListFromApi({workspaces: [{id: 'l1', name: 'Notebook', last_backup_at: '2026-12-20T09:00:00Z'}, {id: 'l2', name: 'Other', last_backup_at: 7}]});
+    expect(listed.workspaces.map(item => item.lastBackupAt)).toEqual(['2026-12-20T09:00:00Z', null]);
+    expect(listed.workspaces.map(item => item.lastBackupEarlierKey)).toEqual([false, false]);
+    expect(localListFromApi({workspaces: [{id: 'l1', name: 'N', last_backup_earlier_key: true}, {id: 'l2', name: 'O', last_backup_earlier_key: 'yes'}]}).workspaces.map(item => item.lastBackupEarlierKey)).toEqual([true, false]);
+  });
+
   it('reminds there is no backup when a local workspace opens', () => {
-    expect(render(localOpen, {backupReminder: true})).toContain('There is no backup of this workspace');
-    expect(render(localOpen, {backupReminder: false})).not.toContain('There is no backup of this workspace');
+    expect(render(localOpen, {backupReminder: true})).toContain('The app knows of no backup of this workspace');
+    expect(render(localOpen, {backupReminder: false})).not.toContain('The app knows of no backup of this workspace');
   });
 
   it('reads and drives local workspaces through the shell', async () => {
     const list = localListFromApi({workspaces: [{id: 'l1', name: 'Notebook', owner_name: 'Ada', created_at: '2026-12-01T09:00:00Z', opened_at: null}, {id: 7}], can_delete: true, unavailable: null});
-    expect(list).toEqual({workspaces: [{...notebook, openedAt: null}], canDelete: true, canExport: false, unavailable: null});
+    expect(list).toEqual({workspaces: [{...notebook, openedAt: null, lastBackupAt: null, lastBackupEarlierKey: false}], canDelete: true, canExport: false, unavailable: null});
     const fetcher = respond(200, {phase: 'local', workspace: 'Notebook', local_id: 'l1', suggested_address: 'https://limiara.example/workspaces/w1'});
     const client = createDeviceSessionClient(fetcher);
     const status = await client.createLocal('Notebook', 'Ada');
@@ -208,9 +250,10 @@ describe('device sign-in', () => {
     expect(key).toHaveBeenCalledWith('/api/device/local/recovery-key', expect.objectContaining({method: 'POST'}));
     await expect(createDeviceSessionClient(respond(200, {})).newRecoveryKey()).rejects.toBeInstanceOf(DeviceSessionError);
 
-    const restored = respond(200, {restored: {id: 'l1', name: 'Notebook'}});
+    const restored = respond(200, {restored: {id: 'l1', name: 'Notebook', features_off: ['Themes', 7, '']}});
     const client = createDeviceSessionClient(restored);
-    expect(await client.restoreBackup()).toEqual({id: 'l1', name: 'Notebook'});
+    expect(await client.restoreBackup()).toEqual({id: 'l1', name: 'Notebook', featuresOff: ['Themes']});
+    expect(await createDeviceSessionClient(respond(200, {restored: {id: 'l1', name: 'Notebook'}})).restoreBackup()).toEqual({id: 'l1', name: 'Notebook', featuresOff: []});
     expect(restored).toHaveBeenLastCalledWith('/api/device/local/restore', expect.objectContaining({method: 'POST', body: '{}'}));
     await client.restoreBackup('K', true);
     expect(restored).toHaveBeenLastCalledWith('/api/device/local/restore', expect.objectContaining({body: JSON.stringify({recovery_key: 'K', retry: true})}));

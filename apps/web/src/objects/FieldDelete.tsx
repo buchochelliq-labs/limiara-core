@@ -1,5 +1,6 @@
 /** What is asked before a field is deleted, and said after (ADR 0055 §5). */
 import {useT} from '../i18n';
+import {useOnlyHere} from '../shell/onlyHere';
 import {RECYCLE_BIN_RETENTION_DAYS, type FieldDeletionPreview, type ObjectField, type ObjectsClient} from './api';
 import {useAskedDelete, type AskedDelete, type DeleteWords} from './AskedDelete';
 
@@ -20,9 +21,11 @@ const words: DeleteWords = {
 function WhatGoes({preview}: {preview: FieldDeletionPreview | null}) {
   const t = useT();
   const days = RECYCLE_BIN_RETENTION_DAYS;
+  // A workspace kept only on this device may erase them later, on its own removal date (ADR 0055 §5).
+  const onlyHere = useOnlyHere();
   return <>
-    {preview === null && <p>{t('objects.manager.delete_field.unknown', {days})}</p>}
-    {preview !== null && preview.files > 0 && <p>{t('objects.manager.delete_field.files', {count: preview.files, days})}</p>}
+    {preview === null && <p>{t(onlyHere ? 'objects.manager.delete_field.unknown_dates' : 'objects.manager.delete_field.unknown', {days})}</p>}
+    {preview !== null && preview.files > 0 && <p>{t(onlyHere ? 'objects.manager.delete_field.files_dates' : 'objects.manager.delete_field.files', {count: preview.files, days})}</p>}
     {preview !== null && preview.quickActions > 0 && <p>{t('objects.manager.delete_field.actions', {count: preview.quickActions})}</p>}
     <p>{t('objects.manager.delete_field.values')} {t('objects.manager.delete_field.undo')}</p>
   </>;

@@ -11,9 +11,12 @@
 //!   readable export (a zip of spreadsheets) and hands it to the sheet.
 //! - `POST /api/device/local/recovery-key`: after the owner check, makes
 //!   the backup key, or a new one, and answers its recovery key, once.
+//!   With automatic backups on, one is made under the new key at once.
 //! - `POST /api/device/local/restore` with `{"recovery_key"?, "retry"?}`:
 //!   the system's file picker gives a copy of a backup, which is
-//!   restored. When the device has no key for it, the copy is kept until
+//!   restored; the answer names the features that are off after it, as
+//!   no backup holds them. When the device has no key for it, the copy is
+//!   kept until
 //!   a recovery key is sent with `"retry": true`, another file is picked,
 //!   or `DELETE` forgets it.
 //!
@@ -45,7 +48,7 @@
 use crate::local::{LocalRoutes, OwnerVerdict};
 use async_trait::async_trait;
 use http::{Method, Request, Response, StatusCode};
-use platform_device::app::LocalError;
+use platform_device::app::{BackupExport, LocalError};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -148,10 +151,7 @@ pub(crate) const ROUTES: [&str; 6] = [
 
 /// What an export makes, before it is shared.
 enum Made {
-    Backup {
-        path: PathBuf,
-        recovery_key: Option<String>,
-    },
+    Backup(BackupExport),
     Readable(PathBuf),
 }
 
@@ -270,10 +270,7 @@ impl LocalRoutes<'_> {
             self.controller
                 .export_backup(&directory)
                 .await
-                .map(|made| Made::Backup {
-                    path: made.path,
-                    recovery_key: made.recovery_key,
-                })
+                .map(Made::Backup)
         } else {
             self.controller
                 .export_readable(&directory)
@@ -288,7 +285,7 @@ impl LocalRoutes<'_> {
             }
         };
         let (path, recovery_key) = match &made {
-            Made::Backup { path, recovery_key } => (path.clone(), recovery_key.clone()),
+            Made::Backup(made) => (made.path.clone(), made.recovery_key.clone()),
             Made::Readable(path) => (path.clone(), None),
         };
         let shared = self.files.ports.share(&path).await;
@@ -299,6 +296,11 @@ impl LocalRoutes<'_> {
             Shared::Cancelled => ("cancelled", None),
             Shared::Unavailable(detail) => ("unavailable", Some(detail)),
         };
+        // The app says when the last backup was made. The member has this
+        // one whether or not that could be kept.
+        if let (Made::Backup(made), "shared") = (&made, outcome) {
+            let _ = self.controller.backup_saved(made).await;
+        }
         // A recovery key made here is answered whatever the sheet did: the
         // key is kept, and later backups need it.
         crate::json_response(
@@ -325,8 +327,12 @@ impl LocalRoutes<'_> {
         {
             return response;
         }
-        match self.controller.new_recovery_key().await {
-            Ok(recovery_key) => {
+        match self.controller.replace_recovery_key().await {
+            Ok((workspace, recovery_key)) => {
+                // The last automatic backup needs the earlier key now. Not
+                // asked for as a change is: one on its way under the earlier
+                // key would swallow it. The answer does not wait for it.
+                self.shell.controller.back_up_under_new_key(workspace);
                 crate::json_response(StatusCode::OK, &json!({ "recovery_key": recovery_key }))
             }
             Err(error) => local_problem(&error),
@@ -485,7 +491,13 @@ impl LocalRoutes<'_> {
                 self.changed();
                 crate::json_response(
                     StatusCode::OK,
-                    &json!({ "restored": { "id": workspace.id, "name": workspace.name } }),
+                    &json!({ "restored": {
+                        "id": workspace.id,
+                        "name": workspace.name,
+                        "features_off": platform_device::plugins::objectless_off(
+                            &workspace.enabled_plugins
+                        ),
+                    } }),
                 )
             }
             // A key can still be typed, or typed again.

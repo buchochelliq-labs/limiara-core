@@ -84,6 +84,7 @@ import {createRemovalClient} from '../objects/removal';
 import {RecycleBinPage} from '../objects/RecycleBin';
 import {movedBinRoute, recycleBinRoute} from '../objects/binRoute';
 import type {Stay} from '../objects/stay';
+import {OnlyHereContext, useOnlyHere} from './onlyHere';
 import {useOffersRecycleBin} from './useOffersRecycleBin';
 import {useStay} from './useStay';
 import {ConflictsNotice, ConflictsPage} from '../conflicts/ConflictsPage';
@@ -389,6 +390,8 @@ function SettingsLink({route, title, description, onNavigate}: {route: string; t
 
 function SettingsHome({onNavigate, headingRef, canManageObjects, canReadDeviceEnergy, tabs, opening}: Pick<AppShellProps, 'onNavigate'> & {headingRef: React.RefObject<HTMLHeadingElement | null>; canManageObjects: boolean; canReadDeviceEnergy: boolean; tabs?: TabBarState; opening?: OpeningApp}) {
   const t = useT();
+  // One member and no server: no reporting lines, and no devices signed in to it.
+  const onlyHere = useOnlyHere();
   const appText = useAppText();
   // The member's own battery use, where the device shell keeps reports.
   const ownBattery = useDeviceMenu()?.battery !== undefined;
@@ -405,8 +408,8 @@ function SettingsHome({onNavigate, headingRef, canManageObjects, canReadDeviceEn
     <header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 ref={headingRef} tabIndex={-1}>{t('settings.title')}</h1></div></header>
     <ul className="settings-links">
       <SettingsLink route={objectManagerRoute} title={t('settings.object_manager.title')} description={t('settings.object_manager.description')} onNavigate={onNavigate} />
-      <SettingsLink route={membersRoute} title={t('settings.members.title')} description={t('settings.members.description')} onNavigate={onNavigate} />
-      <SettingsLink route={devicesRoute} title={t('settings.devices.title')} description={t('settings.devices.description')} onNavigate={onNavigate} />
+      {!onlyHere && <SettingsLink route={membersRoute} title={t('settings.members.title')} description={t('settings.members.description')} onNavigate={onNavigate} />}
+      {!onlyHere && <SettingsLink route={devicesRoute} title={t('settings.devices.title')} description={t('settings.devices.description')} onNavigate={onNavigate} />}
       {canReadDeviceEnergy && <SettingsLink route={deviceEnergyRoute} title={t('settings.device_energy.title')} description={t('settings.device_energy.description')} onNavigate={onNavigate} />}
       <SettingsLink route={queryRoute} title={t('settings.query.title')} description={t('settings.query.description')} onNavigate={onNavigate} />
       {canManageObjects && <SettingsLink route={draftSettingsRoute} title={t('settings.record_drafts.title')} description={t('settings.record_drafts.description')} onNavigate={onNavigate} />}
@@ -505,6 +508,7 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
   if (route === addressLookupSettingsRoute) return <AddressLookupSettingsPage workspaceId={model.activeWorkspaceId} canManage={callerPermissions.has(mapsSettingsManagePermission)} headingRef={headingRef} onNavigate={onNavigate} />;
   if (route === addToContactsSettingsRoute) return <AddToContactsSettingsPage workspaceId={model.activeWorkspaceId} canManage={callerPermissions.has(contactsExportManagePermission)} headingRef={headingRef} onNavigate={onNavigate} />;
   if (route === recycleBinRoute()) return <RecycleBinPage client={resolvedObjects} memberId={model.user.id} type={new URLSearchParams(search).get('type') || undefined} onDevice={workspaceMode === 'replica'} deviceOnly={workspaceMode === 'local'} canRemove={callerPermissions.has('records.modify_all')} stay={stay} iconOf={iconOf} ownPages={ownPages} onNavigate={onNavigate} headingRef={headingRef} />;
+  if (workspaceMode === 'local' && (route === membersRoute || route === devicesRoute)) return <NotUsedHere title={title} onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === membersRoute) return <MembersPage client={resolvedObjects} onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === deviceEnergyRoute) return <DeviceEnergyPage client={resolvedEnergy} canRead={callerPermissions.has(energyReadPermission)} onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === devicesRoute) return <DevicesPage client={resolvedDevices} address={currentWorkspaceAddress(model.activeWorkspaceId)} onNavigate={onNavigate} headingRef={headingRef} />;
@@ -537,6 +541,16 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
     </header>
     <section className="module-ready" aria-labelledby="module-ready-heading"><div className="module-ready__icon"><ObjectGlyph icon={activeContribution.icon} /></div><div><p className="app-eyebrow">{t('shell.feature.enabled')}</p><h2 id="module-ready-heading">{t.rich('shell.feature.ready', {feature: quote(activeContribution.label)})}</h2><p>{t('shell.feature.ready_detail')}</p></div></section>
   </div>;
+}
+
+/** A page about a workspace's other members or its server, opened by a link in one kept only on this device. */
+function NotUsedHere({title, onNavigate, headingRef}: {title: string; onNavigate: (route: string) => void; headingRef: React.RefObject<HTMLHeadingElement | null>}) {
+  const t = useT();
+  return <div className="content-canvas"><header className="page-header"><div>
+    <p className="page-header__breadcrumb"><a href="/settings" onClick={event => { event.preventDefault(); onNavigate('/settings'); }}>{t('settings.title')}</a></p>
+    <h1 ref={headingRef} tabIndex={-1}>{title}</h1>
+    <p>{t('shell.page.not_used_only_here')}</p>
+  </div></header></div>;
 }
 
 /** The view an address asks an object's home for, as an app item opens it (`?view=board`). */
@@ -796,7 +810,7 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
     {pagesOpen && <ArrivalPromptWatcher key={`arrival-${workspaceStateKey(model)}`} run={(object, id, action, version, values) => searchClient.runQuickAction(object, id, action, version, values)} />}
 
     <main ref={mainRef} id="main-content" className="shell-main">
-      {pagesOpen && route === moreRoute ? <MoreTab key={workspaceStateKey(model)} tabs={tabs} recycleBin={offersBin} onNavigate={navigate} /> : pagesOpen ? moved === undefined ? <ConflictsProvider key={`conflicts-${workspaceStateKey(model)}`} client={resolvedConflicts}><PageContent key={workspaceStateKey(model)} stay={stay} route={route} search={search} model={model} homeApp={homeApp} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} deviceEnergyClient={deviceEnergyClient} objectsClient={objectsClient} dashboardCardsClient={dashboardCardsClient} workspaceCardsClient={workspaceCardsClient} personalWidgetsClient={personalWidgetsClient} tabs={shellFormFactor === 'compact' ? tabs : undefined} opening={opening} /></ConflictsProvider> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 tabIndex={-1}>{model.status === 'loading' ? t('shell.state.loading_workspace') : t('shell.state.workspace_features')}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
+      {pagesOpen && route === moreRoute ? <MoreTab key={workspaceStateKey(model)} tabs={tabs} recycleBin={offersBin} onNavigate={navigate} /> : pagesOpen ? moved === undefined ? <ConflictsProvider key={`conflicts-${workspaceStateKey(model)}`} client={resolvedConflicts}><OnlyHereContext.Provider value={activeWorkspace?.mode === 'local'}><PageContent key={workspaceStateKey(model)} stay={stay} route={route} search={search} model={model} homeApp={homeApp} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} deviceEnergyClient={deviceEnergyClient} objectsClient={objectsClient} dashboardCardsClient={dashboardCardsClient} workspaceCardsClient={workspaceCardsClient} personalWidgetsClient={personalWidgetsClient} tabs={shellFormFactor === 'compact' ? tabs : undefined} opening={opening} /></OnlyHereContext.Provider></ConflictsProvider> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 tabIndex={-1}>{model.status === 'loading' ? t('shell.state.loading_workspace') : t('shell.state.workspace_features')}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
     </main>
     {shellFormFactor === 'compact' && model.status === 'ready' && <TabBar layout={tabs.layout} app={currentApp} navigation={model.navigation} route={route} search={search} onNavigate={navigate} />}
   </div></AddressLookupContext.Provider></GuidedCreatesContext.Provider></DraftsContext.Provider></AppearanceProvider>;

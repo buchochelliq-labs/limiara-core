@@ -91,8 +91,8 @@ opens your workspace straight away.
 
 ## Good to know
 
-- On a phone with a workspace of your own, you are its administrator. **Settings**
-  also shows **Object Manager**, **Members**, **Query** and others. You do not need
+- On a phone with a workspace of your own, you are its owner. **Settings**
+  also shows **Object Manager**, **Query** and others. You do not need
   them for daily work.
 - A customer you saved to the iPhone's Contacts stays there, even if you delete
   them in Limiara.

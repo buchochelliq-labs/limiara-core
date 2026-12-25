@@ -98,9 +98,10 @@ turn them on for Limiara in the iPhone's Settings.
 ## Good to know
 
 - None of the three shows a name or an address on the lock screen.
-- **On my way**, **Start** and **Done** are on Today. On the visit's own page, tap
-  its step instead, or the **Mark as** button for the next one. Not both. That does
-  not prepare a message.
+- **On my way**, **Start** and **Done** are on Today and at the top of the visit's
+  own page. Each shows only when it fits: **Done** comes after **Start**.
+- You can also tap a step on the visit's page, or the **Mark as** button for the
+  next one. Not both. That does not prepare a message.
 - Today shows only your visits for today. A visit you did not finish yesterday is
   not here any more. Find it in **Visits calendar** or **Visits**, and finish it or
   move it. Tomorrow's are there too.

@@ -26,8 +26,11 @@ request answers `403 local.unavailable`:
 - objects: list, create, read, change and delete; fields: create, change,
   delete and lookup candidates; validation rules: list, create, change and
   delete;
-- records: list, create, read, change, delete and undelete, with their
-  related lists, timeline, history and activity;
+- quick actions: list, create, change, delete and run, and the messages they
+  prepare;
+- records: list, create, read, change, delete, undelete, archive and
+  unarchive, with their related lists, timeline, history and activity;
+- the draft settings, since the workspace keeps its own drafts;
 - composite requests, which create, change and delete several records all
   or none, as the guided create wizard does (ADR 0046);
 - `search` and `query`;
@@ -35,16 +38,24 @@ request answers `403 local.unavailable`:
   with deleting for good and emptying it, and when its
   [recycle bins](#emptying-the-recycle-bins) start being emptied.
 
-Quick actions, automations, object and field permissions, sharing, owner
-changes, archiving, reports, bulk jobs, draft settings, the assistant policy
-and the change log are not served.
+Automations, object and field permissions, sharing, owner changes, reports,
+bulk jobs, the assistant policy and the change log are not served, and the web
+shell offers none of them there. What is served answers as a server does: the
+owner's permissions, the field rules and which plugins are on decide.
 
 The app's controller creates, lists, opens, closes and deletes local
 workspaces. This is not part of the server's HTTP API: the app shell serves
 it to its own web view only, under `/api/device/local`:
 
 - `GET /api/device/local` lists them, `{"workspaces": [{"id", "name",
-  "owner_name", "created_at", "opened_at"}], "can_delete", "unavailable"}`:
+  "owner_name", "created_at", "opened_at", "last_backup_at",
+  "last_backup_earlier_key"}], "can_delete", "can_export", "unavailable"}`:
+  `last_backup_at` is when the last backup the device knows of was made,
+  automatic or saved from the export sheet, and `null` when it knows of none.
+  A date still to come, kept while the device's clock was ahead, counts as
+  none. `last_backup_earlier_key` is true when that backup needs an earlier
+  recovery key than the workspace's current one; nothing is said about either
+  key;
   `can_delete` is false where the device offers the app no owner check, and
   `unavailable` gives the reason when local workspaces cannot be used on
   this device (on iOS, when their directory could not be given complete
@@ -77,7 +88,9 @@ it to its own web view only, under `/api/device/local`:
   or the demonstration.
 - **Deleting:** deleting closes the workspace, deletes its files and
   destroys its key. The shell confirms with the member and asks for the
-  phone's own owner check first.
+  phone's own owner check first. Backups already made stay where they were
+  saved, but the device forgets their key, in iCloud Keychain too: restoring
+  one then needs its recovery key.
 - **Names:** workspace and owner names are 1 to 80 characters, without
   control characters or invisible formatting characters (zero-width and
   bidirectional controls), so a name cannot pass for another.
