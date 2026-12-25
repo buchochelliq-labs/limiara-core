@@ -627,6 +627,17 @@ mod tests {
     const PICTURES: &str = "custom:pictures";
     const MARK: &str = "custom:mark";
 
+    /// The shell protects the folder of files; without it an iPhone writes
+    /// none.
+    struct Protected;
+
+    #[async_trait]
+    impl crate::FileProtection for Protected {
+        async fn protect(&self, _: &std::path::Path) -> bool {
+            true
+        }
+    }
+
     /// Makes images again only while its gate is open.
     #[derive(Default)]
     struct Gate {
@@ -728,6 +739,7 @@ mod tests {
                 .await
                 .expect("record")
                 .public_id;
+            databases.files().set_protection(Arc::new(Protected));
             let files = RecordFiles::new(store, Arc::new(databases.files().clone()), workspace);
             let mut saves = FileSaves::new(Arc::default());
             saves.clean_wait = clean_wait;
