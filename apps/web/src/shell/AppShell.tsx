@@ -388,6 +388,8 @@ function SettingsLink({route, title, description, onNavigate}: {route: string; t
 
 function SettingsHome({onNavigate, headingRef, canManageObjects, canReadDeviceEnergy, tabs}: Pick<AppShellProps, 'onNavigate'> & {headingRef: React.RefObject<HTMLHeadingElement | null>; canManageObjects: boolean; canReadDeviceEnergy: boolean; tabs?: TabBarState}) {
   const t = useT();
+  // A choice is kept on the device in its app, and in the browser on the web.
+  const inShell = inDeviceShell();
   // The member's own battery use, where the device shell keeps reports.
   const ownBattery = useDeviceMenu()?.battery !== undefined;
   // The arrival prompt, where the phone has it and the workspace asks.
@@ -411,8 +413,8 @@ function SettingsHome({onNavigate, headingRef, canManageObjects, canReadDeviceEn
       {canManageObjects && <SettingsLink route={timeZoneSettingsRoute} title={t('settings.time_zone.title')} description={t('settings.time_zone.description')} onNavigate={onNavigate} />}
       <SettingsLink route={addressLookupSettingsRoute} title={t('settings.address_lookup.title')} description={t('settings.address_lookup.description')} onNavigate={onNavigate} />
       <SettingsLink route={addToContactsSettingsRoute} title={t('settings.add_to_contacts.title')} description={t('settings.add_to_contacts.description')} onNavigate={onNavigate} />
-      <SettingsLink route={languageSettingsRoute} title={t('settings.language.title')} description={t('settings.language.description')} onNavigate={onNavigate} />
-      <SettingsLink route={appearanceSettingsRoute} title={t('settings.appearance.title')} description={t('settings.appearance.description')} onNavigate={onNavigate} />
+      <SettingsLink route={languageSettingsRoute} title={t('settings.language.title')} description={t(inShell ? 'settings.language.description' : 'settings.language.description_browser')} onNavigate={onNavigate} />
+      <SettingsLink route={appearanceSettingsRoute} title={t('settings.appearance.title')} description={t(inShell ? 'settings.appearance.description' : 'settings.appearance.description_browser')} onNavigate={onNavigate} />
       {tabs && <EditTabsSetting tabs={tabs} />}
       {ownArrival && <SettingsLink route={arrivalSettingsRoute} title={t('settings.arrival.title')} description={t('settings.arrival.description')} onNavigate={onNavigate} />}
       {ownActivity && <SettingsLink route={activitySettingsRoute} title={t('settings.lock_screen.title')} description={t('settings.lock_screen.description')} onNavigate={onNavigate} />}

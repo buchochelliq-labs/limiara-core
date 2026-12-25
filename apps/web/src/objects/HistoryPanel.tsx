@@ -27,6 +27,8 @@ export function describeSource(source: ChangeSource, actions: readonly Pick<Quic
   switch (source.kind) {
     case 'automation': return source.detail ? activeText('objects.history.via_automation', {name: source.detail}) : activeText('objects.history.via', {source: 'automation'});
     // By its label, never its technical name: an action the member is not offered here is not named.
+    // The history holds the name only, so if an action was deleted and another took its name, a change
+    // made with the first shows the label of the second.
     case 'quick_action': {
       const label = actions.find(action => action.name === source.detail)?.label;
       return label ? activeText('objects.history.via_quick_action', {name: label}) : activeText('objects.history.via', {source: 'quick_action'});

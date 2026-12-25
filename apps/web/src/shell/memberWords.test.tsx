@@ -13,6 +13,9 @@ import {loadShellContext, shellFixture} from './data';
 
 // What members read: no made-up role, no button that does nothing, and no
 // technical name where the thing has one of its own.
+const device = vi.hoisted(() => ({inShell: false}));
+vi.mock('../device/session', async importOriginal => ({...await importOriginal<typeof import('../device/session')>(), inDeviceShell: () => device.inShell}));
+
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
 let root: Root;
@@ -22,7 +25,7 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
 });
-afterEach(() => { act(() => root.unmount()); container.remove(); window.localStorage.clear(); vi.unstubAllGlobals(); });
+afterEach(() => { device.inShell = false; act(() => root.unmount()); container.remove(); window.localStorage.clear(); vi.unstubAllGlobals(); });
 
 const settle = () => act(async () => { for (let turn = 0; turn < 8; turn += 1) await new Promise(resolve => setTimeout(resolve, 0)); });
 const words = () => (container.textContent ?? '').replace(/[\u2066-\u2069]/g, '');
@@ -63,6 +66,17 @@ describe('the words of the settings', () => {
       expect(text['settings.appearance.save_failed']).not.toMatch(browser);
       expect(text['objects.form.related_object']).not.toMatch(/object|objeto/);
     }
+  });
+
+  it('say where a choice is kept, the browser or the device, as its page does', async () => {
+    const descriptions = () => [...container.querySelectorAll('.settings-links a, .settings-links button')].map(item => item.textContent ?? '').filter(text => /^(Language|Appearance)/.test(text));
+    await show('/settings');
+    expect(descriptions().join(' ')).toContain('The language the app uses in this browser');
+    expect(descriptions().join(' ')).toContain('The theme, and light or dark, in this browser');
+    device.inShell = true;
+    await show('/settings');
+    expect(descriptions().join(' ')).toContain('The language the app uses on this device');
+    expect(descriptions().join(' ')).toContain('The theme, and light or dark, on this device');
   });
 
   it('do not say on the iPhone that local workspaces have no backup', () => {

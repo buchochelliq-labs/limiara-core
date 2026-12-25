@@ -240,12 +240,10 @@
 .user-menu__trigger:hover { background: var(--surface-subtle); }
 .user-menu__identity { display: grid; min-width: 8rem; }
 .user-menu__identity strong { font-size: var(--text-sm); }
-.user-menu__identity small { color: var(--text-muted); }
 .user-menu__trigger > svg { width: 1rem; height: 1rem; }
 .user-menu__popover { position: absolute; z-index: 40; top: calc(100% + var(--space-2)); inset-inline-end: 0; width: 17rem; padding: var(--space-2); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--surface-raised); box-shadow: var(--shadow-md); }
 .user-menu__summary { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3); border-bottom: 1px solid var(--border-subtle); }
 .user-menu__summary div { display: grid; }
-.user-menu__summary span { color: var(--text-muted); font-size: var(--text-xs); }
 .user-menu__popover button { width: 100%; min-height: var(--target-min); display: flex; align-items: center; gap: var(--space-3); padding: 0 var(--space-3); color: var(--text-primary); border: 0; border-radius: var(--radius-md); background: transparent; cursor: pointer; text-align: start; }
 .user-menu__popover button:hover:not(:disabled) { background: var(--surface-subtle); }
 .user-menu__popover button:disabled { color: var(--text-disabled); cursor: not-allowed; }

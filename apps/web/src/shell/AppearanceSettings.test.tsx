@@ -166,7 +166,15 @@ describe('Settings → Appearance (ADR 0047 §8)', () => {
       expect(themeSheet()).toContain('color-scheme: dark;');
       expect(readAppearance(scope)).toEqual({theme: null, mode: 'dark'});
       const alert = container.querySelector('[role="alert"]');
-      expect(alert?.textContent).toContain('Your choice is kept on this device, but we couldn’t save it to your workspace.');
+      expect(alert?.textContent).toContain('Your choice is kept in this browser, but we couldn’t save it to your workspace.');
+      device.inShell = true;
+      act(() => root.unmount());
+      root = createRoot(container);
+      await open([tuga], client);
+      await click('input[name="mode"][value="light"]');
+      await click('input[name="mode"][value="dark"]');
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain('Your choice is kept on this device, but we couldn’t save it to your workspace.');
+      device.inShell = false;
       state.failing = false;
       await click('[role="alert"] button');
       expect(state.kept).toEqual({theme: null, mode: 'dark'});
