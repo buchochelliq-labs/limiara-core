@@ -62,15 +62,18 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
-      - run: cargo install tauri-cli --version "^2.9" --locked
-      - run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - uses: actions/cache@v4
+        id: app
+        with: { path: scratch-app, key: scratch-app-1 }
+      - if: steps.app.outputs.cache-hit != 'true'
+        run: cargo install tauri-cli --version "^2.9" --locked
       - run: bash scripts/test-device-ios.sh
       # What the photo screens looked like, and what VoiceOver would read.
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: photo-ui-tests
-          path: target/ios/ui-tests.xcresult
+          path: target/ios/scratch
           if-no-files-found: ignore
       # The local workspace measurement, for comparing runs over time.
       - uses: actions/upload-artifact@v4

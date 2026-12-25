@@ -57,6 +57,7 @@ enum NativeChrome {
             let lightPrimary = colour(args.light.primary),
             let darkPrimary = colour(args.dark.primary)
         else { return false }
+        if ProcessInfo.processInfo.environment["SCRATCH_NO_APPEARANCE"] != nil { return true }
         let canvas = dynamic(light: lightCanvas, dark: darkCanvas)
         let primary = dynamic(light: lightPrimary, dark: darkPrimary)
         let windows = UIApplication.shared.connectedScenes

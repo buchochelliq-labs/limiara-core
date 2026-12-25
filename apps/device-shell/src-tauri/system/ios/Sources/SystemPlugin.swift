@@ -105,6 +105,7 @@ class SystemPlugin: Plugin {
         // is all the app reads.
         DispatchQueue.main.async { [weak self] in
             UIDevice.current.isBatteryMonitoringEnabled = true
+            ScratchProbe.start()
             self?.power(UIDevice.current.batteryState)
         }
         observers.append(
