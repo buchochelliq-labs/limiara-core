@@ -54,7 +54,7 @@ test("theme and reduced-motion preferences remain operable", async ({ page }, te
 test("API reference documents only the approved public operation", async ({ page }) => {
   await page.goto("/api/reference");
   await expect(page.getByRole("main")).toBeVisible();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("API reference proof");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("API reference");
   await expect(page.getByText("/health/live", { exact: true })).toBeVisible();
   await expect(page.getByText("getLiveness", { exact: true })).toBeVisible();
   await expectNoHorizontalOverflow(page);
@@ -71,7 +71,7 @@ test("governance status and owner are visible on public pages", async ({ page })
   await page.goto("/architecture/odata");
   const governance = page.getByRole("complementary", { name: "Document status" });
   await expect(governance).toBeVisible();
-  await expect(governance).toContainText("Planned");
+  await expect(governance).toContainText("Experimental");
   await expect(governance).toContainText("API and event platform");
   await expect(governance.getByRole("link", { name: "How status and ownership work" })).toBeVisible();
 });
