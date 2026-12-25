@@ -46,8 +46,19 @@ describe('where directions lead', () => {
     expect(directionsTarget({})).toBeNull();
   });
 
-  it('is never longer than the shell opens', () => {
-    const to = directionsTarget({line1: 'a'.repeat(190), locality: 'Lisboa'});
-    expect(to && 'address' in to ? [...to.address].length : 0).toBeLessThanOrEqual(200);
+  it('is never longer than the shell opens, and never loses the street, the town or the country', () => {
+    const line = (address: Record<string, string>) => {
+      const to = directionsTarget(address);
+      const text = to && 'address' in to ? to.address : '';
+      expect([...text].length).toBeLessThanOrEqual(200);
+      return text;
+    };
+    const whole = {building: 'Edif\u00edcio Atl\u00e2ntico', line1: 'Rua Nova 1', floor: '3', unit: 'Esq', line2: 'Zona Industrial', locality: 'Porto', postcode: '4000-001', region: 'Norte', country: 'PT'};
+    expect(line(whole)).toBe('Edif\u00edcio Atl\u00e2ntico, Rua Nova 1, 3 Esq, Zona Industrial, Porto, Norte, 4000-001, PT');
+    // What helps least to find the street goes first, a whole part at a time.
+    expect(line({...whole, building: 'B'.repeat(100), line2: 'L'.repeat(60)})).toBe(`Rua Nova 1, 3 Esq, ${'L'.repeat(60)}, Porto, Norte, 4000-001, PT`);
+    expect(line({...whole, line2: 'L'.repeat(200)})).toBe('Rua Nova 1, Porto, Norte, 4000-001, PT');
+    expect(line({...whole, line1: 'R'.repeat(200), region: 'N'.repeat(100)})).toMatch(/^R{100,}, Porto, 4000-001, PT$/);
+    expect(line({line1: '\u{1F3E0}'.repeat(200), locality: 'Porto'})).toMatch(/, Porto$/);
   });
 });

@@ -868,6 +868,10 @@ impl crate::maps::Surface for PhoneMap {
         self.0.position(map, shown)
     }
 
+    fn locatable(&self) -> Result<device_maps::Locatable, device_maps::MapsError> {
+        self.0.locatable()
+    }
+
     fn route(
         &self,
         to: device_maps::RouteTo,

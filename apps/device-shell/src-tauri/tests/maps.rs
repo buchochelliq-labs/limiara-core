@@ -4,9 +4,12 @@
 //! as shown or not and never as a place, and a page loaded again ends the
 //! map of the one before it.
 
-use device_maps::{Draw, Look, MapsError, Position, Route, RouteOutcome, RouteTo, Shown, State};
+use device_maps::{
+    Draw, Locatable, Look, MapsError, Position, Route, RouteOutcome, RouteTo, Shown, State,
+};
 use device_shell::maps::{
     self, Maps, Surface, MAP_NEXT_PATH, MAP_PATH, MAP_POSITION_PATH, MAP_ROUTE_PATH, MAP_VIEW_PATH,
+    MAP_WAYS_PATH,
 };
 use device_shell::{Asset, Shell};
 use http::Request;
@@ -40,7 +43,15 @@ struct Phone {
     drawn: Mutex<Vec<Draw>>,
     asked: Mutex<Vec<(u64, bool)>>,
     ways: Mutex<Vec<RouteTo>>,
+    /// What happens while the phone's own question is on screen, and what
+    /// the member answers.
+    question: Mutex<Meanwhile>,
+    why_not: Mutex<Option<RouteOutcome>>,
+    /// What happens while the way is worked out.
+    working: Mutex<Meanwhile>,
 }
+
+type Meanwhile = Option<Box<dyn FnOnce() + Send>>;
 
 impl Phone {
     fn new(answers: Shown) -> Arc<Self> {
@@ -51,6 +62,9 @@ impl Phone {
             drawn: Mutex::new(Vec::new()),
             asked: Mutex::new(Vec::new()),
             ways: Mutex::new(Vec::new()),
+            question: Mutex::new(None),
+            why_not: Mutex::new(None),
+            working: Mutex::new(None),
         })
     }
 }
@@ -79,12 +93,26 @@ impl Surface for Phone {
         })
     }
 
+    fn locatable(&self) -> Result<Locatable, MapsError> {
+        let meanwhile = self.question.lock().expect("question").take();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile();
+        }
+        Ok(Locatable {
+            why_not: *self.why_not.lock().expect("answer"),
+        })
+    }
+
     /// The first way is found, the second has lost its numbers, and the
     /// phone fails the third.
     fn route(&self, to: RouteTo) -> Result<Route, MapsError> {
+        let meanwhile = self.working.lock().expect("working").take();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile();
+        }
         let mut ways = self.ways.lock().expect("ways");
         ways.push(to);
-        let numbers = (ways.len() == 1).then_some((1080, 12_000));
+        let numbers = (ways.len() == 1).then_some((1093, 12_034));
         if ways.len() > 2 {
             return Err(MapsError::Platform("no way to 38.7106".into()));
         }
@@ -238,7 +266,7 @@ async fn a_device_without_the_native_half_has_no_map() {
     open(&shell, "Tuga").await;
     assert_eq!(
         call(&shell, "GET", MAP_PATH, None).await,
-        (200, json!({"available": false}))
+        (200, json!({"available": false, "ways_allowed": false}))
     );
     let (status, refused) = call(&shell, "POST", MAP_PATH, Some(asking("vis_1"))).await;
     assert_eq!(
@@ -270,36 +298,78 @@ impl platform_device::positions::PositionSource for NoLookups {
     }
 }
 
-#[tokio::test]
-async fn the_way_to_a_record_is_answered_as_two_numbers_and_only_with_a_yes() {
-    let directory = tempfile::tempdir().expect("dir");
-    let phone = Phone::new(Shown::Shown);
-    let shell = shell(directory.path(), Some(phone.clone()));
+/// Somebody turns looking saved addresses up on or off.
+async fn lookup(shell: &Shell, workspace: uuid::Uuid, on: bool) {
+    let path = format!("/api/v1/workspaces/{workspace}/objects/workspace-settings");
+    let (_, read) = call(shell, "GET", &path, None).await;
+    let change = json!({"address_lookup": {"ios": on}, "expected_version": read["version"]});
+    let (status, changed) = call(shell, "PUT", &path, Some(change)).await;
+    assert_eq!(status, 200, "{changed}");
+}
+
+/// The app with a visit on its map.
+async fn on_the_way(directory: &std::path::Path, phone: &Arc<Phone>) -> (Shell, uuid::Uuid, Value) {
+    let shell = shell(directory, Some(phone.clone()));
     let positions = shell.controller().local_services().positions().clone();
     positions.set_source(Arc::new(NoLookups));
     shell.controller().resume().await;
     let workspace = open(&shell, "Tuga").await;
     let visit = visit(&shell, workspace).await;
     let (_, shown) = call(&shell, "POST", MAP_PATH, Some(asking(&visit))).await;
-    let map = shown["map"].as_u64().expect("a number");
-    let asked = json!({"map": map, "record": visit});
-    let route = |body: Value| call(&shell, "POST", MAP_ROUTE_PATH, Some(body));
+    let asked = json!({"map": shown["map"], "record": visit});
+    (shell, workspace, asked)
+}
 
-    // Nobody decided: the phone's maps are asked nothing.
-    let (status, refused) = route(asked.clone()).await;
+async fn route(shell: &Shell, asked: &Value) -> (u16, Value) {
+    call(shell, "POST", MAP_ROUTE_PATH, Some(asked.clone())).await
+}
+
+async fn allow(shell: &Shell, allowed: bool) {
+    let said = Some(json!({"allowed": allowed}));
+    let (status, _) = call(shell, "PUT", MAP_WAYS_PATH, said).await;
+    assert_eq!(status, 204);
+}
+
+#[tokio::test]
+async fn the_way_to_a_record_is_answered_as_two_numbers_and_only_with_both_yeses() {
+    let directory = tempfile::tempdir().expect("dir");
+    let phone = Phone::new(Shown::Shown);
+    let (shell, workspace, asked) = on_the_way(directory.path(), &phone).await;
+    let map = asked["map"].as_u64().expect("a number");
+
+    // Nobody decided, and then the member did not: the phone is asked
+    // nothing, not even whether it may find itself.
+    *phone.question.lock().expect("question") = Some(Box::new(|| ()));
+    for code in ["device.map_lookup_off", "device.map_ways_not_allowed"] {
+        let (status, refused) = route(&shell, &asked).await;
+        assert_eq!((status, &refused["code"]), (409, &json!(code)));
+        lookup(&shell, workspace, true).await;
+    }
+    assert!(phone.question.lock().expect("question").take().is_some());
+    assert!(phone.ways.lock().expect("ways").is_empty());
+    allow(&shell, true).await;
+    assert_eq!(
+        call(&shell, "GET", MAP_PATH, None).await,
+        (200, json!({"available": true, "ways_allowed": true}))
+    );
+    let (status, refused) = call(&shell, "PUT", MAP_WAYS_PATH, Some(json!({}))).await;
     assert_eq!(
         (status, &refused["code"]),
-        (409, &json!("device.map_lookup_off"))
+        (400, &json!("device.map_invalid"))
+    );
+
+    // The member said no to the phone's own question.
+    *phone.why_not.lock().expect("answer") = Some(RouteOutcome::Denied);
+    assert_eq!(
+        route(&shell, &asked).await,
+        (200, json!({"outcome": "denied"}))
     );
     assert!(phone.ways.lock().expect("ways").is_empty());
+    *phone.why_not.lock().expect("answer") = None;
 
-    let path = format!("/api/v1/workspaces/{workspace}/objects/workspace-settings");
-    let (_, read) = call(&shell, "GET", &path, None).await;
-    let change = json!({"address_lookup": {"ios": true}, "expected_version": read["version"]});
-    let (status, changed) = call(&shell, "PUT", &path, Some(change)).await;
-    assert_eq!(status, 200, "{changed}");
+    // No finer than what is shown.
     assert_eq!(
-        route(asked.clone()).await,
+        route(&shell, &asked).await,
         (
             200,
             json!({"outcome": "found", "seconds": 1080, "metres": 12_000})
@@ -317,7 +387,7 @@ async fn the_way_to_a_record_is_answered_as_two_numbers_and_only_with_a_yes() {
     // the platform's own words.
     for _ in 0..2 {
         assert_eq!(
-            route(asked.clone()).await,
+            route(&shell, &asked).await,
             (200, json!({"outcome": "failed"}))
         );
     }
@@ -329,14 +399,75 @@ async fn the_way_to_a_record_is_answered_as_two_numbers_and_only_with_a_yes() {
             "device.map_no_pin",
         ),
         (
-            json!({"map": map + 1, "record": visit}),
+            json!({"map": map + 1, "record": asked["record"]}),
             410,
             "device.map_gone",
         ),
     ] {
-        let (answered, refused) = route(body).await;
+        let (answered, refused) = route(&shell, &body).await;
         assert_eq!((answered, &refused["code"]), (status, &json!(code)));
     }
+    shell.controller().shut_down().await;
+}
+
+/// The phone's question can stay on screen for minutes: what was taken back
+/// meanwhile is not sent on an old yes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_allows_a_way_is_read_again_after_the_phones_question() {
+    let directory = tempfile::tempdir().expect("dir");
+    let phone = Phone::new(Shown::Shown);
+    let (shell, workspace, asked) = on_the_way(directory.path(), &phone).await;
+    lookup(&shell, workspace, true).await;
+    allow(&shell, true).await;
+    let runtime = tokio::runtime::Handle::current();
+
+    let (on, app) = (runtime.clone(), shell.clone());
+    *phone.question.lock().expect("question") = Some(Box::new(move || {
+        on.block_on(lookup(&app, workspace, false))
+    }));
+    let (status, refused) = route(&shell, &asked).await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (409, &json!("device.map_lookup_off"))
+    );
+    lookup(&shell, workspace, true).await;
+
+    let (on, app) = (runtime.clone(), shell.clone());
+    *phone.question.lock().expect("question") =
+        Some(Box::new(move || on.block_on(allow(&app, false))));
+    let (status, refused) = route(&shell, &asked).await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (409, &json!("device.map_ways_not_allowed"))
+    );
+    allow(&shell, true).await;
+
+    // The records are read again: not a word about an address on no map.
+    let app = shell.clone();
+    *phone.question.lock().expect("question") = Some(Box::new(move || {
+        app.controller().local_services().maps().plugins_changed();
+    }));
+    let later = route(&shell, &asked).await;
+    assert_eq!(later, (200, json!({"outcome": "later"})));
+    assert!(phone.ways.lock().expect("ways").is_empty());
+    shell.controller().shut_down().await;
+}
+
+/// An answer that comes after the page left is not told to the next one.
+#[tokio::test]
+async fn a_way_worked_out_for_a_map_that_ended_is_not_told() {
+    let directory = tempfile::tempdir().expect("dir");
+    let phone = Phone::new(Shown::Shown);
+    let (shell, workspace, asked) = on_the_way(directory.path(), &phone).await;
+    lookup(&shell, workspace, true).await;
+    allow(&shell, true).await;
+    let app = shell.clone();
+    *phone.working.lock().expect("working") = Some(Box::new(move || {
+        app.controller().local_services().maps().page_loaded();
+    }));
+    let (status, gone) = route(&shell, &asked).await;
+    assert_eq!((status, &gone["code"]), (410, &json!("device.map_gone")));
+    assert_eq!(phone.ways.lock().expect("ways").len(), 1);
     shell.controller().shut_down().await;
 }
 
@@ -349,12 +480,12 @@ async fn the_page_draws_moves_and_ends_a_map() {
     // No workspace open: no map.
     assert_eq!(
         call(&shell, "GET", MAP_PATH, None).await,
-        (200, json!({"available": false}))
+        (200, json!({"available": false, "ways_allowed": false}))
     );
     let workspace = open(&shell, "Tuga").await;
     assert_eq!(
         call(&shell, "GET", MAP_PATH, None).await,
-        (200, json!({"available": true}))
+        (200, json!({"available": true, "ways_allowed": false}))
     );
     let visit = visit(&shell, workspace).await;
     let (status, shown) = call(&shell, "POST", MAP_PATH, Some(asking(&visit))).await;

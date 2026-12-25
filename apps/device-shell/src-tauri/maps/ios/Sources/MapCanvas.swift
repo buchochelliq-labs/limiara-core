@@ -90,7 +90,9 @@ private enum PinPicture {
 /// The map above the web view, in the rectangle the page leaves for it,
 /// and nothing outside it. It holds only what it draws, and nothing of it
 /// once cleared. The member's own position is MapKit's to show: it is never
-/// read here, and the map does not move to it. Main thread only.
+/// asked for here, and the map does not move to it. The line of a way
+/// begins where they are: it is held to be drawn, never read or handed on,
+/// and goes with the map. Main thread only.
 final class MapCanvas: NSObject {
     /// Told the map, the revision of its pins and the number of a tapped one.
     var tapped: ((Int, Int, Int) -> Void)?
@@ -133,9 +135,7 @@ final class MapCanvas: NSObject {
     /// Draws the way `line` to the place `to` of the map `map`, and shows
     /// all of it; false when that map or place is no longer drawn.
     func showWay(_ line: MKPolyline, to: CLLocationCoordinate2D, on wanted: Int) -> Bool {
-        guard let map = surface, let drawing = drawn, drawing.map == wanted,
-            MapCanvas.leads(to, drawing.pins)
-        else { return false }
+        guard let map = surface, let drawing = drawn, shows(to, on: wanted) else { return false }
         removeWay()
         let edge = MKPolyline(points: line.points(), count: line.pointCount)
         way = (map: wanted, to: to, line: line, edge: edge)
@@ -143,6 +143,12 @@ final class MapCanvas: NSObject {
         fit(map, drawing.pins)
         fittedTo = (map.visibleMapRect, Double(map.bounds.width))
         return true
+    }
+
+    /// Whether the map `wanted` is drawn now, with a pin at `to`.
+    func shows(_ to: CLLocationCoordinate2D, on wanted: Int) -> Bool {
+        guard surface != nil, let drawing = drawn else { return false }
+        return drawing.map == wanted && MapCanvas.leads(to, drawing.pins)
     }
 
     private static func leads(_ to: CLLocationCoordinate2D, _ pins: [PinArgs]) -> Bool {

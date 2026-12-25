@@ -39,6 +39,16 @@ pub trait Navigator: Send + Sync {
     fn open(&self, link: &DirectionsLink) -> Result<bool, String>;
 }
 
+/// Opens `link` in `app`, when the phone has it: the link of one that is
+/// not there would open in the browser instead.
+fn open_in(
+    navigator: &dyn Navigator,
+    app: DirectionsApp,
+    link: &DirectionsLink,
+) -> Result<bool, String> {
+    Ok(navigator.apps()?.contains(&app) && navigator.open(link)?)
+}
+
 /// What the web sends: an app and where to, and nothing else.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -92,15 +102,18 @@ impl Navigation {
                 let link = Some(request.body())
                     .filter(|body| body.len() <= REQUEST_MAX)
                     .and_then(|body| serde_json::from_slice::<OpenRequest>(body).ok())
-                    .and_then(|asked| DirectionsLink::new(asked.app, &asked.to).ok());
-                let Some(link) = link else {
+                    .and_then(|asked| {
+                        Some((asked.app, DirectionsLink::new(asked.app, &asked.to).ok()?))
+                    });
+                let Some((app, link)) = link else {
                     return crate::problem(
                         StatusCode::BAD_REQUEST,
                         "navigation.invalid",
                         "send an app, and a place or a short address",
                     );
                 };
-                let opened = tokio::task::spawn_blocking(move || navigator.open(&link)).await;
+                let opened =
+                    tokio::task::spawn_blocking(move || open_in(&*navigator, app, &link)).await;
                 let opened = match opened {
                     Ok(Ok(opened)) => opened,
                     _ => {
@@ -163,6 +176,13 @@ mod tests {
         assert_eq!(
             call(&navigation, Method::POST, asked).await,
             (200, json!({"opened": true}))
+        );
+        // Not one the phone does not have: its link would open in the
+        // browser.
+        let missing = r#"{"app":"google","to":{"latitude":38.7,"longitude":-9.1}}"#;
+        assert_eq!(
+            call(&navigation, Method::POST, missing).await,
+            (200, json!({"opened": false}))
         );
         for body in [
             r#"{"app":"maps","to":{"address":"Rua 1"}}"#,

@@ -9,6 +9,7 @@ export const mapViewPath = '/api/device/map/view';
 export const mapNextPath = '/api/device/map/next';
 export const mapPositionPath = '/api/device/map/position';
 export const mapRoutePath = '/api/device/map/route';
+export const mapWaysPath = '/api/device/map/ways';
 
 /** The most records one map draws, as the shell bounds it. */
 export const MAX_MAP_PINS = 50;
@@ -61,9 +62,11 @@ export type MapPosition = 'shown' | 'off' | 'denied';
 /**
  * The way by car to a record, once it was asked for: how long and how far,
  * or why there is none. Where it starts is never said. `later` is one the
- * phone gave up because the app was not in front.
+ * phone gave up because the app was not in front, `not_allowed` one the
+ * member did not say yes to, and `too_many` one more than the shell asks for
+ * in a while.
  */
-export type MapRouteMissing = 'denied' | 'off' | 'imprecise' | 'not_found' | 'failed' | 'later' | 'lookup_off' | 'no_pin';
+export type MapRouteMissing = 'denied' | 'off' | 'imprecise' | 'not_found' | 'failed' | 'later' | 'lookup_off' | 'no_pin' | 'not_allowed' | 'too_many';
 export type MapRoute = {outcome: 'found'; seconds: number; metres: number} | {outcome: MapRouteMissing};
 
 /** Why a request came to nothing: the phone ended the map, or did not do as asked. */
@@ -78,6 +81,14 @@ export class DeviceMapError extends Error {
 export type DeviceMapClient = {
   /** Whether this device draws maps; `false` whenever it does not say so. */
   available(signal?: AbortSignal): Promise<boolean>;
+  /**
+   * Whether this member said yes, in this workspace, to the phone sending
+   * where it is for a way they ask for; `null` when it draws no map or does
+   * not say. The shell keeps the yes, and asks for no way without it.
+   */
+  waysAllowed(signal?: AbortSignal): Promise<boolean | null>;
+  /** Keeps that yes, or takes it back; it fails when it could not be kept. */
+  allowWays(allowed: boolean): Promise<void>;
   /**
    * Draws `pins`, or none, in their order. `page` is a word the page makes up
    * for its session with the phone's map: with it again, they take the place
@@ -155,6 +166,17 @@ export function createDeviceMapClient(fetcher: typeof fetch = (...args) => fetch
         return false;
       }
     },
+    async waysAllowed(signal) {
+      try {
+        const {available, ways_allowed: allowed} = record(await read(await send(mapPath, {signal})));
+        return available === true ? allowed === true : null;
+      } catch {
+        return null;
+      }
+    },
+    async allowWays(allowed) {
+      await send(mapWaysPath, {method: 'PUT'}, {allowed});
+    },
     async show(page, object, address, pins, {approximate, retry}) {
       return answerFrom(await read(await send(mapPath, {method: 'POST'}, {page, object, address, pins: pins.slice(0, MAX_MAP_PINS), approximate, retry})));
     },
@@ -178,7 +200,8 @@ export function createDeviceMapClient(fetcher: typeof fetch = (...args) => fetch
         const code = error instanceof DeviceMapError ? error.code : undefined;
         if (code === 'device.map_lookup_off') return {outcome: 'lookup_off'};
         if (code === 'device.map_no_pin') return {outcome: 'no_pin'};
-        if (code === 'device.map_too_many_routes') return {outcome: 'failed'};
+        if (code === 'device.map_ways_not_allowed') return {outcome: 'not_allowed'};
+        if (code === 'device.map_too_many_routes') return {outcome: 'too_many'};
         throw error;
       }
       const {outcome, seconds, metres} = body;

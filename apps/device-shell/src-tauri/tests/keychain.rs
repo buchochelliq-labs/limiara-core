@@ -41,6 +41,7 @@ async fn the_session_is_kept_replaced_and_forgotten() {
         arrival: Default::default(),
         activity: Default::default(),
         reminders: Default::default(),
+        ways_from_here: false,
     };
     keychain.save(&session).await.expect("save");
     session.refresh_token = "refresh-2".into();

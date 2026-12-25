@@ -29,8 +29,10 @@
 //!   and neither this service nor the page is ever told it.
 //! - **The way to a record** ([`MapService::route`]) is worked out by the
 //!   phone's maps, from where the phone is to one pin. This service only
-//!   says whether it may be asked for, which is when somebody allowed saved
-//!   addresses to be looked up, and where the pin is.
+//!   says whether it may be asked for, and where the pin is: when somebody
+//!   allowed saved addresses to be looked up and the member said yes to the
+//!   phone sending where it is, to one record in each showing, and only so
+//!   often.
 //!
 //! The page hears back by asking ([`MapService::next`]): which records are
 //! on the map, that a pin was tapped, and that the picture is missing.
@@ -69,9 +71,15 @@ pub const SILENT_TICKS: u32 = 15;
 /// How long one such tick is. Ticks are counted, not time, so a page does
 /// not lose its map because iOS stopped the whole app for a while.
 const TICK: Duration = Duration::from_secs(1);
-/// How many ways to a record one showing of a map asks the phone for: one
-/// when the page opens, and what the member or a phone back online asks for.
+/// How many ways one showing of a map asks the phone for, all to the same
+/// record: one when the page opens, and what the member or a phone back
+/// online asks for.
 pub const MAX_ROUTES: u32 = 6;
+/// How many ways the phone is asked for within [`ROUTES_WITHIN`], whatever
+/// is shown: how far it is from many places says where it is.
+pub const MAX_ROUTES_WITHIN: usize = 20;
+/// The time [`MAX_ROUTES_WITHIN`] counts over.
+pub const ROUTES_WITHIN: Duration = Duration::from_secs(60 * 60);
 /// How many of the last pages that left are remembered, so a request of
 /// theirs that arrives late draws nothing.
 const LEFT: usize = 32;
@@ -171,8 +179,16 @@ pub enum MapError {
     /// The record has no pin to go to.
     #[error("the record is not on the map")]
     NoPin,
+    /// The member did not say yes to the phone sending where it is.
+    #[error("the member has not allowed ways from where they are")]
+    WaysNotAllowed,
+    /// The map already shows the way to another record.
+    #[error("this map shows the way to another record")]
+    OtherRoute,
     #[error("too many ways were asked for")]
     TooManyRoutes,
+    #[error("the choice could not be saved")]
+    NotSaved,
 }
 
 impl MapError {
@@ -184,7 +200,10 @@ impl MapError {
             Self::Gone => "device.map_gone",
             Self::LookupOff => "device.map_lookup_off",
             Self::NoPin => "device.map_no_pin",
+            Self::WaysNotAllowed => "device.map_ways_not_allowed",
+            Self::OtherRoute => "device.map_other_route",
             Self::TooManyRoutes => "device.map_too_many_routes",
+            Self::NotSaved => "device.map_not_saved",
         }
     }
 }
@@ -337,8 +356,8 @@ struct Open {
     /// ticks in a row there was none.
     waiting: u32,
     silent: u32,
-    /// How many ways to a record were asked for.
-    routes: u32,
+    /// The record ways were asked for to, and how many.
+    routes: Option<(String, u32)>,
     picture_missing: bool,
     tapped: Option<String>,
     position: Option<PositionEnd>,
@@ -361,7 +380,7 @@ impl Open {
             told: asks,
             waiting: 0,
             silent: 0,
-            routes: 0,
+            routes: None,
             picture_missing: false,
             tapped: None,
             position: None,
@@ -466,6 +485,28 @@ struct State {
     /// The app is not in front: iOS may run it while the page's own code
     /// stands still.
     behind: bool,
+    /// The member said yes to the phone sending where it is, for a way.
+    ways_allowed: bool,
+    /// The ways asked for of late, whatever was shown or open.
+    recent: Recent,
+}
+
+/// When the last ways were asked for.
+#[derive(Default)]
+struct Recent(VecDeque<tokio::time::Instant>);
+
+impl Recent {
+    /// Whether another may be asked for at `now`.
+    fn has_room(&mut self, now: tokio::time::Instant) -> bool {
+        while self
+            .0
+            .front()
+            .is_some_and(|asked| now.duration_since(*asked) >= ROUTES_WITHIN)
+        {
+            self.0.pop_front();
+        }
+        self.0.len() < MAX_ROUTES_WITHIN
+    }
 }
 
 impl State {
@@ -966,11 +1007,35 @@ impl MapService {
         self.0.changes.notify_waiters();
     }
 
+    /// Whether the member said yes to the phone sending where it is to its
+    /// maps, for each way they ask for.
+    pub fn ways_allowed(&self) -> bool {
+        locked(&self.0.state).ways_allowed
+    }
+
+    /// What the member answered, as the controller keeps it for the
+    /// workspace it opens and for them.
+    pub(crate) fn set_ways_allowed(&self, allowed: bool) {
+        locked(&self.0.state).ways_allowed = allowed;
+    }
+
+    /// Whether the way to `record` may be asked for now, as [`Self::route`]
+    /// decides it: read before the member is asked for their position.
+    pub async fn may_route(&self, map: u64, record: &str) -> Result<(), MapError> {
+        self.way(map, record, false).await.map(|_| ())
+    }
+
     /// Where the way to `record`, one of those on the map `map`, leads, when
-    /// the phone may ask its maps for it: somebody allowed saved addresses
-    /// to be looked up for this workspace on this device. That is asked each
-    /// time, also for a record that holds its own coordinates.
+    /// the phone may ask its maps for it: the member said yes to sending
+    /// where they are, and somebody allowed saved addresses to be looked up
+    /// for this workspace on this device. Both are read each time, also for
+    /// a record that holds its own coordinates. One showing leads to one
+    /// record, and only so many ways are asked for in an hour.
     pub async fn route(&self, map: u64, record: &str) -> Result<RouteTo, MapError> {
+        self.way(map, record, true).await
+    }
+
+    async fn way(&self, map: u64, record: &str, asks: bool) -> Result<RouteTo, MapError> {
         let engine = {
             let state = locked(&self.0.state);
             let shown = state.open.as_ref().is_some_and(|open| open.id == map);
@@ -986,13 +1051,21 @@ impl MapService {
         };
         // What the map shows by now, after the setting was read.
         let mut state = locked(&self.0.state);
-        let open = state
-            .open
+        let State {
+            open,
+            recent,
+            ways_allowed,
+            ..
+        } = &mut *state;
+        let open = open
             .as_mut()
             .filter(|open| open.id == map)
             .ok_or(MapError::Gone)?;
         if !allowed {
             return Err(MapError::LookupOff);
+        }
+        if !*ways_allowed {
+            return Err(MapError::WaysNotAllowed);
         }
         let known = open.unread.is_none();
         let to = open
@@ -1006,10 +1079,19 @@ impl MapService {
                 longitude: pin.longitude,
             })
             .ok_or(MapError::NoPin)?;
-        if open.routes >= MAX_ROUTES {
+        let before = match &open.routes {
+            Some((other, _)) if other != record => return Err(MapError::OtherRoute),
+            Some((_, times)) => *times,
+            None => 0,
+        };
+        let now = tokio::time::Instant::now();
+        if before >= MAX_ROUTES || !recent.has_room(now) {
             return Err(MapError::TooManyRoutes);
         }
-        open.routes += 1;
+        if asks {
+            open.routes = Some((record.to_owned(), before + 1));
+            recent.0.push_back(now);
+        }
         Ok(to)
     }
 
@@ -1313,6 +1395,23 @@ mod tests {
             name: name.to_owned(),
             at,
         }
+    }
+
+    #[test]
+    fn ways_are_counted_over_an_hour() {
+        let start = tokio::time::Instant::now();
+        let mut recent = Recent::default();
+        for minute in 0..MAX_ROUTES_WITHIN as u64 {
+            let now = start + Duration::from_secs(60 * minute);
+            assert!(recent.has_room(now), "{minute}");
+            recent.0.push_back(now);
+        }
+        assert!(!recent.has_room(start + ROUTES_WITHIN - Duration::from_secs(1)));
+        // The first one is an hour old: there is room for one.
+        let later = start + ROUTES_WITHIN;
+        assert!(recent.has_room(later));
+        recent.0.push_back(later);
+        assert!(!recent.has_room(later));
     }
 
     #[test]

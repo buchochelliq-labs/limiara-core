@@ -178,7 +178,7 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
   // The scope is compared by value: a new object for the same scope changes nothing.
   const persistence = useMemo(() => (layoutScope ? createLayoutPersistence(layoutScope, layouts ?? createDashboardLayoutClient(layoutScope.workspaceId)) : undefined), [scopeKey, layouts]);
   const unanswered = useMemo<Unanswered>(() => (layoutScope ? unansweredOf(layoutScope.workspaceId, layoutScope.memberId) : new Map()), [scopeKey]);
-  const wayMemory = useMemo<WayMemory>(() => (layoutScope ? {ways: waysOf(layoutScope.workspaceId, layoutScope.memberId), scope: `${layoutScope.workspaceId}:${layoutScope.memberId}`} : {ways: new Map(), scope: ''}), [scopeKey]);
+  const wayMemory = useMemo<Ways>(() => (layoutScope ? waysOf(layoutScope.workspaceId, layoutScope.memberId) : new Map()), [scopeKey]);
   const editingRef = useRef(editing);
   editingRef.current = editing;
   useEffect(() => {
@@ -801,7 +801,6 @@ type Work = {
 };
 
 /** Whose way it is, and what this phone knows of it. */
-type WayMemory = {ways: Ways; scope: string};
 type OpenWay = {record: string; action: string; /** Set when the action was run just now. */ left?: number; message: boolean};
 
 /**
@@ -813,7 +812,7 @@ type NextWork = {
   /** The screen of the way to a record: open once the card says that `action` started it. */
   way: OpenWay | null;
   setWay(way: OpenWay | null): void;
-  memory: WayMemory;
+  memory: Ways;
   of(record: string): Work;
   /** Changes the work on `record`; does nothing once the card shows another, or none. */
   update(record: string, change: Partial<Work> | ((work: Work) => Partial<Work>)): void;
@@ -835,7 +834,7 @@ type NextWork = {
   hadFocus: {current: boolean};
 };
 
-function useNextWork(prepare: PrepareMessage | undefined, unanswered: Unanswered, memory: WayMemory): NextWork {
+function useNextWork(prepare: PrepareMessage | undefined, unanswered: Unanswered, memory: Ways): NextWork {
   const [way, setWay] = useState<OpenWay | null>(null);
   const [work, setWork] = useState<Work | null>(null);
   const [said, say] = useState('');
@@ -873,7 +872,7 @@ function useNextWork(prepare: PrepareMessage | undefined, unanswered: Unanswered
   return {...rest, of: record => work?.record === record ? work : fresh(record), unanswered, said, say, messages, hadFocus, way, setWay, memory};
 }
 
-function TodayCard({card, client, lookups, unanswered, memory, onNavigate, onMissing, revision = 0}: {card: AppCardContribution; client: DashboardCardsClient; lookups: CardLookups; unanswered: Unanswered; memory: WayMemory; onNavigate: Navigate; onMissing: (id: string) => void; revision?: number}) {
+function TodayCard({card, client, lookups, unanswered, memory, onNavigate, onMissing, revision = 0}: {card: AppCardContribution; client: DashboardCardsClient; lookups: CardLookups; unanswered: Unanswered; memory: Ways; onNavigate: Navigate; onMissing: (id: string) => void; revision?: number}) {
   const t = useT();
   const {active} = useAppearance();
   const headingId = useId();
@@ -1196,7 +1195,7 @@ function NextRecord({record, actions, checklist, journey, map, client, work, onN
   };
   // The way to the record, on its own screen, while it is open and the record says it is one.
   const way = journey && map && work.way?.record === record.id && work.way.action === journey.action ? work.way : null;
-  const {ways} = work.memory;
+  const ways = work.memory;
   useEffect(() => { if (!journey) ways.delete(record.id); }, [journey, ways, record.id]);
   // Closed, focus goes to what opens it again when what it opened from is gone.
   const wayOpen = way !== null;
@@ -1261,7 +1260,7 @@ function NextRecord({record, actions, checklist, journey, map, client, work, onN
     </div>}
     {!way && failure(failureId)}
     {!way && <PreparedMessageNotice messages={messages} record={record.id} className="today-next__message" />}
-    {way && journey && map && <Journey client={map} journey={journey} record={record} period={record.period ? periodText(record.period, t) : ''} ways={work.memory.ways} scope={work.memory.scope} left={way.left} message={way.message}
+    {way && journey && map && <Journey client={map} journey={journey} record={record} period={record.period ? periodText(record.period, t) : ''} ways={ways} left={way.left} message={way.message}
       start={offered.find(action => action.fields.length === 0 && action.confirm !== true && action.name !== journey.undo?.name)} busy={busy}
       failure={<>{failure()}{messages.outcome?.state !== 'ready' && <PreparedMessageNotice messages={messages} record={record.id} className="today-next__message" />}</>}
       onStart={action => { void run(action, true); }} onUndo={action => { void run(action, true); }}

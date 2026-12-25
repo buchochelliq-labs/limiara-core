@@ -1,4 +1,4 @@
-import React, {createContext, useCallback, useContext, useEffect, useId, useMemo, useState} from 'react';
+import React, {createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {NavigationArrow} from '@phosphor-icons/react';
 import {Button, Modal} from '../components/ui';
@@ -54,9 +54,12 @@ export function DirectionsProvider({children}: {children: React.ReactNode}) {
     return () => controller.abort();
   }, [client]);
 
+  const starting = useRef(false);
   const start = useCallback((address: unknown) => {
     const to = directionsTarget(address);
-    if (!client || !to) return;
+    // A second tap while the first is on its way opens nothing more.
+    if (!client || !to || starting.current) return;
+    starting.current = true;
     void (async () => {
       // Read at each press: an app may have been removed since.
       const found = await client.apps();
@@ -67,7 +70,7 @@ export function DirectionsProvider({children}: {children: React.ReactNode}) {
       const failed = app && !await client.open(app, to) ? app : null;
       if (app && !failed) return;
       setAsking({to, apps, chosen: app ?? apps[0] ?? 'apple', failed, busy: false});
-    })();
+    })().finally(() => { starting.current = false; });
   }, [client]);
   const value = useMemo<Directions>(() => ({
     here,

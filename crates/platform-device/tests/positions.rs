@@ -14,6 +14,7 @@ use platform_device::app::{
 use platform_device::capabilities::PluginDeclaration;
 use platform_device::maps::{
     Answer, AskedPin, MapError, MapHandle, MapRequest, MapService, PinLook, Unread, MAX_ROUTES,
+    MAX_ROUTES_WITHIN,
 };
 use platform_device::positions::{Found, Missing, NotLookedUp, PositionSource, Timing};
 use platform_device::{device_databases, MemoryKeys};
@@ -442,6 +443,7 @@ async fn replica(phone: &Phone, server: String) -> Replica {
         arrival: Default::default(),
         activity: Default::default(),
         reminders: Default::default(),
+        ways_from_here: false,
     };
     phone.vault.save(&session).await.expect("saved");
     Replica {
@@ -619,6 +621,16 @@ async fn saved_coordinates_win_and_are_never_looked_up() {
     controller.shut_down().await;
 }
 
+/// A visit with coordinates of its own, and a map that shows it.
+async fn placed(controller: &Controller, workspace: Uuid) -> (Value, u64) {
+    let mut by_hand = door();
+    by_hand["latitude"] = json!(38.9);
+    by_hand["longitude"] = json!(-9.1);
+    let saved = visit(controller, workspace, "Saved", by_hand).await;
+    let map = pinned(&service(controller), &[id(&saved)]).await.map;
+    (saved, map)
+}
+
 /// The way there is asked of the phone's maps only with a yes to looking
 /// saved addresses up, also for a record with coordinates of its own, and
 /// what is handed over is one place (ADR 0041 §10, "On the way").
@@ -628,13 +640,10 @@ async fn the_way_to_a_record_needs_a_yes_to_address_lookup() {
     let maps = knowing();
     let (controller, _native) = phone.in_front(&maps, &Clock::now());
     let workspace = local(&controller).await;
-    let mut by_hand = door();
-    by_hand["latitude"] = json!(38.9);
-    by_hand["longitude"] = json!(-9.1);
-    let saved = visit(&controller, workspace, "Saved", by_hand).await;
+    controller.allow_ways(true).await.expect("kept");
+    let (saved, map) = placed(&controller, workspace).await;
     let other = visit(&controller, workspace, "Other", street()).await;
     let shown = service(&controller);
-    let map = pinned(&shown, &[id(&saved)]).await.map;
 
     let to = shown.route(map, id(&saved)).await.expect("allowed");
     assert_eq!((to.map, to.latitude, to.longitude), (map, 38.9, -9.1));
@@ -648,20 +657,150 @@ async fn the_way_to_a_record_needs_a_yes_to_address_lookup() {
         lookup(&controller, workspace, decision).await;
         let refused = shown.route(map, id(&saved)).await;
         assert_eq!(refused, Err(MapError::LookupOff), "{decision:?}");
+        let refused = shown.may_route(map, id(&saved)).await;
+        assert_eq!(refused, Err(MapError::LookupOff), "{decision:?}");
     }
     lookup(&controller, workspace, Some(true)).await;
     pinned(&shown, &[id(&saved)]).await;
     assert_eq!(shown.route(map, id(&saved)).await, Err(MapError::Gone));
 
-    // One showing asks the phone only so often.
     let map = pinned(&shown, &[id(&saved)]).await.map;
+    shown.page_loaded();
+    assert_eq!(shown.route(map, id(&saved)).await, Err(MapError::Gone));
+    controller.shut_down().await;
+}
+
+/// How far the phone is from many places would say where it is: a showing
+/// leads to one record, and all of them together to only so many ways.
+#[tokio::test]
+async fn a_map_leads_to_one_record_and_the_phone_is_asked_only_so_often() {
+    let phone = Phone::new();
+    let maps = knowing();
+    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    let workspace = local(&controller).await;
+    controller.allow_ways(true).await.expect("kept");
+    let (saved, _) = placed(&controller, workspace).await;
+    let other = visit(&controller, workspace, "Other", street()).await;
+    let shown = service(&controller);
+    let both = [id(&saved), id(&other)];
+    let map = pinned(&shown, &both).await.map;
+
+    // Asking whether it may counts for nothing.
+    for _ in 0..2 * MAX_ROUTES_WITHIN {
+        assert_eq!(shown.may_route(map, id(&other)).await, Ok(()));
+    }
     for _ in 0..MAX_ROUTES {
         shown.route(map, id(&saved)).await.expect("allowed");
     }
+    let refused = shown.route(map, id(&other)).await;
+    assert_eq!(refused, Err(MapError::OtherRoute));
     let refused = shown.route(map, id(&saved)).await;
     assert_eq!(refused, Err(MapError::TooManyRoutes));
-    shown.page_loaded();
-    assert_eq!(shown.route(map, id(&saved)).await, Err(MapError::Gone));
+
+    // Another showing begins again, but not without an end, whatever the
+    // page does: neither loading it again nor opening the workspace again
+    // clears the count.
+    let mut asked = MAX_ROUTES as usize;
+    while asked < MAX_ROUTES_WITHIN {
+        shown.page_loaded();
+        let map = pinned(&shown, &both).await.map;
+        for _ in 0..MAX_ROUTES.min((MAX_ROUTES_WITHIN - asked) as u32) {
+            shown.route(map, id(&other)).await.expect("allowed");
+            asked += 1;
+        }
+    }
+    controller.close_local().await;
+    controller.open_local(workspace).await.expect("opened");
+    let map = pinned(&shown, &both).await.map;
+    let refused = shown.route(map, id(&saved)).await;
+    assert_eq!(refused, Err(MapError::TooManyRoutes));
+    controller.shut_down().await;
+}
+
+/// While the records are read again nothing is known of them, so nothing
+/// leads to one: the member may no longer see it.
+#[tokio::test]
+async fn no_way_leads_to_a_record_that_is_being_read_again() {
+    let phone = Phone::new();
+    let maps = knowing();
+    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    let workspace = local(&controller).await;
+    controller.allow_ways(true).await.expect("kept");
+    let (saved, map) = placed(&controller, workspace).await;
+    let shown = service(&controller);
+    shown.plugins_changed();
+    assert_eq!(shown.route(map, id(&saved)).await, Err(MapError::NoPin));
+    shown.refresh().await;
+    assert!(shown.route(map, id(&saved)).await.is_ok());
+    controller.shut_down().await;
+}
+
+/// The member's yes to sending where the phone is belongs to them and to
+/// one workspace on this phone, and outlives the app until they take it
+/// back.
+#[tokio::test]
+async fn a_way_needs_the_members_own_yes_in_this_workspace() {
+    let phone = Phone::new();
+    let maps = knowing();
+    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    assert_eq!(
+        controller.allow_ways(true).await,
+        Err(MapError::NoWorkspace)
+    );
+    let workspace = local(&controller).await;
+    let (saved, map) = placed(&controller, workspace).await;
+    let shown = service(&controller);
+    let refused = Err(MapError::WaysNotAllowed);
+    assert_eq!(shown.may_route(map, id(&saved)).await, refused);
+    assert_eq!(shown.route(map, id(&saved)).await.map(|_| ()), refused);
+    controller.allow_ways(true).await.expect("kept");
+    assert!(shown.route(map, id(&saved)).await.is_ok());
+
+    // Another workspace on the phone, with another owner, is asked itself.
+    controller.close_local().await;
+    local(&controller).await;
+    assert!(!shown.ways_allowed());
+    controller.close_local().await;
+    controller.open_local(workspace).await.expect("opened");
+    assert!(shown.ways_allowed());
+    controller.shut_down().await;
+
+    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    controller.open_local(workspace).await.expect("opened");
+    assert!(service(&controller).ways_allowed());
+    let map = pinned(&service(&controller), &[id(&saved)]).await.map;
+    controller.allow_ways(false).await.expect("kept");
+    let answer = service(&controller).route(map, id(&saved)).await;
+    assert_eq!(answer.map(|_| ()), refused);
+    controller.close_local().await;
+    controller.open_local(workspace).await.expect("opened");
+    assert!(!service(&controller).ways_allowed());
+    controller.shut_down().await;
+}
+
+/// Signed in, the yes is kept with the session, and goes with it.
+#[tokio::test]
+async fn a_signed_in_members_yes_goes_when_they_sign_out() {
+    let phone = Phone::new();
+    let maps = knowing();
+    replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    controller.resume().await;
+    assert!(!service(&controller).ways_allowed());
+    controller.allow_ways(true).await.expect("kept");
+    controller.shut_down().await;
+
+    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    controller.resume().await;
+    assert!(service(&controller).ways_allowed());
+    controller.sign_out().await;
+    assert!(phone.vault.load().await.expect("read").is_none());
+    assert_eq!(
+        controller.allow_ways(true).await,
+        Err(MapError::NoWorkspace)
+    );
+    local(&controller).await;
+    assert!(!service(&controller).ways_allowed());
     controller.shut_down().await;
 }
 

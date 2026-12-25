@@ -218,15 +218,24 @@ impl Route {
     }
 
     /// What is told of it: a way found has both its numbers, and no other
-    /// answer has any.
+    /// answer has any. They are no finer than what is shown, whole minutes
+    /// and 100 metres, or whole kilometres from 100 on: an exact length by
+    /// road says where the way starts.
     #[must_use]
     pub fn checked(self) -> Self {
         match self {
             Self {
                 outcome: RouteOutcome::Found,
-                seconds: Some(_),
-                metres: Some(_),
-            } => self,
+                seconds: Some(seconds),
+                metres: Some(metres),
+            } => Self {
+                outcome: RouteOutcome::Found,
+                seconds: Some(rounded(seconds, 60)),
+                metres: Some(match rounded(metres, 100) {
+                    near @ ..100_000 => near,
+                    _ => rounded(metres, 1000),
+                }),
+            },
             Self {
                 outcome: RouteOutcome::Found,
                 ..
@@ -234,6 +243,21 @@ impl Route {
             Self { outcome, .. } => Self::none(outcome),
         }
     }
+}
+
+/// `exact` to the nearest `step`, and never nothing.
+fn rounded(exact: u32, step: u32) -> u32 {
+    (exact / step + u32::from(exact % step >= step / 2))
+        .max(1)
+        .saturating_mul(step)
+}
+
+/// Whether the phone may find itself for a way, once the member answered
+/// the OS: why not, when it may not. Never where it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct Locatable {
+    #[serde(default)]
+    pub why_not: Option<RouteOutcome>,
 }
 
 /// Whether this device draws maps: only a phone does.
@@ -244,7 +268,7 @@ pub struct State {
 
 #[cfg(target_os = "ios")]
 mod ios {
-    use super::{Draw, Event, MapsError, Position, Route, RouteTo, State};
+    use super::{Draw, Event, Locatable, MapsError, Position, Route, RouteTo, State};
     use tauri::Runtime;
 
     /// The plugin's handle. Calls block until the platform answers, so the
@@ -305,9 +329,17 @@ mod ios {
                 .map_err(failed)
         }
 
-        /// Draws the way from where the phone is to `to`, by car. The first
-        /// time it waits for the member to answer the OS; another request
-        /// ends the one before it.
+        /// Whether the phone may find itself for a way. The first time it
+        /// waits for the member to answer the OS.
+        pub fn locatable(&self) -> Result<Locatable, MapsError> {
+            self.0
+                .run_mobile_plugin::<Locatable>("locatable", ())
+                .map_err(failed)
+        }
+
+        /// Draws the way from where the phone is to `to`, by car, when the
+        /// phone may find itself and still shows that place. It asks the
+        /// member nothing; another request ends the one before it.
         pub fn route(&self, to: RouteTo) -> Result<Route, MapsError> {
             self.0
                 .run_mobile_plugin::<Route>("route", to)
@@ -467,6 +499,24 @@ mod tests {
             serde_json::to_value(found).expect("json"),
             serde_json::json!({"outcome": "found", "seconds": 1080, "metres": 12000})
         );
+        // No finer than what is shown.
+        for (exact, told) in [
+            ((1, 3), (60, 100)),
+            ((89, 1249), (60, 1200)),
+            ((90, 1250), (120, 1300)),
+            ((1111, 99_949), (1140, 99_900)),
+            ((7200, 99_950), (7200, 100_000)),
+            ((7229, 123_456), (7200, 123_000)),
+        ] {
+            let route = Route {
+                outcome: RouteOutcome::Found,
+                seconds: Some(exact.0),
+                metres: Some(exact.1),
+            }
+            .checked();
+            assert_eq!((route.seconds, route.metres), (Some(told.0), Some(told.1)));
+            assert_eq!(route.checked(), route);
+        }
         // A way without its numbers is none, and no other answer has any.
         assert_eq!(
             read(r#"{"outcome":"found","seconds":1080}"#),
@@ -485,6 +535,19 @@ mod tests {
         ] {
             let answer = read(&format!(r#"{{"outcome":"{written}"}}"#));
             assert_eq!(answer, Route::none(outcome));
+        }
+    }
+
+    #[test]
+    fn the_phone_says_why_it_may_not_find_itself() {
+        for (written, why_not) in [
+            ("{}", None),
+            (r#"{"why_not":"denied"}"#, Some(RouteOutcome::Denied)),
+            (r#"{"why_not":"off"}"#, Some(RouteOutcome::Off)),
+            (r#"{"why_not":"imprecise"}"#, Some(RouteOutcome::Imprecise)),
+        ] {
+            let answer: Locatable = serde_json::from_str(written).expect(written);
+            assert_eq!(answer, Locatable { why_not });
         }
     }
 

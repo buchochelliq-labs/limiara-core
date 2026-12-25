@@ -1043,30 +1043,45 @@ Android are not offered.
     `journey`, the address it leads to and the action that takes it back.
     The shell, the kernel and the Swift know only of a record and its pin.
   - *One route* is asked for when the screen opens, or when the member
-    asks again: at most six for one showing of the map, twenty seconds
-    each. There is no tracking on the way and no background location. A
-    route that is given up because the app went behind is asked for once
-    more when it is back.
+    asks again: at most six for one showing of the map, all to the same
+    record, twenty in an hour whatever is shown, and twenty seconds each.
+    There is no tracking on the way and no background location. A route
+    that is given up because the app went behind is asked for once more
+    when it is back.
   - *What leaves.* MapKit sends where the phone is and where the visit is
     to Apple. So a route needs the workspace's yes to address lookup
     (ADR 0046 §4.4), also when the address has coordinates, the member's
-    own yes on this phone, asked on this screen before the first route,
-    and the location permission, asked by iOS at that moment. The rule
-    above, that the map never moves or widens to the member, does not
-    hold on this screen: the map shows the whole route.
+    own yes, asked on this screen before the first route, and the location
+    permission, asked by iOS at that moment. The shell keeps the member's
+    yes for them and this workspace, with the arrival prompt's setting and
+    like it never in the workspace or a backup, and takes it back in
+    Settings → Navigation app. It reads both before iOS asks, and
+    again after it, right before the phone sends anything; and nothing is
+    sent for a map that no longer shows the place. The rule above, that
+    the map never moves or widens to the member, does not hold on this
+    screen: the map shows the whole route.
   - *What stays.* The position is MapKit's own: the Swift asks for a route
-    from "the current location" and never reads where that is. It draws
-    the line, and answers seconds and metres, or why there is none. The
-    page, the engine, the server, the record and the logs get no position.
-  - *The arrival time* is worked out once, on leaving, and always said with
-    "about". It is kept in memory only, never on the record, and is gone
+    from "the current location" and never asks where that is. The line it
+    draws begins there; it is held by the map only, and goes with it. The
+    answer is how long and how far, or why there is no route. The page,
+    the engine, the server, the record and the logs get no position.
+  - *Nor may it be worked out.* How far the phone is from several places
+    says where it is. So the shell rounds both numbers to what the screen
+    shows, whole minutes and 100 metres (a kilometre from 100 on), leads
+    one showing to one record, and counts routes over an hour. The yes is
+    given in the page, as every setting is, so code that ran in the page
+    could give it too: the rounding and the limits are what bounds that.
+  - *The arrival time* is worked out from each route found, and always said
+    with "about". When a later route cannot be shown for want of a signal,
+    the screen says that the time is from before. It is kept in memory only, never on the record, and is gone
     once it has passed, the address changes or the visit is no longer on
     the way.
   - *Without a route* (no signal, no permission, lookup off, no position)
     one sentence says why, and Start navigation still opens from the
     address. A position on the street only is said to lead to the street.
   - *Not going* puts the visit back to Scheduled, after one question. The
-    engine's rules allow it; it sends no message.
+    engine's rules allow it; it sends no message. It is a quick action as
+    any other, so it is also on the visit's own page, on every platform.
 - **Limits.** The map shows what the card lists, at most ten records. Only
   the visit's own address is used; the arrival prompt also falls back to
   the job's site address, the map does not. The Swift is compiled by CI

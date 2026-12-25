@@ -44,7 +44,7 @@ import {AppearanceSettingsPage, appearanceSettingsRoute} from './AppearanceSetti
 import {BatterySettingsPage, batterySettingsRoute} from './BatterySettings';
 import {ArrivalSettingsPage, arrivalSettingsRoute, useArrivalState} from './ArrivalSettings';
 import {ArrivalPromptWatcher} from './ArrivalPrompt';
-import {NavigationSettingsPage, navigationSettingsRoute, useNavigationApps} from './NavigationSettings';
+import {NavigationSettingsPage, navigationSettingsRoute, useNavigationApps, useWaysAllowed} from './NavigationSettings';
 import {DirectionsProvider} from '../objects/Directions';
 import {ActivitySettingsPage, activitySettingsRoute, useActivityState} from './ActivitySettings';
 import {ActivityWatcher} from './ActivityWatcher';
@@ -397,8 +397,10 @@ function SettingsHome({onNavigate, headingRef, canManageObjects, canReadDeviceEn
   // What the lock screen shows, where the phone has it and the workspace declares something.
   const activity = useActivityState();
   const ownActivity = activity?.available === true && activity.activities.length > 0;
-  // Which maps app gives directions, where the phone has more than one.
-  const ownNavigation = (useNavigationApps()?.length ?? 0) > 1;
+  // Which maps app gives directions, where the phone has more than one; and the yes to routes, to take it back.
+  const apps = useNavigationApps();
+  const [ways] = useWaysAllowed();
+  const ownNavigation = (apps?.length ?? 0) > 1 || ways === true;
   // The reminders, where the phone writes them and the workspace declares one.
   const reminders = useReminderState();
   const ownReminders = reminders?.available === true && reminders.reminders.length > 0;

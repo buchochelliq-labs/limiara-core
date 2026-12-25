@@ -185,6 +185,8 @@ describe('the workspace\'s features, read again', slow, () => {
   it.each(['a switch of workspace', 'signing out'])('forgets the actions sent without an answer at %s', async how => {
     await start();
     const {unansweredOf} = await import('./today/unanswered');
+    const {waysOf} = await import('./today/ways');
+    waysOf(workspaces[0]!.id, 'u1').set('left', {to: 'null', leftAt: 1});
     unansweredOf(workspaces[0]!.id, 'u1').set('sent', 4);
     if (how === 'signing out') {
       vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(() => undefined);
@@ -197,6 +199,7 @@ describe('the workspace\'s features, read again', slow, () => {
       await act(async () => { select!.value = other; select!.dispatchEvent(new Event('change', {bubbles: true})); });
     }
     expect(unansweredOf(workspaces[0]!.id, 'u1').size).toBe(0);
+    expect(waysOf(workspaces[0]!.id, 'u1').size).toBe(0);
   });
 
   it('says a first load failed while the files are locked, and opens once they are not', async () => {

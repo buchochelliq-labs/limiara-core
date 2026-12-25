@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
-import {afterEach, describe, expect, it} from 'vitest';
+import {afterEach, describe, expect, it, vi} from 'vitest';
+import {DeviceMapError, type DeviceMapClient} from '../device/map';
+import {DeviceMapContext} from '../device/mapContext';
 import {NavigationContext, readNavigationApp, writeNavigationApp, type NavigationApp} from '../device/navigation';
 import {LanguageProvider} from '../i18n';
 import {NavigationSettingsPage} from './NavigationSettings';
@@ -11,11 +13,11 @@ let root: Root | undefined;
 let container: HTMLDivElement;
 afterEach(() => { act(() => root?.unmount()); container.remove(); window.localStorage.clear(); });
 
-async function mount(apps: NavigationApp[]) {
+async function mount(apps: NavigationApp[], map: Partial<DeviceMapClient> | null = null) {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
-  await act(async () => { root?.render(<LanguageProvider><NavigationContext.Provider value={{apps: async () => apps, open: async () => true}}><NavigationSettingsPage onNavigate={() => undefined} /></NavigationContext.Provider></LanguageProvider>); });
+  await act(async () => { root?.render(<LanguageProvider><DeviceMapContext.Provider value={map as DeviceMapClient | null}><NavigationContext.Provider value={{apps: async () => apps, open: async () => true}}><NavigationSettingsPage onNavigate={() => undefined} /></NavigationContext.Provider></DeviceMapContext.Provider></LanguageProvider>); });
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
 }
 const choices = () => Array.from(container.querySelectorAll('label'));
@@ -38,5 +40,29 @@ describe('Settings, Navigation app', () => {
     writeNavigationApp('google');
     await mount(['apple', 'waze']);
     expect(chosen()).toBe('Ask me next time');
+  });
+
+  it('takes back the yes to sending where the phone is, and gives it again', async () => {
+    let allowed: boolean | null = true;
+    const map = {waysAllowed: vi.fn(async () => allowed), allowWays: vi.fn(async (next: boolean) => { allowed = next; })};
+    await mount(['apple'], map);
+    const ways = () => container.querySelector<HTMLInputElement>('input[role="switch"]');
+    const flip = () => act(async () => { ways()?.click(); await new Promise(resolve => setTimeout(resolve, 10)); });
+    expect(ways()?.checked).toBe(true);
+    expect(container.textContent?.replace(/[\u2066-\u2069]/g, '')).toContain('sends where it is and the address to Apple');
+    await flip();
+    expect(map.allowWays).toHaveBeenCalledWith(false);
+    expect(ways()?.checked).toBe(false);
+    expect(container.querySelector('[role="status"]')?.textContent).toContain('Saved on this phone');
+    // Not kept: the switch shows what the shell has.
+    map.allowWays.mockRejectedValueOnce(new DeviceMapError('failed'));
+    await flip();
+    expect(ways()?.checked).toBe(false);
+    expect(container.querySelector('[role="status"]')?.textContent).toContain('could not keep your choice');
+  });
+
+  it('offers no such yes where the phone draws no map', async () => {
+    await mount(['apple', 'waze'], {waysAllowed: async () => null});
+    expect(container.querySelector('input[role="switch"]')).toBeNull();
   });
 });

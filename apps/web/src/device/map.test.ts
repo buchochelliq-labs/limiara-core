@@ -35,6 +35,20 @@ describe('the phone\'s map client', () => {
     expect(await createDeviceMapClient((async () => json({available: true})) as unknown as typeof fetch).available()).toBe(true);
   });
 
+  it('reads and keeps the member’s yes in the shell', async () => {
+    const allowed = (body: unknown, status = 200) => createDeviceMapClient((async () => json(body, status)) as unknown as typeof fetch).waysAllowed();
+    expect(await allowed({available: true, ways_allowed: true})).toBe(true);
+    expect(await allowed({available: true})).toBe(false);
+    // Without a map, or an answer, there is nothing to allow.
+    expect(await allowed({available: false, ways_allowed: true})).toBeNull();
+    expect(await allowed({}, 503)).toBeNull();
+    const fetcher = vi.fn(async (_path: string, _init: RequestInit) => new Response(null, {status: 204}));
+    await createDeviceMapClient(fetcher as unknown as typeof fetch).allowWays(false);
+    const [path, init] = fetcher.mock.calls[0]!;
+    expect([path, init.method, JSON.parse(String(init.body))]).toEqual(['/api/device/map/ways', 'PUT', {allowed: false}]);
+    await expect(createDeviceMapClient((async () => json({code: 'device.map_not_saved'}, 500)) as unknown as typeof fetch).allowWays(true)).rejects.toMatchObject({reason: 'failed'});
+  });
+
   it('asks for the way to a record by its id alone, and reads how long and how far', async () => {
     const fetcher = vi.fn(async () => json({outcome: 'found', seconds: 840, metres: 5230, latitude: 38.7}));
     const client = createDeviceMapClient(fetcher as unknown as typeof fetch);
@@ -50,7 +64,8 @@ describe('the phone\'s map client', () => {
     expect(await route({outcome: 'teleported'})).toEqual({outcome: 'failed'});
     expect(await route({code: 'device.map_lookup_off'}, 409)).toEqual({outcome: 'lookup_off'});
     expect(await route({code: 'device.map_no_pin'}, 409)).toEqual({outcome: 'no_pin'});
-    expect(await route({code: 'device.map_too_many_routes'}, 429)).toEqual({outcome: 'failed'});
+    expect(await route({code: 'device.map_too_many_routes'}, 429)).toEqual({outcome: 'too_many'});
+    expect(await route({code: 'device.map_ways_not_allowed'}, 409)).toEqual({outcome: 'not_allowed'});
     await expect(route({code: 'device.map_gone'}, 410)).rejects.toMatchObject({reason: 'gone'});
   });
 

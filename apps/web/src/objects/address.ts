@@ -319,8 +319,8 @@ export function linkSafe(text: string): string {
  * does (the floor and the unit together after the street, apart before
  * it), the rest in one order everywhere.
  */
-function linkParts(address: AddressValue): string[] {
-  const safe = (part: AddressPart) => linkSafe(address[part] ?? '');
+function linkParts(address: AddressValue, without: readonly AddressPart[] = []): string[] {
+  const safe = (part: AddressPart) => without.includes(part) ? '' : linkSafe(address[part] ?? '');
   const country = linkSafe(address.country ?? '').toUpperCase();
   const door = NUMBER_FIRST.includes(country)
     ? [safe('unit'), safe('floor'), safe('building'), safe('line1')]
@@ -366,19 +366,28 @@ export function mapsDirectionsUrl(value: unknown): string | null {
 
 /** The most characters of an address the shell opens directions with. */
 const DIRECTIONS_MAX = 200;
+/** What a longer one is opened without, the first that is enough: a maps app finds the street, never the door. */
+const LEFT_OUT: readonly (readonly AddressPart[])[] = [[], ['building'], ['building', 'unit', 'floor'], ['building', 'unit', 'floor', 'line2'], ['building', 'unit', 'floor', 'line2', 'region']];
 
 /**
  * Where directions to the address lead, for a phone that opens them itself:
  * its coordinates, or its parts on one line, cleaned as a link's are; `null`
- * when there is nothing to look up. Never anything else of a record.
+ * when there is nothing to look up. One too long loses whole parts, and the
+ * end of its street at last, never the town, the postcode or the country.
+ * Never anything else of a record.
  */
 export function directionsTarget(value: unknown): {latitude: number; longitude: number} | {address: string} | null {
   const address = readAddress(value);
   if (!address) return null;
   const {latitude, longitude} = address;
   if (latitude !== undefined && longitude !== undefined) return {latitude, longitude};
-  const line = [...linkParts(address).join(', ')].slice(0, DIRECTIONS_MAX).join('').trim();
-  return line ? {address: line} : null;
+  const length = (text: string) => [...text].length;
+  const lines = LEFT_OUT.map(without => linkParts(address, without).join(', '));
+  const fits = lines.find(line => length(line) <= DIRECTIONS_MAX);
+  if (fits !== undefined) return fits ? {address: fits} : null;
+  const over = length(lines[lines.length - 1] ?? '') - DIRECTIONS_MAX;
+  const line1 = [...linkSafe(address.line1 ?? '')].slice(0, -over).join('');
+  return {address: linkParts({...address, line1}, LEFT_OUT[LEFT_OUT.length - 1]).join(', ')};
 }
 
 /**

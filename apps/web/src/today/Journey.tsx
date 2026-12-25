@@ -21,22 +21,6 @@ const MESSAGE_MS = 2_500;
 const MOST_AGAIN = 1;
 const TICK_MS = 15_000;
 
-/** Who agreed on this phone that it sends where it is, once a route: `workspace:member`. */
-const AGREED_KEY = 'limiara.way.agreed.v1';
-function readAgreed(): string[] {
-  try {
-    const kept: unknown = JSON.parse(window.localStorage.getItem(AGREED_KEY) ?? '[]');
-    return Array.isArray(kept) ? kept.filter((item): item is string => typeof item === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-function keepAgreed(scope: string): void {
-  try {
-    window.localStorage.setItem(AGREED_KEY, JSON.stringify([...new Set([...readAgreed(), scope])].slice(-20)));
-  } catch { /* It is asked again the next time. */ }
-}
-
 /** The time, read again every so often and whenever the app is back in front. */
 function useNow(): number {
   const [now, setNow] = useState(() => Date.now());
@@ -72,9 +56,9 @@ function duration(t: T, seconds: number): string {
   const minutes = Math.max(1, Math.round(seconds / 60));
   return minutes < 60 ? t('today.way.minutes', {minutes}) : t('today.way.hours', {hours: Math.floor(minutes / 60), minutes: minutes % 60});
 }
+/** As the shell rounds it: to 100 metres, or whole kilometres from 100 on. */
 function distance(t: T, metres: number): string {
-  const near = Math.round(metres / 10) * 10;
-  return near < 1000 ? t('today.way.metres', {count: t.intl.formatNumber(near)})
+  return metres < 1000 ? t('today.way.metres', {count: t.intl.formatNumber(metres)})
     : t('today.way.kilometres', {count: t.intl.formatNumber(metres / 1000, {maximumFractionDigits: metres < 100_000 ? 1 : 0})});
 }
 
@@ -95,10 +79,10 @@ export function JourneyOpener({journey, record, ways, onOpen}: {journey: CardJou
 
 const whyNot = {
   denied: 'today.way.denied', off: 'today.way.location_off', imprecise: 'today.way.imprecise', not_found: 'today.way.not_found',
-  failed: 'today.way.failed', later: 'today.way.failed', no_pin: 'today.way.no_position',
-} as const satisfies Record<Exclude<MapRouteMissing, 'lookup_off'>, MessageId>;
+  failed: 'today.way.failed', later: 'today.way.failed', no_pin: 'today.way.no_position', too_many: 'today.way.too_many',
+} as const satisfies Record<Exclude<MapRouteMissing, 'lookup_off' | 'not_allowed'>, MessageId>;
 
-type Asked = {status: 'asking'} | {status: 'none'; why: MapRouteMissing} | {status: 'found'; seconds: number; metres: number; at: number; map: number};
+type Asked = {status: 'asking'} | {status: 'none'; why: MapRouteMissing} | {status: 'found'; seconds: number; metres: number; at: number; /** The map it was drawn on, while the line is. */ map?: number};
 
 /**
  * The way to a record the member is travelling to (ADR 0041 §10), over the
@@ -107,14 +91,12 @@ type Asked = {status: 'asking'} | {status: 'none'; why: MapRouteMissing} | {stat
  * the screen opens, or when the member asks again; the phone alone knows
  * where it starts. Without one, navigation still opens from the address.
  */
-export function Journey({client, journey, record, period, ways, scope, left, message, start, busy, failure, onStart, onUndo, onMessage, onChanged, onClose}: {
+export function Journey({client, journey, record, period, ways, left, message, start, busy, failure, onStart, onUndo, onMessage, onChanged, onClose}: {
   client: DeviceMapClient;
   journey: CardJourney;
   record: ShownRecord;
   period: string;
   ways: Ways;
-  /** Who is asked, once on this phone, whether it may send where it is. */
-  scope: string;
   /** When the member set off, when they did just now. */
   left: number | undefined;
   /** A message was just opened: the member is not back yet. */
@@ -139,18 +121,27 @@ export function Journey({client, journey, record, period, ways, scope, left, mes
   const slotRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const [asked, setAsked] = useState<Asked | null>(null);
-  const [agreed, setAgreed] = useState(() => readAgreed().includes(scope));
+  /** The member's yes to the phone sending where it is, as the shell keeps it; undefined until it says. */
+  const [agreed, setAgreed] = useState<boolean>();
+  const [notKept, setNotKept] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    void client.waysAllowed(controller.signal).then(allowed => { if (!controller.signal.aborted) setAgreed(allowed === true); });
+    return () => controller.abort();
+  }, [client]);
   const [undoing, setUndoing] = useState(false);
   useState(() => { if (left !== undefined) setOff(ways, record.id, journey, left); });
   const name = record.name || t('today.card.unnamed');
-  const address = readAddress(record.address);
-  const masked = isMaskedValue(record.address);
+  // The address the journey names: the record may have others.
+  const address = readAddress(journey.to);
+  const masked = isMaskedValue(journey.to);
 
   const focusTitle = useCallback(() => {
     const at = document.activeElement;
     if (at === document.body || at === null || layerRef.current?.contains(at)) titleRef.current?.focus({preventScroll: true});
   }, []);
-  useMapLayer(layerRef, onClose, focusTitle);
+  useMapLayer(layerRef, onClose);
+  // At the start, and once the member is back from the message: afterwards the focus is theirs.
   useEffect(focusTitle, [back, focusTitle]);
 
   const pins = useMemo<MapPin[]>(() => [{record: record.id, look: 'next', detail: ''}], [record.id]);
@@ -189,37 +180,54 @@ export function Journey({client, journey, record, period, ways, scope, left, mes
         const at = Date.now();
         arrives(latest.current.ways, record.id, latest.current.journey, at + found.seconds * 1000);
         setAsked({status: 'found', seconds: found.seconds, metres: found.metres, at, map});
+      } else if (found.outcome === 'not_allowed') {
+        // Taken back since: the member is asked again.
+        setAsked(null);
+        setAgreed(false);
       } else {
         setAsked({status: 'none', why: found.outcome});
       }
     })();
   }, [wants, agreed, back, online, visible, placed, map, client, record.id, now]);
+  // Read again, the phone draws the map without the line.
+  useEffect(() => { if (!placed) setAsked(current => current?.status === 'found' && current.map !== undefined ? {...current, map: undefined} : current); }, [placed]);
+  const agree = async () => {
+    setNotKept(false);
+    try {
+      await client.allowWays(true);
+      if (alive.current) { wanted.current = {again: 0, wants: true}; setWants(true); setAgreed(true); }
+    } catch {
+      if (alive.current) setNotKept(true);
+    }
+  };
   const ask = () => { wanted.current = {again: 0, wants: true}; setWants(true); };
 
   const way = wayTo(ways, record.id, journey);
-  const arrival = aboutArrival(t, way, now);
-  const found = asked?.status === 'found' && arrival ? asked : undefined;
+  const known = aboutArrival(t, way, now);
+  const found = asked?.status === 'found' && known ? asked : undefined;
   const missing = ready?.unplaced.has(record.id) ? ready.missing.get(record.id) ?? 'none' : undefined;
   const lookup = missing === 'off' || missing === 'undecided' || (asked?.status === 'none' && asked.why === 'lookup_off');
   const again = <Button size="small" variant="secondary" onClick={ask}>{t('common.try_again')}</Button>;
   const notice = ((): {text: string; action?: React.ReactNode} | null => {
     if (masked) return {text: t('today.map.hidden_address')};
     if (!address) return {text: t('today.map.no_address')};
-    if (!online && !found) return {text: t('today.way.no_signal')};
+    if (!online && !found) return {text: t(known ? 'today.way.no_signal_since' : 'today.way.no_signal')};
     if (lookup) return null;
     if (missing === 'looking') return {text: t('today.map.looking')};
     if (missing === 'waiting') return {text: t('today.way.failed'), action: <Button size="small" variant="secondary" onClick={lookAgain}>{t('common.try_again')}</Button>};
     if (missing === 'not_found') return {text: t('today.way.not_on_map')};
     if (missing) return {text: t('today.way.no_position')};
-    if (asked?.status === 'none' && asked.why !== 'lookup_off') return {text: t(whyNot[asked.why]), ...(asked.why === 'not_found' || asked.why === 'no_pin' ? {} : {action: again})};
+    if (asked?.status === 'none' && asked.why !== 'lookup_off' && asked.why !== 'not_allowed') return {text: t(whyNot[asked.why]), ...(asked.why === 'not_found' || asked.why === 'no_pin' || asked.why === 'too_many' ? {} : {action: again})};
     return null;
   })();
-  const consent = !agreed && placed && !notice && !lookup;
+  // An arrival from before stays only where the notice says that it is.
+  const arrival = found || (!lookup && (!notice || !online)) ? known : null;
+  const consent = agreed === false && placed && !notice && !lookup;
   const company = addressLookupProviders[useContext(AddressLookupContext)?.platform ?? 'ios']?.company ?? '';
   const street = found && ready?.approximate.has(record.id) === true;
   const far = found && distance(t, found.metres);
-  /** The map was opened again since, without the line. */
-  const gone = found !== undefined && map !== undefined && found.map !== map;
+  /** A route was found and is not shown any more: the arrival passed, the address changed, or the map was drawn again without the line. */
+  const gone = asked?.status === 'found' && placed && !notice && !lookup && (!found || asked.map !== map);
   const press = (work: () => void) => () => { if (busy === null) work(); };
 
   return createPortal(<div ref={layerRef} className="today-map today-way" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}
@@ -252,11 +260,12 @@ export function Journey({client, journey, record, period, ways, scope, left, mes
       <p className="sr-only" role="status">{found && `${t('today.way.found', {time: clock(t, way?.arrivesAt ?? found.at), duration: duration(t, found.seconds), distance: far ?? ''})}${street ? ` ${t('today.way.to_street')}` : ''}`}</p>
       {lookup && <LookupOff onTurnedOn={() => { lookAgain(); ask(); }} />}
       {consent && <div className="today-map__lookup"><p>{t('today.way.consent', {company})}</p>
-        <Button size="medium" variant="secondary" onClick={() => { keepAgreed(scope); setAgreed(true); }}>{t('today.way.open')}</Button></div>}
+        {notKept && <p role="alert">{t('navigation.settings.not_kept')}</p>}
+        <Button size="medium" variant="secondary" onClick={() => { void agree(); }}>{t('today.way.open')}</Button></div>}
       {gone && <Button size="medium" variant="secondary" onClick={ask}>{t('today.way.open')}</Button>}
       {failure}
       <div className="today-way__actions">
-        <DirectionsLink address={record.address} label={t('today.way.navigate')} className="ui-button ui-button--primary ui-button--medium today-way__navigate" />
+        <DirectionsLink address={journey.to} label={t('today.way.navigate')} className="ui-button ui-button--primary ui-button--medium today-way__navigate" />
         {journey.message && <Button size="medium" variant="secondary" aria-disabled={busy !== null || undefined} onClick={press(onMessage)}>{t('today.way.send_again')}</Button>}
         {start && <Button size="medium" variant="secondary" aria-disabled={busy !== null || undefined} aria-busy={busy === start.name || undefined} onClick={press(() => onStart(start))}>{start.label}</Button>}
       </div>

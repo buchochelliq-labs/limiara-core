@@ -336,9 +336,10 @@ yet been checked on an iPhone.
 
 - `GET /api/device/navigation` answers `{"available", "apps"}`: which of
   `apple`, `google` and `waze` the phone has. The Android and desktop
-  shells answer `false` and none.
+  shells answer `available` false, without `apps`.
 - `POST /api/device/navigation` with `{"app", "to"}` opens directions by car
-  in that app and answers `{"opened": bool}`. `to` is `{"latitude",
+  in that app and answers `{"opened": bool}`, false for an app the phone
+  does not have. `to` is `{"latitude",
   "longitude"}` or `{"address"}`, one line of at most 200 characters; any
   other member is `400 navigation.invalid`. The shell builds the link, one
   documented by each app, and checks it again before the phone opens it.
@@ -502,7 +503,11 @@ device.map_unavailable`. No route takes or answers a name, an address or a
 position.
 
 - `GET /api/device/map` answers `available`: this device draws maps and a
-  workspace is open.
+  workspace is open; and `ways_allowed`: the member said yes, in this
+  workspace, to the phone sending where it is for a route they ask for.
+- `PUT /api/device/map/ways` with `{"allowed": bool}` keeps that yes, or
+  takes it back, with the stored session or the local workspace's entry.
+  `204`, or `500 device.map_not_saved`; a no counts at once either way.
 - `POST /api/device/map` takes `page` (a word the page makes up for its
   session), `object`, `address` (the address field) and `pins`, up to 50 of
   `{"record", "look", "detail"}` in the order they are numbered: `look` is
@@ -545,14 +550,19 @@ position.
   for the way by car from where it is to that record's pin, and draws it
   ([ADR 0041 §10](../adr/0041-field-service.md)). The first time, the phone
   asks the member for their position. It answers `{"outcome", "seconds",
-  "metres"}`. `outcome` is `found`, or why there is none, with the other two
-  null: `denied`, `off` (the phone's question was never answered, as with
+  "metres"}`, rounded to whole minutes and to 100 metres, or 1,000 from 100
+  kilometres on. `outcome` is `found`, or why there is none, with the other
+  two left out: `denied`, `off` (the phone's question was never answered, as with
   Location Services off), `imprecise` (only a rough
   position is allowed), `not_found`, `failed` or `later` (the app went
-  behind). Where the way starts is never answered. `409
-  device.map_lookup_off` says that nobody allowed saved addresses to be
-  looked up, `409 device.map_no_pin` that the record is not on the map, and
-  `429 device.map_too_many_routes` that six were asked for on this map.
+  behind, or the map changed meanwhile). Where the way starts is never
+  answered. `409 device.map_lookup_off` says that nobody allowed saved
+  addresses to be looked up, `409 device.map_ways_not_allowed` that the
+  member did not say yes; both are read again after the phone's question.
+  `409 device.map_no_pin` says that the record is not on the map, `409
+  device.map_other_route` that this map leads to another record, and `429
+  device.map_too_many_routes` that six were asked for on this map, or
+  twenty in the last hour.
 - `DELETE /api/device/map?page=` ends the session with that word. It waits
   for no read, and the word opens nothing again.
 

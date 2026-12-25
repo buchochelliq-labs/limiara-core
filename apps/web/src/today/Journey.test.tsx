@@ -1,9 +1,13 @@
 // @vitest-environment happy-dom
+import {readFileSync} from 'node:fs';
+import {dirname, join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {DeviceMapError, type DeviceMapClient, type MapAnswer, type MapMissing, type MapRoute} from '../device/map';
+import {DeviceMapError, type DeviceMapClient, type MapAnswer, type MapMissing, type MapRoute, type MapUnread} from '../device/map';
 import {DeviceMapContext} from '../device/mapContext';
+import {createDeviceSessionClient} from '../device/session';
 import {NavigationContext, readNavigationApp, type NavigationApp, type NavigationClient, type NavigationTarget} from '../device/navigation';
 import {LanguageProvider} from '../i18n';
 import {DirectionsProvider} from '../objects/Directions';
@@ -11,7 +15,8 @@ import {messageHost} from '../objects/messageLink';
 import {AddressLookupContext} from '../workspace/AddressFinder';
 import {createAddressLookupClient} from '../workspace/addressLookup';
 import type {AppCardContribution} from '../shell/types';
-import {cardBodyFromApi, type CardBody, type DashboardCardsClient} from './api';
+import {cardBodyFromApi, DashboardCardsError, type CardBody, type DashboardCardsClient} from './api';
+import {arrivalStartedEvent} from '../device/arrival';
 import {TodayCards} from './TodayCards';
 import {arrives, forgetWays, setOff, wayTo, waysOf} from './ways';
 
@@ -22,24 +27,28 @@ const card: AppCardContribution = {id: 'acme.rounds:next', plugin: 'acme.rounds'
 const place = {label: 'Ana Silva', line1: 'Av. da Liberdade 210', locality: 'Lisboa', country: 'PT'};
 const start = {name: 'start', label: 'Start', fields: []};
 const undo = {name: 'not_going', label: 'Not going', fields: [], confirm: true};
-type Options = {address?: unknown; undo?: unknown; version?: number};
-const body = (status: 'planned' | 'travelling' | 'started', {address = place, undo: back = undo, version = 3}: Options = {}): CardBody => cardBodyFromApi({
+type Options = {address?: unknown; /** What the journey leads to, when not that. */ to?: unknown; undo?: unknown; version?: number};
+const body = (status: 'planned' | 'travelling' | 'started', {address = place, to = address, undo: back = undo, version = 3}: Options = {}): CardBody => cardBodyFromApi({
   presentation: 'next',
   record: {id: 'a', name: 'Leak under the sink', route: `/o/${stop}/a`, version, fields: [], address},
   actions: status === 'planned' ? [{name: 'go', label: 'Set off', fields: [], message: true}, start] : status === 'travelling' ? [start] : [],
-  ...(status === 'travelling' ? {journey: {object: stop, action: 'go', address: 'site', to: address, message: true, ...(back ? {undo: back} : {})}} : {}),
+  ...(status === 'travelling' ? {journey: {object: stop, action: 'go', address: 'site', to, message: true, ...(back ? {undo: back} : {})}} : {}),
 }, 'next');
 
 /** The phone: its map, its directions apps, and what it was asked. */
 function phone(options: {available?: boolean; missing?: MapMissing | 'none'; approximate?: boolean; route?: () => Promise<MapRoute>; apps?: NavigationApp[]} = {}) {
   let maps = 0;
+  let change = 1;
+  const said: {next?: {resolve: (answer: MapAnswer) => void; reject: (why: Error) => void}} = {};
   const state = {missing: options.missing, answer: options.route ?? (async (): Promise<MapRoute> => ({outcome: 'found', seconds: 840, metres: 5230}))};
   const base = (map: number): MapAnswer => ({map, change: 1, read: 0, unread: null, placed: state.missing ? [] : ['a'], unplaced: state.missing ? ['a'] : [], approximate: options.approximate ? ['a'] : [], missing: state.missing && state.missing !== 'none' ? {a: state.missing} : {}, pictureMissing: false, tapped: null, position: null});
   const map = {
     available: vi.fn(async () => options.available ?? true),
+    waysAllowed: vi.fn(async (): Promise<boolean | null> => yes),
+    allowWays: vi.fn(async (allowed: boolean) => { yes = allowed; }),
     show: vi.fn(async () => base(maps = Math.max(maps, 1))),
     view: vi.fn(async () => undefined),
-    next: vi.fn((_map: number, _after: number, signal?: AbortSignal) => new Promise<MapAnswer | null>((_resolve, reject) => { signal?.addEventListener('abort', () => reject(new Error('aborted'))); })),
+    next: vi.fn((_map: number, _after: number, signal?: AbortSignal) => new Promise<MapAnswer | null>((resolve, reject) => { said.next = {resolve, reject}; signal?.addEventListener('abort', () => reject(new Error('aborted'))); })),
     position: vi.fn(async () => 'off' as const),
     route: vi.fn(async (_map: number, _record: string) => state.answer()),
     hide: vi.fn(async () => undefined),
@@ -48,15 +57,24 @@ function phone(options: {available?: boolean; missing?: MapMissing | 'none'; app
     apps: vi.fn(async (): Promise<NavigationApp[]> => options.apps ?? ['apple', 'google', 'waze']),
     open: vi.fn(async (_app: NavigationApp, _to: NavigationTarget) => true),
   } satisfies NavigationClient;
-  return {map, navigation, state};
+  return {
+    map, navigation, state,
+    /** The phone tells the page that it knows, or no longer knows, what is on the map. */
+    tell: async (unread: MapUnread | null) => { await act(async () => { said.next?.resolve({...base(maps), change: change += 1, unread, ...(unread ? {placed: []} : {})}); }); await settle(); },
+    /** The phone ended the map, and gives the next one another number. */
+    end: async () => { maps += 1; await act(async () => { said.next?.reject(new DeviceMapError('gone')); }); await settle(); },
+  };
 }
 
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
 let online: ReturnType<typeof vi.spyOn>;
 let visibility: DocumentVisibilityState = 'visible';
+/** The yes the shell keeps, for whoever is asked. */
+let yes = false;
 beforeEach(() => {
   visibility = 'visible';
+  yes = false;
   online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility);
   vi.spyOn(messageHost, 'onPhone').mockResolvedValue(true);
@@ -73,13 +91,13 @@ afterEach(() => {
 });
 
 const settle = (ms = 30) => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
-async function mount(device: ReturnType<typeof phone> | null, first: CardBody, after: Record<string, CardBody> = {}, turnOn?: () => Promise<void>) {
+async function mount(device: ReturnType<typeof phone> | null, first: CardBody | (() => CardBody), after: Record<string, CardBody> = {}, turnOn?: () => Promise<void>) {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
   let now = first;
   const cards = {
-    card: vi.fn(async () => now),
+    card: vi.fn(async () => (typeof now === 'function' ? now() : now)),
     runAction: vi.fn(async (_object: string, _record: string, action: string) => { now = after[action] ?? now; }),
     prepareMessage: vi.fn(async () => ({status: 'ready' as const, to: '+351912345678', body: 'On my way'})),
   } satisfies DashboardCardsClient;
@@ -92,7 +110,7 @@ async function mount(device: ReturnType<typeof phone> | null, first: CardBody, a
     </DirectionsProvider></NavigationContext.Provider></DeviceMapContext.Provider></AddressLookupContext.Provider></LanguageProvider>);
   });
   await settle();
-  return {cards, answers: (next: CardBody) => { now = next; }};
+  return {cards, answers: (next: CardBody | (() => CardBody)) => { now = next; }};
 }
 const nothing = async () => { throw new Error('not described'); };
 const nobody = async () => undefined;
@@ -103,7 +121,7 @@ const screen = () => document.querySelector<HTMLElement>('.today-way');
 const text = () => plain(screen()?.textContent);
 const show = async (state: DocumentVisibilityState) => { visibility = state; await act(async () => { document.dispatchEvent(new Event('visibilitychange')); }); await settle(); };
 /** The member has said yes on this phone before. */
-const agreed = () => window.localStorage.setItem('limiara.way.agreed.v1', JSON.stringify(['w:m']));
+const agreed = () => { yes = true; };
 
 describe('the way to the next record', () => {
   it('opens after the action and its message, and asks for one route once the member is back', async () => {
@@ -136,12 +154,163 @@ describe('the way to the next record', () => {
     expect(text()).toContain('this phone sends where it is and this address to Apple');
     expect(device.map.route).not.toHaveBeenCalled();
     await press('Show the route', screen() ?? document);
+    // The shell keeps the yes, for this member and workspace: the page keeps none.
+    expect(device.map.allowWays).toHaveBeenCalledWith(true);
+    expect(window.localStorage.length).toBe(0);
     expect(device.map.route).toHaveBeenCalledTimes(1);
     await press('Back');
     expect(screen()).toBeNull();
     expect(document.activeElement).toBe(button('Show the route'));
     await press('Show the route');
     expect(device.map.route).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks for nothing on a yes that was not kept, and asks again when it was taken back', async () => {
+    const device = phone();
+    device.map.allowWays.mockRejectedValueOnce(new DeviceMapError('failed'));
+    await mount(device, body('travelling'));
+    await press('Show the route');
+    await press('Show the route', screen() ?? document);
+    expect(device.map.route).not.toHaveBeenCalled();
+    expect(text()).toContain('could not keep your choice');
+    await press('Show the route', screen() ?? document);
+    expect(device.map.route).toHaveBeenCalledTimes(1);
+    await press('Back');
+    // Taken back on another page of the app, since this one read it.
+    device.state.answer = async () => ({outcome: 'not_allowed'});
+    await press('Show the route');
+    expect(text()).toContain('this phone sends where it is and this address to Apple');
+    expect(device.map.route).toHaveBeenCalledTimes(2);
+  });
+
+  it('leads to the address the journey names, not to another one of the record', async () => {
+    agreed();
+    const device = phone();
+    await mount(device, body('travelling', {address: {line1: 'Billing 1', locality: 'Porto', country: 'PT'}, to: place}));
+    await press('Show the route');
+    expect(text()).toContain('Av. da Liberdade 210');
+    expect(text()).not.toContain('Billing');
+    window.localStorage.setItem('limiara.navigation.app.v1', 'waze');
+    await press('Start navigation');
+    expect(device.navigation.open).toHaveBeenCalledWith('waze', {address: 'Av. da Liberdade 210, Lisboa, PT'});
+    await press('Back');
+  });
+
+  it('says that an arrival is from before when the route cannot be shown now', async () => {
+    agreed();
+    const device = phone();
+    await mount(device, body('travelling'));
+    await press('Show the route');
+    expect(text()).toMatch(/About \d/);
+    await press('Back');
+    online.mockReturnValue(false);
+    await press('Show the route');
+    expect(text()).not.toContain('no route or arrival time');
+    expect(text()).toContain('The arrival time is from when you last asked');
+    expect(text()).toMatch(/About \d/);
+    await press('Back');
+    // Any other reason leaves no arrival beside it.
+    online.mockReturnValue(true);
+    device.state.answer = async () => ({outcome: 'denied'});
+    await press('Show the route');
+    expect(text()).toContain('may not use the phone\u2019s position');
+    expect(text()).not.toMatch(/About \d/);
+  });
+
+  it('offers the route again whenever the one it found is not shown any more', async () => {
+    agreed();
+    const device = phone({route: async () => ({outcome: 'found', seconds: 60, metres: 800})});
+    await mount(device, body('travelling'));
+    await press('Show the route');
+    const again = () => button('Show the route', screen() ?? document);
+    expect(again()).toBeUndefined();
+    // The phone read its records again and drew the map without the line.
+    await device.tell('loading');
+    await device.tell(null);
+    expect(again()).toBeDefined();
+    await press('Show the route', screen() ?? document);
+    expect(device.map.route).toHaveBeenCalledTimes(2);
+    expect(again()).toBeUndefined();
+    // The map was opened again, as another one.
+    await device.end();
+    await press('Show the route', screen() ?? document);
+    expect(device.map.route).toHaveBeenLastCalledWith(2, 'a');
+    // The arrival has passed.
+    const real = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(real + 61_000);
+    await show('visible');
+    expect(text()).not.toMatch(/About \d/);
+    await press('Show the route', screen() ?? document);
+    expect(device.map.route).toHaveBeenCalledTimes(4);
+  });
+
+  it('says since when the member is on the way while there is no arrival', async () => {
+    const device = phone();
+    await mount(device, body('planned'), {go: body('travelling', {version: 4})});
+    await press('Set off');
+    expect(text()).toMatch(/On the way since \d\d:\d\d/);
+  });
+
+  it('asks for no route while the app is behind, message or not', async () => {
+    agreed();
+    const device = phone();
+    await mount(device, body('travelling'));
+    visibility = 'hidden';
+    await press('Show the route');
+    expect(device.map.route).not.toHaveBeenCalled();
+    await show('visible');
+    expect(device.map.route).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the focus where the member had it when they come back to the app', async () => {
+    agreed();
+    await mount(phone(), body('travelling'));
+    await press('Show the route');
+    const start = button('Start', screen() ?? document);
+    start?.focus();
+    await show('hidden');
+    await show('visible');
+    expect(document.activeElement).toBe(start);
+  });
+
+  it('closes when the phone locks, and does not open again by itself', async () => {
+    agreed();
+    const {answers} = await mount(phone(), body('travelling'));
+    await press('Show the route');
+    answers(() => { throw new DashboardCardsError('locked'); });
+    await act(async () => { window.dispatchEvent(new Event(arrivalStartedEvent)); });
+    await settle();
+    expect(screen()).toBeNull();
+    answers(body('travelling'));
+    await show('visible');
+    expect(button('Show the route')).toBeDefined();
+    expect(screen()).toBeNull();
+  });
+
+  it('forgets the way once it is over', async () => {
+    agreed();
+    const {answers} = await mount(phone(), body('travelling'));
+    await press('Show the route');
+    await press('Back');
+    expect(waysOf('w', 'm').size).toBe(1);
+    answers(body('planned'));
+    await act(async () => { window.dispatchEvent(new Event(arrivalStartedEvent)); });
+    await settle();
+    expect(waysOf('w', 'm').size).toBe(0);
+  });
+
+  it('takes one press at a time', async () => {
+    agreed();
+    const {cards} = await mount(phone(), body('travelling', {version: 4}));
+    cards.runAction.mockImplementation(() => new Promise<void>(() => undefined));
+    await press('Show the route');
+    await press('Start', screen() ?? document);
+    await press('Start', screen() ?? document);
+    await press('Not going');
+    await press('Send message again');
+    expect(cards.runAction).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('.ui-modal')).toBeNull();
+    expect(cards.prepareMessage).not.toHaveBeenCalled();
   });
 
   it('is offered only where the phone has a map', async () => {
@@ -158,7 +327,7 @@ describe('the way to the next record', () => {
     agreed();
     const cases: [MapRoute['outcome'], string][] = [
       ['denied', 'may not use the phone\u2019s position'], ['off', 'Check that Location Services are on'], ['imprecise', 'Allow Precise Location'],
-      ['not_found', 'No route by car'], ['failed', 'could not be worked out'], ['no_pin', 'has no position on the map'], ['lookup_off', 'Looking up map positions is not turned on'],
+      ['not_found', 'No route by car'], ['failed', 'could not be worked out'], ['no_pin', 'has no position on the map'], ['too_many', 'asked for many routes'], ['lookup_off', 'Looking up map positions is not turned on'],
     ];
     const device = phone();
     await mount(device, body('travelling'));
@@ -287,6 +456,14 @@ describe('the way to the next record', () => {
   });
 });
 
+describe('the screen at large text', () => {
+  it('scrolls whole, so its buttons stay in reach, and measures the map in pixels', () => {
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'today.css'), 'utf8');
+    expect(css).toMatch(/\.today-map\.today-way \{[^}]*minmax\(160px, 1fr\)[^}]*overflow-y: auto/);
+    expect(css).toMatch(/\.today-map__sheet\.today-way__sheet \{[^}]*max-height: none; overflow: visible/);
+  });
+});
+
 describe('directions', () => {
   it('ask once which app to use, only among those installed, and remember it', async () => {
     const device = phone({apps: ['apple', 'waze']});
@@ -316,6 +493,35 @@ describe('directions', () => {
     expect(device.navigation.open).toHaveBeenCalledWith('apple', expect.anything());
   });
 
+  it('open the app once for two quick taps', async () => {
+    window.localStorage.setItem('limiara.navigation.app.v1', 'waze');
+    const device = phone();
+    await mount(device, body('planned'));
+    await act(async () => { button('Navigate')?.click(); button('Navigate')?.click(); });
+    await settle();
+    expect(device.navigation.open).toHaveBeenCalledTimes(1);
+    await press('Navigate');
+    expect(device.navigation.open).toHaveBeenCalledTimes(2);
+  });
+
+  it('say that the kept app did not open, and keep only one that did', async () => {
+    window.localStorage.setItem('limiara.navigation.app.v1', 'waze');
+    const device = phone();
+    device.navigation.open.mockResolvedValue(false);
+    await mount(device, body('planned'));
+    await press('Navigate');
+    const dialog = document.querySelector('.ui-modal') as HTMLElement;
+    expect(plain(dialog.querySelector('[role="alert"]')?.textContent)).toContain('Waze could not be opened');
+    await act(async () => { dialog.querySelectorAll('input')[1]?.click(); });
+    await press('Open Google Maps');
+    expect(plain(dialog.querySelector('[role="alert"]')?.textContent)).toContain('Google Maps could not be opened');
+    expect(readNavigationApp()).toBe('waze');
+    device.navigation.open.mockResolvedValue(true);
+    await press('Open Google Maps');
+    expect(readNavigationApp()).toBe('google');
+    expect(document.querySelector('.ui-modal')).toBeNull();
+  });
+
   it('are a plain link everywhere else', async () => {
     await mount(null, body('planned'));
     const link = button('Navigate') as HTMLAnchorElement;
@@ -326,6 +532,12 @@ describe('directions', () => {
 });
 
 describe('what is known of a way', () => {
+  it('goes when the member signs out of the app', async () => {
+    waysOf('w', 'm').set('a', {to: 'null', leftAt: 1});
+    await createDeviceSessionClient(async () => new Response('{}', {status: 500})).signOut().catch(() => undefined);
+    expect(waysOf('w', 'm').size).toBe(0);
+  });
+
   const journey = {object: stop, action: 'go', address: 'site', to: place, message: false};
   it('belongs to one address and one leaving, in memory only', () => {
     const ways = waysOf('w', 'm');

@@ -4,6 +4,9 @@ import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {DeviceGate, DeviceSessionView, type DeviceViewProps} from '../device/DeviceGate';
 import {energyReportsFromApi, type EnergyClient} from '../device/energy';
+import type {DeviceMapClient} from '../device/map';
+import {DeviceMapContext} from '../device/mapContext';
+import {NavigationContext, type NavigationApp} from '../device/navigation';
 import {DeviceSessionError, type AutoBackupStatus, type DeviceSessionClient, type DeviceStatus, type LocalWorkspaceList} from '../device/session';
 import {createFixtureObjectsClient} from '../objects/api';
 import {AppShell} from './AppShell';
@@ -100,6 +103,20 @@ async function widen() {
   narrow = false;
   await act(async () => { for (const listener of [...widthListeners]) listener(); });
 }
+
+describe('Settings, Navigation app', () => {
+  const link = () => container.querySelector('a[href="/settings/navigation"]');
+  const settings = (apps: NavigationApp[], allowed: boolean | null) => <NavigationContext.Provider value={{apps: async () => apps, open: async () => true}}>
+    <DeviceMapContext.Provider value={{waysAllowed: async () => allowed} as unknown as DeviceMapClient}>{shell()}</DeviceMapContext.Provider></NavigationContext.Provider>;
+  it.each([
+    [['apple', 'waze'], null, true], [['apple'], null, false], [['apple'], false, false],
+    // Only one app, but a yes that the member may want to take back.
+    [['apple'], true, true],
+  ] as [NavigationApp[], boolean | null, boolean][])('with %j and a yes of %s, listed: %s', async (apps, allowed, listed) => {
+    await render(settings(apps, allowed));
+    expect(link() !== null).toBe(listed);
+  });
+});
 
 describe('the open workspace’s controls in the app’s menu', () => {
   it('leaves nothing above the workspace when nothing needs attention, and puts the controls in the menu', async () => {

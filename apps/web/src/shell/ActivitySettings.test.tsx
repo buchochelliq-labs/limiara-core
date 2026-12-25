@@ -89,7 +89,7 @@ describe('Settings → Lock screen (ADR 0054 §7)', () => {
     await open(client);
     expect(container.querySelector('h2')?.textContent).toBe('Show the task in progress on the lock screen');
     expect(status()).toBe('Off');
-    expect(said()).toContain('The lock screen shows "Task in progress" and the time since it started, or since you set off.');
+    expect(said()).toContain('The lock screen shows "Task in progress" and the time since it started.');
     expect(container.textContent).toContain('no name, no address and nothing from the record');
     expect(container.textContent).toContain('Nobody else can turn it on for you.');
     expect(container.textContent).toContain('after eight hours');
@@ -189,7 +189,7 @@ describe('Settings → Lock screen (ADR 0054 §7)', () => {
     await until(() => container.querySelector('h1')?.textContent === 'Ecrã bloqueado');
     expect(client.state).toHaveBeenCalledWith('pt-PT', expect.anything());
     expect(container.querySelector('h1')?.textContent).toBe('Ecrã bloqueado');
-    expect(said()).toContain('O ecrã bloqueado mostra «Task in progress» e o tempo decorrido desde o início, ou desde que saiu.');
+    expect(said()).toContain('O ecrã bloqueado mostra «Task in progress» e o tempo decorrido desde o início.');
     expect(container.textContent).toContain('Ninguém a pode ligar por si.');
     await press('Ligar');
     expect(client.change).toHaveBeenCalledWith({activity: 'example.plugin:in_progress', enabled: true, language: 'pt-PT'});

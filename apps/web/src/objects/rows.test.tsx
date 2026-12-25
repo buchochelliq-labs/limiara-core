@@ -6,6 +6,8 @@ import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import type {ObjectDescription, ObjectRecord, ObjectsClient} from './api';
+import {NavigationContext, type NavigationApp} from '../device/navigation';
+import {DirectionsProvider} from './Directions';
 import {ObjectHome} from './ObjectPages';
 import {movedEnd} from './calendarRange';
 import {completionOption, rowActionsFor, runsOnFullSwipe, scheduleEndOf, scheduleFieldOf, telHref} from './rowActions';
@@ -308,6 +310,19 @@ describe('record rows on a phone', () => {
     await swipe('Boiler service', 5, 370);
     expect(followed).toHaveBeenCalledWith('tel:+351912345678');
     expect(row('Boiler service').dataset.open).toBeUndefined();
+  });
+
+  it('gives Navigate the phone\u2019s chosen maps app, on the swipe and in the menu', async () => {
+    window.localStorage.setItem('limiara.navigation.app.v1', 'waze');
+    const phone = {apps: async () => ['apple', 'waze'] as NavigationApp[], open: vi.fn(async () => true)};
+    await act(async () => { root.render(<NavigationContext.Provider value={phone}><DirectionsProvider><ObjectHome client={createRowsFixtureClient()} apiName={ROWS_OBJECT} onNavigate={() => undefined} /></DirectionsProvider></NavigationContext.Provider>); });
+    await settle();
+    await click(row('Boiler service').querySelector('.record-row__action--navigate'));
+    expect(phone.open).toHaveBeenCalledTimes(1);
+    await openMenu('Boiler service');
+    await click(menuItem('Directions to'));
+    expect(phone.open).toHaveBeenCalledTimes(2);
+    expect(phone.open).toHaveBeenLastCalledWith('waze', {address: 'Rua Augusta 100, Lisboa, 1100-053, PT'});
   });
 
   it('asks before deleting, then deletes through the API with the version', async () => {

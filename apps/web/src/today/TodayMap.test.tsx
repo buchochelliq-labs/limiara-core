@@ -40,6 +40,8 @@ function phone(options: {available?: boolean; placed?: string[]; position?: MapP
   const state = {placed: options.placed ?? ['a', 'b', 'c'], unplaced: ['d'], approximate: [] as string[], missing: {} as Record<string, MapMissing>, refuse: options.refuse, unread: options.unread ?? null as MapUnread | null, next: 1, change: 1, read: 0, pages: new Map<string, number>()};
   const base = (map: number): MapAnswer => ({map, change: state.change, read: state.read, unread: state.unread, placed: state.placed, unplaced: state.unplaced, approximate: state.approximate, missing: state.missing, pictureMissing: false, tapped: null, position: null});
   const client = {
+    waysAllowed: vi.fn(async () => false),
+    allowWays: vi.fn(async () => undefined),
     available: vi.fn(async () => options.available ?? true),
     show: vi.fn(async (page: string, _object: string, _address: string, pins: readonly MapPin[], _lookup: {approximate: string; retry: boolean}) => {
       log.push(`show ${pins.map(pin => pin.record).join('')}`);

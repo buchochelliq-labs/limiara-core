@@ -5,9 +5,10 @@ const focusable = 'a[href], button:not([disabled])';
 /**
  * A page over the whole screen with the phone's map in it: it takes focus,
  * keeps Tab inside, goes back on Escape, holds the page under it still, and
- * says when the app is in front again. Focus goes back to where it was.
+ * says when the app is in front again, to a page that asks. Focus goes back
+ * to where it was.
  */
-export function useMapLayer(layerRef: RefObject<HTMLElement | null>, onBack: () => void, onShown: () => void): void {
+export function useMapLayer(layerRef: RefObject<HTMLElement | null>, onBack: () => void, onShown?: () => void): void {
   const latest = useRef({onBack, onShown});
   latest.current = {onBack, onShown};
   useEffect(() => {
@@ -30,7 +31,7 @@ export function useMapLayer(layerRef: RefObject<HTMLElement | null>, onBack: () 
       else if (event.shiftKey && (at === head || at === layer)) { event.preventDefault(); tail.focus(); }
       else if (!event.shiftKey && at === tail) { event.preventDefault(); head.focus(); }
     };
-    const onVisible = () => { if (document.visibilityState === 'visible') latest.current.onShown(); };
+    const onVisible = () => { if (document.visibilityState === 'visible') latest.current.onShown?.(); };
     document.addEventListener('keydown', onKey);
     document.addEventListener('visibilitychange', onVisible);
     return () => {

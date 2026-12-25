@@ -315,10 +315,11 @@ about when you arrive, the minutes and the distance by car.
 - **Show the route** on the Next visit card opens the screen again.
 - The route needs your permission to use the phone's location, and address
   lookup turned on for the workspace. Your phone sends where it is and the
-  visit's address to Apple once for each route. Limiara never receives or
-  stores your position, and nobody can follow you on the way.
-- The arrival time is worked out when you leave. It is not updated on the
-  way and goes away once it has passed.
+  visit's address to Apple once for each route. It asks you before the first
+  one; take your yes back in Settings → Navigation app. Limiara never
+  receives or stores your position, and nobody can follow you on the way.
+- The arrival time is worked out each time the route is shown. It is not
+  updated on the way and goes away once it has passed.
 - With no signal or no permission, the screen says why there is no route.
   Start navigation still works from the address.
 
