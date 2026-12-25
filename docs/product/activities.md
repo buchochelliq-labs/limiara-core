@@ -3,6 +3,9 @@
 **Status:** experimental. Design: [ADR 0033 §3 and §4](../adr/0033-activities.md).
 Plugin: `platform.activities`, in `plugins/activities`.
 
+To learn it step by step, read
+[Notes, dictation, tasks and logged calls](../guide/using/notes-and-tasks.md).
+
 Activities record the work done on a record: tasks to do, calls and emails
 that happened, and meetings. Each one can point at the record it is about
 and at the person it involved. The Activities plugin ships two objects and
@@ -87,6 +90,8 @@ Every object added to Task's *Related to* list gets a **Log a call** quick
 action on its record pages. It asks for a subject and a description, and
 saves a completed task of type Call with *Related to* set to the record.
 
+- A workspace kept on the device does not serve quick actions on a record's page
+  yet, so Log a call is not there. Add a completed task of type Call instead.
 - It is an ordinary quick action: administrators may relabel it, change its
   fields and presets, reorder it or delete it, and add more of their own.
 - A deleted Log a call stays deleted while the object stays in the list. It

@@ -2388,32 +2388,68 @@ impl ObjectService {
         Ok(automation)
     }
 
-    /// Adds the starting automations a plugin object declares (ADR 0037
-    /// §6), as the plugin installer, inside the install's transaction. Each
-    /// is checked like an administrator's automation, so a formula the
-    /// engine refuses fails the install.
+    /// Adds `wanted`, starting automations a plugin declares (ADR 0037 §6)
+    /// for the object it calls `plugin.1`, as the plugin installer, inside
+    /// the install's transaction. Each is checked like an administrator's
+    /// automation, so a formula the engine refuses fails the install. One
+    /// whose name the workspace's own holds is added under a free name, and
+    /// one past the object's limit is left out; `installed` names both, and
+    /// both are audited.
     pub(crate) async fn put_plugin_automations(
         &self,
         tx: &mut dyn ObjectTx,
-        plugin_id: &str,
+        plugin: (&str, &str),
         object: &ObjectDefinition,
-        declared: &plugin_contract::ObjectDecl,
+        wanted: &[&plugin_contract::objects::ObjectAutomationDecl],
         context: MutationContext,
+        installed: &mut crate::PluginObjectsInstalled,
     ) -> Result<(), ObjectError> {
+        let (plugin_id, declared_object) = plugin;
         let existing = tx.automations(object.id).await?;
+        let mut count = existing.len();
+        // Every name in use, and those about to be.
+        let mut names: BTreeSet<String> = existing
+            .iter()
+            .map(|automation| automation.name.clone())
+            .chain(wanted.iter().map(|decl| decl.name.clone()))
+            .collect();
         let now = Utc::now();
         let actor = Some(self.caller().user_id());
-        for decl in &declared.automations {
-            if existing
-                .iter()
-                .any(|automation| automation.name == decl.name)
-            {
+        for decl in wanted {
+            let path = format!("{declared_object}/automations/{}", decl.name);
+            if count >= AUTOMATIONS_PER_OBJECT_MAX {
+                self.audit_declaration(
+                    tx,
+                    crate::plugin_objects::AUTOMATION_DECLARATION_SKIPPED,
+                    object,
+                    ("automation", &decl.name),
+                    serde_json::json!({"plugin": plugin_id, "reason": "automations.limit_reached"}),
+                    context,
+                )
+                .await?;
+                installed.skipped.push(path);
                 continue;
+            }
+            let mut name = decl.name.clone();
+            if existing.iter().any(|automation| automation.name == name) {
+                name = crate::plugin_objects::free_name(&decl.name, |name| names.contains(name))
+                    .ok_or(ObjectError::Invariant)?;
+                self.audit_declaration(
+                    tx,
+                    crate::plugin_objects::AUTOMATION_RENAMED,
+                    object,
+                    ("automation", &decl.name),
+                    serde_json::json!({"plugin": plugin_id, "renamed_to": name}),
+                    context,
+                )
+                .await?;
+                names.insert(name.clone());
+                installed.renamed.push(path);
             }
             let automation = Automation {
                 id: Uuid::now_v7(),
                 object_id: object.id,
-                name: decl.name.clone(),
+                name,
                 description: clean(decl.description.clone()),
                 trigger: match decl.trigger {
                     ObjectAutomationTrigger::Create => AutomationTrigger::Create,
@@ -2449,8 +2485,8 @@ impl ObjectService {
                             .into_iter()
                             .map(|issue| ValidationIssue {
                                 field: format!(
-                                    "{}/automations/{}/{}",
-                                    declared.name, decl.name, issue.field
+                                    "{declared_object}/automations/{}/{}",
+                                    decl.name, issue.field
                                 ),
                                 ..issue
                             })
@@ -2459,6 +2495,7 @@ impl ObjectService {
                     other => other,
                 })?;
             tx.insert_automation(&automation).await?;
+            count += 1;
             self.record_change(tx, context, Change::AutomationCreated(object, &automation))
                 .await?;
         }

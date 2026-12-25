@@ -1373,6 +1373,7 @@
   "settings.lock_screen.on": "Ativado",
   "settings.lock_screen.off": "Desativado",
   "settings.lock_screen.shows": "O ecrã bloqueado mostra “{label}” e o tempo decorrido desde o início.",
+  "settings.lock_screen.shows_earlier": "O ecrã bloqueado mostra “{label}” e o tempo decorrido desde que saiu.",
   "settings.lock_screen.turn_on": "Ativar",
   "settings.lock_screen.turn_off": "Desativar",
   "settings.lock_screen.turn_on_named": "Ativar: {setting}",

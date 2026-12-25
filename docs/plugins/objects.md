@@ -385,10 +385,15 @@ What the engine does with them:
   same checks as an administrator's: a formula the engine refuses fails
   the whole install, naming `<object>/automations/<name>/<part>`.
 - **Then the workspace's.** Administrators may change, turn off or delete
-  it like any other automation. Upgrades never add a starting automation
-  to an object that already exists, never change one and never delete one,
-  so a deleted automation stays deleted. Declaring a new one in a later
-  version therefore reaches only workspaces that install the object then.
+  it like any other automation. Upgrades never change one and never delete
+  one, and a deleted automation stays deleted. An upgrade adds one to an
+  object that already exists only when every field it sets is new on that
+  object in that same upgrade. If the workspace has an automation of its
+  name, it is added under a free one (`<name>_2`); if the object has as many
+  automations as it may (50), it is left out. Either is audited, as
+  `objects.automation.renamed` or `objects.automation.skipped`, and named in
+  what the installation reports. Any other automation declared in a later version reaches
+  only workspaces that install the object then.
 - **Only the record being saved.** It runs before save and sets fields of
   that record only, inside the same save, so validation rules still check
   the result and field history records it. It cannot update other records,
@@ -757,8 +762,14 @@ when = { field = "status", values = ["in_progress"] }
 since = "started_at"             # a date-and-time field
 [progress_activities.label]      # on the lock screen: names nothing
 en = "Visit in progress"
-[progress_activities.setting]    # the member's switch
-en = "Show the visit in progress on the lock screen"
+[progress_activities.setting]    # the member's switch, for both states
+en = "Show on the lock screen the visit you are on the way to or working on"
+
+[progress_activities.earlier]    # optional: the state before it
+when = { field = "status", values = ["on_the_way"] }
+since = "set_off_at"             # an indexed date-and-time field
+[progress_activities.earlier.label]
+en = "On the way"
 ```
 
 The declaration is inert: it grants nothing, and nothing is shown until a
@@ -767,11 +778,20 @@ and the time since `since` for the member's own record whose `when` field
 holds one of the values, the earliest started when there are several. A
 member who may not read either field is offered nothing.
 
+`earlier` names one state a record goes through before that one. It is the
+same activity under the same switch: a record in it is shown, with its own
+label and start, only while none is in progress, the last to enter it when
+there are several, and when the record moves on, so does what is shown. It
+is for a state the member sets off in: the settings page says of it "the
+time since you set off". A member who may not read its `since` is shown
+the other state only.
+
 Reading a manifest checks that the object and both fields are the
 plugin's own, that `when` is a picklist and names one to 50 of the values
 it offers, each once, that `since` is a date-and-time field, that each
-text has an `en` entry of at most 120 plain characters with no brace, and
-that a plugin declares at most two
+text has an `en` entry of at most 120 plain characters with no brace, that
+`earlier` follows the same rules with other values of the same picklist and
+an indexed `since`, and that a plugin declares at most two
 (`ManifestError::InvalidProgressActivity`). A text takes no argument and
 has no merge field, so it cannot name a record. A workspace cannot
 relabel it: the words on a lock screen are only ever the plugin's, in the

@@ -26,7 +26,7 @@ Anyone may change these, and nobody can change them for you.
 | **Appearance** | Your theme, and light or dark | Everywhere |
 | **Open the app in** | Which app you see first when Limiara starts, when you can use more than one | Everywhere |
 | **Ask when I arrive** | Asks whether you are starting when you reach a visit | iPhone, off by default |
-| **Lock screen** | Shows the visit in progress on the lock screen | iPhone, off by default |
+| **Lock screen** | Shows the visit you are on the way to or working on, on the lock screen | iPhone, off by default |
 | **Reminders** | Reminds you before the next visit | iPhone, off by default |
 | **Battery use** | Shows what the app costs, and lets you share a daily summary with your administrators | iPhone, sharing off by default |
 

@@ -708,6 +708,7 @@ async fn field_service_suite() {
     for (action, expected) in [
         ("objects.quick_action.renamed", 1),
         ("objects.validation_rule.renamed", 1),
+        ("objects.automation.renamed", report.renamed_automations),
     ] {
         let count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM audit_log WHERE tenant_id = $1 AND action = $2 \
@@ -720,16 +721,21 @@ async fn field_service_suite() {
         .expect("audit");
         assert_eq!(count, expected, "{action}");
     }
-    let skipped: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM audit_log WHERE tenant_id = $1 \
-         AND action = 'objects.validation_rule.skipped' \
-         AND metadata->>'plugin' = 'platform.fieldservice' AND metadata ? 'reason'",
-    )
-    .bind(tenant)
-    .fetch_one(&migrator)
-    .await
-    .expect("audit");
-    assert_eq!(skipped, report.skipped);
+    for (action, expected) in [
+        ("objects.validation_rule.skipped", report.skipped),
+        ("objects.automation.skipped", report.skipped_automations),
+    ] {
+        let skipped: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_log WHERE tenant_id = $1 AND action = $2 \
+             AND metadata->>'plugin' = 'platform.fieldservice' AND metadata ? 'reason'",
+        )
+        .bind(tenant)
+        .bind(action)
+        .fetch_one(&migrator)
+        .await
+        .expect("audit");
+        assert_eq!(skipped, expected, "{action}");
+    }
     assert_eq!(report.renamed, 2);
 }
 
