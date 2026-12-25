@@ -5,7 +5,7 @@ import {useResponsiveFormFactor} from '../hooks/useResponsiveFormFactor';
 import {canEditField, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectsClient} from './api';
 import {activeText, quote, useLanguage, useT, type MessageId, type MessageValues} from '../i18n';
 import {firstDayOfWeek, usableLocale} from './calendarLocale';
-import {issueMessage} from './issues';
+import {fieldIssueMessage} from './issues';
 import {addDays, CALENDAR_MAX_ENTRIES, CALENDAR_MAX_PAGES, CALENDAR_PAGE, calendarEndOf, continues, dayKey, END_KEY, endsOn, entriesByDay, entryFromRow, firstHour, hoursCovered, inputValue, movedEnd, movedValue, nudgedEnd, parseDayKey, rangeQuery, resizedEnd, sameValue, shiftAnchor, slotValue, startOfDay, startOfWeek, timedLanes, timedPlace, valueFromInput, VALUE_KEY, viewRange, type CalendarEntry, type CalendarStatus, type CalendarView, type DayKey} from './calendarRange';
 
 /** Values a new record starts with; the same shape the record form takes as presets. */
@@ -252,7 +252,7 @@ export function RecordCalendar({client, object, fields, search, status = 'active
       return '';
     } catch (reason) {
       settle(entry);
-      const problem = moveProblem(t, reason, entry.name, field.label);
+      const problem = moveProblem(t, reason, entry.name, object, field.label);
       if (!fromDialog) setError(problem);
       return problem;
     } finally {
@@ -281,7 +281,7 @@ export function RecordCalendar({client, object, fields, search, status = 'active
       setAnnouncement(t.accessibleName('objects.calendar.resized', {name: next.name, when: moment(next)}));
     } catch (reason) {
       settle(entry);
-      setError(moveProblem(t, reason, entry.name, end.label, 'resize'));
+      setError(moveProblem(t, reason, entry.name, object, end.label, 'resize'));
     } finally {
       setMoving(null);
     }
@@ -632,11 +632,11 @@ function failedLoad(error: unknown): Load {
 }
 
 /** The API's reason a move was refused, in the member's words; validation details are the API's own. */
-export function moveProblem(t: (id: MessageId, values?: MessageValues) => string, reason: unknown, name: string, fieldLabel: string, kind: 'move' | 'resize' = 'move'): string {
+export function moveProblem(t: (id: MessageId, values?: MessageValues) => string, reason: unknown, name: string, object: ObjectDescription, fieldLabel: string, kind: 'move' | 'resize' = 'move'): string {
   const resize = kind === 'resize';
   if (reason instanceof ObjectsApiError) {
     if (reason.reason === 'conflict') return t(resize ? 'objects.calendar.resize_conflict' : 'objects.calendar.conflict', {name});
-    if (reason.reason === 'invalid') return reason.issues.map(issue => issueMessage(issue, t)).filter(Boolean).join(' ') || t('objects.calendar.needs_values', {name, field: fieldLabel.toLowerCase()});
+    if (reason.reason === 'invalid') return reason.issues.map(issue => fieldIssueMessage(issue, object, t)).filter(Boolean).join(' ') || t('objects.calendar.needs_values', {name, field: fieldLabel.toLowerCase()});
     if (reason.reason === 'denied') return t(resize ? 'objects.calendar.resize_denied' : 'objects.calendar.move_denied', {name});
   }
   // Any other error's text is the engine's or the network's, not words for the member.

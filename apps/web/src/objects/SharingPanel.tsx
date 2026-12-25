@@ -2,7 +2,7 @@ import React, {useEffect, useState} from 'react';
 import {Alert, Badge, Button, Select, Skeleton} from '../components/ui';
 import {quote, useT} from '../i18n';
 import {ObjectsApiError, type Member, type ObjectDescription, type ObjectRecord, type ObjectsClient, type RecordSharing, type Role} from './api';
-import {issueMessage} from './issues';
+import {fieldIssueMessage} from './issues';
 import {failed, type Load} from './ObjectPages';
 
 type Props = {
@@ -64,7 +64,7 @@ export function SharingPanel({client, object, record, onTransferred}: Props) {
       setNotice(done);
       setAttempt(value => value + 1);
     } catch (reason) {
-      setError(reason instanceof ObjectsApiError && reason.issues[0] ? issueMessage(reason.issues[0], t) : reason instanceof Error ? reason.message : t('objects.sharing.failed'));
+      setError(reason instanceof ObjectsApiError && reason.issues[0] ? fieldIssueMessage(reason.issues[0], object, t) : reason instanceof Error ? reason.message : t('objects.sharing.failed'));
     } finally {
       setBusy(false);
     }

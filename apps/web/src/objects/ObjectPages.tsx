@@ -25,7 +25,7 @@ import {editableFields, splitTextListDraft, TEXT_LIST_MAX_CHARS, TEXT_LIST_MAX_V
 import {AddressDisplay, AddressInput} from './AddressField';
 import {GuidedCreateModal} from './GuidedCreate';
 import {useGuidedCreate} from './guidedContext';
-import {issueMessage} from './issues';
+import {fieldIssueMessage, issueMessage} from './issues';
 import {PhoneInput} from './PhoneInput';
 import {RecordNotes} from './RecordNotes';
 import {RecordRows} from './RecordRows';
@@ -78,7 +78,7 @@ function PageHeader({breadcrumb, title, headingRef, badge, children}: {breadcrum
 
 function LoadState({load, what, onRetry}: {load: Load<unknown>; what: 'object' | 'list' | 'record'; onRetry: () => void}) {
   const t = useT();
-  if (load.status === 'loading') return <Skeleton label={t('objects.load.loading', {what})} lines={4} />;
+  if (load.status === 'loading') return <Skeleton label={t.accessibleName('objects.load.loading', {what})} lines={4} />;
   if (load.status === 'missing') return <Alert variant="warning" title={t('objects.load.missing_title', {what})}>{t('objects.load.missing')}</Alert>;
   if (load.status === 'denied') return <Alert variant="warning" title={t('objects.load.denied_title')}>{t('objects.load.denied', {what})}</Alert>;
   if (load.status === 'local') return <LocalUnavailable />;
@@ -421,7 +421,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
       const label = pathField.options.find(option => option.value === value)?.label ?? value;
       setNotice(t.rich('objects.record.field_now', {field: quote(pathField.label), value: quote(label)}));
     } catch (reason) {
-      setError(pathProblem(t, reason, pathField.label));
+      setError(pathProblem(t, reason, object, pathField.label));
       // A rule or someone else's change kept the step: show the record as it is now.
       if (reason instanceof ObjectsApiError && (reason.reason === 'conflict' || reason.reason === 'invalid')) await refreshRecord();
     } finally {
@@ -489,7 +489,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
       <AddToContactsButton object={object} record={record} onNotice={setNotice} onError={setError} />
       {available.map(action => action.kind === 'update' && action.fields.length === 0
         ? <React.Fragment key={action.name}>
-          <Button variant="secondary" aria-disabled={pressing !== null || undefined} aria-busy={pressing === action.name || undefined} aria-label={confirming === action.name ? t('objects.action.confirm_action', {action: action.label}) : undefined} onClick={() => void runNow(action)}>{confirming === action.name ? t('objects.action.confirm') : action.label}</Button>
+          <Button variant="secondary" aria-disabled={pressing !== null || undefined} aria-busy={pressing === action.name || undefined} aria-label={confirming === action.name ? t.accessibleName('objects.action.confirm_action', {action: action.label}) : undefined} onClick={() => void runNow(action)}>{confirming === action.name ? t('objects.action.confirm') : action.label}</Button>
           {confirming === action.name && <Button variant="quiet" aria-disabled={pressing !== null || undefined} onClick={() => { if (pressing === null) setConfirming(null); }}>{t('common.cancel')}</Button>}
         </React.Fragment>
         : <Button key={action.name} variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setRunning(action); }}>{action.label}</Button>)}
@@ -1123,11 +1123,11 @@ export function FieldControl({client, object, field, value, error, related = {},
 }
 
 /** Why a path move was not saved, in words the member can act on. */
-function pathProblem(t: ReturnType<typeof useT>, reason: unknown, fieldLabel: string): React.ReactNode {
+function pathProblem(t: ReturnType<typeof useT>, reason: unknown, object: ObjectDescription, fieldLabel: string): React.ReactNode {
   if (reason instanceof ObjectsApiError) {
     if (reason.reason === 'conflict') return t('objects.path.problem_conflict');
     // A validation rule may need other values for this step: its message says which.
-    if (reason.reason === 'invalid') return reason.issues.map(issue => issueMessage(issue, t)).filter(Boolean).join(' ') || t.rich('objects.path.problem_invalid', {field: quote(fieldLabel)});
+    if (reason.reason === 'invalid') return reason.issues.map(issue => fieldIssueMessage(issue, object, t)).filter(Boolean).join(' ') || t.rich('objects.path.problem_invalid', {field: quote(fieldLabel)});
     if (reason.reason === 'denied') return t.rich('objects.path.problem_denied', {field: quote(fieldLabel.toLowerCase())});
   }
   return reason instanceof Error ? reason.message : t.rich('objects.path.problem_failed', {field: quote(fieldLabel)});

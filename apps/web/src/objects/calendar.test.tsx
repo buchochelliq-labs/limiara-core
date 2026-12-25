@@ -2,7 +2,7 @@
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {ObjectsClient, QueryResult} from './api';
+import {ObjectsApiError, type ObjectsClient, type QueryResult} from './api';
 import {calendarFixtureObject, createCalendarFixtureClient, DUE_ON, ENDS_AT, STARTS_AT, VISIT} from './calendarFixture';
 import {calendarFieldsOf, CALENDAR_MAX_ENTRIES, CALENDAR_PAGE} from './calendarRange';
 import {ObjectHome} from './ObjectPages';
@@ -558,7 +558,17 @@ describe('the calendar view (#357)', () => {
     });
 
     it('shows only the generic message for an error that is not the API\'s', () => {
-      expect(moveProblem(sourceText, new Error('TypeError: fetch failed at bridge.ts:41'), 'Visit A', 'Starts at').replace(/[\u2068\u2069]/g, '')).toBe('Visit A could not be moved.');
+      expect(moveProblem(sourceText, new Error('TypeError: fetch failed at bridge.ts:41'), 'Visit A', calendarFixtureObject(), 'Starts at').replace(/[\u2068\u2069]/g, '')).toBe('Visit A could not be moved.');
+    });
+
+    it('names each field a refused move still needs', () => {
+      const refused = new ObjectsApiError('invalid', 'validation.failed', [
+        {field: 'custom:site', code: 'records.value_required', detail: 'Site is required'},
+        {field: STARTS_AT, code: 'rules.failed', detail: 'Visits end by six.'},
+      ]);
+      for (const kind of ['move', 'resize'] as const) {
+        expect(moveProblem(sourceText, refused, 'Visit A', calendarFixtureObject(), 'Starts at', kind).replace(/[\u2068\u2069]/g, '')).toBe(`Site: ${sourceText('issue.records.value_required')} Visits end by six.`);
+      }
     });
   });
 
