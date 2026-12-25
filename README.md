@@ -1,109 +1,90 @@
-# Limiara / neutral platform scaffold
+# Limiara
 
-Limiara is a forward-looking, open-core, plugin-native customer-operations platform. It starts with CRM capabilities, but the architecture is intentionally broader: the long-term lifecycle is **lead → opportunity → quote → job → visit → asset history → invoice → ongoing service**.
+Limiara is an open platform for running a small business that looks after
+customers: the people you know, the work you have won, the jobs and visits
+booked, and the notes and tasks around them. You can run it on your own
+server, or start on one phone with no server and no account.
 
-The internal composability architecture is provisionally called **Trameia**. The product name is not embedded into crate names, API paths, schemas, or infrastructure identifiers so the platform remains rebrandable.
+It is for:
 
-## Current repository state
+- people who do the work and want their day, customers and jobs in one place;
+- people who run a server for a team and want to keep their own data;
+- developers who want to build on objects, plugins and open APIs.
 
-The foundation scaffold is delivered. The active milestone is the **reproducible platform baseline** described in the [roadmap](docs/roadmap/README.md); the secure Contacts vertical slice has not yet shipped end to end.
+Limiara is in active development. There is no stable release yet.
 
-The repository currently contains:
+## What works now
 
-- Rust services for `api`, `worker`, and `plugin-runner`, all using the same validated nested configuration contract and dependency-aware health endpoints.
-- Domain-neutral platform interfaces and initial implementations for configuration, database access, tenancy, permissions, audit, events, outbox records, entitlements, plugin contracts, plugin registry, native runtime, Wasm capability denial, and service-plugin protocol bindings.
-- A React/Vite demonstration shell for workspace selection, plugin-aware navigation, and basic person creation rather than the complete Contacts workflow.
-- A first-party Contacts manifest, SQL schema, domain types, validation helpers, and an in-memory API demonstration; persistence and lifecycle wiring remain roadmap work.
-- A hello Wasm interface and capability-denial proof of concept; Wasmtime component execution is not yet implemented.
-- Docker Compose and container scaffolds, architecture and operations documentation, a threat model, and initial test plans or SQL artifacts.
+- **Contacts, Sales, Field Service, Activities and Themes**, each a plugin
+  you turn on for a workspace.
+- **Your own objects**: fields, validation rules, formulas, roll-ups, quick
+  actions, automations, reports, search and history, set up without code.
+- **Access control**: roles, sharing, and read and write access per field.
+- **An app shell** for iPhone, Android and desktop. It keeps an encrypted copy
+  of a server workspace and works offline, or holds a workspace of its own
+  that never leaves the device. The iPhone app has the most built and is the
+  one measured and packaged for testing.
+- **Encrypted backups** of a workspace kept on a phone, and checked backup
+  and restore for a server.
+- **APIs**: records, queries, bulk jobs, a change feed, and API clients.
 
-## Architecture at a glance
+## What does not work yet
 
-Limiara uses a **modular monolith first** approach. The target initial deployable services are:
+- No screen, and no API, creates a workspace, invites a member, or creates and
+  assigns a role on a server. An operator does it
+  [in the database](docs/admin/people-and-access.md).
+- The web app has no sign-in button: open `/auth/oidc/login` on its address.
+- Photos and signatures on records are being built.
+- Quotes and invoices are not built.
+- Plugins run as trusted Rust code. The sandbox for WebAssembly plugins and
+  the runner for external service plugins are not ready.
+- No Kubernetes package is supplied.
 
-1. `api` — Rust HTTP application, platform kernel, and trusted native plugin route registration.
-2. `worker` — transactional outbox publishing, consumers, scheduled work, and background jobs; the current binary is a startup scaffold.
-3. `plugin-runner` — sandboxed Wasm execution boundary; the current implementation proves default-deny behaviour without executing a component.
-4. `web` — React/TypeScript frontend shell.
-5. PostgreSQL and NATS JetStream as required local infrastructure.
+The [overview](docs/product/overview.md) says more, and the
+[roadmap](docs/roadmap/README.md) has what comes next.
 
-The kernel is deliberately domain-neutral. Business capabilities such as contacts, deals, jobs, visits, assets, quotes, invoices, workflow automation, reporting, and AI assistants are plugins.
+## Start it
 
-## Plugin execution modes
-
-The platform defines one versioned plugin contract with three execution modes:
-
-These are architectural contracts at the current maturity level: native registration is an interface, Wasm is a capability-denial proof of concept, and external services are protocol-only.
-
-- **Trusted native plugins:** Rust crates linked into `api`/`worker`, using the same manifest, permissions, migrations, lifecycle, events, and UI contribution contracts as other plugins.
-- **Sandboxed Wasm plugins:** Wasmtime/WASI Component Model plugins with default-deny capabilities, resource limits, mediated host interfaces, and no ambient filesystem, environment, database, secrets, or network access.
-- **External service plugins:** future polyglot OCI/container workloads using the protobuf protocol under `proto/plugin/v1`; the contract is defined now, but a full supervisor is deferred.
-
-## Local development
-
-The target local-development workflow is:
-
-```bash
-cp config/local.yml.example config/local.yml
-docker compose up --build
-```
-
-Add `--wait` to block until the dependency-ordered stack is healthy. See the
-[local startup runbook](docs/operations/local-startup.md) for service state,
-failure diagnostics, restarts, and explicit durable-state reset.
-
-Compose runs core and enabled-plugin database migrations before starting the API
-or worker. Use `PLATFORM_ENABLED_PLUGINS=contacts,another-plugin` to select the
-local plugin migration set. See the [migration runbook](docs/operations/migrations.md)
-for reruns and failure recovery.
-
-Compose also imports a disposable `local` realm into a pinned Keycloak service
-at `http://localhost:8081`. The fixture includes a PKCE-enabled public client
-and member/non-member test identities; see the
-[local identity runbook](docs/operations/local-identity.md) for credentials,
-inspection, and reset commands.
-
-The configuration contract is nested YAML-first: required defaults from
-`config/default.yml`, then an optional file named by `PLATFORM_CONFIG_FILE`,
-then `PLATFORM__...` environment keys. Later sources win. Compose mounts the
-`config` directory read-only and uses the same contract in API, worker, and
-plugin runner. See the [configuration runbook](docs/operations/configuration.md).
-
-Compose provisions a database-owning `platform_migrator` role, a non-owner
-`platform_app` request role, and a non-owner `platform_worker` background role
-through a bootstrap-only PostgreSQL identity. The checked-in password defaults
-are local-development fixtures only; override
-`PLATFORM_BOOTSTRAP_PASSWORD`, `PLATFORM_MIGRATOR_PASSWORD`, and
-`PLATFORM_APP_PASSWORD`, and `PLATFORM_WORKER_PASSWORD` outside an isolated
-developer machine. Runtime roles cannot create or alter schema objects and
-cannot bypass row-level security; the worker has no direct tenant-table access.
-An idempotent `provision-db-roles` one-shot service runs before migrations so
-existing PostgreSQL volumes receive newly introduced runtime roles safely. It
-preserves explicit plugin object ACLs when rotating credentials.
-
-Verify first-run and repeated role provisioning with:
+**The whole server**, with Docker and Docker Compose:
 
 ```bash
-bash scripts/test-postgres-roles.sh
+bash scripts/integration-stack.sh up
 ```
 
-On Windows PowerShell, run `./scripts/test-postgres-roles.ps1` instead.
+Then open `http://localhost:3000/auth/oidc/login` and sign in as `member`
+with the password `local-password`. These are test accounts, for your own
+computer only. [Get started](docs/guide/getting-started.md) takes you on from
+there, and [local startup](docs/operations/local-startup.md) helps when
+something does not come up.
 
-The local stack builds and starts in dependency order. `/health/live` reports
-only process health; `/health/ready` checks each service's required database,
-migration, NATS, and plugin-registry responsibilities.
+**The web app alone**, with example data and no server:
 
-Seeded workspaces for tests:
+```bash
+pnpm install --frozen-lockfile
+pnpm --filter web dev
+```
 
-- Workspace A: `018f0000-0000-7000-8000-000000000001`
-- Workspace B: `018f0000-0000-7000-8000-000000000002`
+**The app for phones and desktops**: see
+[its README](apps/device-shell/README.md).
 
-OIDC remains provider-neutral in the product. Keycloak is used only as a seeded
-development and integration-test fixture.
+## What is in the repository
 
-## Validation
+| Folder | What it holds |
+| --- | --- |
+| `apps/api` | The HTTP server |
+| `apps/worker` | Background work: events, automations, bulk jobs, notifications, clean-up |
+| `apps/web` | The React app, used in the browser and inside the device app |
+| `apps/device-shell` | The app for iPhone, Android and desktop |
+| `apps/plugin-runner` | The future home of sandboxed plugins; it only proves refusals today |
+| `apps/docs`, `apps/docs-zensical` | Two builds of the documentation in `docs/` |
+| `crates/` | The platform: the object engine, database, permissions, events, plugins and the device's own services |
+| `plugins/` | Contacts, Sales, Field Service, Activities, Themes and a WebAssembly example |
+| `infra/`, `config/`, `scripts/` | Database set-up, configuration and test scripts |
 
-The required validation suite is:
+The [architecture overview](docs/architecture/index.md) shows how the parts
+fit together.
+
+## Check a change
 
 ```bash
 cargo build --workspace --locked
@@ -118,47 +99,32 @@ pnpm build
 pnpm docs:check
 ```
 
-CI runs the same commands on every push and pull request using Rust 1.95.0,
-Node.js 22, pnpm 9.12.0, and the committed Cargo and pnpm lockfiles. Required
-checks fail when a command is unavailable or unsuccessful; do not replace a
-required check with a warning or silently skip it.
+CI uses Rust 1.95.0, Node.js 22 and pnpm 9.12.0. `pnpm docs:check` needs a
+browser for Playwright.
 
-## Documentation sites
+## Documentation
 
-Two static sites are built from the same Markdown in `docs/`. Edit the
-pages there; neither site has content of its own.
+Everything is in [`docs/`](docs/index.md):
 
-| Site | Source | Status | Build and preview |
-| --- | --- | --- | --- |
-| VitePress | [`apps/docs`](apps/docs) | The chosen platform ([ADR 0008](docs/adr/0008-vitepress-documentation-platform.md)). CI builds it and uploads the `docs-static-site` artifact. The `docs-deploy` workflow publishes pull-request previews and `main` to Cloudflare Pages once the repository variable `DOCS_DEPLOY_ENABLED` is `true`; until then it builds without deploying ([publishing runbook](docs/operations/docs-publishing.md)) | `pnpm --filter docs dev` to preview, `pnpm docs:check` for the full gate |
-| Zensical | [`apps/docs-zensical`](apps/docs-zensical) | Under evaluation. CI builds it and uploads the `docs-zensical-site` artifact. The `docs-zensical-deploy` workflow publishes `main` to this repository's GitHub Pages site, `https://buchochelliq-labs.github.io/limiara-core/`, with every page marked noindex, once GitHub Pages is turned on with GitHub Actions as its source ([publishing runbook](docs/operations/docs-publishing.md#the-zensical-site)) | `pip install -r apps/docs-zensical/requirements.txt`, then `apps/docs-zensical/build.sh`, then `zensical serve` from `apps/docs-zensical/build` |
+- [Overview](docs/product/overview.md): what Limiara does today
+- [Get started](docs/guide/getting-started.md)
+- [Administrator's guide](docs/admin/index.md)
+- [Architecture](docs/architecture/index.md) and
+  [decisions](docs/adr/)
+- [Security](docs/security/index.md)
+- [Running a server](docs/operations/configuration.md)
+- [Building a plugin](docs/plugins/native-plugin.md)
+- [What's new](docs/releases/whats-new.md)
+- [Contributing to the documentation](docs/contributing/documentation.md)
 
-The Zensical site takes its navigation from the VitePress sidebar, so a
-page added there appears in both. See
-[the Zensical build](docs/contributing/documentation.md#the-zensical-build)
-for what it does and does not cover yet.
+In code comments, migrations and older pages, some issue numbers written `#N`
+belong to the project's earlier tracker. Open issues were carried over with
+new numbers, and each names its earlier one.
 
-## Documentation map
+## Get help
 
-- Product overview: [docs/product/overview.md](docs/product/overview.md)
-- Quick start: [docs/guide/getting-started.md](docs/guide/getting-started.md)
-- Documentation contribution policy: [docs/contributing/documentation.md](docs/contributing/documentation.md)
-- Documentation inventory and ownership: [docs/inventory.json](docs/inventory.json) and [docs/owners.json](docs/owners.json)
-- Roadmap: [docs/roadmap/README.md](docs/roadmap/README.md)
-- Roadmap issue index: <https://github.com/buchochelliq-labs/limiara-core/issues/61>
-- Issue numbers written as `#N` in code comments, migrations and older docs refer to the project's earlier tracker; the open issues were carried over here with new numbers, each noting its earlier one.
-- Architecture decisions: [docs/adr/](docs/adr/)
-- Threat model: [docs/threat-model/phase-1.md](docs/threat-model/phase-1.md)
-- Open-core boundary: [docs/architecture/open-core.md](docs/architecture/open-core.md)
-- Plugin manifest schema: `docs/architecture/plugin-manifest.schema.json`
-- Native plugin guide: [docs/plugins/native-plugin.md](docs/plugins/native-plugin.md)
-- Wasm plugin guide: [docs/plugins/wasm.md](docs/plugins/wasm.md)
-- Service-plugin protocol: [docs/architecture/service-plugins.md](docs/architecture/service-plugins.md)
-- Migration runbook: [docs/operations/migrations.md](docs/operations/migrations.md)
-- Backup/restore runbook: [docs/operations/backup-restore.md](docs/operations/backup-restore.md)
-- iOS on Windows with pippwin (experimental sideloading): [docs/operations/ios-from-windows.md](docs/operations/ios-from-windows.md)
-- Support and safe issue reporting: [docs/support/index.md](docs/support/index.md)
-- Release/version policy: [docs/releases/index.md](docs/releases/index.md)
+See [support and issue reporting](docs/support/index.md). Do not put
+exploit details, tokens or personal data in a public issue.
 
 ## Licence
 

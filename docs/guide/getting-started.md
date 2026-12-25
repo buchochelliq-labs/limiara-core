@@ -1,35 +1,119 @@
 # Get started
 
-Limiara is a Rust and TypeScript monorepo. The current baseline uses Node.js 22, pnpm 9, Rust, Docker, and Docker Compose.
+Choose what you came for:
 
-## Install dependencies
+- [Use the app on one phone or computer](#use-it-without-a-server)
+- [Run a server](#run-a-server)
+- [Build a plugin](#build-a-plugin)
+- [Contribute](#contribute)
+
+There is no download page yet. Each way starts from a copy of the
+repository:
+
+```sh
+git clone https://github.com/buchochelliq-labs/limiara-core.git
+cd limiara-core
+```
+
+## Use it without a server
+
+You need the app. Build it as its
+[README](https://github.com/buchochelliq-labs/limiara-core/blob/main/apps/device-shell/README.md)
+says, or, if you work on the project, install a
+[test build for iPhone](../operations/testflight.md).
+
+1. Open the app. The sign-in screen lists the local workspaces on this device.
+2. Choose **Create a local workspace** and give it a name and your own name.
+3. Under **Start with**, choose the features you want. You can change them
+   later under **Features**, in the bar of the open workspace.
+4. Make a backup soon: open **Backups**, make the recovery key and write it
+   down. It is shown once. See
+   [Recycle bin and backups](../admin/recycle-bin-and-backups.md).
+
+To look around first, the same screen opens a demonstration workspace. It
+starts afresh each time the app opens.
+
+## Run a server
+
+You need Docker with Docker Compose. From the repository:
+
+```sh
+bash scripts/integration-stack.sh up
+```
+
+The first start builds everything, so it takes a while. It returns once every
+service is healthy.
+
+1. Open `http://localhost:3000/auth/oidc/login`. The web app has no sign-in
+   button yet, so start from this address.
+2. Sign in as `member` with the password `local-password`. You are the
+   administrator of an example workspace.
+3. [Turn on the plugins](../admin/plugins.md) you want.
+
+`bash scripts/integration-stack.sh down` stops it and keeps the data;
+`reset` deletes the data too.
+
+::: warning For your own computer only
+The accounts, passwords and secrets in the example are public. Before anyone
+else can reach a server, set your own through the
+[configuration](../operations/configuration.md), use HTTPS, and connect a real
+identity provider.
+:::
+
+If something does not come up, see
+[Local startup and diagnostics](../operations/local-startup.md). To run a real
+server, read [Configuration](../operations/configuration.md),
+[Migrations](../operations/migrations.md) and
+[Backup and restore](../operations/backup-restore.md) next. No Kubernetes
+package is supplied yet.
+
+## Build a plugin
+
+A plugin that only adds objects, pages and cards is one file, `plugin.toml`.
+Sales and Field Service are made that way.
+
+1. Read [how the parts fit together](../architecture/index.md#plugins).
+2. Follow [Declaring objects](../plugins/objects.md), with
+   `plugins/sales/plugin.toml` open beside it.
+3. Add code only when you need it: [Native plugins](../plugins/native-plugin.md)
+   for the server, [Device plugins](../plugins/device-plugins.md) for the app.
+
+To connect another system instead, use the [Objects API](../api/objects.md)
+with an [API client](../api/objects.md#api-clients).
+
+## Contribute
+
+You need Node.js 22, pnpm 9.12.0 and Rust 1.95.0.
 
 ```sh
 pnpm install --frozen-lockfile
 cargo fetch --locked
 ```
 
-## Run the web application
+See the web app with stand-in workspaces, without a server:
 
 ```sh
 pnpm --filter web dev
 ```
 
-The Vite development server prints the local URL. The current web application uses demonstration data while the durable Gate 1 platform services are completed.
+This shows the shell. It does not connect to a server, so pages that read
+records say that they could not load.
 
-## Run the documentation site
+Preview these pages while you edit them:
 
 ```sh
 pnpm --filter docs dev
 ```
 
-Before opening a pull request, run the same documentation checks used by the workspace:
+Before you propose a change, run the checks listed in the
+[README](https://github.com/buchochelliq-labs/limiara-core/blob/main/README.md#check-a-change).
+For documentation alone:
 
 ```sh
 pnpm --filter docs test
 pnpm --filter docs build
 ```
 
-## Understand the boundaries
-
-The [roadmap](/roadmap/README) distinguishes implemented behavior from proofs and design contracts. The [open-core architecture](/architecture/open-core) explains what must remain available to a self-hosted community deployment.
+[Contributing documentation](../contributing/documentation.md) has the rules
+for pages, and the [decisions](../adr/0001-modular-monolith-first.md) explain
+why things are built as they are.
