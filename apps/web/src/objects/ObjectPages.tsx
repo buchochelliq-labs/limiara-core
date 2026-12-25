@@ -559,7 +559,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
     </section>
     {/* After a transfer the caller may no longer see the record; reload to find out. */}
     <SharingPanel client={client} object={object} record={record} onTransferred={() => setAttempt(value => value + 1)} />
-    <HistoryPanel client={client} object={object} record={record} onNavigate={onNavigate} />
+    <HistoryPanel client={client} object={object} record={record} actions={actions.list} onNavigate={onNavigate} />
   </div>;
 }
 

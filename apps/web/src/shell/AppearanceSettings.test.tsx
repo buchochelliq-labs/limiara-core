@@ -166,7 +166,7 @@ describe('Settings → Appearance (ADR 0047 §8)', () => {
       expect(themeSheet()).toContain('color-scheme: dark;');
       expect(readAppearance(scope)).toEqual({theme: null, mode: 'dark'});
       const alert = container.querySelector('[role="alert"]');
-      expect(alert?.textContent).toContain('Your choice is kept in this browser, but we couldn’t save it to your workspace.');
+      expect(alert?.textContent).toContain('Your choice is kept on this device, but we couldn’t save it to your workspace.');
       state.failing = false;
       await click('[role="alert"] button');
       expect(state.kept).toEqual({theme: null, mode: 'dark'});

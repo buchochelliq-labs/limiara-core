@@ -38,6 +38,4 @@ Set it up in a browser; each phone receives the change when it next syncs.
 - There is no screen or API for adding members, roles or workspaces.
 - There is no screen for turning plugins on for a server workspace, or for API
   clients. Both work through the API.
-- **Manage features** in the feature menu opens Settings, which has no such
-  page yet.
 - **Object Manager**, **Query** and **Reports** are in English only.

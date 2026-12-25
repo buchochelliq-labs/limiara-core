@@ -360,12 +360,12 @@ function UserMenu({model, onNavigate, onSignOut}: Pick<AppShellProps, 'model' | 
   return <div className="user-menu">
     <button ref={buttonRef} className="user-menu__trigger" aria-expanded={open} aria-haspopup="menu" onClick={() => { if (!open) setOpened(value => value + 1); setOpen(value => !value); }}>
       <Avatar name={model.user.displayName} size="small" />
-      <span className="user-menu__identity"><strong>{model.user.displayName}</strong><small>{model.user.role}</small></span>
+      <span className="user-menu__identity"><strong>{model.user.displayName}</strong></span>
       <CaretDown aria-hidden="true" />
     </button>
     {open && <div className="user-menu__popover" aria-label={t('shell.user_menu.label')}>
-      <div className="user-menu__summary"><Avatar name={model.user.displayName} /><div><strong>{model.user.displayName}</strong><span>{model.user.role}</span></div></div>
-      <button><UserCircle aria-hidden="true" />{t('shell.user_menu.account_settings')}</button>
+      <div className="user-menu__summary"><Avatar name={model.user.displayName} /><div><strong>{model.user.displayName}</strong></div></div>
+      <button onClick={() => { setOpen(false); onNavigate(`/users/${encodeURIComponent(model.user.id)}`); }}><UserCircle aria-hidden="true" />{t('shell.user_menu.details')}</button>
       {hasDrafts && <button onClick={() => { setOpen(false); onNavigate(draftsRoute); }}><Note aria-hidden="true" />{t('shell.user_menu.drafts', {count: drafts.drafts.length})}</button>}
       <button disabled={!onSignOut || signingOut} aria-busy={signingOut || undefined} onClick={() => { if (!onSignOut) return; setSigningOut(true); onSignOut(); }}><SignOut aria-hidden="true" />{signingOut ? t('shell.user_menu.signing_out') : t('shell.user_menu.sign_out')}</button>
     </div>}

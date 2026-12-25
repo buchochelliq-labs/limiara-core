@@ -2,13 +2,15 @@ import {useEffect, useState} from 'react';
 import {Alert, Button, Skeleton} from '../components/ui';
 import {activeText, useT} from '../i18n';
 import {formatRecordTimestamp} from '../plugin-ui/standard-fields/model';
-import {formatValue, type ChangeSource, type HistoryEntry, type ObjectDescription, type ObjectRecord, type ObjectsClient, type UserReference} from './api';
+import {formatValue, type ChangeSource, type HistoryEntry, type ObjectDescription, type ObjectRecord, type ObjectsClient, type QuickAction, type UserReference} from './api';
 import {failed, type Load} from './ObjectPages';
 
 type Props = {
   client: ObjectsClient;
   object: ObjectDescription;
   record: ObjectRecord;
+  /** The quick actions the member is offered here, for their labels. */
+  actions?: readonly Pick<QuickAction, 'name' | 'label'>[];
   onNavigate: (route: string) => void;
 };
 
@@ -20,11 +22,15 @@ const assistants: ReadonlySet<string> = new Set(['siri', 'gemini']);
  * where they name something a member recognises (an automation or quick
  * action); device and client ids are not shown.
  */
-export function describeSource(source: ChangeSource): string | null {
+export function describeSource(source: ChangeSource, actions: readonly Pick<QuickAction, 'name' | 'label'>[] = []): string | null {
   if (!source) return null;
   switch (source.kind) {
     case 'automation': return source.detail ? activeText('objects.history.via_automation', {name: source.detail}) : activeText('objects.history.via', {source: 'automation'});
-    case 'quick_action': return source.detail ? activeText('objects.history.via_quick_action', {name: source.detail}) : activeText('objects.history.via', {source: 'quick_action'});
+    // By its label, never its technical name: an action the member is not offered here is not named.
+    case 'quick_action': {
+      const label = actions.find(action => action.name === source.detail)?.label;
+      return label ? activeText('objects.history.via_quick_action', {name: label}) : activeText('objects.history.via', {source: 'quick_action'});
+    }
     case 'assistant': return activeText('objects.history.via', {source: source.detail && assistants.has(source.detail) ? source.detail : 'assistant'});
     case 'web': case 'api_client': case 'device': case 'import': case 'system': return activeText('objects.history.via', {source: source.kind});
     // A source this build does not know: nothing, rather than the wrong thing.
@@ -37,7 +43,7 @@ export function describeSource(source: ChangeSource): string | null {
  * from the API and are rendered as text; lookups show names only for
  * records the viewer can see.
  */
-export function HistoryPanel({client, object, record, onNavigate}: Props) {
+export function HistoryPanel({client, object, record, actions, onNavigate}: Props) {
   const t = useT();
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [related, setRelated] = useState<Record<string, string>>({});
@@ -85,7 +91,7 @@ export function HistoryPanel({client, object, record, onNavigate}: Props) {
     : <span className="object-value--empty">{t('common.not_recorded')}</span>;
   // The member who made the change, and what it came through.
   const changedBy = (entry: HistoryEntry) => {
-    const via = describeSource(entry.source);
+    const via = describeSource(entry.source, actions);
     return <td>{user(entry.changedBy)}{via && <span className="object-history__source"> {via}</span>}</td>;
   };
   const value = (entry: HistoryEntry, side: 'old' | 'new') => {

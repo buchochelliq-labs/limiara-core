@@ -84,7 +84,6 @@ export type AppContribution = {
 export type SessionUser = {
   id: string;
   displayName: string;
-  role: string;
 };
 
 export type ShellStatus = 'loading' | 'ready' | 'empty' | 'denied' | 'error';

@@ -11,7 +11,7 @@ const fixtureWorkspaces: Workspace[] = [
   {id: '018f0000-0000-7000-8000-000000000002', name: 'Riverview Property Group'},
 ];
 
-export const fixtureUser: SessionUser = {id: 'local-user', displayName: 'Hannah Carter', role: 'Administrator'};
+export const fixtureUser: SessionUser = {id: 'local-user', displayName: 'Hannah Carter'};
 
 export const fixtureNavigation: NavigationContribution[] = [
   {id: 'contacts', label: 'People', route: '/contacts', icon: 'people', order: 100},
@@ -50,7 +50,7 @@ export async function loadShellContext(signal?: AbortSignal): Promise<{workspace
     ]);
     return {
       workspaces: workspaceResult.data,
-      user: {id: userResult.user.id, displayName: userResult.user.display_name, role: 'Administrator'},
+      user: {id: userResult.user.id, displayName: userResult.user.display_name},
     };
   } catch (error) {
     if (signal?.aborted) throw error;
