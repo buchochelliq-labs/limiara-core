@@ -70,6 +70,7 @@ can read returns `403 auth.permission_denied`.
 | `POST /objects/{api_name}/fields` | Create a field |
 | `PATCH /objects/{api_name}/fields/{field}` | Change a field; send `expected_version` |
 | `DELETE /objects/{api_name}/fields/{field}?expected_version=` | Retire a field; its values disappear from records |
+| `GET /objects/{api_name}/fields/{field}/delete/preview` | What to tell the member before that: `{"files": 3}`, how many [files](record-files.md) would then be erased after 15 days |
 | `GET /objects/{api_name}/permissions` | Every workspace role with its access to the object |
 | `PUT /objects/{api_name}/permissions/{role_id}` | Set a role's access: `read`, `create`, `edit`, `delete`, `view_all`, `modify_all`, `customise` |
 | `GET /field-permissions` | The permissions a field may name, with their descriptions, for the Object Manager's pickers; needs `objects.manage` |

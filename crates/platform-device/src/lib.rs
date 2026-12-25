@@ -522,9 +522,10 @@ fn path_workspace(path: &str) -> Option<&str> {
 /// overwritten by the next definitions refresh.
 fn reaches_the_server(method: &Method, path: &str) -> bool {
     if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
-        // The question before emptying the bin: only the server's count is
-        // the workspace's, and only it may empty it (ADR 0056 §8).
-        return !path.ends_with("/recycle-bin/empty");
+        // The questions before emptying the bin and before deleting a field:
+        // only the server's count is the workspace's, and only it may do
+        // either (ADR 0056 §8, ADR 0055 §5).
+        return !path.ends_with("/recycle-bin/empty") && !path.ends_with("/delete/preview");
     }
     let Some(rest) = path
         .strip_prefix("/api/v1/workspaces/")
@@ -644,6 +645,8 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         ["objects", name] if object(name) => get || patch || delete,
         ["objects", name, "fields"] if object(name) => post,
         ["objects", name, "fields", _] if object(name) => patch || delete,
+        // What the member is told before they delete a field (ADR 0055 §5).
+        ["objects", name, "fields", _, "delete", "preview"] if object(name) => get,
         ["objects", name, "fields", _, "candidates"] if object(name) => get,
         // A typed value checked as a save would check it; nothing is saved.
         ["objects", name, "fields", _, "check"] if object(name) => post,

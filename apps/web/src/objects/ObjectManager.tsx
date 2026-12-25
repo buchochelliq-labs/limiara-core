@@ -1,9 +1,10 @@
 import {useT} from '../i18n';
-import React, {useEffect, useState, type RefObject} from 'react';
+import React, {useEffect, useRef, useState, type RefObject} from 'react';
 import {Alert, Badge, Button, EmptyState, Select, Skeleton, TextField} from '../components/ui';
 import {type AssistantPolicy, type AssistantSettings, type QuickAction, fieldTypes, holdsReference, isReference, ObjectsApiError, referenceObjectsMax, rollupFunctions, type RollupFunction, sharingModels, type FieldType, type SharingModel, type NewField, type ObjectAccess, type ObjectDescription, type ObjectField, type ObjectsClient, type ObjectSummary, type RolePermission, type ValidationIssue, type ValidationRule, canReadField, type FieldChanges, type FieldPermissionChoice, optionOutcome, type OptionOutcome, type PicklistOption} from './api';
 import {failed, objectRoute, useObject, type Load} from './ObjectPages';
 import {Automations} from './Automations';
+import {useFieldDelete} from './FieldDelete';
 import {NotesSetting} from './NotesSetting';
 import {QuickActions} from './QuickActions';
 import {ActionMessages} from './ActionMessages';
@@ -268,6 +269,7 @@ export function AllowlistForm({client, object, field, onDone}: {client: ObjectsC
 
 /** One object's fields and access in the Object Manager. */
 export function ObjectManagerDetail({client, apiName, onNavigate, headingRef}: {client: ObjectsClient; apiName: string; onNavigate: Navigate; headingRef?: RefObject<HTMLHeadingElement | null>}) {
+  const t = useT();
   const [load, retry] = useObject(client, apiName);
   const [adding, setAdding] = useState(false);
   const [notice, setNotice] = useState('');
@@ -298,16 +300,20 @@ export function ObjectManagerDetail({client, apiName, onNavigate, headingRef}: {
     }
   };
 
-  const removeField = async (field: ObjectDescription['fields'][number]) => {
-    if (!object) return;
-    try {
-      await client.deleteField(object.apiName, field.apiName, field.version);
-      setNotice(`${field.label} was deleted. Its values are no longer shown on records.`);
-      retry();
-    } catch (reason) {
-      setNotice(issuesText(reason, `${field.label} could not be deleted.`).message);
-    }
-  };
+  const noticeAt = useRef<HTMLDivElement>(null);
+  const fieldsHeading = useRef<HTMLHeadingElement>(null);
+  /** The fields load again after a deletion, and take the button that had the focus with them. */
+  const lostFocus = useRef(false);
+  const deletion = useFieldDelete(client, apiName, (message, reload) => {
+    setNotice(message);
+    lostFocus.current = reload;
+    if (reload) retry(); else requestAnimationFrame(() => noticeAt.current?.scrollIntoView({block: 'nearest'}));
+  });
+  useEffect(() => {
+    if (load.status !== 'ready' || !lostFocus.current) return;
+    lostFocus.current = false;
+    if (document.activeElement === null || document.activeElement === document.body) fieldsHeading.current?.focus();
+  }, [load.status]);
 
   return <div className="content-canvas object-page">
     <header className="page-header">
@@ -318,10 +324,11 @@ export function ObjectManagerDetail({client, apiName, onNavigate, headingRef}: {
     {load.status === 'missing' && <Alert variant="warning" title="Object not available">It may have been deleted, or you may not have access to it.</Alert>}
     {(load.status === 'denied' || load.status === 'unavailable') && <div className="object-page__state"><Alert variant="danger" title="The object could not be loaded">Try again in a moment.</Alert><Button variant="secondary" onClick={retry}>Try again</Button></div>}
     <div className="sr-only" aria-live="polite">{notice}</div>
-    {notice && <Alert variant="info" title={notice} />}
+    {notice && <div ref={noticeAt} className="object-page__notice"><Alert variant="info" title={notice} /></div>}
+    {deletion.view}
     {object && <>
       <section className="object-section" aria-labelledby="fields-heading">
-        <div className="object-section__header"><h2 id="fields-heading">Fields</h2>{canManage && !adding && <Button size="small" onClick={() => setAdding(true)}>New field</Button>}</div>
+        <div className="object-section__header"><h2 id="fields-heading" ref={fieldsHeading} tabIndex={-1}>Fields</h2>{canManage && !adding && <Button size="small" onClick={() => setAdding(true)}>New field</Button>}</div>
         {adding && <NewFieldForm client={client} object={object} onCancel={() => setAdding(false)} onCreated={field => { setAdding(false); setNotice(`${field} was added.`); retry(); }} />}
         <div className="object-table-wrap"><table className="object-table">
           <caption className="sr-only">Fields of {object.label}</caption>
@@ -336,7 +343,7 @@ export function ObjectManagerDetail({client, apiName, onNavigate, headingRef}: {
               {object.trackHistory && <td>{canManage
                 ? <input type="checkbox" aria-label={`Track history of ${field.label}`} checked={field.trackHistory} onChange={event => void toggleHistory(field, event.target.checked)} />
                 : field.trackHistory ? 'Tracked' : 'Not tracked'}</td>}
-              {canManage && <td><Button size="small" variant="quiet" onClick={() => setSecuring(field.apiName)} aria-label={`Access to ${field.label}`}>Access</Button>{isReference(field.type) && <Button size="small" variant="quiet" onClick={() => setFiltering(field.apiName)} aria-label={`Lookup filter of ${field.label}`}>Filter</Button>}{field.type === 'related_to' && <Button size="small" variant="quiet" onClick={() => setAllowing(field.apiName)} aria-label={`Objects ${field.label} can point to`}>Objects</Button>}{field.type === 'picklist' && field.origin === 'workspace' && <Button size="small" variant="quiet" onClick={() => setValuing(field.apiName)} aria-label={`Values of ${field.label}`}>Values</Button>}{field.origin === 'workspace' && <Button size="small" variant="quiet" onClick={() => void removeField(field)} aria-label={`Delete ${field.label}`}>Delete</Button>}</td>}
+              {canManage && <td><Button size="small" variant="quiet" onClick={() => setSecuring(field.apiName)} aria-label={`Access to ${field.label}`}>Access</Button>{isReference(field.type) && <Button size="small" variant="quiet" onClick={() => setFiltering(field.apiName)} aria-label={`Lookup filter of ${field.label}`}>Filter</Button>}{field.type === 'related_to' && <Button size="small" variant="quiet" onClick={() => setAllowing(field.apiName)} aria-label={`Objects ${field.label} can point to`}>Objects</Button>}{field.type === 'picklist' && field.origin === 'workspace' && <Button size="small" variant="quiet" onClick={() => setValuing(field.apiName)} aria-label={`Values of ${field.label}`}>Values</Button>}{field.origin === 'workspace' && <Button size="small" variant="quiet" className="object-field__delete" aria-haspopup="dialog" aria-disabled={deletion.busy !== null || undefined} aria-busy={deletion.busy === field.apiName || undefined} onClick={() => deletion.ask(field)} aria-label={t.accessibleName('objects.manager.delete_field.button', {name: field.label})}>{t('common.delete')}</Button>}</td>}
             </tr>)}
           </tbody>
         </table></div>

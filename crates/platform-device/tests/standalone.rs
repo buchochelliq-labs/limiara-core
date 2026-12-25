@@ -771,6 +771,11 @@ const ROUTES: &[(&str, &str, bool)] = &[
     ),
     (
         "GET",
+        "/api/v1/workspaces/:workspace_id/objects/:object/fields/:field/delete/preview",
+        true,
+    ),
+    (
+        "GET",
         "/api/v1/workspaces/:workspace_id/objects/:object/validation-rules",
         true,
     ),

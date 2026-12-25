@@ -499,6 +499,27 @@ try {
   await page.getByText('Regarding now points at one object.').first().waitFor();
   await page.getByText('Related to (custom:client)').waitFor();
 
+  step('deleting a field asks first, and Cancel keeps it (ADR 0055 §5)');
+  const deleteDueOn = page.getByRole('button', {name: 'Delete Due on', exact: true});
+  const fieldQuestion = page.getByRole('alertdialog', {name: 'Delete the field “Due on”?'});
+  await deleteDueOn.click();
+  await fieldQuestion.waitFor();
+  // A server keeps no files, so it speaks of none.
+  if (await fieldQuestion.getByText(/file/).count()) throw new Error('a field without files must not speak of any');
+  await shot(page, '22b-delete-field');
+  // Answers count only once the question has been there for a moment.
+  await page.waitForTimeout(700);
+  await fieldQuestion.getByRole('button', {name: 'Cancel'}).click();
+  await fieldQuestion.waitFor({state: 'detached'});
+  await page.getByRole('cell', {name: 'custom:due_on'}).waitFor();
+  await deleteDueOn.click();
+  await fieldQuestion.waitFor();
+  await page.waitForTimeout(700);
+  await fieldQuestion.getByRole('button', {name: 'Delete field'}).click();
+  // The drawn name has direction marks around it, which the text here leaves out.
+  await page.getByText(/was deleted\. Its values no longer show on records\./).first().waitFor();
+  await page.getByRole('cell', {name: 'custom:due_on'}).waitFor({state: 'detached'});
+
   step('picklist values, the path and the board: Status closes as Won, at desktop and phone widths (ADR 0037 §1 to §3)');
   await page.goto(`${origin}/settings/objects/${encodeURIComponent('custom:project')}`);
   await page.getByRole('button', {name: 'Values of Status'}).click();

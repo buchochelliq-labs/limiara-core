@@ -1140,6 +1140,24 @@ pub async fn delete_field<H: ObjectsHost>(
     }
 }
 
+/// What the member is told before a field is deleted: how many files that
+/// would newly leave to be erased (ADR 0055 §5). It decides nothing, and the
+/// deletion makes its own checks.
+pub async fn preview_field_deletion<H: ObjectsHost>(
+    State(state): State<H>,
+    Path((_workspace, object, field)): Path<(Uuid, String, String)>,
+    Extension(caller): Extension<Caller>,
+) -> Response {
+    let service = match service(&state, &caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service.files_going_with(&object, Some(&field)).await {
+        Ok(files) => Json(json!({ "files": files })).into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
 // --- Validation rules (ADR 0021) --------------------------------------------
 
 fn rule_json(rule: &ValidationRule) -> Value {
