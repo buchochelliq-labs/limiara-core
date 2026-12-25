@@ -14,8 +14,10 @@ final class PhotosUITests: XCTestCase {
     func testPhotosAndSignature() {
         app.launch()
         tap("Open Photo check")
-        tap("Samples")
-        tap("First sample")
+        // On the tab bar, or behind More when that is full.
+        if !link("Samples").waitForExistence(timeout: 30) { tap("More") }
+        follow("Samples")
+        follow("First sample")
 
         // The library, which asks for no permission: the picker is there at once.
         see("Photo 1 of 1")
@@ -59,6 +61,20 @@ final class PhotosUITests: XCTestCase {
 
     private func element(_ name: String) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
+    }
+
+    /// A link by how its name starts: one in a list reads its row as well.
+    private func link(_ name: String) -> XCUIElement {
+        app.links.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+    }
+
+    private func follow(_ name: String) {
+        let found = link(name)
+        if !found.waitForExistence(timeout: 40) {
+            keepPicture("without \(name)")
+            XCTFail("no link is read as \"\(name)\"\n\(app.debugDescription)")
+        }
+        found.tap()
     }
 
     @discardableResult
