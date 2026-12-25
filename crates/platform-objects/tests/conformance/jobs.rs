@@ -393,6 +393,59 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .expect("ticket");
     assert_eq!(changed.values["custom:note"], json!("status closed"));
 
+    // What the page says before an automation is deleted: a run still
+    // waiting does not happen, what it already did stays, and its runs can
+    // no longer be read.
+    let reopened = admin
+        .update_record(
+            "custom:ticket",
+            &changed.public_id,
+            changed.version,
+            &body(json!({"custom:status": "open"})),
+            context(),
+        )
+        .await
+        .expect("status change back");
+    let waiting = jobs(&admin, "on_status")
+        .await
+        .into_iter()
+        .find(|job| job.status == JobStatus::Pending)
+        .expect("a waiting run");
+    let (runs, _) = admin
+        .automation_runs("custom:ticket", "on_status", None, 10)
+        .await
+        .expect("runs");
+    assert_eq!(runs.len(), 1);
+    let on_status = admin
+        .automations("custom:ticket")
+        .await
+        .expect("list")
+        .into_iter()
+        .find(|automation| automation.name == "on_status")
+        .expect("on_status");
+    admin
+        .delete_automation("custom:ticket", "on_status", on_status.version, context())
+        .await
+        .expect("delete");
+    assert_eq!(
+        run_job(store.clone(), tenant, waiting.id, chrono::Utc::now())
+            .await
+            .expect("run"),
+        JobOutcome::Cancelled
+    );
+    let after = admin
+        .get_record("custom:ticket", &changed.public_id, false)
+        .await
+        .expect("ticket");
+    assert_eq!(after.version, reopened.version);
+    assert_eq!(after.values["custom:note"], json!("status closed"));
+    assert!(matches!(
+        admin
+            .automation_runs("custom:ticket", "on_status", None, 10)
+            .await,
+        Err(ObjectError::NotFound)
+    ));
+
     // A worker whose claim lapsed cannot complete the job once another
     // worker has claimed it again.
     admin

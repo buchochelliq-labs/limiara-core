@@ -36,6 +36,21 @@ const shot = async (page, name) => {
   await page.screenshot({path: join(screenshots, `${name}.png`), fullPage: true});
 };
 
+/** Asks with `button`, says no, sees that it is still offered, then asks again and says yes with a double click. */
+const deleteAsked = async (button, title, confirm) => {
+  const question = button.page().getByRole('alertdialog', {name: title});
+  for (const [answer, press] of [['Cancel', 'click'], [confirm, 'dblclick']]) {
+    await button.click();
+    await question.waitFor();
+    // Answers count only once the question has been there for a moment.
+    await button.page().waitForTimeout(700);
+    await question.getByRole('button', {name: answer})[press]();
+    await question.waitFor({state: 'detached'});
+    if (answer === 'Cancel') await button.waitFor();
+  }
+  await button.waitFor({state: 'detached'});
+};
+
 const browser = await chromium.launch();
 let failed = false;
 let page;
@@ -322,19 +337,7 @@ try {
   await page.getByText('Codes cannot start with X-').first().waitFor();
   await shot(page, '12-rule-blocks-save');
   await page.goto(`${origin}/settings/objects/${encodeURIComponent('custom:project')}`);
-  const deleteRule = page.getByRole('button', {name: 'Delete no_x_codes'});
-  const ruleQuestion = page.getByRole('alertdialog', {name: 'Delete the rule “no_x_codes”?'});
-  await deleteRule.click();
-  await ruleQuestion.waitFor();
-  // Answers count only once the question has been there for a moment.
-  await page.waitForTimeout(700);
-  await ruleQuestion.getByRole('button', {name: 'Cancel'}).click();
-  await ruleQuestion.waitFor({state: 'detached'});
-  await page.getByRole('row', {name: /no_x_codes/}).waitFor();
-  await deleteRule.click();
-  await ruleQuestion.waitFor();
-  await page.waitForTimeout(700);
-  await ruleQuestion.getByRole('button', {name: 'Delete rule'}).click();
+  await deleteAsked(page.getByRole('button', {name: 'Delete no_x_codes'}), 'Delete the rule “no_x_codes”?', 'Delete rule');
   await page.getByText('No validation rules yet.').waitFor();
 
   step('formula fields: an administrator adds one and the record page shows its value (ADR 0021)');
@@ -374,7 +377,7 @@ try {
   await page.getByText(/^AUTO-/).first().waitFor();
   await shot(page, '15-automation-ran');
   await page.goto(`${origin}/settings/objects/${encodeURIComponent('custom:project')}`);
-  await page.getByRole('button', {name: 'Delete default_code'}).click();
+  await deleteAsked(page.getByRole('button', {name: 'Delete default_code'}), 'Delete the automation “default_code”?', 'Delete automation');
   await page.getByText('No automations yet.').waitFor();
 
   step('quick actions: an administrator adds an update action and a member runs it from a record (ADR 0032)');
@@ -447,6 +450,12 @@ try {
   await page.getByRole('heading', {level: 1, name: 'Quick project'}).waitFor();
   await page.getByRole('region', {name: 'Details'}).getByText('Won', {exact: true}).waitFor();
   await page.getByRole('link', {name: 'Analytical Engines'}).waitFor();
+
+  step('quick actions: deleting one asks first, and what it made stays (ADR 0032 §5)');
+  await page.goto(`${origin}/settings/objects/${encodeURIComponent('custom:client')}`);
+  await deleteAsked(page.getByRole('button', {name: 'Delete Start project'}), 'Delete the quick action “Start project”?', 'Delete quick action');
+  await page.goto(`${origin}/o/custom:project`);
+  await page.getByRole('link', {name: 'Quick project'}).waitFor();
 
   step('the Object Manager creates an object and a field');
   await page.goto(`${origin}/settings`);

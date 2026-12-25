@@ -610,6 +610,32 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             .expect_err("limit"),
     );
     assert_eq!(full, [("name".to_owned(), "quick_actions.limit_reached")]);
+    // What the page says before one is deleted: it can no longer be run,
+    // and a record it changed stays as it is.
+    let run = |version: i64, name: &str| {
+        serde_json::from_value::<RunQuickAction>(
+            json!({"expected_version": version, "values": {"name": name}}),
+        )
+        .expect("run")
+    };
+    let renamed = admin
+        .create_record(
+            "custom:account",
+            json!({"name": "Before"}).as_object().expect("body"),
+            context(),
+        )
+        .await
+        .expect("record");
+    let renamed = admin
+        .run_quick_action(
+            "custom:account",
+            &renamed.public_id,
+            "extra_0",
+            run(renamed.version, "By the action"),
+            context(),
+        )
+        .await
+        .expect("run");
     for index in 0..7 {
         let deleted = admin
             .delete_quick_action("custom:account", &format!("extra_{index}"), 1, context())
@@ -617,6 +643,26 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             .expect("delete");
         assert_eq!(deleted.name, format!("extra_{index}"));
     }
+    assert!(matches!(
+        admin
+            .run_quick_action(
+                "custom:account",
+                &renamed.public_id,
+                "extra_0",
+                run(renamed.version, "Again"),
+                context(),
+            )
+            .await,
+        Err(ObjectError::NotFound)
+    ));
+    let after = admin
+        .get_record("custom:account", &renamed.public_id, false)
+        .await
+        .expect("record");
+    assert_eq!(
+        (after.version, after.name.as_str()),
+        (renamed.version, "By the action")
+    );
     admin
         .create_quick_action(
             "custom:account",

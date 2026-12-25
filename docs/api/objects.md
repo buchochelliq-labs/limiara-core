@@ -1441,6 +1441,8 @@ nothing: running it uses the normal record create and update APIs.
   allowlist, and deleting an object deletes its own actions. Each change publishes
   its quick-action event in the same transaction and moves the workspace
   `metadata_version`, including the related actions a plugin adds.
+- Deleting an action is for good, and records it changed or made stay as they
+  are. The Object Manager asks before it deletes an action.
 - `GET .../fields/{field}/delete/preview` counts, in `quick_actions`, the
   actions a deletion would delete. It leaves out those on objects the caller
   may not customise.
@@ -2151,6 +2153,10 @@ change or remove one with `expected_version`.
   100 saves per change.
 - Deleting a field an active automation needs fails with
   `409 objects.field_in_use`.
+- Deleting an automation is for good. What it already did stays, its `jobs`
+  and `runs` can no longer be read, and a job still waiting is cancelled when
+  it comes up; one already running may still finish. The Object Manager asks
+  before it deletes an automation.
 - Records that after-save actions save carry `automation_id` in their
   events and audit entries.
 - `timing: "async"` runs the actions in the background shortly after the
