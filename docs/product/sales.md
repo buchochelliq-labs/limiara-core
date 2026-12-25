@@ -3,6 +3,9 @@
 **Status:** experimental. Design: [ADR 0037](../adr/0037-sales-pipeline.md), slice 2.
 Plugin: `platform.sales`, in `plugins/sales`.
 
+To learn Sales step by step, read
+[From an enquiry to work](../guide/using/sales.md).
+
 Sales tracks the deals a workspace works on. The plugin ships two objects,
 **Leads** and **Opportunities**. Each one has a path: the record page shows
 its status or stage as steps, and the list can be shown as a board with one
@@ -83,11 +86,9 @@ probability (its weight) through the objects API.
 
 ## Moving along the path
 
-On a record page, choose a step on the path and **Mark as** to move the
-record there. Choosing a closing step (Qualified or Unqualified, Closed won
-or Closed lost) opens the record's form, so anything else the close needs,
-such as a loss reason, is filled in at the same time. On the board, drag a
-card to another column, or use its **Move to…** menu.
+Choosing a closing step (Qualified or Unqualified, Closed won or Closed lost)
+opens the record's form, so anything else the close needs, such as a loss reason,
+is filled in at the same time.
 
 Every move is an ordinary record update: the record's permissions, sharing,
 validation rules, field history and audit apply to it as to any other edit.

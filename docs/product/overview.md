@@ -86,6 +86,7 @@ of dates.
 
 ## Where next
 
+- [Using Limiara](../guide/using/index.md), step by step on an iPhone
 - [Get started](../guide/getting-started.md)
 - [What's new](../releases/whats-new.md)
 - [How the parts fit together](../architecture/index.md)
