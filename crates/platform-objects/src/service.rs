@@ -1697,12 +1697,14 @@ impl ObjectService {
         Ok(field)
     }
 
-    /// How many files the records hold in one field, or in every field of the
-    /// object, those they stopped holding and those in the recycle bin
-    /// included: deleting it leaves them to be erased (ADR 0055 §5), which
-    /// the member should be told before. Only for those who may delete it. A
-    /// member who may not read the field, or some field of the object,
-    /// cannot tell that it has files, so they are refused.
+    /// How many files deleting one field, or the object, would newly leave
+    /// to be erased (ADR 0055 §5), which the member should be told before:
+    /// those its records hold, in the recycle bin too. Not those that wait
+    /// already, because a record stopped holding them or their field was
+    /// deleted, nor those a turned-off plugin keeps from being erased. Only
+    /// for those who may delete it. A member who may not read the field, or
+    /// some field of the object, must not learn that it has files, so they
+    /// are refused (§8); a field out of service is never counted.
     pub async fn files_going_with(
         &self,
         api_name: &str,

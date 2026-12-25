@@ -1285,8 +1285,10 @@ pub trait ObjectTx: Send {
     ) -> Result<Vec<crate::RemovalFiles>, ObjectError> {
         Ok(Vec::new())
     }
-    /// How many files hold a key in this field, or in any field of the
-    /// object without one: what deleting it would leave to be erased.
+    /// How many files deleting this field, or the object without one, would
+    /// add to [`waiting_files`](Self::waiting_files). Files that wait
+    /// already, of suspended fields and of records the purge passes over
+    /// ([`held_in_bin`](Self::held_in_bin)) are not among them.
     async fn count_field_files(
         &mut self,
         _object_id: Uuid,

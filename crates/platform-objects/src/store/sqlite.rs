@@ -7564,12 +7564,15 @@ impl ObjectTx for SqliteObjectTx {
         object_id: Uuid,
         field_id: Option<Uuid>,
     ) -> Result<u64, ObjectError> {
-        let count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM field_definitions f \
+        // What [`WAITING_FILES`] gains by the deletion.
+        let count: i64 = sqlx::query_scalar(&format!(
+            "{HELD} SELECT count(*) FROM field_definitions f \
              CROSS JOIN record_files h ON h.tenant_id = f.tenant_id AND h.field_id = f.id \
              WHERE f.tenant_id = ?1 AND f.object_id = ?2 AND (?3 IS NULL OR f.id = ?3) \
-               AND h.sealing_key IS NOT NULL",
-        )
+               AND f.deleted_at IS NULL AND f.suspended = 0 \
+               AND h.sealing_key IS NOT NULL AND h.removed_at IS NULL \
+               AND h.record_id NOT IN (SELECT id FROM held)"
+        ))
         .bind(&self.tenant)
         .bind(object_id.to_string())
         .bind(field_id.map(|id| id.to_string()))

@@ -670,12 +670,15 @@ it left open:
   those it stopped holding, or of a deleted field, more than 15 days before.
   The purge's rule for the record decides for its files.
 - **The notice names files too.** Files that a record stopped holding, and
-  those of a deleted field or object, are counted for each object, apart
-  from the records in the bins. No date is set until the page reports that it
+  those of a deleted field or object, are counted for each object, in a list
+  of their own beside the records in the bins. Their record can be one of
+  those. No date is set until the page reports that it
   named them. A page that does not know of them sets none while any wait.
   The erasing and the count read the same query.
 - **Before a field or an object is deleted** the engine can say how many files
-  would go with it, to those who may delete it and may read the field. The
+  that would newly leave to be erased, to those who may delete it and may read
+  the field. It leaves out files that wait already, and those a plugin that
+  is off keeps. The
   Object Manager does not ask yet: it deletes a field at the first tap, with
   no question to put the number in.
 - **Erased files are counted and logged,** by number only: no id, name or path.

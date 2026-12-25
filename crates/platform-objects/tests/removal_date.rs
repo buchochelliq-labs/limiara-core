@@ -1091,6 +1091,10 @@ async fn files_of_deleted_fields_and_objects_are_named_with_empty_bins() {
         assert!(!status.set && status.notice, "{status:?}");
         assert!(status.bins.is_empty(), "{status:?}");
         assert_eq!(status.files, [waiting(NOTE, "Notes", 1)]);
+        // Told, it stays until the member dismisses it.
+        let status = world.told_files(&[], &[NOTE], false).await;
+        assert!(status.set && status.notice, "{status:?}");
+        assert!(world.status().await.notice);
         let status = world.told_files(&[], &[NOTE], true).await;
         assert!(status.set && !status.notice, "{status:?}");
         world.use_until(22).await;
@@ -1210,9 +1214,10 @@ async fn files_that_would_go_with_a_field_or_an_object_are_counted() {
     world.file(&live, other.id).await;
     world.delete(NOTE, &binned).await;
     let count = |field: Option<&'static str>| world.owner.files_going_with(NOTE, field);
-    assert_eq!(count(Some("custom:held")).await.expect("held"), 3);
+    // The removed one waits already, whatever is deleted.
+    assert_eq!(count(Some("custom:held")).await.expect("held"), 2);
     assert_eq!(count(Some("custom:other")).await.expect("other"), 1);
-    assert_eq!(count(None).await.expect("object"), 4);
+    assert_eq!(count(None).await.expect("object"), 3);
     assert!(matches!(
         count(Some("custom:none")).await,
         Err(ObjectError::NotFound)
@@ -1236,7 +1241,26 @@ async fn files_that_would_go_with_a_field_or_an_object_are_counted() {
             Err(ObjectError::PermissionDenied)
         ));
     }
-    assert_eq!(count(Some("custom:held")).await.expect("held"), 3);
+    assert_eq!(count(Some("custom:held")).await.expect("held"), 2);
+    // Nor once the field is out of service, or deleted: the object's count
+    // is that of the other field alone.
+    let pool = world.files.pool(world.tenant).await.expect("pool");
+    for change in [
+        "UPDATE field_definitions SET suspended = 1 WHERE id = ?1",
+        "UPDATE field_definitions SET suspended = 0, status = 'deleted', \
+           deleted_at = updated_at WHERE id = ?1",
+    ] {
+        sqlx::query(change)
+            .bind(other.id.to_string())
+            .execute(&pool)
+            .await
+            .expect("changed");
+        assert_eq!(count(None).await.expect("object"), 2, "{change}");
+        assert!(matches!(
+            count(Some("custom:other")).await,
+            Err(ObjectError::NotFound)
+        ));
+    }
     let member = ObjectService::new(
         world.store.clone(),
         ObjectCaller::new(world.tenant, Uuid::now_v7(), Default::default(), Vec::new()),
@@ -1246,5 +1270,66 @@ async fn files_that_would_go_with_a_field_or_an_object_are_counted() {
             member.files_going_with(NOTE, field).await,
             Err(ObjectError::PermissionDenied)
         ));
+    }
+}
+
+/// The number told before a deletion is what the deletion adds to the files
+/// that wait: not those that wait already, nor those the purge passes over.
+#[tokio::test]
+async fn the_count_before_a_deletion_is_what_it_leaves_to_be_erased() {
+    for whole_object in [false, true] {
+        let world = World::new().await;
+        let held = world.held_field().await;
+        let earlier = json!({"name": "old", "label": "Old", "field_type": "text"});
+        let earlier = serde_json::from_value(earlier).expect("field");
+        let earlier = world.owner.create_field(NOTE, earlier, context());
+        let earlier = earlier.await.expect("field");
+        let live = world.add(NOTE, json!({"name": "Live"})).await;
+        let binned = world.add(NOTE, json!({"name": "Old"})).await;
+        world.file(&live, held.id).await;
+        world.removed_file(&live, held.id).await;
+        world.file(&binned, held.id).await;
+        world.file(&live, earlier.id).await;
+        world.delete(NOTE, &binned).await;
+        let deleted = world
+            .owner
+            .delete_field(NOTE, &earlier.api_name, earlier.version, context());
+        deleted.await.expect("deleted");
+        if !whole_object {
+            // A record the bin holds for a turned-off plugin. An object a
+            // plugin's details belong to cannot be deleted.
+            let installer = world.install_plugin().await;
+            let master = json!({
+                "name": "note", "label": "Note", "field_type": "master_detail",
+                "reference_object": NOTE,
+            });
+            let master = serde_json::from_value(master).expect("field");
+            let master = world.owner.create_field(TICKET, master, context());
+            master.await.expect("master-detail");
+            let roof = world.add(NOTE, json!({"name": "Roof"})).await;
+            let ticket = json!({"name": "Slates", "custom:note": roof.public_id});
+            world.add(TICKET, ticket).await;
+            world.file(&roof, held.id).await;
+            world.delete(NOTE, &roof).await;
+            let off = installer.suspend_plugin_objects(PLUGIN, context());
+            off.await.expect("off");
+        }
+
+        let field = (!whole_object).then_some(held.api_name.as_str());
+        let told = world.owner.files_going_with(NOTE, field).await;
+        let before = world.status().await.files;
+        assert_eq!(before, [waiting(NOTE, "Notes", 2)]);
+        if whole_object {
+            let (object, _) = world.owner.describe(NOTE).await.expect("object");
+            let deleted = world.owner.delete_object(NOTE, object.version, context());
+            deleted.await.expect("deleted");
+        } else {
+            let deleted = world
+                .owner
+                .delete_field(NOTE, &held.api_name, held.version, context());
+            deleted.await.expect("deleted");
+        }
+        assert_eq!(told.expect("count"), 2);
+        assert_eq!(world.status().await.files, [waiting(NOTE, "Notes", 4)]);
     }
 }
