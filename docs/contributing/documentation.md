@@ -12,6 +12,8 @@ Every Markdown page must have an entry in `docs/inventory.json`. Select its audi
 - **Mixed** is reserved for pages that deliberately compare delivered and planned behavior and must distinguish them locally.
 - **Historical** preserves decision or research context and is not current product guidance.
 
+The site turns the status into plain words, so readers never see these names. A line above the title appears only when it changes how the page should be read: "Not built yet" (planned), "May still change" (experimental) or "Background, not current guidance" (historical). Shipped and mixed pages have no line on top, so a mixed page must say in its own text what is not there yet. One quiet line at the foot of every page says who looks after it and for whom. The home page has neither. The words are in `apps/docs/.vitepress/theme/document-status.json`, which the Zensical build uses too; edition, version and sensitivity stay in the inventory only.
+
 Commercial-only behavior must be labelled `commercial`; content that applies to both editions uses `both`. Version-specific guidance goes under a release path and records the release in the inventory. Internal or security-sensitive operational material is excluded from the public build, not hidden by an unlinked URL.
 
 ## Voice and terminology
@@ -78,4 +80,4 @@ apps/docs-zensical/build.sh
 
 `build.sh` stages the public pages from `docs/inventory.json` into `apps/docs-zensical/build/src`, builds them in strict mode and checks that every page was built and every local link resolves. The navigation is generated from the VitePress sidebar, so a page added there appears in both sites; a public page the sidebar leaves out is listed in its folder's section. Pages need no Zensical-specific syntax: the staging step turns VitePress `::: tip`, `info`, `warning` and `danger` containers into admonitions and the home page's hero and features into Markdown, and fails on any other container.
 
-Not covered yet: the VitePress page-governance banner, the Playwright browser checks and spellcheck of the built output. The CI job `docs-zensical` uploads the built site as the `docs-zensical-site` artifact, and the `docs-zensical-deploy` workflow publishes `main` to this repository's GitHub Pages site, never indexed, as the [publishing runbook](../operations/docs-publishing.md#the-zensical-site) describes.
+The status line and the line at the foot are the same as on the VitePress site. Not covered yet: the Playwright browser checks and spellcheck of the built output. The CI job `docs-zensical` uploads the built site as the `docs-zensical-site` artifact, and the `docs-zensical-deploy` workflow publishes `main` to this repository's GitHub Pages site, never indexed, as the [publishing runbook](../operations/docs-publishing.md#the-zensical-site) describes.

@@ -6,12 +6,10 @@ import DocumentGovernance from "./DocumentGovernance.vue";
 <template>
   <DefaultTheme.Layout>
     <template #doc-before>
-      <DocumentGovernance />
+      <DocumentGovernance place="top" />
     </template>
-    <template #home-features-before>
-      <div class="home-governance">
-        <DocumentGovernance />
-      </div>
+    <template #doc-after>
+      <DocumentGovernance place="foot" />
     </template>
   </DefaultTheme.Layout>
 </template>
