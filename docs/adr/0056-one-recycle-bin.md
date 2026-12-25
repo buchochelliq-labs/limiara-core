@@ -357,7 +357,7 @@ the letter:
   came back first, the engine would forget that link. A refusal stops nothing.
 - **A workspace kept only on a phone** promises no 15 days on the page, since
   its records go from its own date (ADR 0055 §5): the page points to the day
-  on each record.
+  on each record. *(2026-12-25: the question before a delete does so too.)*
 - **A record archived before it was deleted** comes back archived, and the page
   says so once it is back. The bin does not show it before.
 - **A search that finds little stops** after about 20 requests, says that there

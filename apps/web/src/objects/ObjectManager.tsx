@@ -16,6 +16,7 @@ import {ActionMessages} from './ActionMessages';
 import {suggestName} from './names';
 import {Issues, issuesText} from './issues';
 import './objects.css';
+import {useOnlyHere} from '../shell/onlyHere';
 
 type Navigate = (route: string) => void;
 
@@ -29,6 +30,7 @@ export {suggestName} from './names';
 /** Setup → Object Manager: every object the caller can see, and new custom objects. */
 export function ObjectManager({client, onNavigate, headingRef}: {client: ObjectsClient; onNavigate: Navigate; headingRef?: RefObject<HTMLHeadingElement | null>}) {
   const [load, setLoad] = useState<Load<{objects: ObjectSummary[]; canManage: boolean}>>({status: 'loading'});
+  const onlyHere = useOnlyHere();
   const [attempt, setAttempt] = useState(0);
   const [creating, setCreating] = useState(false);
   useEffect(() => {
@@ -52,7 +54,7 @@ export function ObjectManager({client, onNavigate, headingRef}: {client: Objects
     {(load.status === 'unavailable' || load.status === 'missing') && <div className="object-page__state"><Alert variant="danger" title="Objects could not be loaded">Try again in a moment.</Alert><Button variant="secondary" onClick={() => setAttempt(value => value + 1)}>Try again</Button></div>}
     {creating && <NewObjectForm client={client} onCancel={() => setCreating(false)} onCreated={object => onNavigate(managerObjectRoute(object.apiName))} />}
     {load.status === 'ready' && !canManage && <Alert variant="info" title="Read-only">You can see the objects you have access to. Ask an administrator with “Manage objects” to change them.</Alert>}
-    {canManage && <AssistantSwitch client={client} />}
+    {canManage && !onlyHere && <AssistantSwitch client={client} />}
     {load.status === 'ready' && load.value.objects.length === 0 && !creating && <EmptyState title="No objects yet" description={canManage ? 'Create a custom object to start keeping records.' : 'Objects you can access will appear here.'} />}
     {load.status === 'ready' && load.value.objects.length > 0 && <div className="object-table-wrap"><table className="object-table">
       <caption className="sr-only">Objects</caption>
@@ -285,6 +287,8 @@ export function ObjectManagerDetail({client, apiName, onNavigate, headingRef}: {
   const [filtering, setFiltering] = useState<string | null>(null);
   const [allowing, setAllowing] = useState<string | null>(null);
   const [securing, setSecuring] = useState<string | null>(null);
+  // Roles, automations and the assistant are a server's (ADR 0024, "Standalone workspaces").
+  const onlyHere = useOnlyHere();
   const [valuing, setValuing] = useState<string | null>(null);
   const object = load.status === 'ready' ? load.value : undefined;
   // Quiet before it starts, so that the same refusal said again is announced again.
@@ -355,7 +359,7 @@ export function ObjectManagerDetail({client, apiName, onNavigate, headingRef}: {
               {object.trackHistory && <td>{canManage
                 ? <input type="checkbox" aria-label={`Track history of ${field.label}`} checked={field.trackHistory} onChange={event => void toggleHistory(field, event.target.checked)} />
                 : field.trackHistory ? 'Tracked' : 'Not tracked'}</td>}
-              {canManage && <td><Button size="small" variant="quiet" onClick={() => setSecuring(field.apiName)} aria-label={`Access to ${field.label}`}>Access</Button>{isReference(field.type) && <Button size="small" variant="quiet" onClick={() => setFiltering(field.apiName)} aria-label={`Lookup filter of ${field.label}`}>Filter</Button>}{field.type === 'related_to' && <Button size="small" variant="quiet" onClick={() => setAllowing(field.apiName)} aria-label={`Objects ${field.label} can point to`}>Objects</Button>}{field.type === 'picklist' && field.origin === 'workspace' && <Button size="small" variant="quiet" onClick={() => setValuing(field.apiName)} aria-label={`Values of ${field.label}`}>Values</Button>}{field.origin === 'workspace' && <DeleteButton deletion={deletion} item={field} itemKey={field.apiName} name={field.label} />}</td>}
+              {canManage && <td>{!onlyHere && <Button size="small" variant="quiet" onClick={() => setSecuring(field.apiName)} aria-label={`Access to ${field.label}`}>Access</Button>}{isReference(field.type) && <Button size="small" variant="quiet" onClick={() => setFiltering(field.apiName)} aria-label={`Lookup filter of ${field.label}`}>Filter</Button>}{field.type === 'related_to' && <Button size="small" variant="quiet" onClick={() => setAllowing(field.apiName)} aria-label={`Objects ${field.label} can point to`}>Objects</Button>}{field.type === 'picklist' && field.origin === 'workspace' && <Button size="small" variant="quiet" onClick={() => setValuing(field.apiName)} aria-label={`Values of ${field.label}`}>Values</Button>}{field.origin === 'workspace' && <DeleteButton deletion={deletion} item={field} itemKey={field.apiName} name={field.label} />}</td>}
             </tr>)}
           </tbody>
         </table></div>
@@ -367,13 +371,13 @@ export function ObjectManagerDetail({client, apiName, onNavigate, headingRef}: {
       {canManage && <ValidationRules client={client} object={object} deletion={ruleDeletion} onNotice={announce} />}
       {canManage && <QuickActions client={client} object={object} deletion={actionDeletion} onNotice={announce} onChanged={() => setActionsRevision(value => value + 1)} />}
       {canManage && client.actionMessages && <ActionMessages client={client} object={object} />}
-      {canManage && <Automations client={client} object={object} deletion={automationDeletion} onNotice={announce} />}
-      {canManage && <AssistantAccess client={client} object={object} onNotice={announce} actionsRevision={actionsRevision} />}
+      {canManage && !onlyHere && <Automations client={client} object={object} deletion={automationDeletion} onNotice={announce} />}
+      {canManage && !onlyHere && <AssistantAccess client={client} object={object} onNotice={announce} actionsRevision={actionsRevision} />}
       {canManage && <RecordAccessSettings client={client} object={object} onSaved={message => { announce(message); retry(); }} />}
       {canManage && <NotesSetting client={client} object={object} onSaved={message => { announce(message); retry(); }} />}
       {canManage && <PathSettings client={client} object={object} onSaved={message => { announce(message); retry(); }} />}
       {canManage && <CalendarSettings client={client} object={object} onSaved={message => { announce(message); retry(); }} />}
-      {canManage && <ObjectPermissions client={client} object={object} />}
+      {canManage && !onlyHere && <ObjectPermissions client={client} object={object} />}
     </>}
   </div>;
 }

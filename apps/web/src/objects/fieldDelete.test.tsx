@@ -5,14 +5,17 @@ import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {LanguageProvider} from '../i18n/LanguageProvider';
 import {createFixtureObjectsClient, createObjectsApiClient, ObjectsApiError, type ObjectsClient} from './api';
 import {useFieldDelete} from './FieldDelete';
+import {OnlyHereContext} from '../shell/onlyHere';
 import {ObjectManagerDetail} from './ObjectManager';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
+let onlyHere = false;
 let root: Root;
 let container: HTMLDivElement;
 let clock: number;
 beforeEach(() => {
+  onlyHere = false;
   clock = 0;
   vi.spyOn(performance, 'now').mockImplementation(() => clock);
   container = document.createElement('div');
@@ -57,7 +60,7 @@ async function open(files: number | Error, {language = 'en-GB', quickActions = 0
   return {client, version: created.version, ...mocks};
 }
 async function show(client: ObjectsClient, language = 'en-GB') {
-  await act(async () => { root.render(<LanguageProvider preferred={[language]}><ObjectManagerDetail client={client} apiName="custom:project" onNavigate={() => undefined} /></LanguageProvider>); });
+  await act(async () => { root.render(<LanguageProvider preferred={[language]}><OnlyHereContext.Provider value={onlyHere}><ObjectManagerDetail client={client} apiName="custom:project" onNavigate={() => undefined} /></OnlyHereContext.Provider></LanguageProvider>); });
   await vi.waitFor(async () => { await settle(); if (!button(`Delete ${label}`)) throw new Error('not yet'); });
 }
 const ask = () => press(`Delete ${label}`);
@@ -91,6 +94,13 @@ describe('deleting a field asks first', () => {
     await open(1240);
     await ask();
     expect(says()).toEqual([`Delete the field “${label}”?`, '1,240 files go with it, and are erased after 15 days.', `${values} ${undo}`, 'Delete field', 'Cancel']);
+  });
+
+  it('gives no exact day in a workspace kept only on this device, which erases them on its own date', async () => {
+    onlyHere = true;
+    await open(2);
+    await ask();
+    expect(says()[1]).toBe('2 files go with it, and are erased after at least 15 days.');
   });
 
   it('says so when they could not be counted, claims nothing, and can still be answered', async () => {
