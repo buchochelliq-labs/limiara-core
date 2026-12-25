@@ -434,8 +434,15 @@ slice 1.
 The language's entry in `catalogues.json` states it as `firstDayOfWeek`,
 counted as `Intl` does from 1 for Monday, and it applies whatever region
 the device has. An entry's day is not inherited: a regional catalogue,
-such as `pt-BR` when it ships, states its own or keeps its region's.
-Every other language keeps the first day of its format locale. The query
+such as `pt-BR` when it ships, states its own or keeps its region's. In
+every other language the region of the format locale decides, from CLDR's
+week data, with one exception: Portugal's week starts on Monday, so
+English with the region Portugal has Monday and English with the region US
+has Sunday. With no region known, the language's likeliest region
+decides, which for English is the US. Until the native side hands over
+the iPhone's Region, the web view knows only the region in the first
+language iOS shows it, which can differ from that setting.
+The query
 language's `THIS_WEEK`, `LAST_WEEK` and `NEXT_WEEK` start on Monday for
 every member, whatever the language.)*
 

@@ -1,3 +1,4 @@
+import {createRequire} from 'node:module';
 import {afterAll, afterEach, beforeAll, describe, expect, it, vi} from 'vitest';
 import type {ObjectDescription, ObjectField} from './api';
 import {calendarFixtureObject, DUE_ON, ENDS_AT, STARTS_AT} from './calendarFixture';
@@ -30,6 +31,28 @@ describe('the first day of the week', () => {
     // A language with no catalogue, Brazilian Portuguese for now, takes nothing from Portuguese.
     expect(firstDayOfWeek('pt-BR', 'pt-BR')).toBe(0);
     expect(firstDayOfWeek('ar-EG', 'constructor')).toBe(6);
+  });
+
+  it('is Monday in Portugal in every language, unlike CLDR, and the region\'s own elsewhere', () => {
+    for (const locale of ['en-PT', 'pt-PT', 'fr-PT', 'en-Latn-PT']) expect(firstDayOfWeek(locale, 'en')).toBe(1);
+    expect(firstDayOfWeek('en', 'en')).toBe(0);
+    expect(firstDayOfWeek('en-EG', 'en')).toBe(6);
+    expect(firstDayOfWeek('en-BR', 'en')).toBe(0);
+  });
+
+  it('agrees with the pinned CLDR week data in every region but Portugal where the engine has no week info', () => {
+    const days = createRequire(import.meta.url)('cldr-core/supplemental/weekData.json') as {supplemental: {weekData: {firstDay: Record<string, string>}}};
+    const proto = Intl.Locale.prototype as unknown as Record<string, unknown>;
+    const kept = ['weekInfo', 'getWeekInfo'].map(name => [name, Object.getOwnPropertyDescriptor(proto, name)] as const);
+    for (const [name] of kept) Object.defineProperty(proto, name, {configurable: true, value: undefined});
+    try {
+      const regions = Object.entries(days.supplemental.weekData.firstDay).filter(([region]) => /^[A-Z]{2}$/.test(region));
+      expect(regions.length).toBeGreaterThan(100);
+      const differ = regions.filter(([region, day]) => firstDayOfWeek(`en-${region}`) !== ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].indexOf(day)).map(([region]) => region);
+      expect(differ).toEqual(['PT']);
+    } finally {
+      for (const [name, descriptor] of kept) if (descriptor) Object.defineProperty(proto, name, descriptor); else Reflect.deleteProperty(proto, name);
+    }
   });
 
   it('falls back to the region where the engine has no week info', () => {

@@ -148,8 +148,11 @@ that is. Daylight-saving changes never move an entry to another day.
 The first day of the week, the 12- or 24-hour clock, and month and day
 names come from the member's locale through the browser's `Intl` support
 (its week information, with a fallback by region where a browser has
-none). A language can state its own first day of the week instead: in
-Portuguese it is Monday (ADR 0042 §7). The calendar's own words are whole sentences with named values and
+none). The first day of the week differs from that in two cases: it is
+Monday in Portuguese, whatever the region, and Monday in every language
+where the region is Portugal (ADR 0042 §7). The region is the one the
+browser's language names; on the iPhone that is not always the Region
+chosen in iOS Settings. The calendar's own words are whole sentences with named values and
 plural forms, ready for translation. Its layout uses logical (start and
 end) properties, so in a right-to-left page the grid, the
 previous and next arrows and arrow-key navigation follow the reading
