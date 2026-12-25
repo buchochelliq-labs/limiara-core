@@ -27,7 +27,7 @@ export type MapView = {frame: MapFrame; covered: boolean; /** The record whose p
 export type MapUnread = 'loading' | 'locked' | 'not_available' | 'failed';
 
 /** Why the phone has no position for an address without saved coordinates (ADR 0046 §4.4). */
-export type MapMissing = 'looking' | 'not_found' | 'waiting' | 'off' | 'undecided' | 'over';
+export type MapMissing = 'looking' | 'not_found' | 'waiting' | 'off' | 'undecided';
 
 /** The map as the shell answers it. */
 export type MapAnswer = {
@@ -94,7 +94,7 @@ const ids = (value: unknown): string[] => Array.isArray(value) ? value.filter((i
 
 const unreads: readonly MapUnread[] = ['loading', 'locked', 'not_available', 'failed'];
 
-const missings: readonly MapMissing[] = ['looking', 'not_found', 'waiting', 'off', 'undecided', 'over'];
+const missings: readonly MapMissing[] = ['looking', 'not_found', 'waiting', 'off', 'undecided'];
 const missingFrom = (value: unknown): Record<string, MapMissing> => Object.fromEntries(Object.entries(record(value)).flatMap(([id, why]) => {
   const known = missings.find(reason => reason === why);
   return known ? [[id, known]] : [];

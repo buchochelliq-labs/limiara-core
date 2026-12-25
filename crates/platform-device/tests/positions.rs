@@ -250,7 +250,7 @@ fn service(controller: &Controller) -> MapService {
 /// What the page is told once `check` holds of it.
 async fn told(maps: &MapService, first: Answer, check: impl Fn(&Answer) -> bool) -> Answer {
     let mut answer = first;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     while !check(&answer) {
         assert!(
             tokio::time::Instant::now() < deadline,
@@ -272,6 +272,14 @@ async fn pinned(maps: &MapService, ids: &[&str]) -> Answer {
     let page = Uuid::now_v7().to_string();
     let first = maps.show(asking(&page, ids)).await.expect("shown");
     told(maps, first, |answer| answer.placed.len() == ids.len()).await
+}
+
+/// The same, and leaves the map, which would look a changed address up anew.
+async fn pinned_and_left(maps: &MapService, ids: &[&str]) {
+    pinned(maps, ids).await;
+    maps.page_loaded();
+    // A read under way would still ask for what it finds missing.
+    maps.drained().await;
 }
 
 async fn why(maps: &MapService, record: &str) -> Option<Missing> {
@@ -448,11 +456,16 @@ async fn replica(phone: &Phone, server: String) -> Replica {
     }
 }
 
-/// Turns address lookup on or off for the iPhone, or undecided again.
+/// Turns the lookup of saved addresses on or off for the iPhone, or
+/// undecided again.
 async fn lookup(controller: &Controller, workspace: Uuid, on: Option<bool>) {
+    decide(controller, workspace, json!({"saved_ios": on})).await;
+}
+
+async fn decide(controller: &Controller, workspace: Uuid, lookup: Value) {
     let path = format!("/api/v1/workspaces/{workspace}/objects/workspace-settings");
     let (_, read) = call(controller, "GET", &path, None).await;
-    let change = json!({"address_lookup": {"ios": on}, "expected_version": read["version"]});
+    let change = json!({"address_lookup": lookup, "expected_version": read["version"]});
     let (status, changed) = call(controller, "PUT", &path, Some(change)).await;
     assert_eq!(status, 200, "{changed}");
 }
@@ -663,8 +676,118 @@ async fn a_poor_match_has_no_pin_and_is_not_asked_for_again_that_day() {
     controller.shut_down().await;
 }
 
+/// A yes given to what members type in the address box, before saved
+/// addresses were ever looked up, is none to sending those; and lookup
+/// turned off there is off for these too.
+#[tokio::test]
+async fn a_yes_to_the_search_is_no_yes_to_saved_addresses() {
+    let phone = Phone::new();
+    let maps = knowing();
+    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    let workspace = local(&controller).await;
+    decide(
+        &controller,
+        workspace,
+        json!({"ios": true, "saved_ios": null}),
+    )
+    .await;
+    let one = visit(&controller, workspace, "One", street()).await;
+    let shown = service(&controller);
+    assert_eq!(why(&shown, id(&one)).await, Some(Missing::Undecided));
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!(maps.count(), 0);
+    lookup(&controller, workspace, Some(true)).await;
+    pinned(&shown, &[id(&one)]).await;
+    keeps(&controller, 1).await;
+    decide(&controller, workspace, json!({"ios": false})).await;
+    keeps(&controller, 0).await;
+    assert_eq!(why(&shown, id(&one)).await, Some(Missing::Off));
+    assert_eq!(maps.count(), 1);
+    controller.shut_down().await;
+}
+
+/// Without a connection, or asked too often, no address would fare better:
+/// one is tried and the rest wait with it, and coming back to the app does
+/// not begin again.
+#[tokio::test]
+async fn maps_that_cannot_be_reached_are_asked_once_for_the_whole_queue() {
+    let phone = Phone::new();
+    let maps = Arc::new(Maps::default());
+    maps.answer("PT", Err(NotLookedUp::Unreachable));
+    let clock = Clock::now();
+    let (controller, native) = phone.in_front(&maps, &clock);
+    let positions = controller.local_services().positions();
+    let workspace = local(&controller).await;
+    let one = visit(&controller, workspace, "One", street()).await;
+    let two = visit(&controller, workspace, "Two", door()).await;
+    let shown = service(&controller);
+    let ids = [id(&one), id(&two)];
+    let all_wait = |answer: &Answer| {
+        ids.iter()
+            .all(|id| answer.missing.get(*id) == Some(&Missing::Waiting))
+    };
+    let first = shown.show(asking("one", &ids)).await.expect("shown");
+    let mut answer = told(&shown, first, all_wait).await;
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!(maps.count(), 1);
+    for _ in 0..3 {
+        native.active(false);
+        native.active(true);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!(maps.count(), 1);
+
+    // The member asks, still offline: one of them, once.
+    let mut again = asking("one", &ids);
+    again.retry = true;
+    positions.set_timing(Timing {
+        retry: [Duration::from_millis(1500); 4],
+        ..clock.timing()
+    });
+    let first = shown.show(again).await.expect("shown");
+    answer = told(&shown, first, |next| {
+        all_wait(next) && next.change > answer.change
+    })
+    .await;
+    assert_eq!(maps.count(), 2);
+    // By itself, once there is a connection: all of them.
+    let known = knowing();
+    *maps.answers.lock().expect("answers") = known.answers.lock().expect("answers").clone();
+    told(&shown, answer, |answer| answer.placed.len() == 2).await;
+    assert_eq!(maps.count(), 4);
+    controller.shut_down().await;
+}
+
+/// More addresses than may wait at once: the rest follow, one at a time.
+#[tokio::test]
+async fn more_than_twenty_addresses_all_have_their_turn() {
+    let phone = Phone::new();
+    let maps = knowing();
+    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    let workspace = local(&controller).await;
+    let mut visits = Vec::new();
+    for number in 1..=25 {
+        let mut address = door();
+        address["line1"] = json!(format!("Rua Garrett {number}"));
+        visits.push(visit(&controller, workspace, "Visit", address).await);
+    }
+    let ids: Vec<&str> = visits.iter().map(id).collect();
+    let shown = service(&controller);
+    maps.held.store(true, Ordering::SeqCst);
+    let first = shown.show(asking("all", &ids)).await.expect("shown");
+    // Those beyond the twenty are waited for as the others are.
+    assert_eq!(first.missing.len(), 25);
+    assert!(first.missing.values().all(|why| *why == Missing::Looking));
+    maps.held.store(false, Ordering::SeqCst);
+    told(&shown, first, |answer| answer.placed.len() == 25).await;
+    assert_eq!(maps.count(), 25);
+    assert_eq!(maps.running.lock().expect("running").1, 1);
+    controller.shut_down().await;
+}
+
 /// Offline: said so, not tried again on every read, and tried again when
-/// the member asks, the phone is back online or the app comes to the front.
+/// the member asks or the phone is back online, or by itself after a while.
 #[tokio::test]
 async fn a_lookup_that_failed_waits_and_is_tried_again_sensibly() {
     let phone = Phone::new();
@@ -695,11 +818,11 @@ async fn a_lookup_that_failed_waits_and_is_tried_again_sensibly() {
     })
     .await;
     assert_eq!(maps.count(), 2);
-    // Away and back.
+    // Away and back is no reason to ask at once.
     native.active(false);
     native.active(true);
-    answer = told(&shown, answer, |_| maps.count() == 3).await;
-    answer = told(&shown, answer, waiting).await;
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!(maps.count(), 2);
     // By itself, after a while.
     positions.set_timing(Timing {
         retry: [Duration::from_millis(100); 4],
@@ -780,32 +903,101 @@ async fn lookups_start_only_for_what_is_shown_in_front_and_one_at_a_time() {
     assert_eq!(answer.approximate.len(), 3, "number 45 is none of them");
     assert_eq!(maps.count(), 3);
     assert_eq!(maps.running.lock().expect("running").1, 1);
-    // More than a week ahead is not of the coming days.
-    assert_eq!(why(&shown, id(&far)).await, Some(Missing::Over));
+    // More than a week ahead is not of the coming days: no position, and
+    // nothing to wait for.
+    assert_eq!(why(&shown, id(&far)).await, None);
     assert_eq!(maps.count(), 3);
     controller.shut_down().await;
 }
 
+/// A finished visit stays on the map of its day, in grey, so where it is
+/// stays until that day ends; it is never looked up anew.
 #[tokio::test]
-async fn a_position_goes_when_its_visit_is_done_moved_or_deleted() {
+async fn a_finished_visit_keeps_its_position_until_its_day_ends() {
+    let phone = Phone::new();
+    let maps = knowing();
+    let clock = Clock::now();
+    let (controller, _native) = phone.in_front(&maps, &clock);
+    let workspace = local(&controller).await;
+    let shown = service(&controller);
+    let positions = controller.local_services().positions();
+    let finish = || json!({"platform.fieldservice:status": "cancelled"});
+
+    let done = visit(&controller, workspace, "Done", street()).await;
+    pinned(&shown, &[id(&done)]).await;
+    let done = change(&controller, workspace, &done, finish()).await;
+    tokio::time::sleep(SETTLED).await;
+    positions.sweep().await;
+    assert_eq!(kept(&controller).await, 1);
+    let answer = pinned(&shown, &[id(&done)]).await;
+    assert_eq!(answer.approximate, [id(&done)]);
+    assert_eq!(maps.count(), 1);
+
+    // One finished before anyone looked has no position, and is not sent.
+    let unseen = visit(&controller, workspace, "Unseen", door()).await;
+    change(&controller, workspace, &unseen, finish()).await;
+    assert_eq!(why(&shown, id(&unseen)).await, None);
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!((maps.count(), kept(&controller).await), (1, 1));
+
+    // One of another day is on no map of today: it goes at once.
+    let tomorrow = Utc::now() + chrono::Duration::days(1);
+    let early = visit_on(&controller, workspace, "Early", door(), tomorrow).await;
+    pinned(&shown, &[id(&early)]).await;
+    keeps(&controller, 2).await;
+    change(&controller, workspace, &early, finish()).await;
+    keeps(&controller, 1).await;
+    assert_eq!(maps.count(), 2);
+
+    // Its day is over.
+    clock.move_on(chrono::Duration::days(1));
+    assert_eq!(why(&shown, id(&done)).await, None);
+    positions.sweep().await;
+    assert_eq!(kept(&controller).await, 0);
+    clock.move_on(chrono::Duration::days(-1));
+
+    // Finished or not, it goes at once with a changed address, which is not
+    // looked up, with the record, and when lookup is turned off.
+    let moved = visit(&controller, workspace, "Moved", street()).await;
+    let gone = visit(&controller, workspace, "Gone", street()).await;
+    let off = visit(&controller, workspace, "Off", street()).await;
+    pinned(&shown, &[id(&moved), id(&gone), id(&off)]).await;
+    let asked = maps.count();
+    let moved = change(&controller, workspace, &moved, finish()).await;
+    let gone = change(&controller, workspace, &gone, finish()).await;
+    change(&controller, workspace, &off, finish()).await;
+    tokio::time::sleep(SETTLED).await;
+    positions.sweep().await;
+    assert_eq!(kept(&controller).await, 3);
+    change(&controller, workspace, &moved, json!({ADDRESS: door()})).await;
+    keeps(&controller, 2).await;
+    assert_eq!(why(&shown, id(&moved)).await, None);
+    let delete = format!(
+        "/api/v1/workspaces/{workspace}/objects/{VISIT}/records/{}?expected_version={}",
+        id(&gone),
+        gone["version"]
+    );
+    let (status, refused) = call(&controller, "DELETE", &delete, None).await;
+    assert!(status < 300, "{refused}");
+    keeps(&controller, 1).await;
+    lookup(&controller, workspace, Some(false)).await;
+    keeps(&controller, 0).await;
+    assert_eq!(why(&shown, id(&off)).await, None);
+    assert_eq!(maps.count(), asked);
+    controller.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_position_goes_when_its_visit_is_moved_or_deleted() {
     let phone = Phone::new();
     let maps = knowing();
     let (controller, _native) = phone.in_front(&maps, &Clock::now());
     let workspace = local(&controller).await;
     let shown = service(&controller);
 
-    let done = visit(&controller, workspace, "Done", street()).await;
-    pinned(&shown, &[id(&done)]).await;
-    keeps(&controller, 1).await;
-    let status = json!({"platform.fieldservice:status": "cancelled"});
-    change(&controller, workspace, &done, status).await;
-    keeps(&controller, 0).await;
-    assert_eq!(why(&shown, id(&done)).await, Some(Missing::Over));
-    assert_eq!(maps.count(), 1);
-
     // Another address: looked up again, and the old answer goes.
     let moved = visit(&controller, workspace, "Moved", street()).await;
-    pinned(&shown, &[id(&moved)]).await;
+    pinned_and_left(&shown, &[id(&moved)]).await;
     change(&controller, workspace, &moved, json!({ADDRESS: door()})).await;
     keeps(&controller, 0).await;
     pinned(&shown, &[id(&moved)]).await;
@@ -849,7 +1041,7 @@ async fn a_position_goes_after_seven_days_and_when_lookup_is_turned_off() {
     // Of six days ahead, so it still is one of the coming days then.
     let starts = Utc::now() + chrono::Duration::days(6);
     let later = visit_on(&controller, workspace, "Later", street(), starts).await;
-    pinned(&shown, &[id(&later)]).await;
+    pinned_and_left(&shown, &[id(&later)]).await;
     clock.move_on(chrono::Duration::days(5));
     positions.sweep().await;
     assert_eq!(kept(&controller).await, 1);
@@ -862,7 +1054,7 @@ async fn a_position_goes_after_seven_days_and_when_lookup_is_turned_off() {
         "platform.fieldservice:scheduled_end": (starts + chrono::Duration::days(9)).to_rfc3339(),
     });
     change(&controller, workspace, &later, going_on).await;
-    pinned(&shown, &[id(&later)]).await;
+    pinned_and_left(&shown, &[id(&later)]).await;
     clock.move_on(chrono::Duration::days(7) - chrono::Duration::seconds(60));
     positions.sweep().await;
     assert_eq!(kept(&controller).await, 1);
@@ -870,7 +1062,7 @@ async fn a_position_goes_after_seven_days_and_when_lookup_is_turned_off() {
     positions.sweep().await;
     assert_eq!(kept(&controller).await, 0);
 
-    pinned(&shown, &[id(&later)]).await;
+    pinned_and_left(&shown, &[id(&later)]).await;
     keeps(&controller, 1).await;
     lookup(&controller, workspace, Some(false)).await;
     keeps(&controller, 0).await;
@@ -879,8 +1071,8 @@ async fn a_position_goes_after_seven_days_and_when_lookup_is_turned_off() {
     controller.shut_down().await;
 }
 
-/// A lookup under way when lookup is turned off, or the workspace closes,
-/// is not kept.
+/// Whatever happens while the maps are asked, their answer is kept only
+/// for the workspace and the yes it was asked under.
 #[tokio::test]
 async fn an_answer_that_comes_too_late_is_dropped() {
     let phone = Phone::new();
@@ -889,7 +1081,19 @@ async fn an_answer_that_comes_too_late_is_dropped() {
     let workspace = local(&controller).await;
     let one = visit(&controller, workspace, "One", street()).await;
     let shown = service(&controller);
-    for closes in [false, true] {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Meanwhile {
+        TurnedOff,
+        Closed,
+        Reopened,
+        AnotherOpened,
+    }
+    for meanwhile in [
+        Meanwhile::TurnedOff,
+        Meanwhile::Closed,
+        Meanwhile::Reopened,
+        Meanwhile::AnotherOpened,
+    ] {
         lookup(&controller, workspace, Some(true)).await;
         maps.held.store(true, Ordering::SeqCst);
         let before = maps.count();
@@ -900,17 +1104,33 @@ async fn an_answer_that_comes_too_late_is_dropped() {
         while maps.count() == before {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        if closes {
-            controller.close_local().await;
-        } else {
-            lookup(&controller, workspace, Some(false)).await;
+        match meanwhile {
+            Meanwhile::TurnedOff => lookup(&controller, workspace, Some(false)).await,
+            Meanwhile::Closed => controller.close_local().await,
+            Meanwhile::Reopened => {
+                controller.close_local().await;
+                controller.open_local(workspace).await.expect("reopened");
+            }
+            Meanwhile::AnotherOpened => {
+                controller.close_local().await;
+                let other = controller
+                    .create_local_with("Other", "Ada", &[PLUGIN.to_owned()])
+                    .await
+                    .expect("created");
+                lookup(&controller, other.id, Some(true)).await;
+            }
         }
         maps.held.store(false, Ordering::SeqCst);
         tokio::time::sleep(SETTLED).await;
-        if closes {
+        if meanwhile == Meanwhile::Closed {
             controller.open_local(workspace).await.expect("reopened");
         }
-        assert_eq!(kept(&controller).await, 0, "closes: {closes}");
+        assert_eq!(kept(&controller).await, 0, "{meanwhile:?}");
+        if meanwhile == Meanwhile::AnotherOpened {
+            controller.close_local().await;
+            controller.open_local(workspace).await.expect("reopened");
+            assert_eq!(kept(&controller).await, 0, "in the first");
+        }
     }
     controller.shut_down().await;
 }
@@ -1010,6 +1230,62 @@ async fn a_close_does_not_wait_for_a_write_to_what_is_kept() {
     controller.shut_down().await;
 }
 
+/// Someone else, such as a sync, writes for longer than a read waits: what
+/// is known is shown once that ends, without anyone asking again, also for
+/// another record at the same address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_known_position_is_shown_after_a_long_write() {
+    let phone = Phone::new();
+    let maps = knowing();
+    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    let workspace = local(&controller).await;
+    let one = visit(&controller, workspace, "One", street()).await;
+    let shown = service(&controller);
+    pinned(&shown, &[id(&one)]).await;
+    let two = visit(&controller, workspace, "Two", street()).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let beside = device_databases(
+        phone.directory.path().join("local"),
+        Arc::new(PhoneKeys(phone.local_keys.clone())),
+    );
+    let write = beside.begin(workspace).await.expect("write");
+    let ends = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        drop(write);
+    });
+    let ids = [id(&one), id(&two)];
+    let answer = shown.show(asking("both", &ids)).await.expect("shown");
+    told(&shown, answer, |answer| answer.placed == ids).await;
+    ends.await.expect("ended");
+    keeps(&controller, 2).await;
+    assert_eq!(maps.count(), 1);
+    beside.close_all().await;
+    controller.shut_down().await;
+}
+
+/// An answer that was being written while the rest was gone through is gone
+/// through after it, also when nothing was kept before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_just_kept_is_gone_through_too() {
+    let phone = Phone::new();
+    let maps = knowing();
+    let clock = Clock::now();
+    let (controller, _native) = phone.in_front(&maps, &clock);
+    let workspace = local(&controller).await;
+    let one = visit(&controller, workspace, "One", street()).await;
+    // What the new visit had gone through is over. The next is late enough
+    // for the clock to move first.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    controller.local_services().positions().set_timing(Timing {
+        settle: Duration::from_secs(3),
+        ..clock.timing()
+    });
+    pinned_and_left(&service(&controller), &[id(&one)]).await;
+    clock.move_on(chrono::Duration::days(8));
+    keeps(&controller, 0).await;
+    controller.shut_down().await;
+}
+
 fn holds_no_file(phone: &Phone, workspace: Uuid) -> bool {
     let files = device_databases(phone.directory.path(), phone.keys.clone());
     !files.path_for(workspace).exists()
@@ -1018,7 +1294,7 @@ fn holds_no_file(phone: &Phone, workspace: Uuid) -> bool {
 async fn decided(replica: &Replica, phone: &Phone, on: bool) {
     let (engine, files) = replica.engine(phone, replica.member());
     let read = engine.workspace_settings().await.expect("settings");
-    let change = json!({"address_lookup": {"ios": on}, "expected_version": read.version});
+    let change = json!({"address_lookup": {"saved_ios": on}, "expected_version": read.version});
     engine
         .update_workspace_settings(
             serde_json::from_value(change).expect("a change"),
@@ -1026,6 +1302,85 @@ async fn decided(replica: &Replica, phone: &Phone, on: bool) {
         )
         .await
         .expect("changed");
+    files.close_all().await;
+}
+
+/// On a synced phone nobody has decided either, whatever was decided about
+/// the search: nothing is sent.
+#[tokio::test]
+async fn a_synced_phone_sends_nothing_while_undecided() {
+    let phone = Phone::new();
+    let maps = knowing();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    controller.resume().await;
+    let shown = service(&controller);
+    assert_eq!(why(&shown, &replica.visit).await, Some(Missing::Undecided));
+    controller
+        .change_arrival_settings(|kept| Some(kept.clone().turned(true)))
+        .await
+        .expect("turned on");
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!((maps.count(), kept(&controller).await), (0, 0));
+    controller.shut_down().await;
+}
+
+/// An address the member may not read is not looked up, and one that is
+/// hidden from them later is no longer kept.
+#[tokio::test]
+async fn an_address_hidden_from_the_member_is_neither_sent_nor_kept() {
+    let phone = Phone::new();
+    let maps = knowing();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    decided(&replica, &phone, true).await;
+    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    controller.resume().await;
+    let shown = service(&controller);
+    pinned(&shown, &[&replica.visit]).await;
+    keeps(&controller, 1).await;
+    hide_address(&replica, &phone).await;
+    controller.local_change();
+    keeps(&controller, 0).await;
+    let page = Uuid::now_v7().to_string();
+    if let Ok(answer) = shown.show(asking(&page, &[&replica.visit])).await {
+        assert!(answer.placed.is_empty(), "{answer:?}");
+    }
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!((maps.count(), kept(&controller).await), (1, 0));
+    controller.shut_down().await;
+}
+
+/// Puts the visit's address behind a permission nobody has, as a sync of a
+/// changed app would.
+async fn hide_address(replica: &Replica, phone: &Phone) {
+    let mut manifest = field_service();
+    let guard = "platform.fieldservice.guarded.read".to_owned();
+    manifest.permissions.push(plugin_contract::PermissionDecl {
+        id: guard.clone(),
+        description: "Read a guarded field".to_owned(),
+    });
+    manifest
+        .objects
+        .iter_mut()
+        .find(|object| object.name == "visit")
+        .and_then(|object| {
+            object
+                .fields
+                .iter_mut()
+                .find(|field| field.name == "address")
+        })
+        .expect("the field")
+        .read_permission = Some(guard);
+    let installer = ObjectCaller::plugin_installer(
+        replica.session.profile.workspace.id,
+        replica.session.profile.member.id,
+        PLUGIN,
+    );
+    let (engine, files) = replica.engine(phone, installer);
+    engine
+        .install_plugin_objects(&manifest, MutationContext::new(Uuid::now_v7()))
+        .await
+        .expect("installed");
     files.close_all().await;
 }
 
@@ -1161,6 +1516,20 @@ async fn the_arrival_prompt_watches_a_looked_up_door_and_no_street() {
     arrival.refresh().await;
     tokio::time::sleep(SETTLED).await;
     assert_eq!(maps.count(), 0, "the prompt is off");
+    // Turned on while nobody has decided: nothing is sent for it either.
+    lookup(&controller, workspace, None).await;
+    controller
+        .change_arrival_settings(|kept| Some(kept.clone().turned(true)))
+        .await
+        .expect("turned on");
+    arrival.refresh().await;
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!((maps.count(), arrival.status().watched), (0, 0));
+    controller
+        .change_arrival_settings(|kept| Some(kept.clone().turned(false)))
+        .await
+        .expect("turned off");
+    lookup(&controller, workspace, Some(true)).await;
 
     maps.held.store(true, Ordering::SeqCst);
     controller

@@ -11,17 +11,21 @@
 //!   ([`crate::maps`]) and the arrival prompt they turned on
 //!   ([`crate::arrival`]) ask for the records they show; nothing else does,
 //!   and nothing is looked up ahead of them.
-//! - **Only with a yes.** The workspace's address lookup setting must say
-//!   yes for this platform. One nobody has decided is not a yes here.
+//! - **Only with a yes** of its own to looking up saved addresses on this
+//!   platform ([`platform_objects::AddressLookup::saved`]). A yes to looking
+//!   up what members type is none to this, and neither is no decision.
 //! - **Only what the member may read**, read through the engine as the
 //!   member, once more just before it is sent and before it is kept, and
 //!   only for records of the coming days that are not finished.
 //! - **Only in front, one at a time**, at most [`MAX_WAITING`] waiting, under
-//!   the shell's own pause, rate and daily cap ([`PositionSource`]).
+//!   the shell's own pause, rate and daily cap ([`PositionSource`]). Maps
+//!   that cannot be reached hold all of them back, not one after another.
 //! - **Only an honest answer** is a position ([`found::judge`]).
 //! - **Kept no longer than needed**: gone after [`KEEP_DAYS`] days, when the
-//!   record is finished, deleted, moved, given coordinates or no longer the
-//!   member's to read, when lookup is turned off, and with the workspace.
+//!   day of a finished record ends, when the record is deleted, moved, given
+//!   coordinates or no longer the member's to read, when lookup is turned
+//!   off, and with the workspace. A finished record stays on the map of its
+//!   day, but nothing is looked up for it any more.
 //!
 //! No position reaches the engine, a record, the page, an export or a log.
 //! Without a [`PositionSource`] nothing is looked up or answered: an address
@@ -65,7 +69,10 @@ pub enum NotLookedUp {
     TooFast,
     /// Today's are used up.
     DailyLimit,
-    /// The maps did not answer, such as without a connection.
+    /// The maps cannot be asked now, whatever the address: there is no
+    /// connection, they do not answer, or they were asked too often.
+    Unreachable,
+    /// The maps answered with an error for this one.
     Failed,
 }
 
@@ -80,7 +87,7 @@ pub trait PositionSource: Send + Sync {
 }
 
 /// What a lookup answered, as it is kept.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Kept {
     At {
         latitude: f64,
@@ -89,6 +96,16 @@ enum Kept {
     },
     /// Nothing honest was found.
     Nothing,
+}
+
+/// Says not where, wherever it is logged.
+impl fmt::Debug for Kept {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::At { precise, .. } => write!(formatter, "At {{ precise: {precise} }}"),
+            Self::Nothing => formatter.write_str("Nothing"),
+        }
+    }
 }
 
 fn is_fresh(kept: &Kept, at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
@@ -121,8 +138,6 @@ pub enum Missing {
     Off,
     /// Nobody has decided about address lookup for this workspace.
     Undecided,
-    /// The record is finished or not of the coming days: none is kept.
-    Over,
 }
 
 /// What is known of where an address is.
@@ -152,12 +167,15 @@ impl fmt::Debug for Known {
 pub struct Timing {
     pub clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
     /// How long after the first, second, third and any later failure in a
-    /// row an address is tried again.
+    /// row an address is tried again, and any address once the maps could
+    /// not be reached.
     pub retry: [Duration; 4],
     /// How long after the daily cap is reached another is tried.
     pub limited: Duration,
     /// How often what is kept is gone through while a workspace is open.
     pub sweep: Duration,
+    /// How long after a change it is, once for a burst of them.
+    pub settle: Duration,
 }
 
 impl Default for Timing {
@@ -167,6 +185,7 @@ impl Default for Timing {
             retry: [30, 120, 600, 1800].map(Duration::from_secs),
             limited: Duration::from_secs(3600),
             sweep: Duration::from_secs(3600),
+            settle: Duration::from_millis(300),
         }
     }
 }
@@ -194,7 +213,10 @@ struct State {
     current: Option<String>,
     working: bool,
     failed: HashMap<String, Failure>,
-    limited: Option<Instant>,
+    /// Until when nothing is looked up, whatever the address.
+    held: Option<Instant>,
+    /// How often in a row the maps could not be reached.
+    unreached: usize,
 }
 
 type Listener = Box<dyn Fn() + Send + Sync>;
@@ -212,6 +234,9 @@ struct Inner {
     /// up then, since a write may wait seconds for another's.
     ended: tokio::sync::watch::Sender<u64>,
     sweeping: AtomicBool,
+    /// Held while an answer is kept and while what is kept is gone through,
+    /// which would otherwise delete an answer that came after it looked.
+    order: tokio::sync::Mutex<()>,
 }
 
 /// The shell's positions service: one for the app's lifetime.
@@ -230,8 +255,6 @@ fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// How long after a change what is kept is gone through, once for a burst.
-const SETTLE: Duration = Duration::from_millis(300);
 /// How long after too many lookups in a second the next is tried.
 const TOO_FAST: Duration = Duration::from_secs(1);
 /// How long closing a workspace waits to delete what is kept.
@@ -253,7 +276,7 @@ fn digest(workspace: Uuid, text: &str) -> String {
 /// What the lookup setting says for `platform`.
 async fn setting(engine: &ObjectService, platform: &str) -> Result<Option<bool>, ObjectError> {
     let settings = engine.workspace_settings().await?;
-    Ok(settings.address_lookup.decision(platform))
+    Ok(settings.address_lookup.saved(platform))
 }
 
 /// What the worker does after one lookup.
@@ -324,6 +347,7 @@ impl PositionService {
                 state.session += 1;
                 state.waiting.clear();
                 state.failed.clear();
+                state.held = None;
                 Some(state.session)
             }
         };
@@ -397,8 +421,8 @@ impl PositionService {
         }
     }
 
-    /// Whether the app is in front now. Lookups begin only while it is, and
-    /// coming back tries again what failed.
+    /// Whether the app is in front now. Lookups begin only while it is.
+    /// Coming back asks again for what waits, and what failed keeps its time.
     pub fn front(&self, front: bool) {
         {
             let mut state = locked(&self.0.state);
@@ -406,7 +430,6 @@ impl PositionService {
                 return;
             }
             state.front = front;
-            state.failed.clear();
             if !front {
                 state.waiting.clear();
                 return;
@@ -420,7 +443,8 @@ impl PositionService {
     pub fn retry(&self) {
         let mut state = locked(&self.0.state);
         state.failed.clear();
-        state.limited = None;
+        state.held = None;
+        state.unreached = 0;
     }
 
     /// The address `wanted` as the member reads it now.
@@ -472,6 +496,7 @@ impl PositionService {
             return nothing();
         };
         let mut known = Vec::with_capacity(wanted.len());
+        let mut unread = false;
         for wanted in wanted {
             let key = Key {
                 object: wanted.object.clone(),
@@ -482,9 +507,14 @@ impl PositionService {
                 Ok(known) => known,
                 Err(error) => {
                     tracing::debug!(%error, "a position was not read");
+                    unread = true;
                     Some(Known::Missing(Missing::Waiting))
                 }
             });
+        }
+        if unread {
+            let session = locked(&self.0.state).session;
+            self.tell_after(self.timing().retry[0], session);
         }
         self.work(source);
         known
@@ -504,11 +534,13 @@ impl PositionService {
         if read.at().is_some() || platform_objects::address::lines(&read.address).is_empty() {
             return Ok(None);
         }
-        if !read.coming {
-            return missing(Missing::Over);
+        if !read.coming && !read.finished_of_today {
+            return Ok(None);
         }
         match decision {
             Some(true) => {}
+            // One that is finished is not looked up in any case.
+            _ if !read.coming => return Ok(None),
             Some(false) => return missing(Missing::Off),
             None => return missing(Missing::Undecided),
         }
@@ -516,20 +548,25 @@ impl PositionService {
             return missing(Missing::NotFound);
         };
         let digest = digest(table.workspace(), &text);
-        match table.find(&key, &digest, self.now()).await? {
-            Some(Kept::Nothing) => return missing(Missing::NotFound),
-            Some(Kept::At {
-                latitude,
-                longitude,
-                precise,
-            }) => {
-                return Ok(Some(Known::At {
+        if let Some((kept, taken_over)) = table.find(&key, &digest, self.now()).await? {
+            if let Some(at) = taken_over {
+                self.take_over(table.clone(), key, digest, kept, at);
+            }
+            return Ok(Some(match kept {
+                Kept::Nothing => Known::Missing(Missing::NotFound),
+                Kept::At {
                     latitude,
                     longitude,
                     precise,
-                }))
-            }
-            None => {}
+                } => Known::At {
+                    latitude,
+                    longitude,
+                    precise,
+                },
+            }));
+        }
+        if !read.coming {
+            return Ok(None);
         }
         let mut state = locked(&self.0.state);
         let now = Instant::now();
@@ -537,7 +574,7 @@ impl PositionService {
             .failed
             .get(&digest)
             .is_some_and(|failure| failure.until > now)
-            || state.limited.is_some_and(|until| until > now);
+            || state.held.is_some_and(|until| until > now);
         if !state.front || held {
             return missing(Missing::Waiting);
         }
@@ -547,6 +584,28 @@ impl PositionService {
             state.waiting.push_back(Waiting { key, digest });
         }
         missing(Missing::Looking)
+    }
+
+    /// Keeps the answer for another record's same address for this one too,
+    /// beside whoever reads it: the write may have to wait.
+    fn take_over(&self, table: Table, key: Key, digest: String, kept: Kept, at: DateTime<Utc>) {
+        let service = self.clone();
+        let session = locked(&self.0.state).session;
+        tokio::spawn(async move {
+            let write = async {
+                let _reading = service.0.gate.read().await;
+                let _ordered = service.0.order.lock().await;
+                // A closed workspace's file is not opened again for this.
+                if locked(&service.0.state).session != session {
+                    return;
+                }
+                if let Err(error) = table.keep(&key, &digest, &kept, at).await {
+                    tracing::debug!(%error, "a known position was not kept for another record");
+                }
+                service.ask_sweep();
+            };
+            service.while_open(write).await;
+        });
     }
 
     /// Goes through what waits, unless something already does.
@@ -637,7 +696,15 @@ impl PositionService {
         let text = {
             let _reading = self.0.gate.read().await;
             match self.still(source, waiting, session).await {
-                Some((_, _, text)) => text,
+                Some((table, _, text)) => {
+                    // Asked for just before the answer to the same address
+                    // was written: it is not sent twice.
+                    let known = table.find(&waiting.key, &waiting.digest, self.now()).await;
+                    if matches!(known, Ok(Some(_))) {
+                        return Next::Told;
+                    }
+                    text
+                }
                 None => return Next::Told,
             }
         };
@@ -653,9 +720,17 @@ impl PositionService {
                 return Next::Stop;
             }
             Err(NotLookedUp::DailyLimit) => {
-                let wait = self.timing().limited;
-                locked(&self.0.state).limited = Some(Instant::now() + wait);
-                self.tell_after(wait, session);
+                self.hold(self.timing().limited, session);
+                return Next::Stop;
+            }
+            Err(NotLookedUp::Unreachable) => {
+                let retry = self.timing().retry;
+                let times = {
+                    let mut state = locked(&self.0.state);
+                    state.unreached += 1;
+                    state.unreached
+                };
+                self.hold(retry[times.min(retry.len()) - 1], session);
                 return Next::Stop;
             }
             Err(NotLookedUp::Failed) => {
@@ -663,6 +738,7 @@ impl PositionService {
                 return Next::Told;
             }
         };
+        locked(&self.0.state).unreached = 0;
         self.while_open(self.answered(source, waiting, session, found))
             .await;
         Next::Told
@@ -677,6 +753,7 @@ impl PositionService {
         found: Option<Found>,
     ) {
         let _reading = self.0.gate.read().await;
+        let _ordered = self.0.order.lock().await;
         let Some((table, address, _)) = self.still(source, waiting, session).await else {
             return;
         };
@@ -697,6 +774,21 @@ impl PositionService {
             return;
         }
         locked(&self.0.state).failed.remove(&waiting.digest);
+        // What went through the table meanwhile may have missed this one.
+        self.ask_sweep();
+    }
+
+    /// Looks nothing up for `wait`, whatever the address.
+    fn hold(&self, wait: Duration, session: u64) {
+        {
+            let mut state = locked(&self.0.state);
+            // Nobody would tell another workspace when it ends.
+            if state.session != session {
+                return;
+            }
+            state.held = Some(Instant::now() + wait);
+        }
+        self.tell_after(wait, session);
     }
 
     fn failed(&self, digest: &str, session: u64) {
@@ -748,8 +840,9 @@ impl PositionService {
             return;
         }
         let service = self.clone();
+        let settle = self.timing().settle;
         runtime.spawn(async move {
-            tokio::time::sleep(SETTLE).await;
+            tokio::time::sleep(settle).await;
             service.0.sweeping.store(false, Ordering::SeqCst);
             service.sweep().await;
         });
@@ -763,6 +856,7 @@ impl PositionService {
 
     async fn sweep_now(&self) {
         let _reading = self.0.gate.read().await;
+        let _ordered = self.0.order.lock().await;
         let (engine, table) = {
             let state = locked(&self.0.state);
             match (&state.engine, &state.table) {
@@ -803,7 +897,7 @@ impl PositionService {
         for row in table.rows().await? {
             let read = self.read(engine, &row.key).await?;
             let stays = read.is_some_and(|read| {
-                read.coming
+                (read.coming || read.finished_of_today)
                     && read.at().is_none()
                     && found::looked_up(&read.address)
                         .is_some_and(|text| digest(table.workspace(), &text) == row.digest)
@@ -822,4 +916,28 @@ fn manifests() -> &'static [plugin_contract::Manifest] {
     static CARRIED: std::sync::OnceLock<Vec<plugin_contract::Manifest>> =
         std::sync::OnceLock::new();
     CARRIED.get_or_init(crate::plugins::bundled_manifests)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_position_is_not_written_where_it_is_logged() {
+        let kept = Kept::At {
+            latitude: 38.71,
+            longitude: -9.14,
+            precise: true,
+        };
+        let known = Known::At {
+            latitude: 38.71,
+            longitude: -9.14,
+            precise: true,
+        };
+        for text in [format!("{kept:?}"), format!("{known:?}")] {
+            assert!(text.contains("precise: true"), "{text}");
+            assert!(!text.contains("38") && !text.contains("9.14"), "{text}");
+        }
+        assert_eq!(format!("{:?}", Kept::Nothing), "Nothing");
+    }
 }

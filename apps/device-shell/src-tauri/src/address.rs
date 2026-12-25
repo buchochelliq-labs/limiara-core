@@ -21,7 +21,8 @@
 //! - **Paced and capped**: at most a few lookups a second, and a daily
 //!   cap for the device's member, counted across restarts. The cap, the
 //!   rate and the pause are configuration ([`Limits`]), read from the
-//!   app's `tauri.conf.json`, never constants in code.
+//!   app's `tauri.conf.json`, never constants in code. One that was never
+//!   sent, such as without a connection, is not counted.
 //! - **Results are untrusted**: each part is trimmed, stripped of control
 //!   characters and cut to the address field's limits, the country is
 //!   checked against ISO 3166-1, and coordinates out of range are dropped.
@@ -31,8 +32,9 @@
 //!   Only today's count is.
 //!
 //! The device's own lookups of the addresses on a map ([`Positions`], ADR
-//! 0046 §4.4) go through the same switch, rate, pause and cap. What they
-//! keep, and for how long, is `platform_device::positions`'s.
+//! 0046 §4.4) go through the same switch, rate, pause and cap. That the
+//! workspace also said yes to those, what they keep and for how long are
+//! `platform_device::positions`'s.
 
 use chrono::{Local, NaiveDate};
 use http::{Method, Request, Response, StatusCode};
@@ -63,14 +65,16 @@ pub const MOST_SUGGESTIONS: usize = 10;
 pub use device_places::Place;
 /// One suggestion, as the platform words it.
 pub use device_places::Suggestion;
+/// Why a lookup failed.
+pub use device_places::{PlacesError, Trouble};
 
 /// Where addresses come from: the phone's maps. Calls block.
 pub trait AddressSource: Send + Sync {
     /// The provider's name, as the step shows it ("Suggestions from Apple
     /// Maps").
     fn provider(&self) -> &'static str;
-    fn suggest(&self, text: &str) -> Result<Vec<Suggestion>, String>;
-    fn find(&self, text: &str) -> Result<Option<Place>, String>;
+    fn suggest(&self, text: &str) -> Result<Vec<Suggestion>, PlacesError>;
+    fn find(&self, text: &str) -> Result<Option<Place>, PlacesError>;
 }
 
 /// What the workspace decided about address lookup on this platform.
@@ -332,6 +336,22 @@ impl Lookups {
         Ok(())
     }
 
+    /// Takes back one counted on `day` that was never sent.
+    fn uncount(&self, day: NaiveDate) {
+        let Ok(mut ledger) = self.ledger.lock() else {
+            return;
+        };
+        if ledger.count.day != day {
+            return;
+        }
+        ledger.count.lookups = ledger.count.lookups.saturating_sub(1);
+        if let Some(file) = &self.file {
+            if let Err(error) = keep(file, &ledger.count) {
+                eprintln!("address lookup: today's count could not be kept: {error}");
+            }
+        }
+    }
+
     /// Answers one request to the lookup routes.
     pub async fn respond(self: &Arc<Self>, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
         if !matches!(*request.method(), Method::GET) {
@@ -412,6 +432,9 @@ impl Lookups {
         match answered {
             Ok(Ok(body)) => crate::json_response(StatusCode::OK, &body),
             Ok(Err(error)) => {
+                if error.trouble == Trouble::NotSent {
+                    self.uncount(today);
+                }
                 eprintln!("address lookup failed: {error}");
                 failed(provider)
             }
@@ -460,8 +483,9 @@ impl PositionSource for Positions {
         let Some(text) = sendable(text) else {
             return Ok(None);
         };
+        let today = Local::now().date_naive();
         self.lookups
-            .admit(Local::now().date_naive(), Instant::now())
+            .admit(today, Instant::now())
             .map_err(|refusal| match refusal {
                 Refusal::TooFast => NotLookedUp::TooFast,
                 Refusal::DailyLimit => NotLookedUp::DailyLimit,
@@ -470,7 +494,15 @@ impl PositionSource for Positions {
         match tokio::task::spawn_blocking(move || source.find(&text)).await {
             Ok(Ok(place)) => Ok(place.and_then(position)),
             // What failed names no address, but nothing of it is logged.
-            Ok(Err(_)) | Err(_) => Err(NotLookedUp::Failed),
+            Ok(Err(error)) => Err(match error.trouble {
+                Trouble::NotSent => {
+                    self.lookups.uncount(today);
+                    NotLookedUp::Unreachable
+                }
+                Trouble::NoAnswer => NotLookedUp::Unreachable,
+                Trouble::Other => NotLookedUp::Failed,
+            }),
+            Err(_) => Err(NotLookedUp::Failed),
         }
     }
 }
@@ -628,18 +660,34 @@ mod tests {
         suggestions: Vec<Suggestion>,
         place: Option<Place>,
         asked: Mutex<Vec<String>>,
+        /// What stands in the way of every lookup now.
+        trouble: Mutex<Option<Trouble>>,
+    }
+
+    impl Fake {
+        fn answers(&self) -> Result<(), PlacesError> {
+            match *self.trouble.lock().expect("trouble") {
+                None => Ok(()),
+                Some(trouble) => Err(PlacesError {
+                    trouble,
+                    message: "no".into(),
+                }),
+            }
+        }
     }
 
     impl AddressSource for Fake {
         fn provider(&self) -> &'static str {
             "Apple Maps"
         }
-        fn suggest(&self, text: &str) -> Result<Vec<Suggestion>, String> {
+        fn suggest(&self, text: &str) -> Result<Vec<Suggestion>, PlacesError> {
             self.asked.lock().expect("asked").push(text.to_owned());
+            self.answers()?;
             Ok(self.suggestions.clone())
         }
-        fn find(&self, text: &str) -> Result<Option<Place>, String> {
+        fn find(&self, text: &str) -> Result<Option<Place>, PlacesError> {
             self.asked.lock().expect("asked").push(text.to_owned());
+            self.answers()?;
             Ok(self.place.clone())
         }
     }
@@ -679,6 +727,7 @@ mod tests {
                 business: false,
             }),
             asked: Mutex::new(Vec::new()),
+            trouble: Mutex::new(None),
         })
     }
 
@@ -1037,6 +1086,36 @@ mod tests {
             Limits::from_config(Some(&json!({"pauseMs": 50}))).pause_ms,
             Limits::DEFAULT.pause_ms
         );
+    }
+
+    /// Without a connection, or held back by the platform, nothing was
+    /// looked up: it does not use the day's lookups up, typed or not.
+    #[tokio::test]
+    async fn only_what_was_sent_is_counted() {
+        let source = fake();
+        let on = lookups(source.clone(), Arc::new(On), Limits::DEFAULT);
+        let positions = Positions::over(&on, "ios").expect("maps");
+        let left = || on.remaining(Local::now().date_naive());
+        let all = left();
+        let set = |trouble| *source.trouble.lock().expect("trouble") = trouble;
+
+        set(Some(Trouble::NotSent));
+        let find = positions.find("Rua Garrett 45").await;
+        assert_eq!(find, Err(NotLookedUp::Unreachable));
+        let (status, body) = answer(&on, "/api/device/address-lookup/place?text=Rua+Garrett").await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(body["code"], json!("address_lookup.failed"));
+        assert_eq!(left(), all);
+
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        set(Some(Trouble::NoAnswer));
+        let find = positions.find("Rua Garrett 45").await;
+        assert_eq!(find, Err(NotLookedUp::Unreachable));
+        assert_eq!(left(), all - 1);
+        set(Some(Trouble::Other));
+        let find = positions.find("Rua Garrett 45").await;
+        assert_eq!(find, Err(NotLookedUp::Failed));
+        assert_eq!(left(), all - 2);
     }
 
     #[tokio::test]

@@ -269,7 +269,11 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         (noon(0), 1, true),
     ] {
         let read = address(&ana, &second, &own, now, days).await.expect("hers");
-        assert_eq!(read.coming, coming, "{now} {days}");
+        assert_eq!(
+            (read.coming, read.finished_of_today),
+            (coming, false),
+            "{now} {days}"
+        );
     }
     // Through the record it points at.
     assert_eq!(address(&ana, &second, &through, noon(0), 7).await, None);
@@ -290,7 +294,8 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .await
         .expect("the site");
     assert_eq!(site.address["line1"], json!("Rua do Local 1"));
-    // Finished: read, and not of the coming days any more.
+    // Finished: not of the coming days any more, and told apart only on its
+    // own day.
     let finished = office
         .update_record(
             VISIT,
@@ -301,8 +306,14 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         )
         .await
         .expect("cancelled");
-    let over = address(&ana, &finished, &own, noon(0), 7).await;
-    assert!(!over.expect("hers").coming);
+    for (now, today) in [(noon(0), true), (noon(1), false), (noon(-1), false)] {
+        let over = address(&ana, &finished, &own, now, 7).await.expect("hers");
+        assert_eq!(
+            (over.coming, over.finished_of_today),
+            (false, today),
+            "{now}"
+        );
+    }
 
     // --- Field-level security ----------------------------------------------
     // An address she may not read: the card stays and has no map, and no
@@ -326,7 +337,8 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     for name in ["status", "scheduled_start"] {
         install(hiding("visit", name)).await;
         let read = address(&ana, &third, &through, noon(0), 7).await;
-        assert!(!read.expect("the site").coming, "{name}");
+        let read = read.expect("the site");
+        assert!(!read.coming && !read.finished_of_today, "{name}");
     }
     // An end she may not read is left out, and so is the client.
     install(hiding("visit", "scheduled_end")).await;

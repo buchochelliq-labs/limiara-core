@@ -1597,11 +1597,14 @@ theme `workspace.settings.manage`, address lookup
   default, from the platform's own maps: a platform left out keeps the
   default, `false` turns it off and `true` is on. A change such as
   `{"address_lookup": {"ios": false}}` sets the platforms it names and
-  keeps the others. A device looks saved addresses up for its map only
-  where its platform is `true`, not by default (§4.4 there). `null` for a
+  keeps the others. `null` for a
   platform returns it to the default, and
   `"address_lookup": null` returns every platform to it.
-  Another platform, a value other than `true`, `false` or `null`, or an
+  `saved_ios` in the same object is a decision apart (§4.4 there): whether
+  an iPhone also looks up the addresses saved in records, for its map and
+  the arrival prompt. Left out, nobody has decided and none is sent; only
+  `true` allows it, `"ios": true` does not, and it is off while `ios` is
+  `false`. Another platform, a value other than `true`, `false` or `null`, or an
   empty object returns `400 validation.failed` with
   `settings.address_lookup_invalid` on `address_lookup`. Only the iPhone
   has a provider yet (Apple Maps).

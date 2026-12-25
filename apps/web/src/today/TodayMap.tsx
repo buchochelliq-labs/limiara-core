@@ -66,7 +66,6 @@ const missingMessages = {
   waiting: 'today.map.waiting',
   off: 'today.map.waiting',
   undecided: 'today.map.waiting',
-  over: 'today.map.over',
 } as const satisfies Record<MapMissing, MessageId>;
 
 const focusable = 'a[href], button:not([disabled])';
@@ -187,12 +186,18 @@ export function TodayMap({client, map, records, locked, describe, onNavigate, on
   const placed = ready ? stops.filter(({record}) => ready.placed.has(record.id)).length : 0;
   /** Why the listed records without a pin have none, as far as the phone looks addresses up. */
   const why = new Set(ready ? stops.flatMap(({record}) => ready.missing.get(record.id) ?? []) : []);
-  // Back online: what could not be looked up is tried again.
+  /** Asked for with a button that goes with its line: focus stays in the map, unless it is elsewhere by now. */
+  const lookNow = () => {
+    const at = document.activeElement;
+    if (at === null || at === document.body || at.closest('.today-map__lookup')) layerRef.current?.focus();
+    lookAgain();
+  };
+  // Back online: what could not be looked up is tried again, once.
   const wasOnline = useRef(online);
   const waits = why.has('waiting');
   useEffect(() => {
     if (online && !wasOnline.current && waits) lookAgain();
-    if (online || waits) wasOnline.current = online;
+    wasOnline.current = online;
   }, [online, waits, lookAgain]);
   /** Not every record listed is one the phone has read: the count waits. */
   const counted = ready && stops.every(({record}) => ready.placed.has(record.id) || ready.unplaced.has(record.id));
@@ -210,15 +215,15 @@ export function TodayMap({client, map, records, locked, describe, onNavigate, on
       return {text: t(reason ? missingMessages[reason] : 'today.map.no_position'), missing: true};
     }
     const line = addressLines(address)[0] ?? '';
-    return ready?.approximate.has(record.id) ? {text: [line, approximate].filter(Boolean).join(' \u00b7 '), missing: false, note: approximate} : {text: line, missing: false};
+    return ready?.approximate.has(record.id) ? {text: [line, approximate].filter(Boolean).join(' \u00b7 '), missing: false, note: t('today.map.approximate_alone')} : {text: line, missing: false};
   };
   const badge = (stop: Stop, missing: boolean) => <span className={`today-map__badge today-map__badge--${missing ? 'missing' : stop.look}`} aria-hidden="true">
     {!missing && stop.look === 'finished' ? <Check weight="bold" /> : !missing && stop.look === 'stopped' ? <Minus weight="bold" /> : t.intl.formatNumber(stop.number)}
   </span>;
 
-  const lookup = why.has('off') || why.has('undecided') ? <LookupOff onTurnedOn={lookAgain} />
+  const lookup = why.has('off') || why.has('undecided') ? <LookupOff onTurnedOn={lookNow} />
     : waits ? <div className="today-map__lookup"><p role="status">{t('today.map.lookup_waiting')}</p>
-      {online && <Button size="small" variant="secondary" onClick={lookAgain}>{t('common.try_again')}</Button>}</div> : null;
+      {online && <Button size="small" variant="secondary" onClick={lookNow}>{t('common.try_again')}</Button>}</div> : null;
 
   return createPortal(<div ref={layerRef} className="today-map" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}
     // Its events also reach the card it was opened from, whose long press starts arranging.
@@ -284,7 +289,9 @@ function LookupOff({onTurnedOn}: {onTurnedOn: () => void}) {
   return <div className="today-map__lookup">
     <p>{t(turnOn ? 'today.map.lookup_off' : 'today.map.lookup_off_ask', {company})}</p>
     {state === 'failed' && <p role="alert">{t('address_lookup.settings.save_failed')}</p>}
-    {turnOn && <Button size="small" variant="secondary" aria-busy={state === 'saving' || undefined} disabled={state === 'saving'} onClick={() => {
+    {turnOn && <Button size="small" variant="secondary" aria-busy={state === 'saving' || undefined} aria-disabled={state === 'saving' || undefined} onClick={() => {
+      // Not `disabled`, which would take the focus away.
+      if (state === 'saving') return;
       setState('saving');
       turnOn().then(() => { setState('idle'); onTurnedOn(); }, () => setState('failed'));
     }}>{t('today.map.lookup_turn_on')}</Button>}

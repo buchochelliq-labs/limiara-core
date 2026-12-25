@@ -189,13 +189,14 @@ serves it to its own web view only, and plugins cannot reach it.
   member for every request, so a change applies at once. Turned off, or
   with no workspace open, both lookups answer `403 address_lookup.off`,
   sending nothing. A synced device reads its replica's copy, which a sync
-  brings up to date. The map's positions need an explicit `true`
-  ([the map](#the-map-on-a-device)).
+  brings up to date. The map's positions need a yes of their own,
+  `saved_ios` ([the map](#the-map-on-a-device)).
 - **Only what was typed is sent:** text of 3 to 200 characters without
   control characters, else `400 address_lookup.text_invalid`.
 - **Paced and capped.** At most a few lookups a second
   (`429 address_lookup.too_fast`) and a daily cap for the device's member
-  (`429 address_lookup.daily_limit`), counted across restarts. The cap,
+  (`429 address_lookup.daily_limit`), counted across restarts. One that was
+  never sent, such as without a connection, is not counted. The cap,
   the rate and the pause are configuration, under `plugins.device-places`
   in the app's `tauri.conf.json` (`dailyCap` 1,000, ceiling 2,000;
   `perSecond` 3, ceiling 5; `pauseMs` 300, from 200 to 2,000). A value
@@ -505,9 +506,9 @@ position.
     ([ADR 0046](../adr/0046-guided-create.md) §4.4), `approximate`, those of
     `placed` that are only near their address, and `missing`, why those of
     `unplaced` have no position, by id: `looking`, `not_found`, `waiting`
-    (a lookup failed and is tried again), `off`, `undecided` (nobody has
-    turned lookup on) or `over` (the record is finished or not in the coming
-    days). Both are left out when empty;
+    (a lookup failed and is tried again), `off` or `undecided` (nobody has
+    decided about looking saved addresses up). A record that is not looked
+    up, being finished or not of the coming days, has no reason. Both are left out when empty;
   - while neither is known, `unread`: `loading`, `locked` (until the device
     syncs), `not_available` (the member cannot read the object or the field)
     or `failed` (it is tried again);

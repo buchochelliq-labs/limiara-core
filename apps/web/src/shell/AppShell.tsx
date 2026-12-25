@@ -657,7 +657,11 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   const addressLookup = useMemo(() => {
     if (!inDeviceShell() || model.status !== 'ready') return null;
     const settings = createWorkspaceSettingsClient(model.activeWorkspaceId);
-    const turnOn = async () => { await settings.setAddressLookup({ios: true}, (await settings.get()).version); };
+    // Saved addresses are looked up only while lookup itself is not off.
+    const turnOn = async () => {
+      const now = await settings.get();
+      await settings.setAddressLookup({...(now.addressLookup.ios === false ? {ios: true} : {}), saved_ios: true}, now.version);
+    };
     return {client: createAddressLookupClient(), ...(turnsOnLookup ? {turnOn} : {})};
   }, [model.status, model.activeWorkspaceId, turnsOnLookup]);
   const memberId = model.user.id;

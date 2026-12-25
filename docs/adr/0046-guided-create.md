@@ -401,7 +401,8 @@ So, with no server:
   key, and keeps the result only in a device cache, as Apple's terms
   allow for using the service and for performance: for the properties of
   the coming days' visits, so the map works offline, and deleted when
-  the visit is done or after 7 days. The cache is encrypted with the
+  the visit is done or after 7 days (since 2026-12-25 at the end of the day
+  of a visit that is done: the note below). The cache is encrypted with the
   replica and wiped with it (ADR 0024, ADR 0029).
 - **Coordinates stored on the property come only from sources that are
   ours to keep:**
@@ -457,19 +458,33 @@ answers of MapKit are not yet checked on an iPhone).
   kept only for as long as that use. Lookups run one at a time, only with
   the app in front and the workspace open, for at most 20 waiting
   addresses, through the same pause, rate and daily cap as the search.
-- **It needs an explicit yes.** The search is on by default (§4.3), since
+- **It needs a yes of its own.** The search is on by default (§4.3), since
   there the member types what is sent. Here saved addresses are sent
   without anyone typing them, so nothing is sent until a holder of
-  `maps.settings.manage` has turned lookup on for the platform. Undecided,
-  the map says so and, in a local workspace, offers **Turn on address
-  lookup**, naming what is sent and to whom. A synced device cannot change
-  the workspace's settings, so there it says that someone who manages them
-  can, in Settings → Address lookup in a browser. Saving the platform's
-  maps on that page is the yes, also where they were only the default, and
-  the page says so until then.
+  `maps.settings.manage` has turned that on for the iPhone, as **Map
+  positions**. It is a separate decision, `saved_ios` in the
+  `address_lookup` setting, and not a yes to the search read more widely:
+  the first-time question of 2026-12-21 and the API stored `true` for "what
+  is typed in the address box", and nobody who answered that was told of
+  saved addresses. The other way, setting every stored yes back to
+  undecided once, was not taken: it would lose real answers, and a later
+  yes to the search would again be taken for more than it said. Turning
+  lookup off for the iPhone turns both off.
+  - **Where it is asked.** Settings → Address lookup has two choices for the
+    iPhone, **Suggestions** and **Map positions**, the second off until it
+    is turned on. Until then the map says so and, in a local workspace,
+    offers **Turn on map positions**, which turns lookup on too where it was
+    off. A synced device cannot change the workspace's settings, so there it
+    says that someone who manages them can, in a browser.
+  - **What is said before the yes**, and again where a member turns the
+    arrival prompt on: that the saved addresses on the schedule, today's and
+    later ones, go to Apple, and that the arrival prompt sends them without
+    the map being opened.
 - **What is sent** is the street (or the building's name), postcode,
   town, region and country of an address the engine lets the member read:
-  never the unit, floor, second line, reference or a name. Coordinates
+  never the unit, floor, second line, reference or a name. An address with
+  neither a street nor a postcode that names one is not sent, since no
+  answer to it could be accepted. Coordinates
   saved on the address always win and nothing is sent.
 - **What is kept** is a table of the device's own in the workspace's
   encrypted file, not an engine migration: the record, a digest of the
@@ -477,25 +492,47 @@ answers of MapKit are not yet checked on an iPhone).
   data: it is in no sync, export, backup, history, log or API answer, and
   the page is told only that a record has a pin.
 - **When it goes:** after 7 days, or a clock set back; when the record is
-  done, stopped, moved out of the coming 7 days, deleted or no longer
-  readable; when its address changes; when lookup is turned off; on
-  sign-out, a wipe, removing the workspace and closing a local one.
-  Quitting the app keeps it. A close does not wait for another write to
-  the file, so what it could not delete at once goes by its age. An app that does not run cannot delete: what
+  moved out of the coming 7 days, deleted or no longer readable; when its
+  address changes; when lookup is turned off; on sign-out, a wipe, removing
+  the workspace and closing a local one. Quitting the app keeps it. A close
+  does not wait for another write to the file, so what it could not delete
+  at once goes by its age. An app that does not run cannot delete: what
   expired meanwhile is deleted when the workspace next opens, before it is
   used.
-- **A poor match is refused.** The country must agree, with the postcode
-  or the town, and the street when the address has one. "Not found" is
-  remembered for 24 hours. A match on the house number, with no other
-  postcode, is precise. A street alone is shown and called approximate, in
-  the list and to VoiceOver.
+- **A finished visit keeps its position until its day ends** (amended
+  2026-12-25). The text above said "deleted when the visit is done". The
+  owner decided on 2026-12-24 that finished visits stay on today's map, in
+  grey, so the map still needs the position that day, and deleting it would
+  take the pin away as the work is done. The day is the one the map counts:
+  that of the visit's start, in the workspace's time zone. After it the
+  position is no longer used, and it is deleted within the hour while the
+  app runs. The 7 days and every other reason above still hold. A finished
+  visit is never looked up anew: one without a position by then is listed
+  without a pin, and one finished on another day than its own loses its
+  position at once.
+- **A poor match is refused.** The country must agree, the street when the
+  address has one, and the town or the postcode. The same street name is in
+  the next village too, so the beginning of a postcode (`2560` of
+  `2560-496`) is not enough where the towns differ: that answer is refused.
+  Streets agree word by word. Only a fixed list of abbreviations is known,
+  and a joining word counts where nothing else tells the street apart
+  (`Rua A`). "Not found" is remembered for 24 hours.
+- **Precise** is the address's own house number on its own street, where the
+  town agrees or the whole postcode does and is one of a street or so
+  (seven digits, or five characters with letters). A floor or a number after
+  the house number is none. Anything less is shown and called approximate,
+  in the list and to VoiceOver.
 - **The arrival prompt watches precise positions only.** A street may be
   longer than its circle, so an approximate one would ask at the wrong
   place. An address without a house number gets the prompt once a number,
   a pin or the phone's own position is saved.
-- **A failed lookup** waits 30 seconds, then 2, 10 and 30 minutes, and an
-  hour once the daily cap is reached. The member's **Try again** and the
-  phone coming back online try at once.
+- **A failed lookup** waits 30 seconds, then 2, 10 and 30 minutes. Without
+  a connection, when Apple Maps holds requests back, or when it does not
+  answer within 10 seconds, the next address would fare no better: all of
+  them wait together, and one is tried. What was never sent does not count
+  towards the daily cap, which the search shares. Once the cap is reached,
+  they wait an hour. The member's **Try again** and the phone coming back
+  online try at once; coming back to the app does not.
 
 #### 4.5. National address data, Portugal first
 
