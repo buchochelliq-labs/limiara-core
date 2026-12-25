@@ -3650,6 +3650,136 @@ through = { lookup = "site", fields = ["address", "access"] }
     }
 
     #[test]
+    fn a_cards_field_paths_are_validated_when_the_manifest_is_read() {
+        const CARDS: &str = r#"
+[[objects.fields]]
+name = "site"
+label = "Site"
+field_type = "lookup"
+reference_object = "example.work:site"
+
+[[objects]]
+name = "site"
+label = "Site"
+plural_label = "Sites"
+key_prefix = "sit"
+
+[[objects.fields]]
+name = "client"
+label = "Client"
+field_type = "text"
+max_length = 255
+
+[[objects.fields]]
+name = "phone"
+label = "Phone"
+field_type = "phone"
+
+[[objects.fields]]
+name = "place"
+label = "Place"
+field_type = "address"
+
+[[objects.fields]]
+name = "parent"
+label = "Parent"
+field_type = "lookup"
+reference_object = "example.work:site"
+
+[[objects.fields]]
+name = "customer"
+label = "Customer"
+field_type = "related_to"
+
+[[dashboard_cards]]
+name = "next_visit"
+label = "Next visit"
+presentation = "next"
+query = "SELECT name FROM example.work:visit WHERE owner = $me"
+through = { lookup = "site", fields = ["client"], prefer = { client = ["customer.name", "parent.client"] } }
+address_fallback = "site.place"
+call = ["site.customer.telephone", "site.phone"]
+
+[[dashboard_cards]]
+name = "sites"
+label = "Sites"
+presentation = "list"
+query = "SELECT name, example.work:client, example.work:parent FROM example.work:site"
+fields = ["example.work:client", "example.work:parent"]
+prefer = { "example.work:client" = ["customer.name"] }
+"#;
+        let manifest =
+            |cards: &str| objects_manifest("example.work", &format!("{VISIT_WORK}{cards}"));
+        let parsed = manifest(CARDS).expect("valid paths");
+        let next = &parsed.dashboard_cards[0];
+        assert_eq!(next.call, ["site.customer.telephone", "site.phone"]);
+        assert_eq!(next.address_fallback.as_deref(), Some("site.place"));
+        assert_eq!(
+            parsed.dashboard_cards[1].prefer["example.work:client"],
+            ["customer.name"]
+        );
+        let refused = |from: &str, to: &str| {
+            assert!(CARDS.contains(from), "{from}");
+            match manifest(&CARDS.replacen(from, to, 1)) {
+                Err(ManifestError::InvalidDashboardCard { reason, .. }) => reason,
+                other => panic!("expected a card error, got {other:?}"),
+            }
+        };
+        // A number to call: phone fields, and only on a next card.
+        for path in [
+            "site.client",
+            "site.nope",
+            "site",
+            "nope.phone",
+            "site.client.phone",
+            "site.parent.parent.phone",
+            "site.Customer.telephone",
+        ] {
+            let reason = refused("\"site.phone\"]", &format!("\"{path}\"]"));
+            assert!(reason.contains("phone fields"), "{path}: {reason}");
+        }
+        assert!(refused(
+            "\"site.phone\"]",
+            "\"site.phone\", \"site.phone\", \"site.phone\", \"site.phone\"]"
+        )
+        .contains("1 to 4"));
+        assert!(refused(
+            "prefer = { \"example.work:client\" = [\"customer.name\"] }",
+            "call = [\"phone\"]"
+        )
+        .contains("only a next card"));
+        // The address: one of a looked-up record's address fields, on a
+        // card that shows one.
+        for path in ["place", "site.client", "site.parent.place", "nope.place"] {
+            let reason = refused("\"site.place\"", &format!("\"{path}\""));
+            assert!(reason.contains("falls back"), "{path}: {reason}");
+        }
+        assert!(refused(
+            "prefer = { \"example.work:client\" = [\"customer.name\"] }",
+            "address_fallback = \"parent.place\""
+        )
+        .contains("with a map"));
+        // What is preferred: text, to a text field the card shows.
+        for paths in [
+            "[]",
+            "[\"phone.x\"]",
+            "[\"parent\"]",
+            "[\"place\"]",
+            // With the card's lookup, three references.
+            "[\"parent.parent.client\"]",
+        ] {
+            let reason = refused("[\"customer.name\", \"parent.client\"]", paths);
+            assert!(reason.contains("prefers"), "{paths}: {reason}");
+        }
+        assert!(refused("prefer = { client =", "prefer = { phone =").contains("through fields"));
+        assert!(refused(
+            "prefer = { \"example.work:client\"",
+            "prefer = { \"example.work:parent\""
+        )
+        .contains("a text field it shows"));
+    }
+
+    #[test]
     fn related_actions_are_validated_when_the_manifest_is_read() {
         let manifest = |action: &str| {
             objects_manifest(

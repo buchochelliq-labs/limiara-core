@@ -47,7 +47,7 @@ answered as them; the Next visit card always comes first:
 
 | Card | Shows |
 | --- | --- |
-| Next visit | Your first visit today that is not done or cancelled, with its time, status and address, **Navigate**, and the visit's quick actions you may use now; once started, its checklist and **Done**. |
+| Next visit | Your first visit today that is not done or cancelled, with its time, client and address, **Navigate**, **Call**, and the visit's quick actions you may use now; once started, its checklist and **Done**. |
 | Done today | How many of your visits today are Done, with yesterday's number under it. |
 | Today's visits | Up to ten of your visits today, in order. In the iPhone app, **Map** shows them [on a map](#todays-visits-on-a-map). |
 | Requests to assess | How many requests are New or Assessing. |
@@ -61,8 +61,16 @@ answers all five over its own data, without the report link.
 Each card loads on its own. A card you may not use is simply not there; a
 card that fails to load says so, with **Try again**; a card with nothing
 to show says that too. On the Next visit card, **Navigate** opens
-directions to the visit in Apple Maps in a new tab on the web; on a phone
+directions to the visit in Apple Maps in a new tab on the web, and **Call**
+opens the phone's dialler with the client's number; on a phone
 the cards stack in one column with full-width buttons.
+
+The client and the number are the job's Customer's, as they are in Contacts
+now, or else the Client name and Client phone typed on the job. A visit with
+no address of its own is at its job's site address, on this card, in Today's
+visits and on the map; type an address on the visit when it is somewhere
+else. What you may not read is not shown, and with no number you may read
+there is no Call.
 
 Under Navigate, the Next visit card offers the visit's quick actions you
 may use now, at most three, as you: **On my way** and **Start** on a
@@ -385,6 +393,7 @@ phone's own map, with the list below it.
   and Cancelled ones grey with a dash.
 - Tap a pin, or the visit in the list, for its time, its client and address
   where you may see them, **Directions** and **Open visit**.
+- A visit without an address of its own is shown at its job's site address.
 - A visit whose address has no map position is listed as such. Limiara does
   not guess where it is.
 - **Show where I am** asks for your phone's permission the first time. Your
@@ -409,7 +418,9 @@ take them from a plugin:
   validation rule themselves);
 - counts of a job's visits and its next visit's start, and setting a job to
   Scheduled when its first visit is made;
-- a visit's address filled from its job's site address;
+- the job's site address on the visit's own page, when the visit has none
+  (Today and the map show it), and the picked customer in the Unscheduled
+  jobs report;
 - checklist items that follow their visit's sharing;
 - in the Jobs app, quick actions on the next visit, clients (once Contacts is a dependency) and a map of more than today's visits;
 - areas and the Office and Technician role templates;

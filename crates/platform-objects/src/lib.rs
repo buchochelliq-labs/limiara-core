@@ -59,6 +59,7 @@ pub mod push;
 pub mod query;
 pub mod quick_actions;
 pub mod record_files;
+mod record_paths;
 pub mod record_places;
 pub mod recycle_bin;
 pub mod related;

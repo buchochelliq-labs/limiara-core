@@ -22,7 +22,8 @@
 //!   its address and, for "what to do now", up to three of its object's
 //!   update quick actions the card names (`actions`), each shown while it
 //!   is offered on the record; optionally with up to three fields of the
-//!   record one of its lookups points at (`through`), and a checklist
+//!   record one of its lookups points at (`through`), a number to call
+//!   (`call`), and a checklist
 //!   (`checklist`): the records of another of the plugin's objects that
 //!   point at it, ticked through one of their boolean fields;
 //! - `report`: one of the plugin's `[[reports]]`.
@@ -38,6 +39,7 @@
 use crate::apps::{check_item, AppItemDecl, AppScope, AppViewDecl};
 use crate::objects::{valid_object_name, ObjectFieldType, OfferedWhenDecl};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Cards per plugin.
 pub const MAX_PLUGIN_CARDS: usize = 12;
@@ -57,6 +59,10 @@ pub const MAX_COMPARE_LABEL: usize = 40;
 pub const MAX_CARD_ACTIONS: usize = 3;
 /// Fields a `next` card shows through one of its record's lookups.
 pub const MAX_THROUGH_FIELDS: usize = 3;
+/// Paths a card tries for one value, in order.
+pub const MAX_CARD_PATHS: usize = 4;
+/// References a card's path may follow.
+pub const MAX_CARD_PATH_REFERENCES: usize = 2;
 /// Items a `next` card's checklist shows.
 pub const MAX_CHECKLIST_ITEMS: u16 = 50;
 
@@ -117,6 +123,20 @@ pub struct DashboardCardDecl {
     /// For `list` only: what shows its records on a map as well.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map: Option<CardMapDecl>,
+    /// For `list` only: for one of its text `fields`, up to four paths from
+    /// the record read before it, the first with a text shown in its place
+    /// ([`CardThroughDecl::prefer`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub prefer: BTreeMap<String, Vec<String>>,
+    /// For `next`, and for a `list` with a `map`: `<lookup>.<address
+    /// field>`, the address shown for a record whose own is empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address_fallback: Option<String>,
+    /// For `next` only: phone fields tried in order, each a path from the
+    /// record. The first that holds a number the member may read is the
+    /// one the card's Call button dials; with none there is no button.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub call: Vec<String>,
 }
 
 /// How a `list` card's records are shown on a map, on a device that has
@@ -149,6 +169,14 @@ pub struct CardMapDecl {
 pub struct CardThroughDecl {
     pub lookup: String,
     pub fields: Vec<String>,
+    /// For one of `fields`, up to four paths from the looked-up record read
+    /// before it, the first with a text shown in its place: a linked
+    /// customer's name before one typed on the job. A path is
+    /// `<field>` or `<reference>.<field>`, by short names, through a lookup
+    /// or a related-to field; `name` is the record name. With the card's
+    /// own lookup it follows at most [`MAX_CARD_PATH_REFERENCES`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub prefer: BTreeMap<String, Vec<String>>,
 }
 
 /// A `next` card's checklist: the records of `object`, one of the plugin's
@@ -431,6 +459,20 @@ pub fn validate_cards(
         if card.map.is_some() && card.presentation != CardPresentation::List {
             return Err(issue("only a list card has a map"));
         }
+        if card.presentation != CardPresentation::Next && !card.call.is_empty() {
+            return Err(issue("only a next card has a number to call"));
+        }
+        if card.presentation != CardPresentation::List && !card.prefer.is_empty() {
+            return Err(issue("only a list card prefers other fields to its own"));
+        }
+        if card.address_fallback.is_some()
+            && card.presentation != CardPresentation::Next
+            && card.map.is_none()
+        {
+            return Err(issue(
+                "only a next card, or a list card with a map, has an address to fall back to",
+            ));
+        }
         match card.presentation {
             CardPresentation::Report => {
                 if card.compare.is_some() {
@@ -510,6 +552,7 @@ pub fn validate_cards(
                         ));
                     }
                     check_fields(card, &outline, scope).map_err(issue)?;
+                    check_paths(card, &outline, scope).map_err(issue)?;
                 }
             }
         }
@@ -665,14 +708,7 @@ fn check_through(
     let Some(object) = own_object(card, scope) else {
         return Err("a card with through fields reads one of the plugin's own objects");
     };
-    let target = object
-        .fields
-        .iter()
-        .find(|field| field.name == through.lookup && field.field_type == ObjectFieldType::Lookup)
-        .and_then(|field| field.reference_object.as_deref())
-        .and_then(|reference| reference.split_once(':'))
-        .filter(|(plugin, _)| *plugin == scope.plugin_id)
-        .and_then(|(_, name)| scope.objects.iter().find(|object| object.name == name));
+    let target = looked_up(object, &through.lookup, scope);
     let Some(target) = target else {
         return Err(
             "a card's through lookup is a lookup of its object to one of the plugin's objects",
@@ -690,15 +726,159 @@ fn check_through(
         }
         // Shown as written, without the field's definition: a lookup's id
         // or a picklist's stored value would read wrong.
-        if !matches!(
-            field.field_type,
-            ObjectFieldType::Text
-                | ObjectFieldType::LongText
-                | ObjectFieldType::Email
-                | ObjectFieldType::Phone
-        ) {
+        if !plain_text(field.field_type) {
             return Err("a card's through fields are plain text: text, long text, email or phone");
         }
+    }
+    if !through
+        .prefer
+        .keys()
+        .all(|key| through.fields.contains(key))
+    {
+        return Err("a card prefers other fields only to one of its through fields");
+    }
+    check_preferred(&through.prefer, object, Some(&through.lookup), scope)
+}
+
+/// The plugin's own object that the lookup `name` of `object` points at.
+fn looked_up<'a>(
+    object: &crate::ObjectDecl,
+    name: &str,
+    scope: &AppScope<'a>,
+) -> Option<&'a crate::ObjectDecl> {
+    object
+        .fields
+        .iter()
+        .find(|field| field.name == name && field.field_type == ObjectFieldType::Lookup)
+        .and_then(|field| field.reference_object.as_deref())
+        .and_then(|reference| reference.split_once(':'))
+        .filter(|(plugin, _)| *plugin == scope.plugin_id)
+        .and_then(|(_, name)| scope.objects.iter().find(|object| object.name == name))
+}
+
+/// Whether a path of short names from `object` leads to something a card
+/// may read as `allowed` says. What the manifest declares is checked here;
+/// past a reference to another plugin's objects, only the path's shape and
+/// length can be, and the engine reads nothing where there is no field.
+fn path_leads(
+    object: &crate::ObjectDecl,
+    path: &str,
+    scope: &AppScope<'_>,
+    name_allowed: bool,
+    allowed: fn(ObjectFieldType) -> bool,
+) -> bool {
+    let segments: Vec<&str> = path.split('.').collect();
+    if segments.len() > MAX_CARD_PATH_REFERENCES + 1
+        || !segments.iter().all(|segment| valid_object_name(segment))
+    {
+        return false;
+    }
+    let mut object = object;
+    for (index, segment) in segments.iter().enumerate() {
+        let field = object.fields.iter().find(|field| field.name == *segment);
+        if index + 1 == segments.len() {
+            return (name_allowed && *segment == "name")
+                || field.is_some_and(|field| allowed(field.field_type));
+        }
+        match field.map(|field| field.field_type) {
+            Some(ObjectFieldType::RelatedTo) => return true,
+            Some(ObjectFieldType::Lookup) => match looked_up(object, segment, scope) {
+                Some(target) => object = target,
+                None => return true,
+            },
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Whether a field is the plain text a card shows as written.
+fn plain_text(field_type: ObjectFieldType) -> bool {
+    matches!(
+        field_type,
+        ObjectFieldType::Text
+            | ObjectFieldType::LongText
+            | ObjectFieldType::Email
+            | ObjectFieldType::Phone
+    )
+}
+
+/// The paths a card reads before some of its text fields: from `object`,
+/// its own, or from the record `lookup` of it points at.
+fn check_preferred(
+    prefer: &BTreeMap<String, Vec<String>>,
+    object: &crate::ObjectDecl,
+    lookup: Option<&str>,
+    scope: &AppScope<'_>,
+) -> Result<(), &'static str> {
+    for paths in prefer.values() {
+        if paths.is_empty() || paths.len() > MAX_CARD_PATHS {
+            return Err("a card prefers 1 to 4 field paths to one of its fields");
+        }
+        let leads = |path: &String| match lookup {
+            Some(lookup) => {
+                let path = format!("{lookup}.{path}");
+                path_leads(object, &path, scope, true, plain_text)
+            }
+            None => path_leads(object, path, scope, true, plain_text),
+        };
+        if !paths.iter().all(leads) {
+            return Err(
+                "a card prefers text fields: <field> or a path through at most two references",
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A card's paths from its own record: those preferred to its fields, the
+/// address it falls back to and the numbers it may call.
+fn check_paths(
+    card: &DashboardCardDecl,
+    outline: &QueryOutline,
+    scope: &AppScope<'_>,
+) -> Result<(), &'static str> {
+    if card.prefer.is_empty() && card.address_fallback.is_none() && card.call.is_empty() {
+        return Ok(());
+    }
+    let Some(object) = own_object(outline, scope) else {
+        return Err("a card with field paths reads one of the plugin's own objects");
+    };
+    for key in card.prefer.keys() {
+        let text = key
+            .split_once(':')
+            .and_then(|(_, name)| object.fields.iter().find(|field| field.name == name))
+            .is_some_and(|field| plain_text(field.field_type));
+        if !text || !card.fields.contains(key) {
+            return Err("a card prefers other fields only to a text field it shows");
+        }
+    }
+    check_preferred(&card.prefer, object, None, scope)?;
+    if let Some(path) = &card.address_fallback {
+        let address = path.split_once('.').is_some_and(|(lookup, name)| {
+            looked_up(object, lookup, scope).is_some_and(|target| {
+                target
+                    .fields
+                    .iter()
+                    .any(|field| field.name == name && field.field_type == ObjectFieldType::Address)
+            })
+        });
+        if !address {
+            return Err(
+                "a card's address falls back to <lookup>.<address field> of one of the plugin's objects",
+            );
+        }
+    }
+    if card.call.len() > MAX_CARD_PATHS
+        || !card.call.iter().all(|path| {
+            path_leads(object, path, scope, false, |field_type| {
+                field_type == ObjectFieldType::Phone
+            })
+        })
+    {
+        return Err(
+            "a card calls 1 to 4 phone fields: <field> or a path through at most two references",
+        );
     }
     Ok(())
 }

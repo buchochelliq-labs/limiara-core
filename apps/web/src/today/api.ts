@@ -40,6 +40,8 @@ export type CardRecord = {
   version?: number;
   /** For `next`: fields of the record one of its lookups points at, as the member reads them. */
   through?: CardThroughField[];
+  /** For `next`: the phone number the card's Call dials, one the member can read. */
+  call?: string;
   /** For a `list` with a map: when the record starts and ends, and how far along it is. */
   map?: CardRecordOnMap;
 };
@@ -161,6 +163,7 @@ function recordFromApi(value: unknown): CardRecord | undefined {
     ...(value.address !== undefined && value.address !== null ? {address: value.address} : {}),
     ...(Number.isSafeInteger(value.version) ? {version: value.version as number} : {}),
     ...(through.length ? {through} : {}),
+    ...(isKey(value.call) ? {call: value.call} : {}),
     ...(isRecord(value.map) ? {map: {starts: value.map.starts ?? null, ends: value.map.ends ?? null, status: value.map.status ?? null}} : {}),
   };
 }

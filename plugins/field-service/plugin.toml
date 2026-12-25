@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "platform.fieldservice"
 name = "Field Service"
-version = "0.1.14"
+version = "0.1.16"
 description = "Requests, jobs, visits and their checklists, each on a path (ADR 0041)"
 # A manifest-only plugin, like Sales and Activities (ADR 0033 §3): it links no
 # backend code. Its objects are engine objects the kernel installs through
@@ -40,10 +40,10 @@ distribution = "core-oob"
 source_repository = "https://github.com/buchochelliq-labs/limiara-core"
 source_revision = "f503016005d488a5ead676f7aea899b5156703d9"
 build_provenance = "https://github.com/buchochelliq-labs/limiara-core/attestations/platform.fieldservice.intoto.jsonl"
-artifact_digest = "sha256:f8423832f5c34f9ad57eeef1cce89655d0a143b0be21910bc836df12b878316d"
+artifact_digest = "sha256:478553e213c258fda3a13ceb6227ed8eb097a5cde0ec3c3b96a929b70ca4891f"
 artifact_path = "artifact/native.link"
-signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.14/platform.fieldservice.sig"
-sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.14/platform.fieldservice.spdx.json"
+signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.16/platform.fieldservice.sig"
+sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.16/platform.fieldservice.spdx.json"
 
 # Its records live in the object engine, which both stores host.
 [storage]
@@ -406,9 +406,12 @@ offered_when = { field = "status", values = ["scheduled"] }
 # change and send; the platform sends nothing (ADR 0041 §9). It is written
 # as the member: a field they cannot read is left out, and so is each part
 # in [[ ]] whose merge field has nothing to say. Each workspace may replace
-# the text with its own.
+# the text with its own. A job's customer, picked from Contacts, comes
+# before a client typed on it, so a number corrected in Contacts is the one
+# used; Contacts names both a person's and an organisation's `telephone`.
 [objects.quick_actions.message]
-to = ["job.client_phone"]
+to = ["job.customer.telephone", "job.client_phone"]
+prefer = { "job.client_name" = ["job.customer.name"] }
 
 [objects.quick_actions.message.template]
 en = "Hi[[ {{record.job.client_name|first_word}}]][[, this is {{member.first_name}}]][[ from {{workspace.name}}]]. I am on my way."
@@ -566,9 +569,14 @@ presentation = "next"
 query = "SELECT name, platform.fieldservice:scheduled_start, platform.fieldservice:scheduled_end, platform.fieldservice:status FROM platform.fieldservice:visit WHERE owner = $me AND platform.fieldservice:scheduled_start = TODAY AND platform.fieldservice:status NOT IN ('done', 'cancelled') ORDER BY platform.fieldservice:scheduled_start"
 fields = ["platform.fieldservice:scheduled_start", "platform.fieldservice:scheduled_end"]
 target = { object = "visit", view = "calendar" }
-# The client and the job's instructions, read through the visit's job as
-# the member (ADR 0041 §8).
-through = { lookup = "job", fields = ["client_name", "instructions"] }
+# The client, the picked customer's name before one typed on the job, and
+# the job's instructions, read through the visit's job as the member (ADR
+# 0041 §8).
+through = { lookup = "job", fields = ["client_name", "instructions"], prefer = { client_name = ["customer.name"] } }
+# A visit with no address of its own is at its job's.
+address_fallback = "job.site_address"
+# Who Call dials: the same number On my way's message goes to.
+call = ["job.customer.telephone", "job.client_phone"]
 # The card's quick actions (On my way, Start, Done), each shown while it is
 # offered from the statuses before it; once the visit is in progress, the
 # card shows its checklist to tick.
@@ -594,7 +602,8 @@ target = { object = "visit", view = "calendar" }
 # The same visits on a map (ADR 0041 §10), on a device that has one: where
 # each is, when, how far along, and its client, read as the member.
 map = { address = "address", starts = "scheduled_start", ends = "scheduled_end", status = "status" }
-through = { lookup = "job", fields = ["client_name"] }
+through = { lookup = "job", fields = ["client_name"], prefer = { client_name = ["customer.name"] } }
+address_fallback = "job.site_address"
 
 [[dashboard_cards]]
 name = "requests_to_assess"
@@ -610,6 +619,7 @@ description = "Jobs with no visit scheduled yet, oldest first"
 presentation = "list"
 query = "SELECT name, platform.fieldservice:client_name, created_at FROM platform.fieldservice:job WHERE platform.fieldservice:status = 'unscheduled' ORDER BY created_at"
 fields = ["platform.fieldservice:client_name", "created_at"]
+prefer = { "platform.fieldservice:client_name" = ["customer.name"] }
 target = { report = "unscheduled_jobs" }
 
 # The Jobs app (ADR 0041 §6): Today is its home; then requests, jobs,

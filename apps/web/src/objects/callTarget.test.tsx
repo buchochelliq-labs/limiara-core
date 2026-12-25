@@ -72,7 +72,7 @@ describe('the page call target', () => {
     return null;
   }
   const client = (records: Record<string, ObjectRecord | 'forbidden'>): ObjectsClient => ({
-    describe: vi.fn(async (apiName: string) => ({'custom:person': person, 'custom:site': site} as Record<string, ObjectDescription>)[apiName]!),
+    describe: vi.fn(async (apiName: string) => ({'custom:job': job, 'custom:person': person, 'custom:site': site} as Record<string, ObjectDescription>)[apiName]!),
     getRecord: vi.fn(async (_: string, id: string) => {
       const found = records[id];
       if (found === 'forbidden' || !found) throw new ObjectsApiError('denied', 'records.forbidden');
@@ -101,6 +101,17 @@ describe('the page call target', () => {
     const api = client({p1: 'forbidden', s1: record('s1', 'Rua das Flores', {'custom:site_phone': '+351 210 000 000'})});
     await render(api, job, record('j1', 'Boiler', {'custom:customer': 'p1', 'custom:site': 's1'}, {related: {p1: 'Ana Costa', s1: 'Rua das Flores'}, relatedObjects: {p1: 'custom:person'}}));
     expect(seen).toEqual({href: 'tel:+351210000000', name: 'Rua das Flores', own: false});
+  });
+
+  it('calls a visit\'s job\'s customer when the job has no number of its own', async () => {
+    const visit = object('custom:visit', [field('custom:job', 'lookup', {referenceObject: 'custom:job'})]);
+    const at = record('v1', 'Boiler visit', {'custom:job': 'j1'}, {related: {j1: 'Boiler'}});
+    const linked = record('j1', 'Boiler', {'custom:customer': 'p1'}, {related: {p1: 'Ana Costa'}, relatedObjects: {p1: 'custom:person'}});
+    await render(client({j1: linked, p1: record('p1', 'Ana Costa', {'custom:mobile': '+351 912 000 000'})}), visit, at);
+    expect(seen).toEqual({href: 'tel:+351912000000', name: 'Ana Costa', own: false});
+    // One they may not read is passed over.
+    await render(client({j1: linked, p1: 'forbidden'}), visit, record('v2', 'Other visit', {'custom:job': 'j1'}, {related: {j1: 'Boiler'}}));
+    expect(seen).toBeNull();
   });
 
   it('offers nothing when no related record has a phone', async () => {

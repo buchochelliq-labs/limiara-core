@@ -1141,6 +1141,23 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
     expect(next()?.querySelector('.today-checklist')).toBeNull();
   });
 
+  it('offers Call beside Navigate when the card has a number, as a link to the dialler', async () => {
+    const called: CardBody = {...before, record: {...before.record!, call: '+351912345678'}};
+    await mount([card('next_visit', 'next')], host([called]));
+    expect(buttons()).toEqual(['Navigate', 'Call', 'On my way', 'Start']);
+    const call = next()?.querySelector<HTMLAnchorElement>('a.today-action--call');
+    expect(call?.getAttribute('href')).toBe('tel:+351912345678');
+    expect(call?.hasAttribute('target')).toBe(false);
+    // Navigate stays the one strong button.
+    expect(Array.from(next()?.querySelectorAll('.today-next__actions .ui-button--primary') ?? []).map(button => button.textContent)).toEqual(['Navigate']);
+    act(() => root?.unmount());
+    container?.remove();
+    // Neither an address nor an action: Call alone, and nothing without a number.
+    const bare: CardBody = {presentation: 'next', record: {id: 'vis9', name: 'Visit', route: null, fields: [], call: 'none'}};
+    await mount([card('next_visit', 'next')], host([bare]));
+    expect(next()?.querySelector('.today-next__actions')).toBeNull();
+  });
+
   it('shows the client and the job\'s instructions, the period on the label\'s row and the address on one line', async () => {
     await mount([card('next_visit', 'next', {label: 'Next visit', description: 'The next visit assigned to you'})], host([before]));
     // The period shares the label's row; with actions, the description gives way.

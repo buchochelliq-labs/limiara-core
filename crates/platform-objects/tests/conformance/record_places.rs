@@ -143,7 +143,9 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         answer["map"],
         json!({
             "object": VISIT,
-            "address": ADDRESS,
+            // Its own address, or else its job's (`job_customer`): a key
+            // the page hands back as it is.
+            "address": format!("{ADDRESS}|job.site_address"),
             "starts": field("scheduled_start"),
             "ends": field("scheduled_end"),
             "status": field("status"),

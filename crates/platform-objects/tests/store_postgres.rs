@@ -656,6 +656,25 @@ async fn postgres_store_passes_the_record_places_conformance_suite() {
     conformance::record_places::run(store, tenant).await;
 }
 
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_passes_the_job_customer_conformance_suite() {
+    conformance::on_large_stack(job_customer_suite);
+}
+
+async fn job_customer_suite() {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let tenant = Uuid::now_v7();
+    sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'Customer conformance')")
+        .bind(tenant)
+        .execute(&migrator)
+        .await
+        .expect("tenant");
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+    conformance::job_customer::run(store, tenant).await;
+}
+
 #[tokio::test]
 #[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
 async fn postgres_store_keeps_the_earliest_pinned_records_under_the_cap() {

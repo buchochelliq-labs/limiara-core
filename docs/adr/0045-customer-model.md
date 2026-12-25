@@ -463,6 +463,11 @@ does not (dry run, copy, catch-up, verification, rollback, cutover):
   the text fields (values kept, as the engine retires fields).
 - The Jobs app's cards and reports that show `client_name` move to the
   client account's name.
+- Until then the cards and On my way's message read the interim customer's
+  name and number first, and a visit without an address reads its job's
+  (ADR 0041 §8, Field Service 0.1.16). They read and copy nothing, so this
+  model has no values of theirs to move: it changes the paths the manifest
+  names, and a visit then keeps its own copy of the address (§6).
 - Interim (2026-12-21): until this model lands, a request has a related-to
   Customer over ADR 0035's Person and Organisation, which New request's
   customer step sets. The upgrade that brings this model moves each

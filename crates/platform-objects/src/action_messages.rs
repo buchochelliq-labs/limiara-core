@@ -14,9 +14,10 @@
 //! characters whose merge fields are all ones a template may name.
 //!
 //! [`ObjectService::prepare_action_message`] is the one place a message is
-//! written. It reads the record, and the record a lookup points at, *as
-//! the member*: a field they cannot read is left empty, a record they
-//! cannot read gives nothing, and the number is only ever a phone field
+//! written. It reads the record, and those its references lead to
+//! (`crate::record_paths`), *as the member*: a field they cannot read is
+//! left empty, a record they cannot read gives nothing, and the number is
+//! only ever a phone field
 //! they can read. The engine has no masked values today; when it gains
 //! them, a masked value is left out here as a hidden one is. What comes
 //! back is the number, reduced to a leading `+` and digits, and the merged
@@ -26,15 +27,16 @@
 
 use crate::address::is_refused_char;
 use crate::events::Change;
+use crate::record_paths::{find_path, Followed, PathField};
 use crate::service::{MutationContext, ObjectService};
 use crate::{
-    FieldAccess, FieldDefinition, FieldType, ObjectDefinition, ObjectError, ObjectTx, QuickAction,
-    QuickActionKind, Record, ValidationIssue,
+    FieldDefinition, FieldType, ObjectDefinition, ObjectError, ObjectTx, QuickAction,
+    QuickActionKind, ValidationIssue,
 };
 use chrono::Utc;
 use plugin_contract::messages::{
     parse_message_template, template_fields, ActionMessageDecl, TemplatePart, MAX_MESSAGE_CHARS,
-    MAX_MESSAGE_LOCALES, MAX_MESSAGE_TO, MESSAGE_FALLBACK_LOCALE,
+    MAX_MESSAGE_LOCALES, MAX_MESSAGE_PREFER, MAX_MESSAGE_TO, MESSAGE_FALLBACK_LOCALE,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -62,9 +64,13 @@ const WORD_CUT_REACH: usize = 60;
 /// reads the message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionMessage {
-    /// Phone fields tried in order: a field of the action's record, or
-    /// `<reference field>.<field>` of the record it points at.
+    /// Phone fields tried in order: a field of the action's record, or of
+    /// a record its references lead to (`crate::record_paths`).
     pub to: Vec<String>,
+    /// For a merge field of the record (its path after `record.`), the
+    /// paths read before it, the first with a text winning.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub prefer: BTreeMap<String, Vec<String>>,
     /// The plugin's starting text, by language.
     pub defaults: BTreeMap<String, String>,
     /// The workspace's own text; `None` uses the starting text in the
@@ -98,6 +104,24 @@ impl ActionMessage {
             .or_else(|| self.defaults.get(MESSAGE_FALLBACK_LOCALE))
             .or_else(|| self.defaults.values().next())
             .map(String::as_str)
+    }
+
+    /// The paths read before the merge field `path` of `object`'s record.
+    fn preferred(&self, object: &ObjectDefinition, path: &str) -> &[String] {
+        let path = short_path(object, path);
+        self.prefer
+            .iter()
+            .find(|(key, _)| short_path(object, key) == path)
+            .map_or(&[], |(_, paths)| paths)
+    }
+}
+
+/// A path with the namespace of `object` left out of its segments, so a
+/// field named in full and by its short name compare equal.
+fn short_path(object: &ObjectDefinition, path: &str) -> String {
+    match object.api_name.split_once(':') {
+        Some((namespace, _)) => path.replace(&format!("{namespace}:"), ""),
+        None => path.to_owned(),
     }
 }
 
@@ -297,39 +321,6 @@ fn finish(text: &str) -> String {
     tidy[..end].iter().collect::<String>().trim_end().to_owned()
 }
 
-/// A path's reference field, if it has one, and its field, read against
-/// `object`. A segment is a field's API name, or its short name when it
-/// has the namespace of the object it is on, so `job.client_name`,
-/// `job.example.loyalty:tier` and
-/// `example.tracker:job.example.tracker:client_name` are all a reference
-/// and a field. Namespaces hold dots, so only the object's own fields say
-/// where the reference ends: the path is one field when it names one, and
-/// otherwise splits after the first prefix that names a reference field.
-fn split_path<'a>(object: &ObjectDefinition, path: &'a str) -> (&'a str, Option<&'a str>) {
-    if path == "name" || object.field(&api_name(object, path)).is_some() {
-        return (path, None);
-    }
-    for (dot, _) in path.match_indices('.') {
-        let first = &path[..dot];
-        if object.field(&api_name(object, first)).is_some_and(follows) {
-            return (first, Some(&path[dot + 1..]));
-        }
-    }
-    (path, None)
-}
-
-/// A path segment as a field's API name on `object`: itself when it is
-/// one, or the record name; else the short name in the object's namespace.
-fn api_name(object: &ObjectDefinition, segment: &str) -> String {
-    if segment == "name" || segment.contains(':') {
-        return segment.to_owned();
-    }
-    match object.api_name.split_once(':') {
-        Some((namespace, _)) => format!("{namespace}:{segment}"),
-        None => segment.to_owned(),
-    }
-}
-
 /// A field's name in a path on `object`: short when it has the object's
 /// namespace.
 fn path_name(object: &ObjectDefinition, field: &FieldDefinition) -> String {
@@ -351,6 +342,7 @@ pub(crate) fn declared_message(
 ) -> ActionMessage {
     ActionMessage {
         to: declared.to.clone(),
+        prefer: declared.prefer.clone(),
         defaults: declared.template.clone(),
         body: current.and_then(|message| message.body.clone()),
     }
@@ -364,85 +356,17 @@ fn merges(field: &FieldDefinition) -> bool {
     )
 }
 
-/// Whether a reference field points at the records of one object.
-fn follows(field: &FieldDefinition) -> bool {
-    matches!(
-        field.field_type,
-        FieldType::Lookup | FieldType::MasterDetail
-    ) && field.reference_object_id.is_some()
-}
-
-/// Whether `path` names a field of `object`, or of the object one of its
-/// lookups points at, that `allowed` accepts. The record name is `name`.
-async fn path_known(
-    tx: &mut dyn ObjectTx,
-    object: &ObjectDefinition,
-    path: &str,
-    name_allowed: bool,
-    allowed: fn(&FieldDefinition) -> bool,
-) -> Result<bool, ObjectError> {
-    let known = |object: &ObjectDefinition, field: &str| {
-        (name_allowed && field == "name")
-            || object
-                .field(&api_name(object, field))
-                .is_some_and(|field| field.is_active() && allowed(field))
-    };
-    let (first, second) = split_path(object, path);
-    let Some(second) = second else {
-        return Ok(known(object, first));
-    };
-    let Some(target) = object
-        .field(&api_name(object, first))
-        .filter(|field| field.is_active() && follows(field))
-        .and_then(|field| field.reference_object_id)
-    else {
-        return Ok(false);
-    };
-    Ok(tx
-        .object_by_id(target)
-        .await?
-        .is_some_and(|target| known(&target, second)))
-}
-
-/// The label of the field `path` names on `object`, or on the object one
-/// of its references points at; the record name's label for `name`.
-async fn path_label(
-    tx: &mut dyn ObjectTx,
-    object: &ObjectDefinition,
-    path: &str,
-) -> Result<Option<String>, ObjectError> {
-    let label = |object: &ObjectDefinition, field: &str| {
-        if field == "name" {
-            Some(object.name_label.clone())
-        } else {
-            object
-                .field(&api_name(object, field))
-                .map(|field| field.label.clone())
-        }
-    };
-    let (first, second) = split_path(object, path);
-    let Some(second) = second else {
-        return Ok(label(object, first));
-    };
-    let Some(target) = object
-        .field(&api_name(object, first))
-        .and_then(|field| field.reference_object_id)
-    else {
-        return Ok(None);
-    };
-    Ok(tx
-        .object_by_id(target)
-        .await?
-        .and_then(|target| label(&target, second)))
-}
-
 /// What is wrong with a template for `object`'s action: its syntax, the
-/// characters it holds and the merge fields it names.
+/// characters it holds and the merge fields it names. One that names
+/// nothing yet ([`PathField::Pending`]) is accepted when `pending`: a
+/// plugin's text may name another's field before that is in service, while
+/// a person writing a text is told that it shows nothing.
 async fn template_issues(
     tx: &mut dyn ObjectTx,
     object: &ObjectDefinition,
     address: &str,
     text: &str,
+    pending: bool,
 ) -> Result<Vec<ValidationIssue>, ObjectError> {
     let parts = match parse_message_template(text) {
         Ok(parts) => parts,
@@ -461,7 +385,7 @@ async fn template_issues(
             "a message template is plain text, without hidden or formatting characters",
         )]);
     }
-    Ok(unknown_fields(tx, object, &parts)
+    Ok(unknown_fields(tx, object, &parts, pending)
         .await?
         .into_iter()
         .map(|path| {
@@ -474,18 +398,24 @@ async fn template_issues(
         .collect())
 }
 
-/// The merge fields of a template that `object`'s action cannot use.
+/// The merge fields of a template that `object`'s action cannot use; those
+/// that name nothing yet among them unless `pending`.
 async fn unknown_fields(
     tx: &mut dyn ObjectTx,
     object: &ObjectDefinition,
     parts: &[TemplatePart],
+    pending: bool,
 ) -> Result<Vec<String>, ObjectError> {
     let mut unknown = Vec::new();
     for path in template_fields(parts) {
         let known = match path {
             "member.name" | "member.first_name" | "workspace.name" => true,
             other => match other.strip_prefix("record.") {
-                Some(rest) => path_known(tx, object, rest, true, merges).await?,
+                Some(rest) => match find_path(tx, object, rest, true, merges).await? {
+                    PathField::Known(_) => true,
+                    PathField::Pending => pending,
+                    PathField::Unknown => false,
+                },
                 None => false,
             },
         };
@@ -521,11 +451,37 @@ pub(crate) async fn message_issues(
     }
     for path in &message.to {
         let phone = |field: &FieldDefinition| field.field_type == FieldType::Phone;
-        if !path_known(tx, object, path, false, phone).await? {
+        if find_path(tx, object, path, false, phone).await? == PathField::Unknown {
             issues.push(ValidationIssue::new(
                 "message.to",
                 MESSAGE_TO_INVALID,
                 format!("{path} is not a phone field of the record or of a record it points at"),
+            ));
+        }
+    }
+    if message.prefer.len() > MAX_MESSAGE_PREFER
+        || message
+            .prefer
+            .values()
+            .any(|paths| paths.is_empty() || paths.len() > MAX_MESSAGE_TO)
+    {
+        issues.push(ValidationIssue::new(
+            "message.prefer",
+            MESSAGE_FIELD_UNKNOWN,
+            format!("prefer 1 to {MAX_MESSAGE_TO} fields to each of at most {MAX_MESSAGE_PREFER}"),
+        ));
+    }
+    let preferring: Vec<&String> = message
+        .prefer
+        .iter()
+        .flat_map(|(key, paths)| std::iter::once(key).chain(paths))
+        .collect();
+    for path in preferring {
+        if find_path(tx, object, path, true, merges).await? == PathField::Unknown {
+            issues.push(ValidationIssue::new(
+                "message.prefer",
+                MESSAGE_FIELD_UNKNOWN,
+                format!("{path} is not a field this message can use"),
             ));
         }
     }
@@ -538,11 +494,18 @@ pub(crate) async fn message_issues(
     }
     for (locale, text) in &message.defaults {
         issues.extend(
-            template_issues(tx, object, &format!("message.template.{locale}"), text).await?,
+            template_issues(
+                tx,
+                object,
+                &format!("message.template.{locale}"),
+                text,
+                true,
+            )
+            .await?,
         );
     }
     if let Some(body) = &message.body {
-        issues.extend(template_issues(tx, object, "body", body).await?);
+        issues.extend(template_issues(tx, object, "body", body, true).await?);
     }
     Ok(issues)
 }
@@ -577,63 +540,7 @@ fn merged(parts: &[TemplatePart], values: &BTreeMap<String, String>) -> (String,
     (text, complete)
 }
 
-/// A record as the member reads it, with what they may do with each field.
-struct Readable {
-    record: Record,
-    access: BTreeMap<String, FieldAccess>,
-    object: ObjectDefinition,
-}
-
-impl Readable {
-    /// A field's text, when the member reads the field and it holds some.
-    fn text(&self, field: &str) -> Option<&str> {
-        let text = if field == "name" {
-            Some(self.record.name.as_str())
-        } else {
-            self.field(field)
-                .and_then(|found| self.record.values.get(&found.api_name))
-                .and_then(serde_json::Value::as_str)
-        };
-        text.filter(|text| !text.trim().is_empty())
-    }
-
-    /// A field the member reads, by its name in a path.
-    fn field(&self, field: &str) -> Option<&FieldDefinition> {
-        self.object
-            .field(&api_name(&self.object, field))
-            .filter(|found| found.is_active())
-            .filter(|found| {
-                self.access
-                    .get(&found.api_name)
-                    .is_some_and(|access| access.read)
-            })
-    }
-}
-
 impl ObjectService {
-    /// A record with its object, both as the caller reads them; `None`
-    /// when the caller reads neither.
-    async fn readable(
-        &self,
-        api_name: &str,
-        public_id: &str,
-    ) -> Result<Option<Readable>, ObjectError> {
-        let (object, _, access) = match self.describe_with_field_access(api_name).await {
-            Ok(described) => described,
-            Err(ObjectError::NotFound | ObjectError::PermissionDenied) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        match self.get_record(api_name, public_id, false).await {
-            Ok(record) => Ok(Some(Readable {
-                record,
-                access,
-                object,
-            })),
-            Err(ObjectError::NotFound | ObjectError::PermissionDenied) => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-
     /// The message the update action `action_name` prepares for the record,
     /// written as the member (ADR 0041 §9): the number of the first phone
     /// field they can read that holds one, and the template merged with
@@ -659,29 +566,13 @@ impl ObjectService {
             .readable(api_name, public_id)
             .await?
             .ok_or(ObjectError::NotFound)?;
-        // Each record a path points at, read once, as the member.
-        let mut related: BTreeMap<String, Option<Readable>> = BTreeMap::new();
-        let mut number = None;
-        for path in &message.to {
-            let found = self
-                .path_text(&record, &mut related, path, false, |field| {
-                    field.field_type == FieldType::Phone
-                })
-                .await?;
-            if let Some(dialled) = found.as_deref().and_then(dialable) {
-                number = Some(dialled);
-                break;
-            }
-        }
-        let Some(to) = number else {
-            // A reference the member reads, to a record they cannot.
-            let unread = message.to.iter().any(|path| {
-                let (first, second) = split_path(&record.object, path);
-                second.is_some()
-                    && record.text(first).is_some()
-                    && related.get(first).is_some_and(Option::is_none)
-            });
-            return Ok(if unread {
+        // Each record a path leads to, read once, as the member.
+        let mut followed = Followed::default();
+        let Some(to) = self
+            .first_number(&record, &mut followed, &message.to)
+            .await?
+        else {
+            return Ok(if followed.unread() {
                 PreparedMessage::Unread
             } else {
                 PreparedMessage::NoNumber
@@ -717,8 +608,17 @@ impl ObjectService {
                 "workspace.name" => workspace.clone(),
                 other => match other.strip_prefix("record.") {
                     Some(rest) => {
-                        self.path_text(&record, &mut related, rest, true, merges)
+                        let preferred = message.preferred(&record.object, rest);
+                        match self
+                            .first_path_text(&record, &mut followed, preferred, merges)
                             .await?
+                        {
+                            Some(text) => Some(text),
+                            None => {
+                                self.path_text(&record, &mut followed, rest, true, merges)
+                                    .await?
+                            }
+                        }
                     }
                     None => None,
                 },
@@ -730,46 +630,6 @@ impl ObjectService {
             return Ok(PreparedMessage::Unprepared);
         }
         Ok(PreparedMessage::Ready { to, body })
-    }
-
-    /// The text `path` reaches from `record`, when the member reads every
-    /// step of it: the field, or the reference, the record it points at
-    /// and that record's field.
-    async fn path_text(
-        &self,
-        record: &Readable,
-        related: &mut BTreeMap<String, Option<Readable>>,
-        path: &str,
-        name_allowed: bool,
-        allowed: fn(&FieldDefinition) -> bool,
-    ) -> Result<Option<String>, ObjectError> {
-        let text = |readable: &Readable, field: &str| {
-            let known =
-                (name_allowed && field == "name") || readable.field(field).is_some_and(allowed);
-            known
-                .then(|| readable.text(field).map(str::to_owned))
-                .flatten()
-        };
-        let (first, second) = split_path(&record.object, path);
-        let Some(second) = second else {
-            return Ok(text(record, first));
-        };
-        if !related.contains_key(first) {
-            let target = record
-                .field(first)
-                .filter(|field| follows(field))
-                .and_then(|field| field.reference_object.clone())
-                .zip(record.text(first).map(str::to_owned));
-            let found = match target {
-                Some((object, id)) => self.readable(&object, &id).await?,
-                None => None,
-            };
-            related.insert(first.to_owned(), found);
-        }
-        Ok(related
-            .get(first)
-            .and_then(Option::as_ref)
-            .and_then(|target| text(target, second)))
     }
 
     /// The messages an object's actions prepare, each with the merge
@@ -827,7 +687,7 @@ impl ObjectService {
         for reference in object
             .fields
             .iter()
-            .filter(|field| field.is_active() && follows(field))
+            .filter(|field| field.is_active() && field.reference_object_id.is_some())
         {
             let Some(target) = reference.reference_object_id else {
                 continue;
@@ -854,7 +714,7 @@ impl ObjectService {
                 .as_ref()
                 .and_then(|message| message.body.as_deref());
             let stale = match body.map(parse_message_template) {
-                Some(Ok(parts)) => unknown_fields(tx.as_mut(), &object, &parts).await?,
+                Some(Ok(parts)) => unknown_fields(tx.as_mut(), &object, &parts, true).await?,
                 _ => Vec::new(),
             };
             templates.push(ActionMessageTemplate {
@@ -912,7 +772,7 @@ impl ObjectService {
             return Err(ObjectError::NotFound);
         }
         let text = text.trim();
-        let issues = template_issues(tx.as_mut(), &object, "body", text).await?;
+        let issues = template_issues(tx.as_mut(), &object, "body", text, false).await?;
         if !issues.is_empty() {
             return Err(ObjectError::Validation(issues));
         }
@@ -938,9 +798,14 @@ impl ObjectService {
                 "workspace.name" => sender.workspace_name.as_deref().map(plain),
                 other => match other.strip_prefix("record.") {
                     // One word, so `first_word` keeps the whole sample.
-                    Some(rest) => path_label(tx.as_mut(), &object, rest)
-                        .await?
-                        .map(|label| format!("‹{}›", plain(&label).replace(' ', "\u{a0}"))),
+                    Some(rest) => {
+                        match find_path(tx.as_mut(), &object, rest, true, merges).await? {
+                            PathField::Known(label) => {
+                                Some(format!("‹{}›", plain(&label).replace(' ', "\u{a0}")))
+                            }
+                            PathField::Pending | PathField::Unknown => None,
+                        }
+                    }
                     None => None,
                 },
             };
@@ -984,7 +849,7 @@ impl ObjectService {
         message.body = match input.body {
             Some(body) => {
                 let body = body.trim().to_owned();
-                let issues = template_issues(tx.as_mut(), &object, "body", &body).await?;
+                let issues = template_issues(tx.as_mut(), &object, "body", &body, false).await?;
                 if !issues.is_empty() {
                     return Err(ObjectError::Validation(issues));
                 }
@@ -1114,6 +979,7 @@ mod tests {
     fn a_template_follows_the_members_language() {
         let mut message = ActionMessage {
             to: vec!["custom:phone".into()],
+            prefer: BTreeMap::new(),
             defaults: BTreeMap::from([
                 ("en".to_owned(), "On my way".to_owned()),
                 ("pt-PT".to_owned(), "A caminho".to_owned()),

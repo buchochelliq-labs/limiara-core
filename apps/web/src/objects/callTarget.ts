@@ -1,6 +1,7 @@
 // Who a record's page calls: the record's own first phone number the member
 // can read, or else the first record it points to that has one (a job's
-// customer, for example). Found from metadata alone, so no object is named
+// customer, for example), or else the first those point to (a visit's job's
+// customer). Found from metadata alone, so no object is named
 // here, and only through the objects API as the member: a related record
 // the member cannot read is skipped, never shown.
 
@@ -29,7 +30,7 @@ export type RelatedTarget = {field: ObjectField; objectApiName: string; id: stri
 
 const referenceTypes: ReadonlySet<ObjectField['type']> = new Set(['lookup', 'master_detail', 'related_to']);
 
-/** How many related records a page looks at for a phone number, at most. */
+/** How many related records a page looks at for a phone number, at most: the record's own, and again those they point to. */
 export const RELATED_CALL_LIMIT = 3;
 
 /** The records this one points to, in field order, that a Call could reach. */
@@ -53,7 +54,8 @@ export type CallTarget = {href: string; name: string; own: boolean};
 
 /**
  * The page's call target: the record's own phone at once, otherwise the
- * first related record with one, looked up as the member. Anything the
+ * first related record with one, or the first record those point to that
+ * has one, looked up as the member. Anything the
  * member may not read, or that fails to load, is passed over.
  */
 export function useCallTarget(client: ObjectsClient, object: ObjectDescription | undefined, record: ObjectRecord | undefined): CallTarget | null {
@@ -65,21 +67,30 @@ export function useCallTarget(client: ObjectsClient, object: ObjectDescription |
     setRelated(null);
     if (!object || !record || !key) return;
     const controller = new AbortController();
-    const targets = relatedTargets(object, record);
     void (async () => {
-      for (const target of targets) {
-        try {
-          const [description, found] = await Promise.all([
-            client.describe(target.objectApiName, controller.signal),
-            client.getRecord(target.objectApiName, target.id, controller.signal),
-          ]);
-          if (controller.signal.aborted) return;
-          const phone = ownPhone(description, found);
-          if (phone) { setRelated({href: phone.href, name: found.name || target.name, own: false}); return; }
-        } catch {
-          if (controller.signal.aborted) return;
-          // Not readable, gone or offline: try the next one.
+      let targets = relatedTargets(object, record);
+      const looked = new Set([record.id]);
+      // Only a record found without a number is looked behind, and only once.
+      for (const last of [false, true]) {
+        const behind: RelatedTarget[] = [];
+        for (const target of targets) {
+          if (looked.has(target.id)) continue;
+          looked.add(target.id);
+          try {
+            const [description, found] = await Promise.all([
+              client.describe(target.objectApiName, controller.signal),
+              client.getRecord(target.objectApiName, target.id, controller.signal),
+            ]);
+            if (controller.signal.aborted) return;
+            const phone = ownPhone(description, found);
+            if (phone) { setRelated({href: phone.href, name: found.name || target.name, own: false}); return; }
+            if (!last) behind.push(...relatedTargets(description, found));
+          } catch {
+            if (controller.signal.aborted) return;
+            // Not readable, gone or offline: try the next one.
+          }
         }
+        targets = behind.slice(0, RELATED_CALL_LIMIT);
       }
     })();
     return () => controller.abort();

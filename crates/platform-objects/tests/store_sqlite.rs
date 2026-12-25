@@ -137,6 +137,19 @@ async fn sqlite_store_passes_the_record_places_conformance_suite() {
     conformance::record_places::run(store, uuid::Uuid::now_v7()).await;
 }
 
+#[test]
+fn sqlite_store_passes_the_job_customer_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let databases = Arc::new(SqliteTenantDatabases::new(
+            directory.path(),
+            SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+        conformance::job_customer::run(store, uuid::Uuid::now_v7()).await;
+    });
+}
+
 #[tokio::test]
 async fn sqlite_store_keeps_the_earliest_pinned_records_under_the_cap() {
     let directory = tempfile::tempdir().expect("temp dir");
@@ -319,6 +332,7 @@ async fn sqlite_0074_keeps_the_quick_actions_a_file_already_holds() {
         close.message,
         Some(platform_objects::ActionMessage {
             to: vec!["phone".into()],
+            prefer: Default::default(),
             defaults: [("en".to_owned(), "On the way".to_owned())].into(),
             body: Some("Coming".into()),
         }),

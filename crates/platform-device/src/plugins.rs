@@ -318,9 +318,11 @@ mod tests {
         let mut older = carried.clone();
         for manifest in &mut older {
             for object in &mut manifest.objects {
-                object
-                    .fields
-                    .retain(|field| !["preferred_time", "customer"].contains(&field.name.as_str()));
+                if object.name == "request" {
+                    object.fields.retain(|field| {
+                        !["preferred_time", "customer"].contains(&field.name.as_str())
+                    });
+                }
                 // Nor was a visit's scheduled end indexed.
                 for field in &mut object.fields {
                     if field.name == "scheduled_end" {

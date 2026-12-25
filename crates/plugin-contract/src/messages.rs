@@ -8,7 +8,9 @@
 //! - `{{workspace.name}}`;
 //! - `{{record.<field>}}`: a field of the action's record, and
 //!   `{{record.<reference>.<field>}}`: a field of the record one of its
-//!   lookups points at. `name` is the record name.
+//!   references leads to, through at most two of them. A reference is a
+//!   lookup, or a related-to field, followed to the objects its allowlist
+//!   names. `name` is the record name.
 //!
 //! A field is named by its API name, or by its short name when it has the
 //! namespace of the object it is on, as a plugin's own fields do.
@@ -37,6 +39,8 @@ pub const MAX_MESSAGE_CHARS: usize = 300;
 pub const MAX_MESSAGE_MERGE_FIELDS: usize = 12;
 /// Phone fields a message may try, in order.
 pub const MAX_MESSAGE_TO: usize = 4;
+/// Merge fields a message may prefer other fields to.
+pub const MAX_MESSAGE_PREFER: usize = 4;
 /// Languages a plugin may give a template's starting text in.
 pub const MAX_MESSAGE_LOCALES: usize = 20;
 /// The language every declared template has, used when the member's is
@@ -49,9 +53,15 @@ pub const MESSAGE_FALLBACK_LOCALE: &str = "en";
 #[serde(deny_unknown_fields)]
 pub struct ActionMessageDecl {
     /// Phone fields tried in order, the preferred first (a mobile before a
-    /// landline): `<field>` on the action's record, or
-    /// `<reference>.<field>` on the record one of its lookups points at.
+    /// landline): `<field>` on the action's record, or a path through at
+    /// most two references, as merge fields have.
     pub to: Vec<String>,
+    /// For a merge field of the record, by its path after `record.`: up to
+    /// four paths read before it, the first with a text winning. A
+    /// template, a workspace's own among them, keeps naming the one field,
+    /// and shows the name of a linked record where there is one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub prefer: BTreeMap<String, Vec<String>>,
     /// The starting text by language (`en`, `pt-PT`), which each workspace
     /// may replace with its own. `en` is always given.
     pub template: BTreeMap<String, String>,
@@ -252,8 +262,8 @@ pub fn valid_message_locale(locale: &str) -> bool {
         })
 }
 
-/// Whether `path` is one or two segments, each a short field name or an
-/// API name: a field of the record, or of the record a lookup points at.
+/// Whether `path` is dotted segments, each a short field name or an API
+/// name: a field of the record, or of one its references lead to.
 pub fn valid_message_field_path(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= 400
@@ -269,6 +279,17 @@ pub fn validate_action_message(message: &ActionMessageDecl) -> Result<(), &'stat
     }
     if !message.to.iter().all(|path| valid_message_field_path(path)) {
         return Err("a message is sent to a phone field: <field> or <reference>.<field>");
+    }
+    if message.prefer.len() > MAX_MESSAGE_PREFER
+        || message.prefer.iter().any(|(field, paths)| {
+            paths.is_empty()
+                || paths.len() > MAX_MESSAGE_TO
+                || !std::iter::once(field)
+                    .chain(paths)
+                    .all(|path| valid_message_field_path(path))
+        })
+    {
+        return Err("a message prefers 1 to 4 field paths to each of at most 4 merge fields");
     }
     if message.template.len() > MAX_MESSAGE_LOCALES
         || !message.template.contains_key(MESSAGE_FALLBACK_LOCALE)
@@ -358,6 +379,7 @@ mod tests {
     fn a_declared_message_is_checked() {
         let message = |to: &[&str], templates: &[(&str, &str)]| ActionMessageDecl {
             to: to.iter().map(|path| (*path).to_owned()).collect(),
+            prefer: BTreeMap::new(),
             template: templates
                 .iter()
                 .map(|(locale, text)| ((*locale).to_owned(), (*text).to_owned()))
@@ -375,6 +397,22 @@ mod tests {
             validate_action_message(&message(&["phone"], &[("en", "x"), ("PT", "x")])).is_err()
         );
         assert!(validate_action_message(&message(&["phone"], &[("en", "{{x")])).is_err());
+        let preferring = |field: &str, paths: &[&str]| ActionMessageDecl {
+            prefer: BTreeMap::from([(
+                field.to_owned(),
+                paths.iter().map(|path| (*path).to_owned()).collect(),
+            )]),
+            ..message(&["phone"], &[("en", "x")])
+        };
+        let checked = |message| validate_action_message(&message).is_ok();
+        assert!(checked(preferring("job.client", &["job.customer.name"])));
+        assert!(!checked(preferring("job.client", &[])));
+        assert!(!checked(preferring("job.client", &["a b"])));
+        assert!(!checked(preferring("Job", &["name"])));
+        assert!(!checked(preferring(
+            "job.client",
+            &["name"; MAX_MESSAGE_TO + 1]
+        )));
     }
 
     #[test]

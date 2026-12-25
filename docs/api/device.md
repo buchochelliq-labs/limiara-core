@@ -485,7 +485,8 @@ position.
 - `GET /api/device/map` answers `available`: this device draws maps and a
   workspace is open.
 - `POST /api/device/map` takes `page` (a word the page makes up for its
-  session), `object`, `address` (the address field) and `pins`, up to 50 of
+  session), `object`, `address` (an address field, or the key the card's
+  `map.address` gave, handed back as it is) and `pins`, up to 50 of
   `{"record", "look", "detail"}` in the order they are numbered: `look` is
   `next`, `finished`, `stopped` or `other`, and `detail` up to 120
   characters VoiceOver says after the record's name. The first request opens

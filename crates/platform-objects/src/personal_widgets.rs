@@ -140,6 +140,9 @@ impl PersonalWidget {
             actions: Vec::new(),
             through: None,
             map: None,
+            prefer: std::collections::BTreeMap::new(),
+            address_fallback: None,
+            call: Vec::new(),
         }
     }
 }

@@ -2908,7 +2908,8 @@ async fn on_my_way_prepares_a_message_in_a_standalone_workspace() {
         }
     };
 
-    // The card says On my way prepares a message; it carries none itself.
+    // The card says On my way prepares a message; it carries none itself,
+    // only the number its Call dials.
     let visit = visit_for(json!({
         "name": "Leak under the sink",
         "platform.fieldservice:client_name": "Maria Silva",
@@ -2926,10 +2927,8 @@ async fn on_my_way_prepares_a_message_in_a_standalone_workspace() {
     assert_eq!(card["actions"][0]["name"], "on_my_way", "{card}");
     assert_eq!(card["actions"][0]["message"], true, "{card}");
     assert!(card["actions"][1].get("message").is_none(), "{card}");
-    // Not three digits alone: a time or an id can hold those by chance.
-    for part in ["+351", "912 345", "912345"] {
-        assert!(!card.to_string().contains(part), "{card}");
-    }
+    assert_eq!(card["record"]["call"], "+351912345678", "{card}");
+    assert_eq!(card.to_string().matches("912345678").count(), 1, "{card}");
 
     // The status is set, then the message is written: the number as a
     // leading + and digits, and the text in the member's language.
@@ -2968,6 +2967,56 @@ async fn on_my_way_prepares_a_message_in_a_standalone_workspace() {
     let (status, none) = call(&controller, "GET", &message, None).await;
     assert_eq!(status, 200, "{none}");
     assert_eq!(none, json!({"status": "no_number"}));
+
+    // A customer picked from Contacts, and nothing typed on the job: their
+    // number and name, and the job's address for a visit made without one.
+    let (status, person) = call(
+        &controller,
+        "POST",
+        &format!("{base}/objects/platform.contacts:person/records"),
+        Some(json!({
+            "platform.contacts:first_name": "João",
+            "platform.contacts:last_name": "Pereira",
+            "platform.contacts:telephone": "+351 914 222 333",
+        })),
+    )
+    .await;
+    assert_eq!(status, 201, "{person}");
+    let picked = visit_for(json!({
+        "name": "For João",
+        "platform.fieldservice:customer": person["id"],
+        "platform.fieldservice:site_address":
+            {"line1": "Rua Garrett 45", "locality": "Lisboa", "country": "PT"},
+    }))
+    .await;
+    let (status, day) = call(
+        &controller,
+        "GET",
+        &format!("{base}/dashboard-cards/platform.fieldservice:todays_visits"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{day}");
+    let shown = day["records"]
+        .as_array()
+        .expect("records")
+        .iter()
+        .find(|record| record["id"] == picked["id"])
+        .expect("the visit");
+    assert_eq!(shown["address"]["line1"], "Rua Garrett 45", "{shown}");
+    assert_eq!(shown["through"][0]["value"], "João Pereira", "{shown}");
+    let message = on_my_way(picked).await;
+    let (status, prepared) =
+        call(&controller, "GET", &format!("{message}?locale=pt-PT"), None).await;
+    assert_eq!(status, 200, "{prepared}");
+    assert_eq!(
+        prepared,
+        json!({
+            "status": "ready",
+            "to": "+351914222333",
+            "body": "Olá João, daqui fala Ada, da Tuga. Estou a caminho.",
+        })
+    );
 
     // The owner's own template: listed with its merge fields, checked when
     // saved, used from then on, and reset to the plugin's.

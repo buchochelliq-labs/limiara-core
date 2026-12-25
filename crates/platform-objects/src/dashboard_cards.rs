@@ -26,9 +26,11 @@
 //! plugin.
 
 use crate::app_cards::{app_plugin, AppReportCard, WORKSPACE_CARD_PREFIX};
-use crate::model::{FieldType, ObjectDefinition};
+use crate::model::{FieldDefinition, FieldType, ObjectDefinition};
 use crate::query::parse::{self, Aggregate, Path, SelectItem};
 use crate::query::{PreparedQuery, QueryColumn, QueryRequest};
+use crate::record_paths::{Followed, Readable};
+use crate::record_places::PlaceAddress;
 use crate::service::ObjectService;
 use crate::{ObjectAccess, ObjectError, ObjectTx, Report, ReportVisibility};
 use plugin_contract::cards::{CARD_STANDARD_FIELDS, MAX_CARD_RECORDS};
@@ -107,6 +109,11 @@ pub struct CardRecord {
     /// edit expect.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<i64>,
+    /// For `next`: the number the card's Call dials, a leading `+` and
+    /// digits, when it names phone fields and the member may read one that
+    /// holds a number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call: Option<String>,
     /// For `next`, and a `list` with a map: the fields the card shows
     /// through one of the record's lookups, read as the member; those they
     /// may not read are left out.
@@ -130,6 +137,9 @@ pub struct CardRecordOnMap {
 /// How a `list` card's records are shown on a map: their object and its
 /// fields, by API name. A card has one only for a member who may read the
 /// address, the start and the status; an end they may not read is left out.
+/// `address` is a key for [`ObjectService::record_places`], which also says
+/// what stands in for a record's own empty address; pages hand it back as
+/// it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CardMap {
     pub object: String,
@@ -140,12 +150,45 @@ pub struct CardMap {
     pub status: String,
 }
 
-/// A `list` card's map, and the lookup its records' other fields are read
-/// through with those fields, by API names.
+/// A `list` card's map, its records' own address field, and what it shows
+/// through one of their lookups.
 #[derive(Debug, Clone)]
 pub(crate) struct MapPlan {
     map: CardMap,
-    through: Option<(String, Vec<String>)>,
+    address: String,
+    through: Option<ThroughPlan>,
+}
+
+/// Fields of the record a lookup points at, by API names, and the paths
+/// read from that record before some of them.
+#[derive(Debug, Clone)]
+pub(crate) struct ThroughPlan {
+    lookup: String,
+    fields: Vec<String>,
+    prefer: BTreeMap<String, Vec<String>>,
+}
+
+/// What a card reads through its record's lookup, by API names.
+fn through_plan(decl: &DashboardCardDecl, plugin: &str) -> Option<ThroughPlan> {
+    let through = decl.through.as_ref()?;
+    let name = |short: &String| format!("{plugin}:{short}");
+    Some(ThroughPlan {
+        lookup: name(&through.lookup),
+        fields: through.fields.iter().map(name).collect(),
+        prefer: through
+            .prefer
+            .iter()
+            .map(|(key, paths)| (name(key), paths.clone()))
+            .collect(),
+    })
+}
+
+/// Whether a card shows a field as written: plain text.
+fn plain_text(field: &FieldDefinition) -> bool {
+    matches!(
+        field.field_type,
+        FieldType::Text | FieldType::LongText | FieldType::Email | FieldType::Phone
+    )
 }
 
 /// The parts of `decl`'s map that `definition` has for a member from whom
@@ -166,10 +209,15 @@ fn map_plan(
             })
             .then_some(key)
     };
+    let address = readable(&map.address, FieldType::Address)?;
     Some(MapPlan {
         map: CardMap {
             object: definition.api_name.clone(),
-            address: readable(&map.address, FieldType::Address)?,
+            address: PlaceAddress {
+                own: &address,
+                fallback: decl.address_fallback.as_deref(),
+            }
+            .key(),
             starts: readable(&map.starts, FieldType::DateTime)?,
             ends: map
                 .ends
@@ -177,15 +225,11 @@ fn map_plan(
                 .and_then(|ends| readable(ends, FieldType::DateTime)),
             status: readable(&map.status, FieldType::Picklist)?,
         },
-        through: decl.through.as_ref().and_then(|through| {
-            let fields = &through.fields;
-            Some((
-                readable(&through.lookup, FieldType::Lookup)?,
-                fields
-                    .iter()
-                    .map(|field| format!("{plugin}:{field}"))
-                    .collect(),
-            ))
+        address,
+        through: through_plan(decl, plugin).filter(|through| {
+            definition
+                .field(&through.lookup)
+                .is_some_and(|field| field.is_active() && !hidden.contains(&through.lookup))
         }),
     })
 }
@@ -204,6 +248,16 @@ pub struct CardThroughField {
 /// a longer one is cut there and ends with an ellipsis, so the card stays
 /// within a phone's screen.
 pub const THROUGH_TEXT_MAX: usize = 280;
+
+/// `text`, cut to [`THROUGH_TEXT_MAX`] characters.
+fn cut(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut cut: String = chars.by_ref().take(THROUGH_TEXT_MAX).collect();
+    if chars.next().is_some() {
+        cut.push('\u{2026}');
+    }
+    cut
+}
 
 /// An update quick action a `next` card offers on its record: offered on
 /// it now, and one the member may run.
@@ -271,8 +325,9 @@ pub(crate) struct NextPlan {
     plugin: String,
     /// The quick actions the card names, in its order.
     actions: Vec<String>,
-    /// A lookup of the record, and fields of the record it points at.
-    through: Option<(String, Vec<String>)>,
+    through: Option<ThroughPlan>,
+    /// The phone fields the card's Call tries, as paths from the record.
+    call: Vec<String>,
 }
 
 /// The report a `report` card shows.
@@ -382,6 +437,10 @@ pub(crate) enum Usable {
         object: String,
         fields: Vec<(String, String)>,
         address: Option<String>,
+        /// The path to the address shown while the record's own is empty.
+        address_fallback: Option<String>,
+        /// For a `list`: the paths read before some of its fields.
+        prefer: BTreeMap<String, Vec<String>>,
         /// For a `list`: how its records are shown on a map.
         map: Option<MapPlan>,
         compare: Option<Box<Comparison>>,
@@ -680,10 +739,10 @@ impl ObjectService {
                     map = map_plan(decl, &definition, &hidden);
                     if let Some(plan) = &map {
                         let fields = &plan.map;
-                        for key in [&fields.address, &fields.starts, &fields.status]
+                        for key in [&plan.address, &fields.starts, &fields.status]
                             .into_iter()
                             .chain(&fields.ends)
-                            .chain(plan.through.as_ref().map(|(lookup, _)| lookup))
+                            .chain(plan.through.as_ref().map(|through| &through.lookup))
                         {
                             select(&mut query, key);
                         }
@@ -739,17 +798,12 @@ impl ObjectService {
         };
         let next = if decl.presentation == CardPresentation::Next {
             let plugin = namespace(&object);
-            let name = |short: &str| format!("{plugin}:{short}");
             NextPlan {
                 checklist,
                 plugin: plugin.to_owned(),
                 actions: decl.actions.clone(),
-                through: decl.through.as_ref().map(|through| {
-                    (
-                        name(&through.lookup),
-                        through.fields.iter().map(|field| name(field)).collect(),
-                    )
-                }),
+                through: through_plan(decl, plugin),
+                call: decl.call.clone(),
             }
         } else {
             NextPlan::default()
@@ -761,6 +815,8 @@ impl ObjectService {
             object,
             fields,
             address,
+            address_fallback: decl.address_fallback.clone(),
+            prefer: decl.prefer.clone(),
             map,
             compare,
             next: Box::new(next),
@@ -1110,6 +1166,8 @@ impl ObjectService {
                 object,
                 fields,
                 address,
+                address_fallback,
+                prefer,
                 map,
                 compare,
                 next,
@@ -1147,6 +1205,7 @@ impl ObjectService {
                             .filter(|value| !value.is_null())
                             .cloned(),
                         version: None,
+                        call: None,
                         through: Vec::new(),
                         map: None,
                     }
@@ -1200,8 +1259,12 @@ impl ObjectService {
                             return Ok(CardAnswer { card, body });
                         };
                         tx.commit().await?;
-                        let (actions, checklist) =
-                            self.next_extras(&object, &mut record, &next).await?;
+                        // Only a member who may read the record's own address
+                        // knows that it has none.
+                        let fallback = address.and(address_fallback);
+                        let (actions, checklist) = self
+                            .next_extras(&object, &mut record, &next, fallback.as_deref())
+                            .await?;
                         let body = CardBody::Next {
                             record: Some(Box::new(record)),
                             actions,
@@ -1210,35 +1273,34 @@ impl ObjectService {
                         return Ok(CardAnswer { card, body });
                     }
                     _ => {
-                        let rows = result.rows.iter().take(usize::from(MAX_CARD_RECORDS));
-                        let Some(MapPlan { map, through }) = map else {
-                            let body = CardBody::List {
-                                records: rows.map(|row| record(row, None)).collect(),
-                                map: None,
-                            };
-                            tx.commit().await?;
-                            return Ok(CardAnswer { card, body });
-                        };
                         tx.commit().await?;
                         let mut records = Vec::new();
-                        for row in rows {
+                        for row in result.rows.iter().take(usize::from(MAX_CARD_RECORDS)) {
                             let value = |key: &String| row.get(key).cloned().unwrap_or(Value::Null);
-                            let mut shown = record(row, Some(&map.address));
-                            shown.map = Some(CardRecordOnMap {
-                                starts: value(&map.starts),
-                                ends: map.ends.as_ref().map(value),
-                                status: value(&map.status),
-                            });
-                            if let Some((lookup, fields)) = &through {
-                                let target = row.get(lookup).and_then(Value::as_str);
-                                shown.through =
-                                    self.through_fields(&object, target, lookup, fields).await?;
+                            let mut shown = record(row, map.as_ref().map(|plan| &plan.address));
+                            let through = map.as_ref().and_then(|plan| plan.through.as_ref());
+                            if let Some(MapPlan { map, .. }) = &map {
+                                shown.map = Some(CardRecordOnMap {
+                                    starts: value(&map.starts),
+                                    ends: map.ends.as_ref().map(value),
+                                    status: value(&map.status),
+                                });
+                            }
+                            let fallback = map
+                                .as_ref()
+                                .and(address_fallback.as_deref())
+                                .filter(|_| shown.address.is_none());
+                            if through.is_some() || fallback.is_some() || !prefer.is_empty() {
+                                if let Some(full) = self.readable(&object, &shown.id).await? {
+                                    self.read_along(&full, &mut shown, through, fallback, &prefer)
+                                        .await?;
+                                }
                             }
                             records.push(shown);
                         }
                         let body = CardBody::List {
                             records,
-                            map: Some(map),
+                            map: map.map(|plan| plan.map),
                         };
                         return Ok(CardAnswer { card, body });
                     }
@@ -1252,7 +1314,8 @@ impl ObjectService {
     /// What a `next` card adds to its record `record`, read as the member:
     /// its version; the fields it shows through one of the record's
     /// lookups, from the record that lookup points at, as the member reads
-    /// it; the actions the card names that are offered on the record and
+    /// it; the address `fallback` leads to when it has none; the number to
+    /// call; the actions the card names that are offered on the record and
     /// that the member may run from the card; and its checklist while the
     /// card shows one. A record the member cannot open adds nothing.
     async fn next_extras(
@@ -1260,6 +1323,7 @@ impl ObjectService {
         object_name: &str,
         record: &mut CardRecord,
         plan: &NextPlan,
+        fallback: Option<&str>,
     ) -> Result<(Vec<CardAction>, Option<CardChecklist>), ObjectError> {
         let (full, rights) = match self
             .get_record_with_rights(object_name, &record.id, false)
@@ -1272,12 +1336,24 @@ impl ObjectService {
             Err(error) => return Err(error),
         };
         record.version = Some(full.version);
-        if let Some((lookup, fields)) = &plan.through {
-            let target = full.values.get(lookup).and_then(Value::as_str);
-            record.through = self
-                .through_fields(object_name, target, lookup, fields)
-                .await?;
-        }
+        let (described, _, fields) = self.describe_with_field_access(object_name).await?;
+        let here = Readable {
+            record: full,
+            access: fields,
+            object: described,
+        };
+        let fallback = fallback.filter(|_| record.address.is_none());
+        let mut followed = self
+            .read_along(
+                &here,
+                record,
+                plan.through.as_ref(),
+                fallback,
+                &BTreeMap::new(),
+            )
+            .await?;
+        record.call = self.first_number(&here, &mut followed, &plan.call).await?;
+        let full = here.record;
         let mut tx = self.begin().await?;
         let access = self.access(tx.as_mut()).await?;
         let object = self.active_object(tx.as_mut(), object_name).await?;
@@ -1326,80 +1402,86 @@ impl ObjectService {
         Ok((actions, checklist))
     }
 
-    /// The fields `fields` of the record `target`, which the lookup `lookup`
-    /// of a record of `object_name` points at, as the member reads it: a field they may not read is left out,
-    /// and a record they may not open, or no record, gives none.
+    /// Adds to `shown` what its card reads along the references of its
+    /// record `full`, as the member: the fields through a lookup, the
+    /// address `fallback` leads to, and the texts preferred to its own
+    /// fields. What they may not read is left out. Returns the records
+    /// reached, for whatever else the card reads.
+    async fn read_along(
+        &self,
+        full: &Readable,
+        shown: &mut CardRecord,
+        through: Option<&ThroughPlan>,
+        fallback: Option<&str>,
+        prefer: &BTreeMap<String, Vec<String>>,
+    ) -> Result<Followed, ObjectError> {
+        let mut followed = Followed::default();
+        if let Some(through) = through {
+            shown.through = self.through_fields(full, &mut followed, through).await?;
+        }
+        if let Some(path) = fallback {
+            shown.address = self.path_address(full, &mut followed, path).await?;
+        }
+        for field in &mut shown.fields {
+            let Some(paths) = prefer.get(&field.key) else {
+                continue;
+            };
+            if let Some(text) = self
+                .first_path_text(full, &mut followed, paths, plain_text)
+                .await?
+            {
+                field.value = Value::String(cut(&text));
+            }
+        }
+        Ok(followed)
+    }
+
+    /// The fields a card shows of the record its record's lookup points at,
+    /// as the member reads it: a field they may not read is left out, with
+    /// whatever is preferred to it, and a record they may not open, or no
+    /// record, gives none.
     async fn through_fields(
         &self,
-        object_name: &str,
-        target: Option<&str>,
-        lookup: &str,
-        fields: &[String],
+        record: &Readable,
+        followed: &mut Followed,
+        plan: &ThroughPlan,
     ) -> Result<Vec<CardThroughField>, ObjectError> {
-        let Some(target_id) = target else {
-            return Ok(Vec::new());
-        };
-        let (target_object, hidden) = {
-            let mut tx = self.begin().await?;
-            let access = self.access(tx.as_mut()).await?;
-            let object = self.active_object(tx.as_mut(), object_name).await?;
-            let reference = object
-                .field(lookup)
-                .filter(|field| field.field_type == FieldType::Lookup)
-                .and_then(|field| field.reference_object_id);
-            let target = match reference {
-                Some(id) => tx
-                    .object_by_id(id)
-                    .await?
-                    .filter(|target| target.is_active()),
-                None => None,
+        let lookup = &plan.lookup;
+        let mut shown = Vec::new();
+        for key in &plan.fields {
+            // Plain text only, cut to what a card shows: the manifest
+            // names text fields, and a field changed since is left out.
+            let Some((label, field_type)) = self
+                .followed(record, followed, lookup)
+                .await?
+                .and_then(|target| target.field(key))
+                .filter(|field| plain_text(field))
+                .map(|field| (field.label.clone(), field.field_type.as_str()))
+            else {
+                continue;
             };
-            let Some(target) = target else {
-                tx.commit().await?;
-                return Ok(Vec::new());
+            let paths: Vec<String> = plan
+                .prefer
+                .get(key)
+                .into_iter()
+                .flatten()
+                .chain([key])
+                .map(|path| format!("{lookup}.{path}"))
+                .collect();
+            let Some(text) = self
+                .first_path_text(record, followed, &paths, plain_text)
+                .await?
+            else {
+                continue;
             };
-            let hidden = self.hidden_fields(tx.as_mut(), &access, &target).await?;
-            tx.commit().await?;
-            (target, hidden)
-        };
-        let target = match self
-            .get_record(&target_object.api_name, target_id, false)
-            .await
-        {
-            Ok(target) => target,
-            Err(ObjectError::NotFound | ObjectError::PermissionDenied) => return Ok(Vec::new()),
-            Err(error) => return Err(error),
-        };
-        Ok(fields
-            .iter()
-            .filter_map(|key| {
-                let field = target_object
-                    .field(key)
-                    .filter(|field| field.is_active() && !hidden.contains(key))?;
-                // Plain text only, cut to what a card shows: the manifest
-                // names text fields, and a field changed since is left out.
-                if !matches!(
-                    field.field_type,
-                    FieldType::Text | FieldType::LongText | FieldType::Email | FieldType::Phone
-                ) {
-                    return None;
-                }
-                let text = target.values.get(key)?.as_str()?;
-                let value = if text.chars().count() > THROUGH_TEXT_MAX {
-                    let mut cut: String = text.chars().take(THROUGH_TEXT_MAX).collect();
-                    cut.push('\u{2026}');
-                    cut
-                } else {
-                    text.to_owned()
-                };
-                Some(CardThroughField {
-                    key: key.clone(),
-                    label: field.label.clone(),
-                    field_type: field.field_type.as_str(),
-                    value: Value::String(value),
-                })
-            })
-            .collect())
+            shown.push(CardThroughField {
+                key: key.clone(),
+                label,
+                field_type,
+                value: Value::String(cut(&text)),
+            });
+        }
+        Ok(shown)
     }
 
     /// A `next` card's checklist for the record `public_id`, as the member

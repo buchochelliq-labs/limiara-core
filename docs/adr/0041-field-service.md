@@ -478,8 +478,9 @@ trip to the client.
 - the **owner is the assigned member**: reassigning a visit is an owner
   change, recorded and audited, which moves the visit to the new member's
   replica;
-- address, filled from the job's site address when the visit is created
-  and editable for this visit;
+- address, this visit's own when it has one; a visit without one is at its
+  job's site address, read when it is shown (§8, "Who a job is for, and
+  where a visit is");
 - status, the path field: scheduled, on the way, in progress; done
   (positive), cancelled (negative);
 - `started_at`, `finished_at` (`date_time`), completion notes;
@@ -528,11 +529,43 @@ in order of start, with a `next` card on top.
   to My day opens Today in the Jobs app.
 
 - **The next visit card** shows the client, the time, the address and the
-  job's instructions, with **Navigate** (§3) across the card and
-  **On my way** (§9) and **Start** side by side under it. Once started,
+  job's instructions, with **Navigate** (§3) and, when there is a number
+  the member may read, **Call** beside it, and
+  **On my way** (§9) and **Start** side by side under them. Once started,
   the card shows the checklist and **Done**. (Amended with My day part A:
   the three actions were first drawn full width, one under another; side
   by side keeps the card within one phone screen.)
+- **Who a job is for, and where a visit is** (Field Service 0.1.16). New
+  job links the customer picked from Contacts and leaves the job's typed
+  client fields empty, and its first visit has a name and times only. The
+  card, the message of §9 and the map now read both when they are shown,
+  as the member, and copy nothing:
+  - *The client and the number* are the job's customer's, a person or an
+    organisation, before what is typed on the job. So a number corrected in
+    Contacts is the one used, and no second copy of a client's details is
+    kept, exported or left behind when Contacts erases a person. The typed
+    ones serve jobs without a customer and those whose customer has no
+    number.
+  - *The address* is the visit's own or, while that is empty, the job's
+    site address. Copying it when the visit is made was the first plan; a
+    copy would not reach the visits that already exist, would go stale when
+    the job's address is corrected, and would put the address where a
+    member from whom the job's is hidden could read it. What reading it
+    costs: a visit is not found by searching for its job's address (the job
+    is), and correcting a job's address also changes where its past visits
+    show. A visit that must keep its address has its own typed.
+  - *What the member may not read stays unread.* A visit whose own address
+    is hidden from them shows none, since showing the job's would say that
+    the visit has none, or would be the wrong place. A client name hidden
+    on the job is not shown from the customer either.
+  - In the engine these are paths, for any plugin: a field, or one through
+    at most two references, a related-to field among them, followed only to
+    the objects its allowlist names. A card declares `prefer`,
+    `address_fallback` and `call`, a message `to` and `prefer`; none names
+    Contacts in the platform ([Plugin objects](../plugins/objects.md#dashboard-cards)).
+  - ADR 0045's model replaces the interim customer and gives a visit its
+    own copy of its property's address (its §6); this rule serves until
+    then, and still serves a visit without one.
 - **Done is final.** Done asks for a second press on the card and the
   record page (the manifest's `confirm`), even for a member who may not
   write the completion notes, and a done visit is not reopened: the
@@ -775,7 +808,8 @@ per language (see [Plugin objects](../plugins/objects.md#messages)).
   opened blank. The answer is never cached (`Cache-Control: no-store`).
   The web shell never merges anything.
 - **The number** is the first of the action's phone fields the member can
-  read that holds one: an optional `+` and 7 to 15 digits. Reading stops
+  read that holds one, Field Service's being the job's customer's, then the
+  one typed on the job (§8): an optional `+` and 7 to 15 digits. Reading stops
   at the first character that is not a digit, a space, `-`, `.`, `(` or
   `)`, and at a second `+`, so two numbers typed in one field are never
   joined.
@@ -794,7 +828,10 @@ per language (see [Plugin objects](../plugins/objects.md#messages)).
   it.
 - **Merge fields** are <span v-pre>`{{member.first_name}}`</span>, <span v-pre>`{{member.name}}`</span>,
   <span v-pre>`{{workspace.name}}`</span>, <span v-pre>`{{record.<field>}}`</span> and, one reference away,
-  <span v-pre>`{{record.<reference>.<field>}}`</span>, each optionally `|first_word`. A
+  <span v-pre>`{{record.<reference>.<field>}}`</span>, each optionally `|first_word`. The
+  message may prefer other fields to one of them, so
+  <span v-pre>`{{record.job.client_name}}`</span> gives the name of the job's customer when
+  it has one, in the workspace's own text too. A
   namespaced field on a referenced record
   (<span v-pre>`{{record.client.example.loyalty:tier}}`</span>) is read by the
   definitions, not by its dots. The engine has no masked field level yet:
@@ -1018,9 +1055,10 @@ Android are not offered.
   map screen shows numbered pins, and the list as any page of the app does.
 - **A workspace on the phone only** has the same map: its grant includes
   `device.map` (ADR 0054 §2).
-- **Limits.** The map shows what the card lists, at most ten records. Only
-  the visit's own address is used; the arrival prompt also falls back to
-  the job's site address, the map does not. The Swift is compiled by CI
+- **Limits.** The map shows what the card lists, at most ten records. A
+  visit without an address of its own is placed at its job's site address
+  (§8); one whose own has no coordinates has no pin, though its job's may
+  have them. The Swift is compiled by CI
   only, and has not yet run on an iPhone.
 
 ### 11. The map view on the web
