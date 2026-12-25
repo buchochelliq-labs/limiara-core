@@ -51,13 +51,17 @@ export function FullScreen({name, back, onBack, position, dark = false, opener, 
   }, []);
 
   // An entry of its own at the same address, so that Back leaves the screen and not the page.
+  // It has a number: after a reload or Forward an earlier screen's may lie under it, and Back to that one leaves too.
   useEffect(() => {
     const state = () => window.history.state as {fullScreen?: unknown; question?: unknown} | null;
-    const own = () => state()?.fullScreen === true;
-    const enter = () => window.history.pushState({fullScreen: true}, '');
+    // Here again at once: the entry is this one's still.
+    const again = leaving === undefined ? undefined : state()?.fullScreen;
+    const mine = {fullScreen: again ?? Math.random()};
+    const own = () => state()?.fullScreen === mine.fullScreen;
+    const enter = () => window.history.pushState(mine, '');
     // The question that led here has just gone, and its entry with it: this one takes its place.
-    if (state()?.question === true) window.history.replaceState({fullScreen: true}, '');
-    else if (leaving === undefined) enter();
+    if (state()?.question === true) window.history.replaceState(mine, '');
+    else if (!own()) enter();
     window.clearTimeout(leaving);
     leaving = undefined;
     const address = window.location.href;
@@ -72,9 +76,9 @@ export function FullScreen({name, back, onBack, position, dark = false, opener, 
       window.removeEventListener('popstate', gone);
       leaving = window.setTimeout(() => {
         leaving = undefined;
-        if (own()) window.history.back();
+        const takeBack = () => { if (own()) window.history.back(); };
         // The question that closed it takes its own entry back first.
-        else if (state()?.question === true) window.addEventListener('popstate', () => { if (own()) window.history.back(); }, {once: true});
+        if (state()?.question === true) window.addEventListener('popstate', takeBack, {once: true}); else takeBack();
       });
     };
   }, []);

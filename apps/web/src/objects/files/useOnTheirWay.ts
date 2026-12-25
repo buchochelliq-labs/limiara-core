@@ -11,6 +11,8 @@ export const filesChanged = () => { window.dispatchEvent(new Event(FILES_CHANGED
 const heard = new Map<string, number>();
 /** What a page has told of already, whether or not the app could be told so. */
 const told = new Set<string>();
+/** Of which the app is being told right now. */
+const telling = new Set<string>();
 const keyOf = ({object, record, field}: FilePlace) => JSON.stringify([object, record, field]);
 
 /** Says that a page waits for photos being added to `place`; the answer ends that. */
@@ -31,13 +33,19 @@ export function toldHere(files: FilesClient, lost: readonly (string | null)[]): 
   for (const file of lost) {
     if (!file) continue;
     told.add(file);
-    // It would be told of again only by a page opened anew.
-    void files.seen(file).catch(() => undefined);
+    tell(files, file);
   }
 }
 
+/** Not heard by the app, as while it is locked, this is said again at the next look: a page opened anew would else tell of it again. */
+function tell(files: FilesClient, file: string): void {
+  if (telling.has(file)) return;
+  telling.add(file);
+  void files.seen(file).catch(() => undefined).finally(() => telling.delete(file));
+}
+
 /** Whether a page tells the member of this lost image, so that the notice need not. */
-export const isToldHere = (one: FilesOnTheirWay['refused'][number]) => told.has(one.file) || (one.kind === 'photo' && heard.has(keyOf(one)));
+export const isToldHere = (one: FilesOnTheirWay['refused'][number]) => told.has(one.file) || heard.has(keyOf(one));
 
 /** How often the page asks while an image is on its way, and otherwise. */
 export const WAITING_LOOK_MS = 3_000;
@@ -59,7 +67,11 @@ export function useOnTheirWay(files: FilesClient | null): FilesOnTheirWay {
     if (!files || covered) return;
     const controller = new AbortController();
     files.onTheirWay(controller.signal)
-      .then(value => { if (!controller.signal.aborted) setFound(value); })
+      .then(value => {
+        if (controller.signal.aborted) return;
+        setFound(value);
+        for (const {file} of value.refused) if (told.has(file)) tell(files, file);
+      })
       // What was there before stays: not being able to ask changes nothing.
       .catch(() => undefined);
     return () => controller.abort();

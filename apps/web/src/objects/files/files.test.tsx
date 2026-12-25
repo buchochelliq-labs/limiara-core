@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import {act} from 'react';
+import {act, StrictMode} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {LanguageProvider} from '../../i18n/LanguageProvider';
@@ -202,6 +202,18 @@ describe('photos on a record', () => {
     await press('Done');
     expect(shown.client.updateRecord).toHaveBeenLastCalledWith('custom:visit', 'r1', 4, {'custom:photos': [{id: id(1), caption: 'Mine'}, {id: id(2)}]});
     expect(named('Photo 2 of 2, Theirs')).toBeDefined();
+  });
+
+  it('says that a photo has gone when its caption cannot be saved for that', async () => {
+    const shown = world({'custom:photos': [photo(1), photo(2)]});
+    await show(shown);
+    await press('Photo 1 of 2');
+    await type('Too late');
+    shown.put({'custom:photos': [photo(2)]});
+    await press('Done');
+    expect(document.querySelector('.file-screen [role="alert"]')).not.toBeNull();
+    // Only the try on what was on the screen, and none that changes nothing.
+    expect(shown.client.updateRecord).toHaveBeenCalledTimes(1);
   });
 
   it('keeps a caption that was refused on the screen, and lets the member leave without it', async () => {
@@ -509,6 +521,36 @@ describe('a photo that was lost', () => {
     expect(notice()?.textContent).toContain('A photo could not be saved');
   });
 
+  it('says again that it was told of, until the app has heard it', async () => {
+    const shown = world();
+    shown.files.add.mockResolvedValueOnce({cancelled: false, added: 0, kept: 0, problems: [{code: 'photos.not_fetched', file: id(25)}]});
+    shown.state.way = {waiting: [], refused: [refusedPhoto(25), refusedPhoto(5)]};
+    // Locked at that moment.
+    shown.files.seen.mockRejectedValue(new FileProblem('storage.workspace_locked'));
+    await both(shown);
+    await settle();
+    await press('Choose photos');
+    await settle();
+    const before = shown.files.seen.mock.calls.length;
+    await settle();
+    // It asks at the next look, and not over and over.
+    expect(shown.files.seen.mock.calls.length).toBe(before);
+    const answer = later<void>();
+    shown.files.seen.mockClear();
+    shown.files.seen.mockImplementation(async file => { await answer.promise; shown.state.way = {waiting: [], refused: shown.state.way.refused.filter(one => one.file !== file)}; });
+    await act(async () => { filesChanged(); });
+    await settle();
+    await act(async () => { filesChanged(); });
+    await settle();
+    expect(shown.files.seen.mock.calls).toEqual([[id(25)]]);
+    await answer.give();
+    await act(async () => { filesChanged(); });
+    await settle();
+    expect(shown.files.seen).toHaveBeenCalledTimes(1);
+    // One that no page told of is the notice's, and is not hidden for the member.
+    expect(all('.refused-images [role="alert"]')).toHaveLength(1);
+  });
+
   it('hides one notice for each press, however quick the second', async () => {
     const shown = world();
     shown.state.way = {waiting: [], refused: [refusedPhoto(3), refusedPhoto(4)]};
@@ -641,10 +683,12 @@ describe('the whole screen', () => {
     await mark();
     await type('João');
     await press('Save signature');
-    await history.back();
-    await history.back();
-    expect(screen()).not.toBeNull();
-    expect(history.over()).toBe(1);
+    for (let time = 0; time < 2; time += 1) {
+      await history.back();
+      expect(screen()).not.toBeNull();
+      expect(named('Keep signing')).toBeUndefined();
+      expect(history.over()).toBe(1);
+    }
     await answer.give();
     expect(screen()).toBeNull();
     expect(history.over()).toBe(0);
@@ -693,7 +737,7 @@ describe('the whole screen', () => {
     expect(named('Keep signing')).toBeDefined();
   });
 
-  it('asks nothing when nothing would be lost, nor under the cover of a locked phone', async () => {
+  it('asks nothing when nothing would be lost', async () => {
     const shown = world();
     await show(shown);
     await press('Get signature');
@@ -703,12 +747,30 @@ describe('the whole screen', () => {
     await type('');
     await press('Visit');
     expect(screen()).toBeNull();
+    // An empty one goes under the cover too.
+    await press('Get signature');
+    await show(shown, {locked: true});
+    await press('Visit');
+    expect(screen()).toBeNull();
+  });
+
+  it('keeps a signature begun when Back comes under the cover of a locked phone', async () => {
+    const shown = world();
+    const history = historyOf();
+    await show(shown);
     await press('Get signature');
     await mark();
     await show(shown, {locked: true});
-    await press('Visit');
-    expect(text()).not.toContain('Leave without saving the signature?');
-    expect(screen()).toBeNull();
+    for (const leave of [() => history.back(), () => press('Visit')]) {
+      await leave();
+      expect(screen()).not.toBeNull();
+      expect(text()).not.toContain('Leave without saving the signature?');
+      expect(history.over()).toBe(1);
+    }
+    await show(shown);
+    expect(document.querySelector('canvas')?.getAttribute('aria-label')).toBe('Signature area, signed');
+    await history.back();
+    expect(named('Keep signing')).toBeDefined();
   });
 
   it('leaves nothing in the history of the question before it', async () => {
@@ -722,6 +784,51 @@ describe('the whole screen', () => {
     await history.back();
     expect(screen()).toBeNull();
     expect(history.over()).toBe(0);
+  });
+
+  it.each([['a photo', {'custom:photos': [photo(1)]}, 'Photo 1 of 1', null], ['a signature after its question', {'custom:signature': signed}, 'Replace the signature of João Ferreira', 'Get a new signature']] as const)('is left by the first Back when an entry of an earlier screen is still there: %s', async (_, values, opens, answer) => {
+    const history = historyOf();
+    const shown = world(values);
+    await show(shown);
+    // As after a reload or Forward: the entry is there, and no screen.
+    await press(opens);
+    if (answer) await answerYes(answer);
+    const left = window.history.state as unknown;
+    await history.back();
+    window.history.pushState(left, '');
+    await press(opens);
+    if (answer) await answerYes(answer);
+    expect(history.over()).toBe(2);
+    await history.back();
+    expect(screen()).toBeNull();
+    expect(history.over()).toBe(1);
+  });
+
+  it('has one entry when React takes it away and shows it again at once', async () => {
+    const history = historyOf();
+    await act(async () => { root.render(<StrictMode>{page(world({'custom:photos': [photo(1)]}))}</StrictMode>); });
+    await settle(); await settle();
+    await press('Photo 1 of 1');
+    expect(history.over()).toBe(1);
+    await history.back();
+    expect(screen()).toBeNull();
+    expect(history.over()).toBe(0);
+  });
+
+  it('adds nothing to the history of a page the member went to', async () => {
+    const history = historyOf();
+    await show(world({'custom:photos': [photo(1)]}));
+    await press('Photo 1 of 1');
+    const from = window.location.href;
+    const push = vi.mocked(window.history.pushState);
+    push.mockClear();
+    try {
+      window.location.hash = '#elsewhere';
+      await history.back();
+      expect(screen()).toBeNull();
+      expect(push).not.toHaveBeenCalled();
+      expect(history.over()).toBe(0);
+    } finally { window.location.href = from; }
   });
 
   it('gives the focus back to what opened it', async () => {

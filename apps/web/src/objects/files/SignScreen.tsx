@@ -1,8 +1,7 @@
-import {useCallback, useContext, useId, useLayoutEffect, useRef, useState, type RefObject} from 'react';
+import {useCallback, useId, useLayoutEffect, useRef, useState, type RefObject} from 'react';
 import {Alert, Button, TextField} from '../../components/ui';
 import {quote, useT} from '../../i18n';
 import type {MessageId} from '../../i18n/messages';
-import {FilesLockedContext} from '../../shell/FilesLocked';
 import {Question} from '../Question';
 import {FILE_TEXT_MAX} from './client';
 import {FullScreen} from './FullScreen';
@@ -41,7 +40,6 @@ export function SignScreen({label, back, title, date, about, suggestedName = '',
   const [saving, setSaving] = useState(false);
   const sending = useRef(false);
   const [refused, setRefused] = useState<MessageId | null>(null);
-  const covered = useContext(FilesLockedContext);
   const [asking, setAsking] = useState<{opener: Element | null} | null>(null);
 
   const redraw = useCallback(() => { if (canvas.current) draw(canvas.current, strokes.current, size.current); }, []);
@@ -111,8 +109,8 @@ export function SignScreen({label, back, title, date, about, suggestedName = '',
   const leave = () => {
     if (sending.current) return;
     const begun = strokes.current.length > 0 || name.trim() !== suggestedName.trim();
-    // Under the cover of a locked phone nothing can be asked.
-    if (begun && !covered) setAsking({opener: document.activeElement}); else onClose();
+    // Under the cover of a locked phone the question answers no by itself, so this stays.
+    if (begun) setAsking({opener: document.activeElement}); else onClose();
   };
 
   return <>
