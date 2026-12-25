@@ -915,6 +915,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "device-photos"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+]
+
+[[package]]
 name = "device-places"
 version = "0.1.0"
 dependencies = [
@@ -955,6 +966,7 @@ dependencies = [
  "device-keystore",
  "device-maps",
  "device-notices",
+ "device-photos",
  "device-places",
  "device-push",
  "device-route-probe",
@@ -966,6 +978,7 @@ dependencies = [
  "platform-device",
  "platform-objects",
  "plugin-contract",
+ "png",
  "security-framework 3.7.0",
  "serde",
  "serde_json",

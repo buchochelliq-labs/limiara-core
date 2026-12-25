@@ -536,6 +536,42 @@ impl crate::contact_pick::ContactPicker for PhoneContacts {
     }
 }
 
+/// The phone's camera and photo picker (ADR 0055 §7).
+#[cfg(target_os = "ios")]
+struct PhonePhotos(device_photos::Photos<tauri::Wry>);
+
+#[cfg(target_os = "ios")]
+impl crate::photos::Camera for PhonePhotos {
+    fn available(&self) -> Result<device_photos::Available, String> {
+        self.0.available().map_err(|error| error.0)
+    }
+    fn take(&self) -> Result<device_photos::Taken, String> {
+        self.0.take().map_err(|error| error.0)
+    }
+    fn choose(&self, limit: usize) -> Result<device_photos::Chosen, String> {
+        self.0.choose(limit).map_err(|error| error.0)
+    }
+    fn next(&self) -> Result<device_photos::Taken, String> {
+        self.0.next().map_err(|error| error.0)
+    }
+    fn finish(&self) -> Result<(), String> {
+        self.0.finish().map_err(|error| error.0)
+    }
+}
+
+/// Photos on the phone. A released app has none until its fields may hold
+/// them: the plugin starts in debug builds only (`run_with`).
+#[cfg(target_os = "ios")]
+fn phone_photos(app: &tauri::App<tauri::Wry>) -> crate::photos::Photos {
+    use tauri::Manager as _;
+    let camera = app
+        .try_state::<device_photos::Photos<tauri::Wry>>()
+        .map(|photos| {
+            Arc::new(PhonePhotos(photos.inner().clone())) as Arc<dyn crate::photos::Camera>
+        });
+    crate::photos::Photos::new(camera)
+}
+
 /// Pick from Contacts on the phone: the system's contact picker.
 #[cfg(target_os = "ios")]
 fn phone_contact_pick(app: &tauri::App<tauri::Wry>) -> crate::contact_pick::ContactPicks {
@@ -1083,7 +1119,8 @@ fn start_route_probe(app: &tauri::App<tauri::Wry>, shell: Shell) {
 }
 
 /// A CI runner cannot tap through the web shell, so a debug phone build
-/// reports a simulated route when `simulate-route` appears in the probe's
+/// reports a simulated route when `simulate-route` appears, and takes a photo
+/// when `simulate-photo` does (ADR 0055), in the probe's
 /// directory: the app's temporary directory on iOS, its cache directory on
 /// Android. The route goes through the `limiara://` scheme, as the web
 /// shell's would, and the outcome joins the probe's trail through the
@@ -1099,7 +1136,13 @@ fn watch_simulated_routes(probe: device_route_probe::Probe<tauri::Wry>, shell: S
             };
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(1));
-                let asked = crate::probe::simulate_if_asked(&shell, &directory);
+                let asked = async {
+                    let photo = crate::probe::simulate_photo_if_asked(&shell, &directory).await;
+                    match photo {
+                        Some(line) => Some(line),
+                        None => crate::probe::simulate_if_asked(&shell, &directory).await,
+                    }
+                };
                 let Some(line) = tauri::async_runtime::block_on(asked) else {
                     continue;
                 };
@@ -1209,6 +1252,9 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
     // The route probe is a test plugin (ADR 0034 §9): debug builds only.
     if cfg!(debug_assertions) {
         builder = builder.plugin(device_route_probe::init());
+        // The camera and the photo picker, until released apps may hold
+        // photos (ADR 0055, slice 5).
+        builder = builder.plugin(device_photos::init());
     }
     let mut extra = Vec::new();
     let pending = plugins.register(|plugin| extra.push(plugin));
@@ -1320,6 +1366,8 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
             // MetricKit signposts, at each action's boundaries.
             #[cfg(target_os = "ios")]
             controller.set_marks(crate::energy::Signposts::new(device_system::signpost));
+            // A signature is made again before it is kept (ADR 0055 §6).
+            controller.set_signature_images(Arc::new(crate::images::Signatures));
             // Without it no file is kept: never one that is unprotected.
             #[cfg(target_os = "ios")]
             if let Some(system) = &system {
@@ -1371,6 +1419,7 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                     .with_address(phone_address(app, &directory, controller.clone()))
                     .with_contact_add(phone_contact_add(app, controller))
                     .with_contact_pick(phone_contact_pick(app))
+                    .with_photos(phone_photos(app))
                     .with_message_open(phone_message_open(system.as_ref()))
                     .with_speech(phone_speech(app))
                     .with_arrival(arrival)

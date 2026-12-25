@@ -10,7 +10,7 @@ description = "The Limiara app shell for desktop and mobile: the web shell over 
 # Its own workspace: it links the platform's GUI libraries (WebKitGTK on
 # Linux), which the server workspace must not need.
 [workspace]
-members = ["arrival", "browser", "contacts", "keystore", "maps", "notices", "places", "push", "route-probe", "speech", "system"]
+members = ["arrival", "browser", "contacts", "keystore", "maps", "notices", "photos", "places", "push", "route-probe", "speech", "system"]
 
 [lib]
 name = "device_shell"
@@ -30,6 +30,7 @@ chrono = "0.4"
 device-arrival = { path = "arrival" }
 device-maps = { path = "maps" }
 device-notices = { path = "notices" }
+device-photos = { path = "photos" }
 device-browser = { path = "browser" }
 device-contacts = { path = "contacts" }
 device-keystore = { path = "keystore" }
@@ -39,6 +40,8 @@ device-speech = { path = "speech" }
 device-route-probe = { path = "route-probe" }
 device-system = { path = "system" }
 http = "1.1"
+# Decodes a signature under limits (ADR 0055 §6). Already in Cargo.lock.
+png = "0.18.1"
 platform-device = { path = "../../../crates/platform-device" }
 platform-objects = { path = "../../../crates/platform-objects" }
 plugin-contract = { path = "../../../crates/plugin-contract" }
@@ -69,6 +72,8 @@ keyring = { version = "3.6", features = ["windows-native"] }
 keyring = { version = "3.6", features = ["linux-native"] }
 
 [dev-dependencies]
+# Local workspaces with fields that hold files, for the tests.
+platform-device = { path = "../../../crates/platform-device", features = ["file-fields"] }
 tempfile = "3"
 
 [features]
@@ -81,6 +86,9 @@ custom-protocol = ["tauri/custom-protocol"]
 # and native plugins of its own turns it off, so the mobile library has
 # exactly one entry point and this crate embeds no web build.
 entry-point = []
+# Development builds alone: local workspaces may create photos and signature
+# fields (ADR 0055, slice 3). A release build with it does not compile.
+development-file-fields = ["platform-device/file-fields"]
 
 [lints.rust]
 unsafe_code = "forbid"
