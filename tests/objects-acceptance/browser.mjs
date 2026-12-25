@@ -36,10 +36,10 @@ const shot = async (page, name) => {
   await page.screenshot({path: join(screenshots, `${name}.png`), fullPage: true});
 };
 
-/** Asks with `button`, says no, sees that it is still offered, then asks again and says yes with a double click. */
+/** Asks with `button`, says no, sees that it is still offered, then asks again and says yes with three quick presses. */
 const deleteAsked = async (button, title, confirm) => {
   const question = button.page().getByRole('alertdialog', {name: title});
-  for (const [answer, press] of [['Cancel', 'click'], [confirm, 'dblclick']]) {
+  for (const [answer, count] of [['Cancel', 1], [confirm, 3]]) {
     await button.click();
     await question.waitFor();
     // Answers count only once the question has been there for a moment.
@@ -49,13 +49,20 @@ const deleteAsked = async (button, title, confirm) => {
       window.hearBehind = event => { if (!event.target.closest?.('dialog')) window.pressedBehind.push(`${event.type} ${event.target.outerHTML.slice(0, 80)}`); };
       for (const type of ['pointerdown', 'mousedown', 'click']) document.addEventListener(type, window.hearBehind, true);
     });
-    await question.getByRole('button', {name: answer})[press]();
+    const {mouse} = button.page();
+    const box = await question.getByRole('button', {name: answer}).boundingBox();
+    await mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    for (let clickCount = 1; clickCount <= count; clickCount += 1) {
+      if (clickCount > 1) await button.page().waitForTimeout(150);
+      await mouse.down({clickCount});
+      await mouse.up({clickCount});
+    }
     await question.waitFor({state: 'detached'});
     const behind = await button.page().evaluate(() => {
       for (const type of ['pointerdown', 'mousedown', 'click']) document.removeEventListener(type, window.hearBehind, true);
       return window.pressedBehind;
     });
-    if (behind.length) throw new Error(`the second press of a double click reached the page behind: ${behind.join(', ')}`);
+    if (behind.length) throw new Error(`a later press of a triple click reached the page behind: ${behind.join(', ')}`);
     if (answer === 'Cancel') await button.waitFor();
   }
   await button.waitFor({state: 'detached'});
