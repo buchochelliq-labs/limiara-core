@@ -177,13 +177,14 @@ impl FileTarget {
         (&self.object, &self.record, &self.field)
     }
 
-    /// That a file for this place could not be saved.
+    /// That a file for this place could not be saved. Its time is the finest
+    /// the database keeps, so it is the same once it is there.
     pub fn refused(&self, id: Uuid, at: DateTime<Utc>, code: &str) -> RefusedImage {
         RefusedImage {
             id,
             record_id: self.record_id,
             field_id: self.field_id,
-            at,
+            at: at.trunc_subsecs(6),
             code: code.to_owned(),
         }
     }

@@ -1072,6 +1072,63 @@ mod tests {
         device.databases.close_all().await;
     }
 
+    /// Refused while its workspace closes, when no task may start: the close
+    /// writes it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refusal_made_as_the_workspace_closes_is_written() {
+        let device = Arc::new(Device::new().await);
+        let before = device.gate.entered.load(Ordering::SeqCst);
+        let signing = {
+            let device = device.clone();
+            tokio::spawn(async move { device.sign(b"broken").await })
+        };
+        while device.gate.entered.load(Ordering::SeqCst) == before {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        signing.abort();
+        let _ = signing.await;
+        let closing = {
+            let device = device.clone();
+            tokio::spawn(async move { device.saves.close().await })
+        };
+        while device.saves.state().open.is_some() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        device.open_gate();
+        closing.await.expect("closed");
+        assert!(device.saves.state().refused.is_empty());
+        let told = device.engine.refused_files(&[]).await.expect("refused");
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].code, "files.image_invalid");
+        device.databases.close_all().await;
+    }
+
+    /// Hidden while it is being written: that ends first, so that it is not
+    /// written after it was forgotten.
+    #[tokio::test]
+    async fn a_refusal_hidden_as_it_is_written_does_not_come_back() {
+        let device = Arc::new(Device::new().await);
+        let target = device.target().await;
+        let one = target.refused(Uuid::now_v7(), Utc::now(), "photos.failed");
+        let writing = device.saves.refusals.lock().await;
+        device
+            .saves
+            .state()
+            .refused
+            .push((device.workspace, one.clone()));
+        let hiding = {
+            let (device, file) = (device.clone(), one.id);
+            tokio::spawn(async move { device.seen(file).await })
+        };
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        device.files.keep_refusal(&one).await.expect("kept");
+        drop(writing);
+        hiding.await.expect("hidden");
+        assert!(device.refused().await.is_empty());
+        device.saves.close().await;
+        device.databases.close_all().await;
+    }
+
     /// The page went away, and then the image was refused at its first try.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_refusal_of_a_request_that_ended_is_kept_for_the_member() {

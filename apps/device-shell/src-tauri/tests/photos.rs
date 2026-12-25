@@ -605,6 +605,48 @@ async fn what_was_lost_is_told_of_after_the_app_was_closed() {
     assert!(phone.refused(0).await.is_empty());
 }
 
+/// Which images were refused leaves the phone in a backup alone, sealed as
+/// the rest of the workspace is, and is told of where that is restored. The
+/// readable export has none of it.
+#[tokio::test]
+async fn what_was_lost_leaves_the_phone_in_a_sealed_backup_only() {
+    let mut phone = Phone::new().await;
+    phone
+        .camera
+        .next_ones([Ok(Taken::Unusable(Unusable::TooLarge))]);
+    phone.add("camera").await;
+    let told = phone.refused(1).await;
+    assert_eq!(told.len(), 1);
+    // Written before anything is copied.
+    phone.restart().await;
+    let file = told[0]["file"].as_str().expect("id");
+    let exports = tempfile::tempdir().expect("dir");
+    let controller = phone.shell.controller().clone();
+    let readable = controller.export_readable(exports.path()).await;
+    let readable = std::fs::read(readable.expect("export")).expect("read");
+    let backup = controller.export_backup(exports.path()).await;
+    let backup = backup.expect("backup");
+    let sealed = std::fs::read(&backup.path).expect("read");
+    let holds = |bytes: &[u8], text: &str| {
+        let text = text.as_bytes();
+        bytes.windows(text.len()).any(|at| at == text)
+    };
+    // The export can be read, so that this would find it.
+    assert!(holds(&readable, "Leaking tap"));
+    for text in [file, "photos.too_large", "refused_files"] {
+        assert!(!holds(&readable, text), "{text}");
+        assert!(!holds(&sealed, text), "{text}");
+    }
+    controller.close_local().await;
+    let workspace = phone.workspace.parse().expect("id");
+    controller.delete_local(workspace).await.expect("deleted");
+    let recovery = backup.recovery_key.expect("key");
+    let restored = controller.restore_backup(&backup.path, Some(&recovery));
+    restored.await.expect("restored");
+    controller.open_local(workspace).await.expect("open");
+    assert_eq!(phone.refused(1).await, told);
+}
+
 /// Refused behind a locked phone: written once it is unlocked.
 #[tokio::test]
 async fn what_was_lost_behind_a_lock_is_kept_after_it() {

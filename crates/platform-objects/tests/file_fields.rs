@@ -2217,6 +2217,27 @@ async fn an_image_that_could_not_be_saved_is_told_of_until_it_is_seen() {
     assert!(told(&world.owner, &[photo]).await.is_empty());
 }
 
+/// The page compares what it is told, so a refusal has one time from the
+/// moment it is made: the finest the database keeps.
+#[tokio::test]
+async fn a_refused_image_has_the_same_time_before_and_after_it_is_kept() {
+    let world = World::new().await;
+    let note = world.note().await;
+    let target = world
+        .owner
+        .file_target(NOTE, &note.public_id, PHOTOS)
+        .await
+        .expect("target");
+    let at = day(0) + chrono::TimeDelta::nanoseconds(123_456_789);
+    let one = target.refused(Uuid::now_v7(), at, "photos.failed");
+    let more = [one.clone()];
+    let before = world.owner.refused_files(&more).await.expect("refused");
+    world.files.keep_refusal(&one).await.expect("kept");
+    let after = world.owner.refused_files(&[]).await.expect("refused");
+    assert_eq!(before.len(), 1);
+    assert_eq!(before, after);
+}
+
 /// The last hundred, and no code longer than any there is.
 #[tokio::test]
 async fn only_so_many_refused_images_are_kept() {
