@@ -687,7 +687,8 @@ Built: every workspace file on a device is encrypted with SQLCipher.
 
 ## Standalone workspaces (2026-12-04)
 
-Built (#300). This section settles how §2's standalone mode is built,
+Built in part (#300): the first slice, plugins and backups. The device worker,
+local and synced workspaces side by side, and publishing are not built. This section settles how §2's standalone mode is built,
 and its first slice. A local workspace here means a workspace that lives
 only on the phone, with no server or account. It does not mean a server
 run locally that the phone syncs with: that needs no new design, only the
@@ -956,7 +957,8 @@ runs code on the device, only declares objects.
 
 ## Export to Files and backup to a folder (2026-12-06)
 
-Built, except where the text says otherwise. Until a local workspace has a backup, losing the phone loses
+Built on iPhone, all four slices; not on Android or desktop, where the app has no
+owner check or file sheets. Until a local workspace has a backup, losing the phone loses
 the workspace. Two things are built on one encrypted backup file:
 
 - **Manual exports:**

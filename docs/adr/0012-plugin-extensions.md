@@ -2,7 +2,8 @@
 
 ## Status
 
-Built: `crates/platform-extensions` and `apps/api/src/extensions.rs`, checked in
+Built in part, for fields (sections, related lists, actions and lists follow the
+same pattern later): `crates/platform-extensions` and `apps/api/src/extensions.rs`, checked in
 CI by `scripts/test-plugin-extensions-acceptance.sh`.
 
 ## Context
