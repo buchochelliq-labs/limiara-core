@@ -301,7 +301,7 @@ log "choosing a photo and signing, by the names VoiceOver reads"
 # UI tests in a project of their own: they start the installed app by its
 # identifier, so the generated project is left alone.
 xcodegen generate --spec apps/device-shell/ui-tests/project.yml --project "$work_root"
-rm -rf "$work_root/ui-tests.xcresult"
+rm -rf "${work_root:?}/ui-tests.xcresult"
 xcodebuild test -project "$work_root/DeviceShellUITests.xcodeproj" -scheme DeviceShellUITests \
   -destination "id=$simulator" -derivedDataPath "$work_root/ui-tests" \
   -resultBundlePath "$work_root/ui-tests.xcresult" CODE_SIGN_IDENTITY=- ||
