@@ -433,9 +433,9 @@ private enum Reduced {
                     kCGImagePropertyGPSLongitude: 9.1,
                     kCGImagePropertyGPSLongitudeRef: "W",
                 ] as [CFString: Any],
-                kCGImagePropertyTIFFDictionary: 
+                kCGImagePropertyTIFFDictionary:
                     [kCGImagePropertyTIFFMake: "SecretCamera"] as [CFString: Any],
-                kCGImagePropertyExifDictionary: 
+                kCGImagePropertyExifDictionary:
                     [kCGImagePropertyExifUserComment: "secret"] as [CFString: Any],
             ]
             CGImageDestinationAddImage(file, image, metadata as CFDictionary)
