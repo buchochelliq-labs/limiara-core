@@ -6,7 +6,9 @@ Accepted (2026-12-24). Issues #198, #331, #37. The product owner
 approved the screens and the points under [As decided](#as-decided).
 Slice 1 is built: the file port and storage, and the recycle bin's purge on
 the phone with its notice, with the changes under
-[As built](#as-built-slice-1). No field or route uses files yet.
+[As built, slice 1](#as-built-slice-1). Slice 2 is built too: the two field
+types with their routes, as [As built, slice 2](#as-built-slice-2) says. No
+released app can create such a field yet.
 
 Chosen by the product owner: photos and a customer's signature on a visit,
 on the iPhone first, for one person offline with no server, and behaving
@@ -685,6 +687,57 @@ it left open:
 - **A backup copy is asked itself whether it holds a file's key,** before it
   is committed, since the purge and the sweep can erase the last one while
   the copy is made. A file saved meanwhile refuses the copy too.
+
+## As built, slice 2
+
+Where the field types differ from the text above, or settle what it left
+open:
+
+- **What keeps them out of a released app** is a feature of the engine's
+  crate, `file-fields`, which gives a method that only tests call. A test
+  reads every manifest and refuses it outside `dev-dependencies`. Without
+  it, on PostgreSQL and in a replica the engine refuses the types.
+- **A field cannot be required.** A file is added to a record that is there
+  already, so a required one could never be saved the first time. A rule can
+  ask for one later.
+- **The limit is the field's `max_length`,** 1 to 50, and 20 when it has none.
+- **What an ordinary save sends is read for its ids and captions only.** The
+  engine copies the rest of each reference from what the field holds.
+- **An image belongs to the app, not to the request.** From the moment it is
+  accepted, the open workspace's keeper holds it, with the sweep's note,
+  until it is saved or refused. A page that goes away, a lock and a close all
+  leave it there. It is tried again as the workspace opens, at each unlock
+  and each hour, in the order the images came, always through the open
+  workspace's own files. Deleting the workspace drops it. At most 20 wait.
+  They are in memory: ending the app loses them, as §7 accepts.
+- **The answer says when an image is kept,** with its id, so that the page
+  does not send it a second time.
+- **Replacing a signature names the one it replaces.** A second tap, or an
+  image that waited, is otherwise refused and deleted, and never takes the
+  place of a signature the member was not asked about.
+- **A signature keeps two versions:** the one it was saved as, and the one the
+  record had when it was signed. "Changed after signing" starts at the
+  second, so an edit made while the image waited is shown, and so is what
+  an automation changed in the very save that added it. The question also answers whether the object tracks history,
+  without which nothing can be shown.
+- **"Changed after signing" leaves out** the signature field itself, fields
+  deleted since and those the member may not read.
+- **A removed file's row keeps the reference** the record held, caption or
+  signer included, so that "Removed photos" can show it. It goes with the
+  key.
+- **A signature is neither put back nor deleted now.** It stays to be seen
+  until its day. The text above says the first; the second follows from it,
+  since a member could otherwise hide a signature they replaced.
+- **"Delete now" is audited** as an act of its own, `records.record.file_erased`,
+  with the file's id. It is no change of the record.
+- **No signature is taken yet.** The route is there, but what decodes and
+  makes the image again comes with slice 3; without it the answer is
+  `files.unavailable`. What arrives is never stored as it came.
+- **The readable export leaves the cell empty** until slice 4 names files in
+  it.
+- **The notice still counts by object,** as in slice 1, for whoever may see it:
+  it says how many files go, also those of a field that member may not
+  read, and names no field.
 
 ## Alternatives considered
 
