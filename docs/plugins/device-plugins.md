@@ -68,7 +68,8 @@ the member: their own records (`owner = $me`) that a plugin's
 [`[[progress_activities]]`](objects.md#activities-in-progress) declares,
 the earliest started first, and only for the declarations the member
 turned on, on this device. Where a declaration names an earlier state, a
-record in it comes after every record in progress. The token is new when
+record in it comes after every record in progress, the last to enter it
+first. The token is new when
 a record moves from one state to the other. Nothing is shown after the record is done,
 deleted, reassigned or unreadable, after sign-out, a wipe, a locked
 lease, the plugin being disabled or another workspace being opened.

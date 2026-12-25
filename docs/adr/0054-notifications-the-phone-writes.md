@@ -437,18 +437,27 @@ en = "On the way"
   order. A manifest without it means what it did.
 - **Checked** as the declaration is: other values of the same picklist, so
   a record is in one of the two states and never in both; a date-and-time
-  field of its own; and a label with no argument. It has no `setting`.
+  field of its own, indexed because the last to enter the state is asked
+  for first; and a label with no argument. It has no `setting`.
 - **A state the member cannot be shown is left out alone:** the start is
   hidden from them, or their workspace's plugin has no such field yet. The
   visit in progress is shown as before.
 - **In progress wins.** A record in progress is shown before any that is
   on the way, whichever began first: the member is at work there, and the
   time is a time spent. When it is done, the same activity moves on to the
-  one on the way. Among several on the way, the one set off to first.
-- **No gap on Start.** Both states come from one read of the replica, and
-  what the phone is handed is replaced, not cleared and set: ActivityKit's
-  update of the one activity. A read that began earlier never publishes
-  later, as before.
+  one on the way.
+- **Among several on the way, the one set off to last.** This is the
+  opposite of the order in progress, on purpose. A visit nobody started
+  stays On the way until somebody moves it, so the earliest would be the
+  one forgotten yesterday, and it would hide the one the member has just
+  left for. A time in the future counts as now.
+- **No gap on Start.** Each state is read on its own, so many visits left
+  in one hide none in the other. On the way is read first: a visit started
+  between the two reads is then in both, and shown as in progress, never
+  in neither. A visit moved back from in progress in that moment can be
+  missed until the read its own change asks for. What the phone is handed
+  is replaced, not cleared and set: ActivityKit's update of the one
+  activity. A read that began earlier never publishes later, as before.
 - **A token for each state.** The record gets a new token when it moves
   on, so a member who took "On the way" off the lock screen still gets the
   visit in progress when they start it.
@@ -466,8 +475,9 @@ A visit gains `set_off_at`, "Set off at": a date and time beside
 `started_at` and `finished_at`, set by a starting automation, with
 history, and as writable as they are (ADR 0041 §8, "Read-only times").
 
-- **Set** when the visit is On the way and has none, so a second edit on
-  the way changes nothing and a phone's own time stands on the server.
+- **Set** when a save makes the visit On the way and it has none, so a
+  later edit on the way changes nothing and a phone's own time stands on
+  the server.
 - **Cleared** when the visit is put back to Scheduled. `started_at` keeps
   the first time only; here that would show a time that is not true. A
   member who turns back at 9 and sets off again at 14 has been on the way
@@ -479,18 +489,26 @@ history, and as writable as they are (ADR 0041 §8, "Read-only times").
 - **One automation, not two.** One that sets and another that clears would
   each read a field the other sets, and neither would then run on a synced
   phone (ADR 0041 §8).
-- **A visit reassigned on the way** shows the new member the time the
-  first one set off, as a visit in progress does with its start. The
-  office puts it back to Scheduled to start afresh.
+- **Cleared** too when a visit On the way is given to another member. The
+  new one has not set off, so their phone shows nothing for it until it is
+  put back to Scheduled and they tap On my way. An edit meanwhile notes
+  nothing: only the change to On the way does. The same automation does
+  it, and reads the status, the owner and its own field only, so it still
+  runs on a synced phone.
 
 **Workspaces that already have the plugin** get the field with the new
 version, as fields always came. Its automation would not have: upgrades
 never added one to an object that existed (ADR 0037 §6). They now add one
 that sets **only fields the same upgrade adds**. Nobody can have changed or
 deleted such an automation, so the rule that an administrator's choice
-stands is kept. No migration is needed. A visit already On the way when
-the upgrade comes has no time, so nothing is shown for it until it is
-next saved, which notes that moment.
+stands is kept. Where the workspace has an automation of that name, the
+new one comes under a free name; where the object has as many as it may,
+it is left out. Both are audited (`objects.automation.renamed`,
+`objects.automation.skipped`) and named in what the installation reports.
+One left out does not come with a later upgrade, because its field is no
+longer new: an administrator adds it. No migration is needed. A visit
+already On the way when the upgrade comes has no time, and nothing is
+shown for it until it is put back and set off to again.
 
 ### Before Messages opens
 
@@ -506,14 +524,18 @@ waited for, and a refusal or a slow answer changes nothing else.
 
 One switch, whose words now say both: "Show on the lock screen the visit
 you are on the way to or working on". The page lists each label the lock
-screen may show.
+screen may show: On the way with the time since you set off, and the visit
+in progress with the time since it started.
 
 **A yes given before carries over.** It was a yes to showing the plugin's
 fixed words and a time on this phone, for the member's own visits, and
 that is still all there is: two more words and another time, never a
 person, a place or a record. It is seen by the same people, those who see
-the phone, and it follows only from the member's own tap on On my way.
-Asking again would turn off what they chose. What it adds is said where
+the phone. It does not always follow from the member's own tap: a visit's
+status can be changed by others who may edit it, as a visit in progress
+already could, and the phone then shows the same fixed words and a time.
+The yes carries over because of what is shown, not because of who caused
+it. Asking again would turn off what they chose. What it adds is said where
 they made the choice, and the switch turns both off. Anything beyond the
 plugin's words and times, such as the client's name, does not carry over
 and needs its own yes (Deferred).

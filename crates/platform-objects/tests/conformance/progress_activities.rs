@@ -235,6 +235,93 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         answer.candidates[1].since.timestamp(),
         (now - chrono::Duration::hours(6)).timestamp()
     );
+    // Set off to another since: that one is the one she is on the way to. One
+    // left on the way for a day does not hide it.
+    let on_the_way = |name: &str, minutes_ago: i64| {
+        let ana = ana.clone();
+        let values = json!({
+            "name": name,
+            field("job"): job.public_id,
+            field("status"): "on_the_way",
+            field("scheduled_start"): now.to_rfc3339(),
+            field("set_off_at"): (now - chrono::Duration::minutes(minutes_ago)).to_rfc3339(),
+        });
+        async move {
+            ana.create_record(VISIT, &body(values), context())
+                .await
+                .expect("on the way")
+        }
+    };
+    let newer = on_the_way("Newer", 60).await;
+    assert_eq!(
+        records(&shown(&ana, &plugins).await),
+        [&later.public_id, &newer.public_id, &leaving.public_id]
+    );
+    // More of them than one answer holds hide neither what is in progress,
+    // whether it was made before them or after, nor the last set off to.
+    let mut forgotten = Vec::new();
+    for index in 0..i64::from(progress_activities::MAX_PROGRESS_RECORDS) + 1 {
+        forgotten.push(on_the_way("Forgotten", 26 * 60 + index).await);
+    }
+    let last = on_the_way("Last", 1).await;
+    let working = visit(&ana, "Working", "in_progress", 1).await;
+    let answer = shown(&ana, &plugins).await;
+    let working_now: Vec<&str> = answer
+        .candidates
+        .iter()
+        .filter(|candidate| !candidate.earlier)
+        .map(|candidate| candidate.record.as_str())
+        .collect();
+    assert_eq!(working_now.len(), 2, "{working_now:?}");
+    assert!(working_now.contains(&later.public_id.as_str()));
+    assert!(working_now.contains(&working.public_id.as_str()));
+    assert_eq!(
+        records(&answer)[2..5],
+        [&last.public_id, &newer.public_id, &leaving.public_id]
+    );
+    for record in forgotten.iter().chain([&last, &newer, &working]) {
+        office_deletes(&office, record).await;
+    }
+
+    // Reassigned on the way: Ben has not set off, so nothing says he has,
+    // and an edit does not say so either. His own setting off does.
+    let handed = on_the_way("Handed over", 30).await;
+    let handed = office
+        .change_owner(VISIT, &handed.public_id, ben_id, handed.version, context())
+        .await
+        .expect("reassigned on the way");
+    assert_eq!(handed.values.get(&field("set_off_at")), None);
+    let handed = ben
+        .update_record(
+            VISIT,
+            &handed.public_id,
+            handed.version,
+            &body(json!({field("completion_notes"): "Bring the ladder"})),
+            context(),
+        )
+        .await
+        .expect("a note");
+    assert_eq!(handed.values.get(&field("set_off_at")), None);
+    assert_eq!(records(&shown(&ben, &plugins).await), [&bens.public_id]);
+    let mut handed = handed;
+    for status in ["scheduled", "on_the_way"] {
+        handed = ben
+            .update_record(
+                VISIT,
+                &handed.public_id,
+                handed.version,
+                &body(json!({field("status"): status})),
+                context(),
+            )
+            .await
+            .expect("moved");
+    }
+    assert_eq!(
+        records(&shown(&ben, &plugins).await),
+        [&bens.public_id, &handed.public_id]
+    );
+    office_deletes(&office, &handed).await;
+
     // When she set off hidden from her: that state is left out, and the
     // visit in progress is not.
     let hidden = hiding("set_off_at");
@@ -323,7 +410,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert_eq!(texts.earlier.as_deref(), Some("A caminho"));
     assert_eq!(
         texts.setting,
-        "Mostrar no ecrã bloqueado a visita para a qual vai a caminho ou em que está a trabalhar"
+        "Mostrar no ecrã bloqueado a visita para onde vai ou em que está a trabalhar"
     );
     let english = progress_texts(&plugins, ACTIVITY, "de").expect("texts");
     assert_eq!(english.label, "Visit in progress");

@@ -4413,6 +4413,7 @@ key_prefix = "tsk"
 name = "picked_up_at"
 label = "Picked up at"
 field_type = "date_time"
+indexed = true
 
 [[objects.fields]]
 name = "started_at"
@@ -4486,6 +4487,8 @@ en = "Task picked up"
         assert!(refused("[\"picked_up\"]", "[\"started\"]").contains("in one state"));
         assert!(refused("field = \"status\"", "field = \"size\"").contains("same picklist"));
         assert!(refused("\"picked_up_at\"", "\"status\"").contains("date-and-time"));
+        // The last to enter it is asked for first, which needs the index.
+        assert!(refused("\"picked_up_at\"", "\"started_at\"").contains("indexed"));
         assert!(refused("en = \"Task picked up\"", "en = \"For {client}\"").contains("no argument"));
         assert!(refused("en = \"Task picked up\"", "de = \"Aufgabe\"").contains("given in en"));
     }

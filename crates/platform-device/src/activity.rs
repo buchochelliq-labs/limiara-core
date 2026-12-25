@@ -139,15 +139,16 @@ fn new_token() -> Option<String> {
 
 /// The record to show among `candidates`, which are in order of start:
 /// the earliest started whose declaration the member turned on, and only
-/// when there is none, the one longest in an earlier state.
+/// when there is none, the one last to enter an earlier state.
 pub fn chosen<'a>(
     candidates: &'a [ProgressCandidate],
     settings: &ActivitySettings,
+    now: DateTime<Utc>,
 ) -> Option<&'a ProgressCandidate> {
     candidates
         .iter()
         .filter(|candidate| settings.is_on(&candidate.activity))
-        .min_by(|a, b| a.order().cmp(&b.order()))
+        .min_by(|a, b| a.order(now).cmp(&b.order(now)))
 }
 
 /// When the activity counts from: the record's start, or `now` when the
@@ -524,7 +525,7 @@ impl ActivityService {
                 state.offers = answer.offers;
                 // The setting as it is now: it may have changed meanwhile.
                 (
-                    chosen(&answer.candidates, &state.settings).cloned(),
+                    chosen(&answer.candidates, &state.settings, now).cloned(),
                     stale_at,
                 )
             }
@@ -810,7 +811,7 @@ mod tests {
     }
 
     #[test]
-    fn a_record_in_progress_is_chosen_before_one_longer_in_an_earlier_state() {
+    fn a_record_in_progress_is_chosen_first_then_the_one_last_in_an_earlier_state() {
         let now = Utc::now();
         let on = ActivitySettings::default()
             .turned("example.work:task_in_progress", true)
@@ -820,13 +821,18 @@ mod tests {
             ..candidate("example.work:other", record, now - hours(count))
         };
         let candidates = [
-            before("tsk1", 5),
-            before("tsk2", 6),
             candidate("example.work:task_in_progress", "tsk3", now - hours(1)),
+            before("tsk1", 26),
+            before("tsk2", 0),
         ];
-        let picked = |some: &[ProgressCandidate]| chosen(some, &on).map(|c| c.record.clone());
+        let picked = |some: &[ProgressCandidate]| chosen(some, &on, now).map(|c| c.record.clone());
         assert_eq!(picked(&candidates).as_deref(), Some("tsk3"));
-        assert_eq!(picked(&candidates[..2]).as_deref(), Some("tsk2"));
+        // One left in the earlier state yesterday does not hide today's.
+        assert_eq!(picked(&candidates[1..]).as_deref(), Some("tsk2"));
+        // A start in the future counts as now: it is no later than one
+        // that is now.
+        let future = [before("tsk5", -3), before("tsk4", 0), before("tsk6", 1)];
+        assert_eq!(picked(&future).as_deref(), Some("tsk4"));
     }
 
     #[test]
@@ -838,20 +844,21 @@ mod tests {
             candidate("example.work:task_in_progress", "tsk2", now - hours(2)),
         ];
         let off = ActivitySettings::default();
-        assert!(chosen(&candidates, &off).is_none());
+        assert!(chosen(&candidates, &off, now).is_none());
         let on = off.turned("example.work:task_in_progress", true);
         assert_eq!(
-            chosen(&candidates, &on).map(|c| c.record.as_str()),
+            chosen(&candidates, &on, now).map(|c| c.record.as_str()),
             Some("tsk2")
         );
         let both = on.clone().turned("example.work:other", true);
         assert_eq!(
-            chosen(&candidates, &both).map(|c| c.record.as_str()),
+            chosen(&candidates, &both, now).map(|c| c.record.as_str()),
             Some("tsk1")
         );
         assert!(chosen(
             &candidates,
-            &on.turned("example.work:task_in_progress", false)
+            &on.turned("example.work:task_in_progress", false),
+            now
         )
         .is_none());
     }

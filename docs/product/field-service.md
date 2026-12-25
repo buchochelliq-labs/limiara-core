@@ -268,9 +268,11 @@ someone else creates for a technician's visit stay theirs until then.
 
 The plugin adds five automations when it creates its objects. Each sets a
 time to now the first time a record reaches a status, unless the record
-already has one, so a time a member gives stands. Set off at is also
+already has one, so a time a member gives stands. Set off at is the
+exception: a Scheduled visit has none, so one given there is cleared. It is
 cleared when a visit is put back to Scheduled, so setting off again notes
-the new time; the earlier one stays in the visit's history.
+the new time, and when a visit On the way is given to another member, who
+has not set off yet. The earlier one stays in the visit's history.
 
 | Automation | Sets |
 | --- | --- |
@@ -352,7 +354,9 @@ lives only on the phone.
   off, signing out, closing the workspace, and the visit being cancelled,
   deleted or no longer yours.
 - A visit in progress is shown before one you are on the way to. With two
-  in progress it shows the one started first, then the other.
+  in progress it shows the one started first, then the other. With two on
+  the way it shows the one you set off to last. One given to you while
+  somebody else was on the way is not shown until you set off yourself.
 - The phone stops showing it after eight hours, the way there included. If
   you are still on the way or on the visit it comes back, counting from the same start, the next time you
   open the app.

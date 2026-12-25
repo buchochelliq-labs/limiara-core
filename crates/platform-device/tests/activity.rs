@@ -606,15 +606,35 @@ async fn a_visit_on_the_way_is_shown_and_becomes_the_visit_in_progress() {
     move_to(&controller, local.id, &radiator, "cancelled").await;
     nothing(&mut handle).await;
 
-    // Leaving for another app right after On my way: what to show is read
-    // at once, and a phone that never answers holds the member only
-    // briefly.
+    // One left on the way since yesterday, and another set off to now: the
+    // phone shows the one the member is on the way to.
+    let yesterday = (chrono::Utc::now() - chrono::Duration::hours(26)).to_rfc3339();
+    visit_now(
+        &controller,
+        local.id,
+        "Forgotten",
+        json!({"platform.fieldservice:status": "on_the_way", SET_OFF: yesterday}),
+    )
+    .await;
     let gutter = visit_now(&controller, local.id, "Gutter", json!({})).await;
-    tap(&controller, local.id, &gutter, "on_my_way").await;
-    tokio::time::timeout(Duration::from_secs(5), activity.before_leaving())
-        .await
-        .expect("bounded");
-    assert!(matches!(activity.showing(), Some(Some(_))));
+    let set_off = tap(&controller, local.id, &gutter, "on_my_way").await;
+
+    // Leaving for another app right after: what to show is read at once,
+    // and the phone's answer is waited for, for a second and no longer.
+    let left = std::time::Instant::now();
+    activity.before_leaving().await;
+    let waited = left.elapsed();
+    assert!(
+        waited >= Duration::from_millis(900) && waited < Duration::from_secs(2),
+        "{waited:?}"
+    );
+    let showing = activity.showing().flatten().expect("shown");
+    assert_eq!(showing.since, seconds(&set_off[SET_OFF]));
+    // A phone that has answered holds nobody.
+    handle.handed(Some(showing));
+    let left = std::time::Instant::now();
+    activity.before_leaving().await;
+    assert!(left.elapsed() < Duration::from_millis(800));
     turn(&controller, false).await;
     nothing(&mut handle).await;
     tokio::time::timeout(Duration::from_millis(500), activity.before_leaving())

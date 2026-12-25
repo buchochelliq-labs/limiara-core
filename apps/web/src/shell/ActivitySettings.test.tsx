@@ -110,7 +110,7 @@ describe('Settings → Lock screen (ADR 0054 §7)', () => {
     await open(phone({...off, activities: [{...offer, earlier: {label: 'Task picked up', whenValues: ['picked_up'], sinceField: 'example.plugin:picked_up_at'}}]}));
     expect(container.querySelectorAll('li')).toHaveLength(1);
     expect(Array.from(container.querySelectorAll('li p')).slice(1).map(line => line.textContent?.replace(/[\u2068\u2069]/g, ''))).toEqual([
-      'The lock screen shows "Task picked up" and the time since it started.',
+      'The lock screen shows "Task picked up" and the time since you set off.',
       'The lock screen shows "Task in progress" and the time since it started.',
     ]);
   });

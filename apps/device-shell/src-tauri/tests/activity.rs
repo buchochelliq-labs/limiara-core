@@ -397,7 +397,7 @@ async fn the_member_turns_it_on_and_the_phone_shows_the_visit_from_start_to_done
     assert_eq!(state["activities"][0]["enabled"], true);
     assert_eq!(
         state["activities"][0]["setting"],
-        "Mostrar no ecrã bloqueado a visita para a qual vai a caminho ou em que está a trabalhar"
+        "Mostrar no ecrã bloqueado a visita para onde vai ou em que está a trabalhar"
     );
     assert_eq!(state["showing"], false);
     // Nothing in progress: the phone is told to show nothing.

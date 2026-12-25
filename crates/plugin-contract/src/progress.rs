@@ -211,6 +211,16 @@ pub fn validate_progress_activities(
                 ));
             }
             state(&earlier.when, &earlier.since, &earlier.label).map_err(issue)?;
+            // The last record to enter it is asked for first.
+            if !on
+                .fields
+                .iter()
+                .any(|field| field.name == earlier.since && field.indexed)
+            {
+                return Err(issue(
+                    "an activity in progress's earlier state is since an indexed field",
+                ));
+            }
             if earlier
                 .when
                 .values

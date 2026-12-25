@@ -358,11 +358,13 @@ track_history = true
 data_classification = "personal"
 purpose = "Know where the visit takes place"
 
-# When the member last set off for the visit: cleared when it is put back.
+# When the member last set off for the visit: cleared when it is put back or
+# reassigned. Indexed so a phone can ask for the last set off to first.
 [[objects.fields]]
 name = "set_off_at"
 label = "Set off at"
 field_type = "date_time"
+indexed = true
 track_history = true
 
 [[objects.fields]]
@@ -388,10 +390,10 @@ purpose = "Record what was done for the client"
 # the other sets, and neither would run on a phone offline (ADR 0041 §8).
 [[objects.automations]]
 name = "set_off_at_on_the_way"
-description = "Sets Set off at to now when the visit is marked On the way, and clears it when the visit is put back to Scheduled"
+description = "Sets Set off at to now when the visit is marked On the way, and clears it when the visit is put back to Scheduled or, on the way, given to another member"
 trigger = "create_or_update"
-condition = "IF(ISPICKVAL(platform.fieldservice:status, 'on_the_way'), ISBLANK(platform.fieldservice:set_off_at), ISPICKVAL(platform.fieldservice:status, 'scheduled') && NOT(ISBLANK(platform.fieldservice:set_off_at)))"
-set = [{ field = "set_off_at", formula = "IF(ISPICKVAL(platform.fieldservice:status, 'on_the_way'), NOW(), NULL)" }]
+condition = "IF(ISPICKVAL(platform.fieldservice:status, 'on_the_way'), IF(ISNEW() || ISCHANGED(platform.fieldservice:status), ISBLANK(platform.fieldservice:set_off_at), ISCHANGED(owner) && NOT(ISBLANK(platform.fieldservice:set_off_at))), ISPICKVAL(platform.fieldservice:status, 'scheduled') && NOT(ISBLANK(platform.fieldservice:set_off_at)))"
+set = [{ field = "set_off_at", formula = "IF(ISPICKVAL(platform.fieldservice:status, 'on_the_way') && (ISNEW() || ISCHANGED(platform.fieldservice:status)), NOW(), NULL)" }]
 
 [[objects.automations]]
 name = "started_at_on_start"
@@ -693,7 +695,7 @@ pt-PT = "Visita em curso"
 
 [progress_activities.setting]
 en = "Show on the lock screen the visit you are on the way to or working on"
-pt-PT = "Mostrar no ecrã bloqueado a visita para a qual vai a caminho ou em que está a trabalhar"
+pt-PT = "Mostrar no ecrã bloqueado a visita para onde vai ou em que está a trabalhar"
 
 [progress_activities.earlier]
 when = { field = "status", values = ["on_the_way"] }

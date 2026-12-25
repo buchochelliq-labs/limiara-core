@@ -1626,8 +1626,12 @@ pub struct Report {
     /// Workspace actions and rules renamed for the plugin's of their name,
     /// each audited once.
     pub renamed: i64,
-    /// Plugin declarations the engine skipped, each audited once.
+    /// Plugin validation rules the engine skipped, each audited once.
     pub skipped: i64,
+    /// Starting automations installed under a free name, each audited once.
+    pub renamed_automations: i64,
+    /// Starting automations the engine skipped, each audited once.
+    pub skipped_automations: i64,
 }
 
 pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
@@ -2793,7 +2797,164 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
     ana.get_record(VISIT, &anas.public_id, false)
         .await
         .expect("back");
-    audited
+    upgraded_automations(&office, &installer, audited).await
+}
+
+/// What an upgrade does with the starting automations its version adds to
+/// an object the workspace has: only one whose every field is new on that
+/// object comes, under a free name when its own is taken, and not past the
+/// object's limit. Each it could not add as declared is named and audited.
+async fn upgraded_automations(
+    office: &ObjectService,
+    installer: &ObjectService,
+    mut report: Report,
+) -> Report {
+    let mut manifest = field_service();
+    // A copy of the visit's Started at, as a new field of `object`.
+    let new_field = |manifest: &mut Manifest, object: &str, name: &str| {
+        let mut added = manifest
+            .objects
+            .iter()
+            .find(|object| object.name == "visit")
+            .and_then(|visit| visit.fields.iter().find(|field| field.name == "started_at"))
+            .expect("started at")
+            .clone();
+        added.name = name.to_owned();
+        manifest
+            .objects
+            .iter_mut()
+            .find(|decl| decl.name == object)
+            .expect("the object")
+            .fields
+            .push(added);
+    };
+    let noting = |manifest: &mut Manifest, name: &str, fields: &[&str]| {
+        let decl = serde_json::from_value(json!({
+            "name": name,
+            "trigger": "update",
+            "condition": "ISPICKVAL(platform.fieldservice:status, 'cancelled')",
+            "set": fields
+                .iter()
+                .map(|field| json!({"field": field, "formula": "NOW()"}))
+                .collect::<Vec<_>>(),
+        }))
+        .expect("an automation");
+        manifest
+            .objects
+            .iter_mut()
+            .find(|object| object.name == "visit")
+            .expect("visit")
+            .automations
+            .push(decl);
+    };
+    let names = || async {
+        let mut names: Vec<String> = office
+            .automations(VISIT)
+            .await
+            .expect("automations")
+            .into_iter()
+            .map(|automation| automation.name)
+            .collect();
+        names.sort();
+        names
+    };
+    let before = names().await;
+
+    // One new field is not enough, nor is a field that is new on another
+    // object of the plugin.
+    new_field(&mut manifest, "visit", "first_at");
+    new_field(&mut manifest, "job", "started_at");
+    noting(&mut manifest, "old_and_new", &["finished_at", "first_at"]);
+    noting(&mut manifest, "only_old", &["finished_at"]);
+    noting(&mut manifest, "new_on_job", &["started_at"]);
+    noting(&mut manifest, "only_new", &["first_at"]);
+    let installed = installer
+        .install_plugin_objects(&manifest, context())
+        .await
+        .expect("upgraded");
+    assert!(installed
+        .created_fields
+        .contains(&format!("{JOB}/{}", field("started_at"))));
+    assert!(installed.skipped.is_empty(), "{:?}", installed.skipped);
+    let mut expected = before.clone();
+    expected.push("only_new".to_owned());
+    expected.sort();
+    assert_eq!(names().await, expected);
+
+    // The workspace has one of the name: it stays as it is, and the
+    // plugin's comes beside it under a free name.
+    let theirs: CreateAutomation = serde_json::from_value(json!({
+        "name": "second",
+        "trigger": "update",
+        "timing": "before_save",
+        "active": false,
+        "actions": [{"type": "update_record", "values": [
+            {"field": field("completion_notes"), "formula": "'Ours'"}]}],
+    }))
+    .expect("input");
+    let theirs = office
+        .create_automation(VISIT, theirs, context())
+        .await
+        .expect("the workspace's own");
+    new_field(&mut manifest, "visit", "second_at");
+    noting(&mut manifest, "second", &["second_at"]);
+    let installed = installer
+        .install_plugin_objects(&manifest, context())
+        .await
+        .expect("upgraded");
+    assert_eq!(installed.renamed, ["visit/automations/second"]);
+    report.renamed_automations += 1;
+    let listed = office.automations(VISIT).await.expect("automations");
+    let kept = listed
+        .iter()
+        .find(|automation| automation.name == "second")
+        .expect("the workspace's");
+    assert_eq!(
+        (kept.id, kept.version, kept.active, &kept.actions),
+        (theirs.id, theirs.version, false, &theirs.actions)
+    );
+    let added = listed
+        .iter()
+        .find(|automation| automation.name == "second_2")
+        .expect("the plugin's");
+    assert!(added.active);
+    assert!(serde_json::to_string(&added.actions)
+        .expect("json")
+        .contains("second_at"));
+
+    // As many as an object may have: the next is left out, and said so.
+    let present = names().await.len();
+    for index in present..automation::AUTOMATIONS_PER_OBJECT_MAX {
+        let mut filler = serde_json::to_value(json!({
+            "trigger": "update",
+            "timing": "before_save",
+            "active": false,
+            "actions": [{"type": "update_record", "values": [
+                {"field": field("completion_notes"), "formula": "'Ours'"}]}],
+        }))
+        .expect("json");
+        filler["name"] = json!(format!("filler_{index}"));
+        office
+            .create_automation(
+                VISIT,
+                serde_json::from_value(filler).expect("input"),
+                context(),
+            )
+            .await
+            .expect("a filler");
+    }
+    new_field(&mut manifest, "visit", "third_at");
+    noting(&mut manifest, "third", &["third_at"]);
+    let installed = installer
+        .install_plugin_objects(&manifest, context())
+        .await
+        .expect("upgraded, without it");
+    assert_eq!(installed.skipped, ["visit/automations/third"]);
+    report.skipped_automations += 1;
+    let full = names().await;
+    assert_eq!(full.len(), automation::AUTOMATIONS_PER_OBJECT_MAX);
+    assert!(!full.contains(&"third".to_owned()));
+    report
 }
 
 /// A device takes Visit's actions whole from the server: Done's second
