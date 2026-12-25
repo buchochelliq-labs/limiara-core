@@ -684,6 +684,7 @@ items = [
 | `label` | 1 to 80 characters. |
 | `description` | Optional, at most 200 characters. |
 | `icon` | One of `sales`, `service`, `visits`, `jobs`, `people`, `organisations`, `activity`, `tasks`, `cases`, `calendar`, `reports` or `map`. |
+| `order` | Optional, 1 to 1000. Apps are sent lowest first, and the first one opens for a member who has chosen none. Apps without one come after, by plugin id. |
 | `items` | 1 to 30, each naming exactly one of `object` (with an optional `view`), `report` or `page`, and no item twice. |
 
 An `object` or `report` names one of the plugin's own, or one of a
@@ -702,17 +703,24 @@ What the engine does with them:
   query's object readable; the Reports page is listed only where reports
   exist (not on a standalone device). Items the member cannot read are
   left out, and an app with no readable object or report is not sent at
-  all. Apps are part of the contributions' revision.
+  all; an app that lists any of its plugin's own needs one of those to be
+  readable, not only a dependency's. Its own reports count only where the
+  host serves reports. Apps are part of the contributions'
+  revision.
 - **Unresolved items logged, not fatal.** Enabling a plugin whose app names
   a dependency's object or report the workspace lacks goes ahead; the item
-  is logged (`apps.plugin_app_item_unresolved`) and stays hidden.
+  is logged (`apps.plugin_app_item_unresolved`) and stays hidden. An optional
+  dependency with nothing in service in the workspace is expected, and not
+  logged.
 - **All features.** When no plugin declares an app, or while some
   navigation entry belongs to no app, the shell offers an "All features"
-  app with every entry, as before apps.
+  app with every entry, as before apps. Once the apps cover every entry it
+  is not offered, and a stored choice of it is skipped.
 - **Defaults in the browser.** The shell opens this device's choice, else
   the member's default, else the first app; both are kept in browser
-  storage per workspace and member. A link into another app's page
-  switches app for that visit only.
+  storage per workspace and member. **Settings → Open the app in** sets the
+  default and clears the device's choice. A link into another app's page, or
+  a switch in the app menu, changes the app for that visit only.
 
 An app may also list the cards of its Today home, in order, with
 `cards = ["next_visit", "platform.sales:open_pipeline"]`: one of the

@@ -33,7 +33,7 @@ platform = ">=0.1.0,<0.2.0"
 [optional_dependencies."platform.contacts"]
 version = ">=0.1.0"
 reasons = ["composition"]
-description = "Customers and properties in New request and New job"
+description = "Customers and properties in New request and New job, and customers in the Jobs app"
 
 [supply_chain]
 distribution = "core-oob"
@@ -670,18 +670,26 @@ prefer = { "platform.fieldservice:client_name" = ["customer.name"] }
 target = { report = "unscheduled_jobs" }
 
 # The Jobs app (ADR 0041 §6): Today is its home; then requests, jobs,
-# visits and the schedule. Clients and the map join once Contacts is a
-# dependency and a map view exists (docs/roadmap).
+# visits, the schedule and the customers. The map joins once a map view
+# exists (docs/roadmap).
 [[apps]]
 name = "jobs"
 label = "Jobs"
 description = "Requests, jobs, visits and the schedule"
 icon = "jobs"
+# Before apps that ask for no place, so a workspace with Field Service opens
+# here until its member chooses another app.
+order = 10
+# The customers are Contacts' and optional: absent while it is off, before a
+# workspace's are in service, and for a member who may not read them. They
+# come last, so a phone's tab bar keeps the work.
 items = [
   { object = "request" },
   { object = "job" },
   { object = "visit" },
   { object = "visit", view = "calendar" },
+  { object = "platform.contacts:person" },
+  { object = "platform.contacts:organisation" },
 ]
 cards = ["next_visit", "done_today", "todays_visits", "requests_to_assess", "unscheduled_jobs"]
 

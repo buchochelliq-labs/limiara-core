@@ -382,7 +382,8 @@ async fn sqlite_store_resolves_apps_for_each_member() {
         SQLITE_MIGRATIONS,
     ));
     let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
-    conformance::apps::run(store, uuid::Uuid::now_v7()).await;
+    conformance::apps::run(store.clone(), uuid::Uuid::now_v7()).await;
+    conformance::apps::several_plugins(store, uuid::Uuid::now_v7()).await;
 }
 
 #[tokio::test]

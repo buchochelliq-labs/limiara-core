@@ -10,7 +10,9 @@
 //! silently drop what its administrators arranged. A workspace still on
 //! Contacts' own store keeps them too.
 //!
-//! Only the navigation entries change. The Contacts routes keep working
+//! Only the navigation entries change, and with them the items of the apps
+//! plugins declare (ADR 0041 §6), so an app and the navigation open the same
+//! pages. The Contacts routes keep working
 //! for links saved earlier, through the compatibility API.
 
 use crate::{objects::unavailable, AppState};
@@ -63,6 +65,33 @@ pub(crate) fn route_to_engine(navigation: &mut [Value]) {
         if let Some((_, engine)) = ENGINE_ROUTES.iter().find(|(from, _)| *from == route) {
             item["route"] = Value::from(*engine);
         }
+    }
+}
+
+/// Points the apps' People and Organisations items at the Contacts pages,
+/// for a workspace whose navigation keeps them: the engine resolves an app's
+/// items to its own pages. A view of them (`?view=`) is left out, because the
+/// Contacts pages have none.
+pub(crate) fn keep_contacts_pages(apps: &mut [Value]) {
+    for app in apps {
+        let Some(items) = app.get_mut("items").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        items.retain_mut(|item| {
+            let Some(route) = item.get("route").and_then(Value::as_str) else {
+                return true;
+            };
+            let (page, view) = match route.split_once('?') {
+                Some((page, _)) => (page, true),
+                None => (route, false),
+            };
+            let Some((contacts, _)) = ENGINE_ROUTES.iter().find(|(_, engine)| *engine == page)
+            else {
+                return true;
+            };
+            item["route"] = Value::from(*contacts);
+            !view
+        });
     }
 }
 
@@ -173,6 +202,37 @@ mod tests {
         assert_eq!(navigation[2]["route"], "/o/custom:project");
         assert_eq!(navigation[3]["route"], "/reports");
         assert_eq!(navigation[4], json!({"id": "broken"}));
+    }
+
+    #[test]
+    fn apps_keep_the_contacts_pages_with_the_navigation() {
+        let mut apps = vec![
+            json!({"id": "example.work:work", "label": "Work", "items": [
+                {"id": "objects.example.work:job", "kind": "object", "label": "Jobs", "route": "/o/example.work:job", "object": "example.work:job"},
+                {"id": "objects.example.work:job.board", "kind": "object", "label": "Jobs", "route": "/o/example.work:job?view=board", "object": "example.work:job", "view": "board"},
+                {"id": "objects.platform.contacts:person", "kind": "object", "label": "Clients", "route": "/o/platform.contacts:person", "object": "platform.contacts:person"},
+                {"id": "objects.platform.contacts:person.calendar", "kind": "object", "label": "Clients", "route": "/o/platform.contacts:person?view=calendar", "object": "platform.contacts:person", "view": "calendar"},
+                {"id": "objects.platform.contacts:organisation", "kind": "object", "label": "Firms", "route": "/o/platform.contacts:organisation", "object": "platform.contacts:organisation"},
+                {"id": "reports", "kind": "reports", "label": "Reports", "route": "/reports"},
+                {"id": "broken"},
+            ]}),
+            json!({"id": "broken"}),
+        ];
+        keep_contacts_pages(&mut apps);
+        assert_eq!(
+            apps,
+            [
+                json!({"id": "example.work:work", "label": "Work", "items": [
+                    {"id": "objects.example.work:job", "kind": "object", "label": "Jobs", "route": "/o/example.work:job", "object": "example.work:job"},
+                    {"id": "objects.example.work:job.board", "kind": "object", "label": "Jobs", "route": "/o/example.work:job?view=board", "object": "example.work:job", "view": "board"},
+                    {"id": "objects.platform.contacts:person", "kind": "object", "label": "Clients", "route": "/contacts", "object": "platform.contacts:person"},
+                    {"id": "objects.platform.contacts:organisation", "kind": "object", "label": "Firms", "route": "/contacts/organisations", "object": "platform.contacts:organisation"},
+                    {"id": "reports", "kind": "reports", "label": "Reports", "route": "/reports"},
+                    {"id": "broken"},
+                ]}),
+                json!({"id": "broken"}),
+            ]
+        );
     }
 
     #[tokio::test]
