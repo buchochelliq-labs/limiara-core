@@ -4,9 +4,9 @@
 
 Accepted (2026-12-24). Issues #198, #331, #37. The product owner
 approved the screens and the points under [As decided](#as-decided).
-Of slice 1, the file port and storage are built, with the changes under
-[As built](#as-built-slice-1); no field or route uses them yet. The recycle
-bin's purge on the phone and its notice are the rest of that slice.
+Slice 1 is built: the file port and storage, and the recycle bin's purge on
+the phone with its notice, with the changes under
+[As built](#as-built-slice-1). No field or route uses files yet.
 
 Chosen by the product owner: photos and a customer's signature on a visit,
 on the iPhone first, for one person offline with no server, and behaving
@@ -157,7 +157,7 @@ quick photos never conflict.
 
 **Orphans.** A crash between 1 and 2 leaves a file with no row, which
 nothing can open, since its key was never stored. The sweep runs at each
-opening and once a day, in this order, so that a photo saved meanwhile is
+opening, at each unlock and once a day, in this order, so that a photo saved meanwhile is
 never taken for an orphan:
 
 1. it lists the files in the directory;
@@ -661,7 +661,24 @@ it left open:
 - **The purge gives way to a lock, a close and a delete of the workspace:**
   the batch under way is undone rather than waited for, and the next pass
   does it again. The sweep stops at the lock, and is stopped before the
-  files close.
+  files close. A batch cut short while it commits may have been committed,
+  so the next automatic backup is made as after a change. Deleting another
+  workspace than the open one ends no batch: it waits for it.
+- **The sweep also runs at each unlock,** since a lock can cut the purge short
+  between taking the keys and deleting the files.
+- **A record the bin holds for a plugin that is off keeps all its files,** also
+  those it stopped holding, or of a deleted field, more than 15 days before.
+  The purge's rule for the record decides for its files.
+- **The notice names files too.** Files that a record stopped holding, and
+  those of a deleted field or object, are counted for each object, apart
+  from the records in the bins. No date is set until the page reports that it
+  named them. A page that does not know of them sets none while any wait.
+  The erasing and the count read the same query.
+- **Before a field or an object is deleted** the engine can say how many files
+  would go with it, to those who may delete it and may read the field. The
+  Object Manager does not ask yet: it deletes a field at the first tap, with
+  no question to put the number in.
+- **Erased files are counted and logged,** by number only: no id, name or path.
 - **A backup copy is asked itself whether it holds a file's key,** before it
   is committed, since the purge and the sweep can erase the last one while
   the copy is made. A file saved meanwhile refuses the copy too.

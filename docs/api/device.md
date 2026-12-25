@@ -106,18 +106,24 @@ a record go with it, and by the same date so do files a record stopped
 holding, and those of a deleted field or object, 15 days after.
 
 - `GET .../recycle-bin` answers `{"set", "removes_from", "notice", "bins":
-  [{"object", "plural_label", "records", "restorable"}]}`. `set` says whether the date is
+  [{"object", "plural_label", "records", "restorable"}], "files": [{"object",
+  "plural_label", "files"}]}`. `set` says whether the date is
   set, and `removes_from` is the date, or what it would be if it were set
   now. `bins` names the recycle bins holding records that go once it comes;
   those of a turned-off plugin, and those tied to one as master or detail,
   directly or through other deleted records, are left out. `restorable` is
   false once the object itself was deleted: its bin no longer opens.
+  `files` counts, by object, the sealed files that are erased once the date
+  comes and do not go with a record in `bins`: those a record stopped
+  holding, and those of a deleted field or object. Files a turned-off plugin
+  hides, and those of the records left out of `bins`, are left out too.
   `notice` asks the page to show the member the notice.
-- `POST .../recycle-bin/told` with `{"bins": [...], "dismissed": false}`
-  reports that the page showed that notice in front, naming those objects,
-  or was in front with none to name. Without a date it sets one, 22 days
-  ahead: the 15 days and 7 more. If a bin holding something was not named,
-  no date is set, and the answer names it. The notice stays until a report
+- `POST .../recycle-bin/told` with `{"bins": [...], "files": [...], "dismissed":
+  false}` reports that the page showed that notice in front, naming those
+  objects' bins and files, or was in front with none to name. Without a date
+  it sets one, 22 days ahead: the 15 days and 7 more. If a bin holding
+  something, or files, were not named, no date is set, and the answer names
+  them. Leaving `files` out names none. The notice stays until a report
   says `dismissed`. Any other body answers `400 recycle_bin.told_invalid`.
 
 The date is set again, 22 days from the clock's new time, when the device's
