@@ -13,77 +13,170 @@ final class PhotosUITests: XCTestCase {
 
     func testPhotosAndSignature() {
         app.launch()
-        tap("Open Photo check")
+        let menu = named("Open navigation", in: app.buttons)
+        let all = starting("All features", in: app.buttons)
+        let samples = starting("Samples", in: app.links)
+        let sample = starting("First sample", in: app.links)
+        tap("Open Photo check", until: menu.exists)
         // Made without an app of its own, so in "All features" only: the
         // menu offers that one, and its home lists every object.
-        tap("Open navigation", scrolls: false)
-        tap(starting("All features", in: app.buttons), "All features", scrolls: false)
-        tap(starting("Samples", in: app.links), "Samples")
-        tap(starting("First sample", in: app.links), "First sample")
+        tap(menu, "Open navigation", scrolls: false, until: all.exists)
+        tap(all, "All features", scrolls: false, until: samples.exists)
+        tap(samples, "Samples", until: sample.exists)
+        tap(sample, "First sample", until: thing("Photo 1 of 1").exists)
 
         // The library, which asks for no permission: the picker is there at once.
-        see("Photo 1 of 1")
-        tap("Choose photos")
-        chooseFirstPhoto()
-        see("Photo 1 of 2", timeout: 90)
-        see("Photo 2 of 2")
+        tap("Choose photos", until: libraryPhotos.firstMatch.exists)
+        chooseOnePhoto()
+        let count = photosOnRecord(moreThan: 1)
+        see("Photo \(count) of \(count)")
         keepPicture("photos")
 
-        tap("Photo 2 of 2")
-        see("Remove photo 2 of 2")
-        tap("Previous photo", scrolls: false)
-        see("Remove photo 1 of 2")
+        tap("Photo \(count) of \(count)", until: thing("Remove photo \(count) of \(count)").exists)
+        tap("Previous photo", scrolls: false, until: thing("Remove photo \(count - 1) of \(count)").exists)
         see("Next photo")
         see("Caption")
         keepPicture("one photo")
-        tap("Done", scrolls: false)
-
-        tap("Get signature")
-        let empty = see("Signature area, empty")
-        empty.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.4))
-            .press(forDuration: 0.1, thenDragTo: empty.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.6)))
-        see("Signature area, signed")
-        // Nothing here may scroll by a drag, which would draw on the area.
-        let name = named("Name of the person signing", in: app.textFields)
-        tap(name, "Name of the person signing", scrolls: false)
-        name.typeText("Ana Lima")
-        XCTAssertEqual(name.value as? String, "Ana Lima", "the name was not written as typed")
-        putKeyboardAway()
+        let empty = thing("Signature area, empty")
+        tap("Done", scrolls: false, until: !thing("Caption").exists)
+        tap("Get signature", until: empty.exists)
+        sign(empty)
+        writeName("Ana Lima")
         keepPicture("signing")
-        tap("Save signature", scrolls: false)
         let signed = starting("Signature of Ana Lima, signed ", in: app.descendants(matching: .any))
-        need(signed, "Signature of Ana Lima, signed …", 60)
+        tap("Save signature", scrolls: false, until: signed.exists)
         see("Replace the signature of Ana Lima")
         see("Remove the signature of Ana Lima")
         keepPicture("signed")
     }
 
-    /// The system's picker, which is another process shown over the app.
-    private func chooseFirstPhoto() {
-        let photos = app.images.matching(NSPredicate(format: "label BEGINSWITH %@", "Photo,"))
-        need(photos.firstMatch, "Photo, … in the photo picker", 60)
-        settle(photos.firstMatch)
-        let shown = photos.allElementsBoundByIndex.first { $0.isHittable } ?? photos.firstMatch
-        press(shown)
-        // Named "Add"; a system that calls it "Done" will do as well.
-        let add = app.buttons["Add"].firstMatch
-        let done = app.buttons["Done"].firstMatch
-        let chosen = !add.waitForExistence(timeout: 20) && done.exists ? done : add
-        tap(chosen, "Add", scrolls: false)
+    // MARK: - The system's picker, which is another process shown over the app
+
+    private var libraryPhotos: XCUIElementQuery {
+        app.images.matching(NSPredicate(format: "label BEGINSWITH %@", "Photo,"))
     }
 
-    /// By its Return key, which in this field does nothing else. There is
-    /// no keyboard on the screen when the Mac's own is connected.
+    /// Named "Add" by some systems and "Done" by others.
+    private var confirming: XCUIElement {
+        let add = app.buttons["Add"].firstMatch
+        return add.exists ? add : app.buttons["Done"].firstMatch
+    }
+
+    private func canConfirm() -> Bool {
+        let button = confirming
+        return button.exists && button.isEnabled
+    }
+
+    /// The picker can show its photos before it takes a tap, and nothing
+    /// tells: only its button does, once a photo is chosen. So each try is
+    /// looked at, and the next one is another photo in another way.
+    private func chooseOnePhoto() {
+        if !becomes(slow, { self.confirming.exists }) { fail("the photo picker has no button to confirm with") }
+        var chosen = false
+        for attempt in 0..<8 where !chosen {
+            // It explains itself over the photos, and they move as it goes.
+            let explained = app.buttons["Close"].firstMatch
+            if attempt > 0, explained.exists {
+                press(explained)
+                _ = becomes(5) { !explained.exists }
+            }
+            let every = libraryPhotos.allElementsBoundByIndex
+            let free = every.filter { $0.isHittable }
+            let photos = free.isEmpty ? every : free
+            if photos.isEmpty { pause(1); continue }
+            let photo = photos[attempt % photos.count]
+            settle(photo)
+            // Chosen meanwhile by a tap before: one more would be too many.
+            if !canConfirm() {
+                if attempt % 2 == 1, photo.isHittable { photo.tap() } else { press(photo) }
+            }
+            chosen = becomes(5) { self.canConfirm() }
+        }
+        if !chosen { fail("no tap chose a photo in the photo picker") }
+        keepPicture("photo chosen")
+        for _ in 0..<3 where libraryPhotos.firstMatch.exists {
+            if canConfirm() { press(confirming) }
+            if becomes(20, { !self.libraryPhotos.firstMatch.exists }) { return }
+        }
+        if libraryPhotos.firstMatch.exists { fail("the photo picker stayed after its button was pressed") }
+    }
+
+    /// How many photos the record has, once that is more than `before`: a tap
+    /// the picker took late may have chosen a second one.
+    private func photosOnRecord(moreThan before: Int) -> Int {
+        let first = starting("Photo 1 of ", in: app.buttons)
+        var count = 0
+        let added = becomes(slow) {
+            let last = first.exists ? first.label.split(separator: " ").last : nil
+            count = last.flatMap { Int($0.filter { $0.isNumber }) } ?? 0
+            return count > before
+        }
+        if !added { fail("the chosen photo is not on the record") }
+        return count
+    }
+
+    // MARK: - The space to sign, where a drag to scroll would draw
+
+    private func sign(_ empty: XCUIElement) {
+        let signed = thing("Signature area, signed")
+        for _ in 0..<3 where !signed.exists {
+            if empty.exists {
+                settle(empty)
+                empty.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.4)).press(
+                    forDuration: 0.1,
+                    thenDragTo: empty.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.6)))
+            }
+            if signed.waitForExistence(timeout: 20) { return }
+        }
+        need(signed, "Signature area, signed", 1)
+    }
+
+    private func writeName(_ written: String) {
+        let name = named("Name of the person signing", in: app.textFields)
+        // No keyboard shows when the Mac's own is connected: then the second
+        // tap was one for nothing, and the text says whether it was heard.
+        for _ in 0..<2 where !app.keyboards.firstMatch.exists {
+            tap(name, "Name of the person signing", scrolls: false)
+            _ = app.keyboards.firstMatch.waitForExistence(timeout: 10)
+        }
+        name.typeText(written)
+        if !becomes(20, { name.value as? String == written }) { fail("the name was not written as typed") }
+        putKeyboardAway()
+    }
+
+    /// By its Return key, which in this field does nothing else.
     private func putKeyboardAway() {
         let keyboard = app.keyboards.firstMatch
-        guard keyboard.waitForExistence(timeout: 3) else { return }
-        // What a new simulator tells about its keyboard, over the keys.
-        let introduction = app.buttons["Continue"].firstMatch
-        if introduction.exists { press(introduction) }
-        let key = keyboard.buttons.matching(NSPredicate(format: "label MATCHES[c] %@", "return|go|done")).firstMatch
-        if key.waitForExistence(timeout: 3) { press(key) } else { app.typeText("\n") }
-        for _ in 0..<20 where keyboard.exists { pause(0.25) }
+        for _ in 0..<3 where keyboard.exists {
+            // What a new simulator tells about its keyboard, over the keys.
+            let introduction = app.buttons["Continue"].firstMatch
+            if introduction.exists {
+                press(introduction)
+                _ = becomes(5) { !introduction.exists }
+            }
+            let key = keyboard.buttons.matching(NSPredicate(format: "label MATCHES[c] %@", "return|go|done")).firstMatch
+            if key.exists { press(key) } else { app.typeText("\n") }
+            if becomes(10, { !keyboard.exists }) { return }
+        }
         if keyboard.exists { fail("the keyboard stayed over the buttons") }
+    }
+
+    // MARK: - Finding, waiting and tapping
+
+    /// How long a slow simulator may take for what is certain to come.
+    private let slow: TimeInterval = 90
+
+    /// Whether `ready` holds within that time. It looks three times at
+    /// least, since one look alone can take seconds.
+    private func becomes(_ seconds: TimeInterval, _ ready: () -> Bool) -> Bool {
+        let until = Date(timeIntervalSinceNow: seconds)
+        var looks = 0
+        while looks < 3 || Date() < until {
+            if ready() { return true }
+            looks += 1
+            pause(0.3)
+        }
+        return false
     }
 
     /// A name as it is heard: the marks that keep a value's direction to
@@ -102,26 +195,42 @@ final class PhotosUITests: XCTestCase {
         query.matching(NSPredicate(format: "label MATCHES %@", "(?s)" + pattern(name) + ".*")).firstMatch
     }
 
-    @discardableResult
-    private func see(_ name: String, timeout: TimeInterval = 40) -> XCUIElement {
-        let found = named(name, in: app.descendants(matching: .any))
-        need(found, name, timeout)
-        return found
+    private func thing(_ name: String) -> XCUIElement {
+        named(name, in: app.descendants(matching: .any))
+    }
+
+    private func see(_ name: String) {
+        need(thing(name), name, slow)
     }
 
     private func need(_ found: XCUIElement, _ name: String, _ timeout: TimeInterval) {
         if !found.waitForExistence(timeout: timeout) { fail("nothing is read as \"\(name)\"") }
     }
 
-    private func tap(_ name: String, scrolls: Bool = true) {
-        tap(named(name, in: app.descendants(matching: .any)), name, scrolls: scrolls)
+    private func tap(_ name: String, scrolls: Bool = true, until done: @autoclosure () -> Bool) {
+        tap(thing(name), name, scrolls: scrolls, until: done())
+    }
+
+    /// Taps until `done` holds: a slow simulator can lose a tap. Again only
+    /// while `found` can still be tapped, so that nothing gets one meant for
+    /// what was there before.
+    private func tap(
+        _ found: XCUIElement, _ name: String, scrolls: Bool = true, until done: @autoclosure () -> Bool
+    ) {
+        tap(found, name, scrolls: scrolls)
+        for _ in 0..<2 {
+            if becomes(slow / 2, { done() }) { return }
+            if found.exists, found.isEnabled, found.isHittable { tap(found, name, scrolls: scrolls) }
+        }
+        if !becomes(slow, { done() }) { fail("\"\(name)\" was tapped, and what it leads to did not come") }
     }
 
     /// Taps the middle of `found`. On a page (`scrolls`) it is first brought
     /// between the bars, which lie over the page: what is under one still
     /// counts as hittable, and the bar would get the tap.
     private func tap(_ found: XCUIElement, _ name: String, scrolls: Bool = true) {
-        need(found, name, 40)
+        need(found, name, slow)
+        if !becomes(slow, { found.isEnabled }) { fail("\"\(name)\" cannot be pressed") }
         settle(found)
         if scrolls {
             for _ in 0..<12 where !free().contains(found.frame.midY) { bring(found) }
@@ -178,7 +287,7 @@ final class PhotosUITests: XCTestCase {
     }
 
     private func fail(_ why: String) {
-        keepPicture("failed")
+        keepPicture("failed: \(why)")
         XCTFail("\(why)\n\(app.debugDescription)")
     }
 
