@@ -27,22 +27,18 @@ function WhatChanges({active}: {active: boolean}) {
 }
 
 /** Deletes a validation rule of the object. Nothing else goes with one, so there is nothing to check first. */
-export function useRuleDelete({client, apiName, load, onStart, onReload}: {
+export function useRuleDelete({client, apiName, onStart}: {
   client: Pick<ObjectsClient, 'deleteValidationRule'>;
   apiName: string;
-  load: {status: 'loading' | 'failed'} | {status: 'ready'; rules: readonly ValidationRule[]};
   onStart: () => void;
-  onReload: (rule: ValidationRule) => void;
 }) {
   return useSectionDelete<ValidationRule>({
-    load,
-    items: load.status === 'ready' ? load.rules : undefined,
+    kind: 'rule',
     keyOf: rule => rule.name,
     nameOf: rule => rule.name,
     words,
     body: rule => <WhatChanges active={rule.active} />,
     remove: (rule, signal) => client.deleteValidationRule(apiName, rule.name, rule.version, signal),
     onStart,
-    onReload,
   });
 }

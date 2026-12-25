@@ -4,7 +4,9 @@ import {Alert, Badge, Button, EmptyState, Select, Skeleton, TextField} from '../
 import {type AssistantPolicy, type AssistantSettings, type QuickAction, fieldTypes, holdsReference, isReference, ObjectsApiError, referenceObjectsMax, rollupFunctions, type RollupFunction, sharingModels, type FieldType, type SharingModel, type NewField, type ObjectAccess, type ObjectDescription, type ObjectField, type ObjectsClient, type ObjectSummary, type RolePermission, type ValidationIssue, type ValidationRule, canReadField, type FieldChanges, type FieldPermissionChoice, optionOutcome, type OptionOutcome, type PicklistOption} from './api';
 import {failed, objectRoute, useObject, type Load} from './ObjectPages';
 import {Automations} from './Automations';
-import {DeleteButton, keepOther} from './AskedDelete';
+import {useActionDelete} from './ActionDelete';
+import {DeleteButton, keepOther, useFocusAfter, useSectionOutcome, type SectionDelete} from './AskedDelete';
+import {useAutomationDelete} from './AutomationDelete';
 import {useFieldDelete} from './FieldDelete';
 import {useRuleDelete} from './RuleDelete';
 import {NotesSetting} from './NotesSetting';
@@ -284,6 +286,17 @@ export function ObjectManagerDetail({client, apiName, onNavigate, headingRef}: {
   const [securing, setSecuring] = useState<string | null>(null);
   const [valuing, setValuing] = useState<string | null>(null);
   const object = load.status === 'ready' ? load.value : undefined;
+  // Quiet before it starts, so that the same refusal said again is announced again.
+  const quiet = () => announce('');
+  // Kept here, since their sections go while the object loads again.
+  const ruleDeletion = useRuleDelete({client, apiName, onStart: quiet});
+  const actionDeletion = useActionDelete({client, apiName, onStart: quiet, onReload: () => setActionsRevision(value => value + 1)});
+  const automationDeletion = useAutomationDelete({client, apiName, onStart: quiet});
+  /** Says it at the top of the page, in place of whatever was said last, wherever that was. */
+  const announce = (message: string) => {
+    for (const deletion of [ruleDeletion, actionDeletion, automationDeletion]) deletion.clear();
+    setNotice(message);
+  };
   useEffect(() => {
     const controller = new AbortController();
     client.listObjects(controller.signal).then(value => { if (!controller.signal.aborted) setCanManage(value.canManage); }).catch(() => undefined);
@@ -295,32 +308,23 @@ export function ObjectManagerDetail({client, apiName, onNavigate, headingRef}: {
     if (!object) return;
     try {
       await client.updateField(object.apiName, field.apiName, field.version, {track_history: track});
-      setNotice(track ? `Changes to ${field.label} are now kept in history.` : `Changes to ${field.label} are no longer kept. Existing history stays.`);
+      announce(track ? `Changes to ${field.label} are now kept in history.` : `Changes to ${field.label} are no longer kept. Existing history stays.`);
       retry();
     } catch (reason) {
-      setNotice(issuesText(reason, `History tracking for ${field.label} could not be changed.`).message);
+      announce(issuesText(reason, `History tracking for ${field.label} could not be changed.`).message);
     }
   };
 
   const noticeAt = useRef<HTMLDivElement>(null);
   const fieldsHeading = useRef<HTMLHeadingElement>(null);
-  /** The fields load again after a deletion, and take the button that had the focus with them. */
-  const lostFocus = useRef(false);
   const deletion = useFieldDelete({
-    client, apiName, fields: object?.fields,
-    // Said again after it was gone, the same refusal is announced again.
-    onStart: () => setNotice(''),
+    client, apiName, fields: object?.fields, onStart: quiet,
     onDone: (message, reload) => {
-      setNotice(message);
-      lostFocus.current = reload;
+      announce(message);
       if (reload) retry(); else requestAnimationFrame(() => noticeAt.current?.scrollIntoView({block: 'nearest'}));
     },
   });
-  useEffect(() => {
-    if (load.status !== 'ready' || !lostFocus.current) return;
-    lostFocus.current = false;
-    if (document.activeElement === null || document.activeElement === document.body) fieldsHeading.current?.focus();
-  }, [load]);
+  useFocusAfter(deletion, load, fieldsHeading);
 
   return <div className="content-canvas object-page">
     <header className="page-header">
@@ -332,11 +336,11 @@ export function ObjectManagerDetail({client, apiName, onNavigate, headingRef}: {
     {(load.status === 'denied' || load.status === 'unavailable') && <div className="object-page__state"><Alert variant="danger" title="The object could not be loaded">Try again in a moment.</Alert><Button variant="secondary" onClick={retry}>Try again</Button></div>}
     <div className="sr-only" aria-live="polite">{notice}</div>
     {notice && <div ref={noticeAt} className="object-page__notice"><Alert variant="info" title={notice} /></div>}
-    {deletion.view}
+    {deletion.view}{ruleDeletion.view}{actionDeletion.view}{automationDeletion.view}
     {object && <>
       <section className="object-section" aria-labelledby="fields-heading">
         <div className="object-section__header"><h2 id="fields-heading" ref={fieldsHeading} tabIndex={-1}>Fields</h2>{canManage && !adding && <Button size="small" onClick={() => setAdding(true)}>New field</Button>}</div>
-        {adding && <NewFieldForm client={client} object={object} onCancel={() => setAdding(false)} onCreated={field => { setAdding(false); setNotice(`${field} was added.`); retry(); }} />}
+        {adding && <NewFieldForm client={client} object={object} onCancel={() => setAdding(false)} onCreated={field => { setAdding(false); announce(`${field} was added.`); retry(); }} />}
         <div className="object-table-wrap"><table className="object-table">
           <caption className="sr-only">Fields of {object.label}</caption>
           <thead><tr><th scope="col">Label</th><th scope="col">API name</th><th scope="col">Type</th><th scope="col">Attributes</th>{object.trackHistory && <th scope="col">History</th>}{canManage && <th scope="col"><span className="sr-only">Actions</span></th>}</tr></thead>
@@ -354,20 +358,20 @@ export function ObjectManagerDetail({client, apiName, onNavigate, headingRef}: {
             </tr>)}
           </tbody>
         </table></div>
-        {filtering && object.fields.some(field => field.apiName === filtering) && <LookupFilterForm key={filtering} client={client} object={object} field={object.fields.find(field => field.apiName === filtering) ?? object.fields[0]!} onDone={message => { setFiltering(null); if (message) { setNotice(message); retry(); } }} />}
-        {securing && object.fields.some(field => field.apiName === securing) && <FieldPermissionsForm key={`${securing}@${object.fields.find(field => field.apiName === securing)?.version ?? 0}`} client={client} object={object} field={object.fields.find(field => field.apiName === securing) ?? object.fields[0]!} onDone={message => { setSecuring(null); if (message) { setNotice(message); retry(); } }} />}
-        {valuing && object.fields.some(field => field.apiName === valuing) && <OptionOutcomesForm key={`${valuing}@${object.fields.find(field => field.apiName === valuing)?.version ?? 0}`} client={client} object={object} field={object.fields.find(field => field.apiName === valuing) ?? object.fields[0]!} onDone={message => { setValuing(null); if (message) { setNotice(message); retry(); } }} />}
-        {allowing && object.fields.some(field => field.apiName === allowing) && <AllowlistForm key={`${allowing}@${object.fields.find(field => field.apiName === allowing)?.version ?? 0}`} client={client} object={object} field={object.fields.find(field => field.apiName === allowing) ?? object.fields[0]!} onDone={message => { setAllowing(null); if (message) { setNotice(message); retry(); } }} />}
+        {filtering && object.fields.some(field => field.apiName === filtering) && <LookupFilterForm key={filtering} client={client} object={object} field={object.fields.find(field => field.apiName === filtering) ?? object.fields[0]!} onDone={message => { setFiltering(null); if (message) { announce(message); retry(); } }} />}
+        {securing && object.fields.some(field => field.apiName === securing) && <FieldPermissionsForm key={`${securing}@${object.fields.find(field => field.apiName === securing)?.version ?? 0}`} client={client} object={object} field={object.fields.find(field => field.apiName === securing) ?? object.fields[0]!} onDone={message => { setSecuring(null); if (message) { announce(message); retry(); } }} />}
+        {valuing && object.fields.some(field => field.apiName === valuing) && <OptionOutcomesForm key={`${valuing}@${object.fields.find(field => field.apiName === valuing)?.version ?? 0}`} client={client} object={object} field={object.fields.find(field => field.apiName === valuing) ?? object.fields[0]!} onDone={message => { setValuing(null); if (message) { announce(message); retry(); } }} />}
+        {allowing && object.fields.some(field => field.apiName === allowing) && <AllowlistForm key={`${allowing}@${object.fields.find(field => field.apiName === allowing)?.version ?? 0}`} client={client} object={object} field={object.fields.find(field => field.apiName === allowing) ?? object.fields[0]!} onDone={message => { setAllowing(null); if (message) { announce(message); retry(); } }} />}
       </section>
-      {canManage && <ValidationRules client={client} object={object} onNotice={setNotice} />}
-      {canManage && <QuickActions client={client} object={object} onNotice={setNotice} onChanged={() => setActionsRevision(value => value + 1)} />}
+      {canManage && <ValidationRules client={client} object={object} deletion={ruleDeletion} onNotice={announce} />}
+      {canManage && <QuickActions client={client} object={object} deletion={actionDeletion} onNotice={announce} onChanged={() => setActionsRevision(value => value + 1)} />}
       {canManage && client.actionMessages && <ActionMessages client={client} object={object} />}
-      {canManage && <Automations client={client} object={object} onNotice={setNotice} />}
-      {canManage && <AssistantAccess client={client} object={object} onNotice={setNotice} actionsRevision={actionsRevision} />}
-      {canManage && <RecordAccessSettings client={client} object={object} onSaved={message => { setNotice(message); retry(); }} />}
-      {canManage && <NotesSetting client={client} object={object} onSaved={message => { setNotice(message); retry(); }} />}
-      {canManage && <PathSettings client={client} object={object} onSaved={message => { setNotice(message); retry(); }} />}
-      {canManage && <CalendarSettings client={client} object={object} onSaved={message => { setNotice(message); retry(); }} />}
+      {canManage && <Automations client={client} object={object} deletion={automationDeletion} onNotice={announce} />}
+      {canManage && <AssistantAccess client={client} object={object} onNotice={announce} actionsRevision={actionsRevision} />}
+      {canManage && <RecordAccessSettings client={client} object={object} onSaved={message => { announce(message); retry(); }} />}
+      {canManage && <NotesSetting client={client} object={object} onSaved={message => { announce(message); retry(); }} />}
+      {canManage && <PathSettings client={client} object={object} onSaved={message => { announce(message); retry(); }} />}
+      {canManage && <CalendarSettings client={client} object={object} onSaved={message => { announce(message); retry(); }} />}
       {canManage && <ObjectPermissions client={client} object={object} />}
     </>}
   </div>;
@@ -376,7 +380,7 @@ export function ObjectManagerDetail({client, apiName, onNavigate, headingRef}: {
 type RuleLoad = {status: 'loading'} | {status: 'ready'; rules: ValidationRule[]} | {status: 'failed'};
 
 /** Validation rules (ADR 0021): a rule blocks a save when its condition is true. */
-export function ValidationRules({client, object, onNotice}: {client: Pick<ObjectsClient, 'validationRules' | 'createValidationRule' | 'updateValidationRule' | 'deleteValidationRule'>; object: ObjectDescription; onNotice: (message: string) => void}) {
+export function ValidationRules({client, object, deletion, onNotice}: {client: Pick<ObjectsClient, 'validationRules' | 'createValidationRule' | 'updateValidationRule'>; object: ObjectDescription; deletion: SectionDelete<ValidationRule>; onNotice: (message: string) => void}) {
   const t = useT();
   const [load, setLoad] = useState<RuleLoad>({status: 'loading'});
   const [attempt, setAttempt] = useState(0);
@@ -388,9 +392,9 @@ export function ValidationRules({client, object, onNotice}: {client: Pick<Object
       .then(rules => { if (!controller.signal.aborted) setLoad({status: 'ready', rules}); })
       .catch(() => { if (!controller.signal.aborted) setLoad({status: 'failed'}); });
     return () => controller.abort();
-  }, [client, object.apiName, attempt]);
+  }, [client, object.apiName, attempt, deletion.revision]);
   const fieldLabel = (apiName: string | null) => !apiName ? 'Record' : apiName === 'name' ? object.nameLabel : object.fields.find(field => field.apiName === apiName)?.label ?? apiName;
-  const reload = (message: string) => { setEditing(null); deletion.clear(); onNotice(message); setAttempt(value => value + 1); };
+  const reload = (message: string) => { setEditing(null); onNotice(message); setAttempt(value => value + 1); };
   const toggle = async (rule: ValidationRule, active: boolean) => {
     try {
       await client.updateValidationRule(object.apiName, rule.name, rule.version, {active});
@@ -399,14 +403,10 @@ export function ValidationRules({client, object, onNotice}: {client: Pick<Object
       onNotice(issuesText(reason, `${rule.name} could not be changed.`).message);
     }
   };
-  const deletion = useRuleDelete({
-    client, apiName: object.apiName, load,
-    onStart: () => onNotice(''),
-    onReload: rule => { setEditing(keepOther(rule)); setAttempt(value => value + 1); },
-  });
+  const {heading, notice} = useSectionOutcome(deletion, load, rule => setEditing(keepOther(rule)));
   return <section className="object-section" aria-labelledby="rules-heading">
-    <div className="object-section__header"><h2 id="rules-heading" ref={deletion.heading} tabIndex={-1}>Validation rules</h2>{editing === null && <Button size="small" onClick={() => setEditing('new')}>New rule</Button>}</div>
-    {deletion.view}
+    <div className="object-section__header"><h2 id="rules-heading" ref={heading} tabIndex={-1}>Validation rules</h2>{editing === null && <Button size="small" onClick={() => setEditing('new')}>New rule</Button>}</div>
+    {notice}
     <p>A rule blocks a save when its condition is true and shows its message. Rules run for every member, whatever records they can see.</p>
     {editing !== null && <RuleForm key={editing === 'new' ? 'new' : `${editing.name}@${editing.version}`} client={client} object={object} rule={editing === 'new' ? null : editing} onCancel={() => setEditing(null)} onSaved={reload} />}
     {load.status === 'loading' && <Skeleton label="Loading validation rules" lines={2} />}

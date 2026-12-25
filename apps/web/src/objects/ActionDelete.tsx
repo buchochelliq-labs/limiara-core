@@ -27,16 +27,15 @@ function WhatChanges({kind}: {kind: QuickAction['kind']}) {
 }
 
 /** Deletes a quick action of the object. Nothing else goes with one, so there is nothing to check first. */
-export function useActionDelete({client, apiName, load, onStart, onReload}: {
+export function useActionDelete({client, apiName, onStart, onReload}: {
   client: Pick<ObjectsClient, 'deleteQuickAction'>;
   apiName: string;
-  load: {status: 'loading' | 'failed'} | {status: 'ready'; actions: readonly QuickAction[]};
   onStart: () => void;
-  onReload: (action: QuickAction) => void;
+  /** The list may no longer be what it was. */
+  onReload: () => void;
 }) {
   return useSectionDelete<QuickAction>({
-    load,
-    items: load.status === 'ready' ? load.actions : undefined,
+    kind: 'action',
     keyOf: action => action.name,
     nameOf: action => action.label,
     words,

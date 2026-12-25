@@ -37,6 +37,7 @@ export function useFieldDelete({client, apiName, fields, onStart, onDone}: {
   onDone: (message: string, reload: boolean) => void;
 }): AskedDelete<ObjectField> {
   return useAskedDelete<ObjectField, FieldDeletionPreview>({
+    kind: 'field',
     items: fields,
     keyOf: field => field.apiName,
     nameOf: field => field.label,

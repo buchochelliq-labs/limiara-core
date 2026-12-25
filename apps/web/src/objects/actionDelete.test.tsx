@@ -77,7 +77,7 @@ async function open(kind: Kind, {language = 'en-GB', actions, automations}: {lan
     remove: kind === 'quick action' ? removeAction : removeAutomation,
     setAutomations: (next: Automation[]) => { keptAutomations = next; },
     notice: () => words(section().querySelector('.object-page__notice')),
-    announced: () => words(section().querySelector('.sr-only[aria-live="polite"]')),
+    announced: () => [...container.querySelectorAll('.sr-only[aria-live="polite"]:not([role])')].map(words).join(''),
   };
 }
 
@@ -133,7 +133,7 @@ describe.each(Object.keys(kinds) as Kind[])('deleting a %s asks first', kind => 
     await act(async () => { yes.click(); yes.click(); });
     expect(remove).toHaveBeenCalledTimes(1);
     expect(words(section().querySelector('.object-delete__run'))).toBe('Deleting…');
-    expect(words(section().querySelector('.sr-only[role="status"]'))).toBe(kinds[kind].deleting);
+    expect([...container.querySelectorAll('.sr-only[role="status"]')].map(words).join('')).toBe(kinds[kind].deleting);
     expect(button('Delete other')?.getAttribute('aria-disabled')).toBe('true');
     await act(async () => { await vi.advanceTimersByTimeAsync(30_100); });
     expect(given?.aborted).toBe(true);
@@ -208,6 +208,7 @@ describe('the words of a quick action', () => {
 
   it('in Portuguese', async () => {
     await open('quick action', {language: 'pt-PT'});
+    await vi.waitFor(async () => { await settle(); if (![...container.querySelectorAll('button')].some(item => words(item) === 'Eliminar')) throw new Error('not yet'); });
     await press('Eliminar Mark <b>won</b>');
     expect(says()).toEqual(['Eliminar a ação rápida “Mark <b>won</b>”?', 'Deixa de ser oferecida nos registos. Os registos que já alterou ficam como estão.', 'Não é possível anular.', 'Eliminar ação rápida', 'Cancelar']);
   });
@@ -250,6 +251,7 @@ describe('the words of an automation', () => {
 
   it('in Portuguese', async () => {
     await open('automation', {language: 'pt-PT', automations: [automation('late', {timing: 'async'})]});
+    await vi.waitFor(async () => { await settle(); if (![...container.querySelectorAll('button')].some(item => words(item) === 'Eliminar')) throw new Error('not yet'); });
     await press('Eliminar late');
     expect(says()).toEqual(['Eliminar a automatização “late”?', 'Deixa de ser executada. Uma execução ainda à espera não acontece; uma que já começou ainda pode terminar. O que já fez fica como está, mas a lista das suas execuções deixa de aparecer.', 'Não é possível anular.', 'Eliminar automatização', 'Cancelar']);
   });

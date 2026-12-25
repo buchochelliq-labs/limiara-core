@@ -17,6 +17,8 @@
 .object-table thead th { background: var(--surface-subtle); font-weight: 700; white-space: nowrap; }
 .object-table tbody tr:last-child > * { border-bottom: 0; }
 .object-table tbody th { font-weight: 600; }
+/* Brought on screen after a deletion, clear of the bar at the top. */
+.object-section__header h2, .object-page__notice { scroll-margin-block: calc(var(--safe-top, 0px) + 5.5rem) var(--space-4); }
 .object-delete { min-height: var(--target-min); }
 .object-delete[aria-disabled="true"] { opacity: .6; }
 .object-delete__run { display: inline-block; padding-inline: var(--space-3); color: var(--text-secondary); }

@@ -1,13 +1,13 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {Alert, Badge, Button, Select, Skeleton, TextField} from '../components/ui';
 import {automationTriggers, isReference, type Assignment, type Automation, type AutomationJob, type AutomationRun, type AutomationAction, type AutomationTiming, type AutomationTrigger, type ObjectDescription, type ObjectsClient, type ObjectSummary, type ValidationIssue} from './api';
-import {DeleteButton, keepOther} from './AskedDelete';
-import {background, useAutomationDelete} from './AutomationDelete';
+import {DeleteButton, keepOther, useSectionOutcome, type SectionDelete} from './AskedDelete';
+import {background} from './AutomationDelete';
 import {Issues, issuesText} from './issues';
 import {useT} from '../i18n';
 import {formatLocale} from '../i18n/format';
 
-type Client = Pick<ObjectsClient, 'automations' | 'createAutomation' | 'updateAutomation' | 'deleteAutomation' | 'automationRuns' | 'automationJobs' | 'changeAutomationJob' | 'describe' | 'listObjects'>;
+type Client = Pick<ObjectsClient, 'automations' | 'createAutomation' | 'updateAutomation' | 'automationRuns' | 'automationJobs' | 'changeAutomationJob' | 'describe' | 'listObjects'>;
 type AutomationLoad = {status: 'loading'} | {status: 'ready'; automations: Automation[]} | {status: 'failed'};
 
 const timings: {value: AutomationTiming; label: string; description: string}[] = [
@@ -47,7 +47,7 @@ export function automationDoes(automation: Pick<Automation, 'actions'>, object: 
 }
 
 /** Automations (ADR 0022): formulas that set fields or save other records when records are saved. */
-export function Automations({client, object, onNotice}: {client: Client; object: ObjectDescription; onNotice: (message: string) => void}) {
+export function Automations({client, object, deletion, onNotice}: {client: Client; object: ObjectDescription; deletion: SectionDelete<Automation>; onNotice: (message: string) => void}) {
   const [load, setLoad] = useState<AutomationLoad>({status: 'loading'});
   const [objects, setObjects] = useState<ObjectSummary[]>([]);
   const [attempt, setAttempt] = useState(0);
@@ -63,8 +63,8 @@ export function Automations({client, object, onNotice}: {client: Client; object:
       .then(value => { if (!controller.signal.aborted) setObjects(value.objects); })
       .catch(() => undefined);
     return () => controller.abort();
-  }, [client, object.apiName, attempt]);
-  const reload = (message: string) => { setEditing(null); deletion.clear(); onNotice(message); setAttempt(value => value + 1); };
+  }, [client, object.apiName, attempt, deletion.revision]);
+  const reload = (message: string) => { setEditing(null); onNotice(message); setAttempt(value => value + 1); };
   const toggle = async (automation: Automation, active: boolean) => {
     try {
       await client.updateAutomation(object.apiName, automation.name, automation.version, {active});
@@ -73,18 +73,13 @@ export function Automations({client, object, onNotice}: {client: Client; object:
       onNotice(issuesText(reason, `${automation.name} could not be changed.`).message);
     }
   };
-  const deletion = useAutomationDelete({
-    client, apiName: object.apiName, load,
-    onStart: () => onNotice(''),
-    onReload: automation => {
-      setEditing(keepOther(automation));
-      setShowingRuns(current => current === automation.name ? null : current);
-      setAttempt(value => value + 1);
-    },
+  const {heading, notice} = useSectionOutcome(deletion, load, automation => {
+    setEditing(keepOther(automation));
+    setShowingRuns(current => current === automation.name ? null : current);
   });
   return <section className="object-section" aria-labelledby="automations-heading">
-    <div className="object-section__header"><h2 id="automations-heading" ref={deletion.heading} tabIndex={-1}>Automations</h2>{editing === null && <Button size="small" onClick={() => setEditing('new')}>New automation</Button>}</div>
-    {deletion.view}
+    <div className="object-section__header"><h2 id="automations-heading" ref={heading} tabIndex={-1}>Automations</h2>{editing === null && <Button size="small" onClick={() => setEditing('new')}>New automation</Button>}</div>
+    {notice}
     <p>An automation runs when records are saved. It can set fields before a record is saved, or create records and update related records afterwards. Automations run for every member, whatever they can see, and a failure stops the save.</p>
     {editing !== null && <AutomationForm key={editing === 'new' ? 'new' : `${editing.name}@${editing.version}`} client={client} object={object} objects={objects} automation={editing === 'new' ? null : editing} onCancel={() => setEditing(null)} onSaved={reload} />}
     {load.status === 'loading' && <Skeleton label="Loading automations" lines={2} />}

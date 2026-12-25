@@ -28,7 +28,7 @@ const question = () => container.querySelector<HTMLDialogElement>('dialog.ui-que
 const says = () => [...question()?.querySelectorAll('h2, p, button') ?? []].map(words);
 /** What the rules' own section shows, and what it announces. */
 const notice = () => words(section().querySelector('.object-page__notice'));
-const announced = () => words(section().querySelector('.sr-only[aria-live="polite"]'));
+const announced = () => [...container.querySelectorAll('.sr-only[aria-live="polite"]:not([role])')].map(words).join('');
 async function press(name: string) {
   const found = button(name);
   if (!found) throw new Error(`no button ${name}`);
@@ -113,7 +113,7 @@ describe('deleting a validation rule asks first', () => {
     const yes = button('Delete rule')!;
     await act(async () => { yes.click(); yes.click(); });
     expect(words(section().querySelector('.object-delete__run'))).toBe('Deleting…');
-    expect(words(section().querySelector('.sr-only[role="status"]'))).toBe('Deleting the rule…');
+    expect([...container.querySelectorAll('.sr-only[role="status"]')].map(words).join('')).toBe('Deleting the rule…');
     expect(button(`Delete ${name}`)?.getAttribute('aria-busy')).toBe('true');
     expect(button('Delete other')?.getAttribute('aria-disabled')).toBe('true');
     await press('Delete other');
@@ -231,6 +231,7 @@ describe('deleting a validation rule asks first', () => {
 
   it('asks in Portuguese', async () => {
     await open([rule(name)], 'pt-PT');
+    await vi.waitFor(async () => { await settle(); if (!button(`Eliminar ${name}`)) throw new Error('not yet'); });
     await press(`Eliminar ${name}`);
     expect(says()).toEqual([`Eliminar a regra “${name}”?`, 'Ao guardar, os registos deixam de ser verificados por ela. Os registos já guardados ficam como estão.', 'Não é possível anular.', 'Eliminar regra', 'Cancelar']);
   });

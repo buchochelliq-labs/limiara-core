@@ -34,22 +34,18 @@ function WhatChanges({automation: {active, timing}}: {automation: Automation}) {
 }
 
 /** Deletes an automation of the object. */
-export function useAutomationDelete({client, apiName, load, onStart, onReload}: {
+export function useAutomationDelete({client, apiName, onStart}: {
   client: Pick<ObjectsClient, 'deleteAutomation'>;
   apiName: string;
-  load: {status: 'loading' | 'failed'} | {status: 'ready'; automations: readonly Automation[]};
   onStart: () => void;
-  onReload: (automation: Automation) => void;
 }) {
   return useSectionDelete<Automation>({
-    load,
-    items: load.status === 'ready' ? load.automations : undefined,
+    kind: 'automation',
     keyOf: automation => automation.name,
     nameOf: automation => automation.name,
     words,
     body: automation => <WhatChanges automation={automation} />,
     remove: (automation, signal) => client.deleteAutomation(apiName, automation.name, automation.version, signal),
     onStart,
-    onReload,
   });
 }

@@ -1,5 +1,6 @@
 import {renderToStaticMarkup} from 'react-dom/server';
 import {describe, expect, it, vi} from 'vitest';
+import {idleDelete} from './idleDelete.testing';
 import {AppShell} from '../shell/AppShell';
 import {shellFixture} from '../shell/data';
 import {sourceText} from '../i18n';
@@ -543,7 +544,7 @@ describe('validation rules', () => {
   });
 
   it('renders the section with a labelled loading state', () => {
-    const markup = renderToStaticMarkup(<ValidationRules client={createFixtureObjectsClient()} object={project} onNotice={noop} />);
+    const markup = renderToStaticMarkup(<ValidationRules client={createFixtureObjectsClient()} object={project} deletion={idleDelete('rule')} onNotice={noop} />);
     expect(markup).toContain('Validation rules');
     expect(markup).toContain('New rule');
     expect(markup).toContain('Loading validation rules');
@@ -621,7 +622,7 @@ describe('automations (ADR 0022)', () => {
   });
 
   it('renders the section with a labelled loading state', () => {
-    const markup = renderToStaticMarkup(<Automations client={createFixtureObjectsClient()} object={project} onNotice={noop} />);
+    const markup = renderToStaticMarkup(<Automations client={createFixtureObjectsClient()} object={project} deletion={idleDelete('automation')} onNotice={noop} />);
     expect(markup).toContain('Automations');
     expect(markup).toContain('New automation');
     expect(markup).toContain('Loading automations');
@@ -966,7 +967,7 @@ describe('quick actions (ADR 0032)', () => {
   });
 
   it('renders the Object Manager section and its form with labelled states', () => {
-    const section = renderToStaticMarkup(<QuickActions client={createFixtureObjectsClient()} object={project} onNotice={noop} />);
+    const section = renderToStaticMarkup(<QuickActions client={createFixtureObjectsClient()} object={project} deletion={idleDelete('action')} onNotice={noop} />);
     expect(section).toContain('<h2 id="quick-actions-heading" tabindex="-1">Quick actions</h2>');
     expect(section).toContain('Loading quick actions');
     const ready = {status: 'ready' as const, targets: actionTargets([contact], 'custom:account')};
