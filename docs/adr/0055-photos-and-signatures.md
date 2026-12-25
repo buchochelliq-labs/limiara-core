@@ -714,6 +714,12 @@ open:
   same task, one at a time, and has its place from the start: cut short, it is
   made again from what came.
   They are in memory: ending the app loses them, as §7 accepts.
+- **What makes an image again may hang** and cannot be stopped then. A try
+  waits 5 seconds for it, and 10 for its turn, and the answer says that the
+  image is kept. The others go on without it. Each image has one such thread
+  at most and all of them three; with three hanging, signatures wait until the
+  app restarts and photos are still saved. What a slow one makes in the end is
+  taken by the next retry. One retry runs at a time.
 - **The answer says when an image is kept,** with its id, so that the page
   does not send it a second time.
 - **Replacing a signature names the one it replaces.** A second tap, or an
@@ -740,7 +746,7 @@ open:
 - **An assistant does nothing with files:** it is refused adding one, putting
   one back and deleting one now.
 - **A form shows neither type,** so no save of a form sends a reference and no
-  draft keeps one, until slice 4 gives them their own place on the record.
+  draft keeps one, until slice 3 brings the photo list and the signature screen.
 - **A removed file's row keeps the reference** the record held, caption or
   signer included, so that "Removed photos" can show it. It goes with the
   key.

@@ -77,7 +77,8 @@ The routes, under `/objects/{api_name}/records/{id}/files/{field}`:
   answer has the problem's own code, such as `409 storage.workspace_locked`,
   and `kept`, the file's id. The app holds the image and saves it itself
   after the unlock, so it must not be sent again. The same holds while the
-  image is still being made again; one that then turns out not to be an image
+  image is still being made again, and if that takes too long (`503
+  files.storage_failed`); one that then turns out not to be an image
   is dropped. With 20 of the workspace waiting, or 40 of all workspaces, a
   new one answers `409 files.too_many_waiting`.
 - **Showing.** The answer has `Content-Type` `image/jpeg` or `image/png`,
