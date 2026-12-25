@@ -32,7 +32,7 @@ status = { label = "Estado", options = { unscheduled = "Por agendar", scheduled 
 customer = { label = "Cliente" }
 client_name = { label = "Nome do cliente" }
 client_phone = { label = "Telefone do cliente" }
-site_address = { label = "Morada do trabalho" }
+site_address = { label = "Morada do local" }
 description = { label = "Descrição" }
 instructions = { label = "Instruções", description = "O que o técnico precisa de saber numa visita" }
 completed_at = { label = "Concluído em" }

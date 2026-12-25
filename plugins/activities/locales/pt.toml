@@ -12,7 +12,7 @@ description = "Algo a fazer, ou uma chamada, um e-mail ou uma reunião que acont
 due_date = { label = "Data limite" }
 status = { label = "Estado", options = { open = "Por fazer", completed = "Concluída" } }
 priority = { label = "Prioridade", options = { high = "Alta", normal = "Normal", low = "Baixa" } }
-type = { label = "Tipo", options = { to_do = "A fazer", call = "Chamada", email = "E-mail", meeting = "Reunião", other = "Outro" } }
+type = { label = "Tipo", options = { to_do = "Tarefa", call = "Chamada", email = "E-mail", meeting = "Reunião", other = "Outro" } }
 description = { label = "Descrição" }
 related_to = { label = "Relacionada com" }
 who = { label = "Pessoa de contacto" }
@@ -29,7 +29,7 @@ description = "Uma reunião ou um compromisso sobre um registo"
 [objects.event.fields]
 starts_at = { label = "Início" }
 ends_at = { label = "Fim" }
-location = { label = "Localização" }
+location = { label = "Local" }
 description = { label = "Descrição" }
 related_to = { label = "Relacionado com" }
 who = { label = "Pessoa de contacto" }

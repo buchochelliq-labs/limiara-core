@@ -20,7 +20,7 @@ tags = { label = "Etiquetas" }
 label = "Organização"
 plural_label = "Organizações"
 name_label = "Nome"
-description = "Uma empresa ou outra organização com que o espaço de trabalho trabalha"
+description = "Uma empresa ou outra organização com que o espaço de trabalho colabora"
 
 [objects.organisation.fields]
 email = { label = "E-mail" }

@@ -9,7 +9,7 @@ name_label = "Nome"
 description = "Alguém que pode vir a ser cliente, antes de ser qualificado"
 
 [objects.lead.fields]
-status = { label = "Estado", options = { new = "Novo", working = "Em curso", nurturing = "Em acompanhamento", qualified = "Qualificado", unqualified = "Não qualificado" } }
+status = { label = "Estado", options = { new = "Novo", working = "Em contacto", nurturing = "Em acompanhamento", qualified = "Qualificado", unqualified = "Não qualificado" } }
 company = { label = "Empresa" }
 title = { label = "Cargo" }
 email = { label = "E-mail" }
@@ -30,9 +30,9 @@ stage = { label = "Etapa", options = { prospecting = "Prospeção", qualificatio
 amount = { label = "Valor" }
 close_date = { label = "Data de fecho" }
 probability = { label = "Probabilidade" }
-forecast_category = { label = "Categoria de previsão", options = { pipeline = "Em aberto", best_case = "Melhor cenário", commit = "Garantida", closed = "Fechada", omitted = "Excluída" } }
+forecast_category = { label = "Categoria de previsão", options = { pipeline = "Em aberto", best_case = "Melhor cenário", commit = "Comprometida", closed = "Fechada", omitted = "Excluída" } }
 next_step = { label = "Próximo passo" }
-lead_source = { label = "Origem", options = { web = "Web", referral = "Recomendação", event = "Evento", partner = "Parceiro", other = "Outra" } }
+lead_source = { label = "Origem do contacto", options = { web = "Web", referral = "Recomendação", event = "Evento", partner = "Parceiro", other = "Outra" } }
 loss_reason = { label = "Motivo da perda", options = { price = "Preço", competitor = "Perdida para um concorrente", no_decision = "Sem decisão", timing = "Altura errada", other = "Outro" } }
 description = { label = "Descrição" }
 
