@@ -553,6 +553,15 @@ mod tests {
         ] {
             assert!(rewrite_jpeg(&hostile).is_none(), "{name}");
         }
+        // A picture with a part that no scan holds: brightness alone.
+        let one_part = [
+            &[0xFF, 0xDA, 0, 8, 1][..],
+            &PHOTO[scan + 5..scan + 7],
+            &[0, 63, 0],
+        ]
+        .concat();
+        let partial = [&PHOTO[..scan], &one_part, &PHOTO[scan_end..]].concat();
+        assert!(rewrite_jpeg(&partial).is_none(), "parts left out");
         // A restart out of its order.
         let first = scan_end
             + PHOTO[scan_end..]
@@ -560,6 +569,22 @@ mod tests {
                 .position(|pair| pair == [0xFF, 0xD0])
                 .expect("restart");
         assert!(rewrite_jpeg(&changed(PHOTO, first + 1, 0xD5)).is_none());
+    }
+
+    /// 12 kinds of average and 162 of detail, and not one more.
+    #[test]
+    fn a_table_has_no_more_codes_than_a_block_has_kinds() {
+        let table = |name: u8, values: u8| {
+            let mut body = vec![name];
+            // All of them of 8 bits, which 255 would fit in.
+            body.extend((1..=16).map(|length| if length == 8 { values } else { 0 }));
+            body.extend(vec![1; usize::from(values)]);
+            body
+        };
+        for (name, most) in [(0x00, 12), (0x10, 162)] {
+            assert_eq!(Picture::default().codes(&table(name, most)), Some(true));
+            assert_eq!(Picture::default().codes(&table(name, most + 1)), None);
+        }
     }
 
     #[test]

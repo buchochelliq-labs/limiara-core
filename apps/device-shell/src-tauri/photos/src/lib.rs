@@ -93,6 +93,9 @@ pub enum Taken {
     Cancelled,
     /// The member turned the camera off for this app.
     Denied,
+    /// A rule on this phone keeps the camera off, which the member may not
+    /// be able to change: Screen Time, or an organisation's.
+    Restricted,
     /// This device has none.
     Unavailable,
     /// Every photo chosen was handed over.
@@ -156,6 +159,7 @@ impl Answer {
             "not_an_image" => Taken::Unusable(Unusable::NotAnImage),
             "cancelled" => Taken::Cancelled,
             "denied" => Taken::Denied,
+            "restricted" => Taken::Restricted,
             "unavailable" => Taken::Unavailable,
             "done" => Taken::Done,
             _ => return Err(unknown()),
@@ -327,6 +331,7 @@ mod tests {
             ("not_an_image", Taken::Unusable(Unusable::NotAnImage)),
             ("cancelled", Taken::Cancelled),
             ("denied", Taken::Denied),
+            ("restricted", Taken::Restricted),
             ("unavailable", Taken::Unavailable),
             ("done", Taken::Done),
         ] {

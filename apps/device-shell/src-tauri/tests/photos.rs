@@ -16,7 +16,7 @@ use platform_device::app::{
 use platform_device::MemoryKeys;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// 48 by 32, with a place, a camera, a profile and a comment in it.
@@ -30,12 +30,16 @@ impl Browser for NoBrowser {
     }
 }
 
-struct Protected;
+/// A phone that protects the files' folder, unless it cannot just now.
+#[derive(Default)]
+struct Protected {
+    unable: AtomicBool,
+}
 
 #[async_trait]
 impl platform_device::FileProtection for Protected {
     async fn protect(&self, _: &std::path::Path) -> bool {
-        true
+        !self.unable.load(Ordering::SeqCst)
     }
 }
 
@@ -53,6 +57,13 @@ struct Scripted {
 }
 
 impl Scripted {
+    fn wait(&self) {
+        let hold = self.hold.lock().expect("hold").take();
+        if let Some(hold) = hold {
+            let _ = hold.recv_timeout(std::time::Duration::from_secs(5));
+        }
+    }
+
     fn next_ones(&self, taken: impl IntoIterator<Item = Result<Taken, String>>) {
         self.taken.lock().expect("taken").extend(taken);
     }
@@ -72,13 +83,12 @@ impl Camera for Scripted {
     }
     fn take(&self) -> Result<Taken, String> {
         self.opened.fetch_add(1, Ordering::SeqCst);
-        if let Some(hold) = self.hold.lock().expect("hold").take() {
-            let _ = hold.recv_timeout(std::time::Duration::from_secs(5));
-        }
+        self.wait();
         self.next()
     }
     fn choose(&self, limit: usize) -> Result<Chosen, String> {
         self.limits.lock().expect("limits").push(limit);
+        self.wait();
         Ok(self
             .chosen
             .lock()
@@ -112,6 +122,8 @@ fn photo() -> Result<Taken, String> {
 struct Phone {
     shell: Shell,
     camera: Arc<Scripted>,
+    protection: Arc<Protected>,
+    workspace: String,
     /// The record's path, and the record.
     base: String,
     record: String,
@@ -142,7 +154,8 @@ impl Phone {
                 ),
             },
         );
-        controller.set_file_protection(Arc::new(Protected));
+        let protection = Arc::new(Protected::default());
+        controller.set_file_protection(protection.clone());
         controller.set_signature_images(Arc::new(Signatures));
         let camera = Arc::new(Scripted::default());
         let shell = Shell::new(
@@ -154,6 +167,8 @@ impl Phone {
         let mut phone = Self {
             shell,
             camera,
+            protection,
+            workspace: String::new(),
             base: String::new(),
             record: String::new(),
             _directory: directory,
@@ -161,10 +176,8 @@ impl Phone {
         let made = json!({"name": "Notebook", "owner_name": "Ada"});
         phone.ok("POST", "/api/device/local", Some(made)).await;
         let spaces = phone.ok("GET", "/api/v1/workspaces", None).await;
-        let objects = format!(
-            "/api/v1/workspaces/{}/objects",
-            spaces["data"][0]["id"].as_str().expect("id")
-        );
+        phone.workspace = spaces["data"][0]["id"].as_str().expect("id").to_owned();
+        let objects = format!("/api/v1/workspaces/{}/objects", phone.workspace);
         let object = json!({"name": "note", "label": "Note", "plural_label": "Notes"});
         phone.ok("POST", &objects, Some(object)).await;
         for (name, kind) in [("pictures", "photos"), ("mark", "signature")] {
@@ -215,6 +228,39 @@ impl Phone {
     async fn add(&self, from: &str) -> (u16, Value) {
         self.call("POST", "/api/device/photos", Some(self.asked(from)))
             .await
+    }
+
+    /// Asks for the camera and goes away while it is open. Sending on what
+    /// this answers lets the photo be taken.
+    async fn add_and_leave(self: &Arc<Self>, from: &'static str) -> std::sync::mpsc::Sender<()> {
+        let (release, hold) = std::sync::mpsc::channel();
+        *self.camera.hold.lock().expect("hold") = Some(hold);
+        let opened = self.camera.opened.load(Ordering::SeqCst);
+        let phone = self.clone();
+        let asking = tokio::spawn(async move { phone.add(from).await });
+        for _ in 0..1_000 {
+            if self.camera.opened.load(Ordering::SeqCst) > opened {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        asking.abort();
+        let _ = asking.await;
+        release
+    }
+
+    /// The refusals the notice tells of, once there are this many.
+    async fn refused(&self, count: usize) -> Vec<Value> {
+        let mut told = Vec::new();
+        for _ in 0..300 {
+            let files = self.ok("GET", "/api/device/files", None).await;
+            told = files["refused"].as_array().cloned().unwrap_or_default();
+            if told.len() >= count {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        told
     }
 
     async fn photos(&self) -> Vec<Value> {
@@ -370,6 +416,7 @@ async fn nothing_opens_for_what_the_member_may_not_change_or_a_page_may_not_ask(
     // What the phone refuses has codes of its own, and the next try works.
     for (taken, status, code) in [
         (Ok(Taken::Denied), 403, "photos.denied"),
+        (Ok(Taken::Restricted), 403, "photos.restricted"),
         (Ok(Taken::Unavailable), 503, "photos.unavailable"),
         (Err("no scene".to_owned()), 502, "photos.failed"),
     ] {
@@ -442,6 +489,145 @@ async fn a_photo_outlives_the_page_and_a_lock() {
     assert_eq!(phone.photos().await.len(), 1);
     let none = phone.ok("GET", "/api/device/files", None).await;
     assert_eq!(none, json!({"waiting": [], "refused": []}));
+}
+
+/// The page is gone and the record too: the notice tells of the photo, once.
+#[tokio::test]
+async fn a_photo_refused_after_its_page_went_is_told_of_until_it_is_seen() {
+    let phone = Arc::new(Phone::new().await);
+    phone.camera.next_ones([photo()]);
+    let release = phone.add_and_leave("camera").await;
+    let gone = format!("{}?expected_version=1", phone.base);
+    phone.ok("DELETE", &gone, None).await;
+    let _ = release.send(());
+    let told = phone.refused(1).await;
+    assert_eq!(told.len(), 1);
+    assert_eq!(
+        (&told[0]["record"], &told[0]["field"], &told[0]["kind"]),
+        (
+            &json!(phone.record),
+            &json!("custom:pictures"),
+            &json!("photo")
+        )
+    );
+    assert_eq!(told[0]["code"], "resource.unavailable");
+    assert!(told[0]["at"].is_string());
+    let seen = format!(
+        "/api/device/files/refused/{}",
+        told[0]["file"].as_str().expect("id")
+    );
+    phone.ok("DELETE", &seen, None).await;
+    let none = phone.ok("GET", "/api/device/files", None).await;
+    assert_eq!(none, json!({"waiting": [], "refused": []}));
+}
+
+/// The workspace closed while the camera was open: told once it is open
+/// again, and not in another one.
+#[tokio::test]
+async fn a_photo_whose_workspace_closed_is_told_of_when_it_opens() {
+    let phone = Arc::new(Phone::new().await);
+    phone.camera.next_ones([photo()]);
+    let release = phone.add_and_leave("camera").await;
+    phone.shell.controller().close_local().await;
+    let _ = release.send(());
+    // The camera is free again once the photo is dealt with.
+    for _ in 0..500 {
+        if phone.add("camera").await.1["code"] != "photos.busy" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let other = json!({"name": "Another", "owner_name": "Ada"});
+    phone.ok("POST", "/api/device/local", Some(other)).await;
+    assert!(phone.refused(0).await.is_empty(), "not this one's");
+    let first = format!("/api/device/local/{}", phone.workspace);
+    phone.shell.controller().close_local().await;
+    phone.ok("POST", &first, None).await;
+    let told = phone.refused(1).await;
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0]["code"], "storage.workspace_locked");
+}
+
+/// Each photo that is not added has one id, in the answer and in the notice:
+/// the page that heard the answer says so by it.
+#[tokio::test]
+async fn what_the_page_is_told_and_what_the_notice_tells_are_the_same() {
+    let phone = Arc::new(Phone::new().await);
+    let bad = || {
+        vec![
+            photo(),
+            Ok(Taken::Unusable(Unusable::NotFetched)),
+            Err("the picker's process ended".into()),
+        ]
+    };
+    phone.camera.picks(bad());
+    let (_, answer) = phone.add("library").await;
+    let lost = answer["not_added"].as_array().expect("list").clone();
+    let told = phone.refused(2).await;
+    let of = |all: &[Value]| -> Vec<(Value, Value)> {
+        all.iter()
+            .map(|one| (one["file"].clone(), one["code"].clone()))
+            .collect()
+    };
+    assert_eq!(of(&lost), of(&told));
+    assert_eq!(told[0]["code"], "photos.not_fetched");
+    assert_eq!(told[1]["code"], "photos.failed");
+    for one in &lost {
+        let seen = format!(
+            "/api/device/files/refused/{}",
+            one["file"].as_str().expect("id")
+        );
+        phone.ok("DELETE", &seen, None).await;
+    }
+    assert!(phone.refused(0).await.is_empty());
+    assert_eq!(phone.photos().await.len(), 1);
+
+    // Nobody heard it: each is told of, and nothing else is.
+    phone.camera.picks(bad());
+    let (release, hold) = std::sync::mpsc::channel();
+    *phone.camera.hold.lock().expect("hold") = Some(hold);
+    let asking = {
+        let phone = phone.clone();
+        tokio::spawn(async move { phone.add("library").await })
+    };
+    while phone.camera.limits.lock().expect("limits").len() < 2 {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    asking.abort();
+    let _ = asking.await;
+    let _ = release.send(());
+    assert_eq!(phone.refused(2).await.len(), 2);
+    assert_eq!(phone.photos().await.len(), 2);
+}
+
+/// Photos that wait to be saved take their places in the field.
+#[tokio::test]
+async fn photos_on_their_way_leave_less_room() {
+    let phone = Phone::new().await;
+    phone.protection.unable.store(true, Ordering::SeqCst);
+    for _ in 0..2 {
+        phone.camera.picks((0..10).map(|_| photo()).collect());
+        let (_, answer) = phone.add("library").await;
+        // The last two find the field full.
+        assert_eq!(answer["added"], json!([]), "{answer}");
+        if phone.camera.limits.lock().expect("limits").len() == 2 {
+            break;
+        }
+        // Three fewer wait, so that some room is left.
+        let files = phone.ok("GET", "/api/device/files", None).await;
+        assert_eq!(files["waiting"].as_array().map(Vec::len), Some(10));
+        phone.camera.next_ones([photo(), photo(), photo()]);
+        for _ in 0..3 {
+            let (_, one) = phone.add("camera").await;
+            assert_eq!(one["kept"].as_array().map(Vec::len), Some(1), "{one}");
+        }
+    }
+    assert_eq!(*phone.camera.limits.lock().expect("limits"), [10, 7]);
+    let (status, full) = phone.add("camera").await;
+    assert_eq!(
+        (status, &full["code"]),
+        (409, &json!("files.too_many_waiting"))
+    );
 }
 
 #[tokio::test]

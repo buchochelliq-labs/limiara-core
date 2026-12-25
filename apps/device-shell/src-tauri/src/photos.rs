@@ -8,14 +8,16 @@
 //! - `POST /api/device/photos` with `{"object", "record", "field", "from"}`,
 //!   where `from` is `camera` or `library`, opens it and answers once the
 //!   member is done:
-//!   `{"cancelled": bool, "added": [id], "kept": [id], "not_added": [{"code"}]}`.
-//!   One in `kept` is the app's and is saved later, as after the phone was
-//!   locked; one in `not_added` is gone, and its code says why.
+//!   `{"cancelled": bool, "added": [id], "kept": [id],
+//!   "not_added": [{"code", "file"}]}`. One in `kept` is the app's and is
+//!   saved later, as after the phone was locked; one in `not_added` is gone,
+//!   and its code says why.
 //! - `GET /api/device/files` answers the open workspace's images that wait to
-//!   be saved, and those refused when nobody waited for the answer, which the
-//!   member has to hear of: `{"waiting": [...], "refused": [...]}`.
-//! - `DELETE /api/device/files/refused/{id}` is the member having seen one.
-//!   `204`.
+//!   be saved, and those that are lost and that the member may not have heard
+//!   of: `{"waiting": [...], "refused": [...]}`. Every photo in a `not_added`
+//!   is among them, since the page that asked may be gone.
+//! - `DELETE /api/device/files/refused/{id}` is the member having seen one,
+//!   here or in the answer above, by the same id. `204`.
 //!
 //! The shell guards it, whatever the page asks:
 //!
@@ -26,7 +28,8 @@
 //!   photos are taken over, made safe and saved one after another, so only
 //!   one is held at a time.
 //! - **What the phone hands over is untrusted**: see [`crate::images`].
-//! - **It goes on without the page**: a page that is gone loses no photo.
+//! - **It goes on without the page**: a page that is gone loses no photo, nor
+//!   the word that one was lost.
 
 use crate::images::clean_photo;
 use device_photos::{Available, Chosen, Taken, Unusable, CHOSEN_MAX};
@@ -244,6 +247,13 @@ async fn take(
                 "the camera is turned off for this app in Settings",
             )
         }
+        Ok(Taken::Restricted) => {
+            return crate::problem(
+                StatusCode::FORBIDDEN,
+                "photos.restricted",
+                "a rule on this device keeps the camera off",
+            )
+        }
         Ok(Taken::Unavailable) => return unavailable(),
         Ok(taken) => {
             outcome
@@ -283,7 +293,7 @@ async fn choose(
             // This one failed, and those after it may not.
             Err(error) => {
                 eprintln!("reading a chosen photo failed: {error}");
-                outcome.not_added("photos.failed");
+                outcome.not_added(controller, place, "photos.failed", Value::Null);
             }
         }
     }
@@ -291,8 +301,17 @@ async fn choose(
 }
 
 impl Outcome {
-    fn not_added(&mut self, code: &str) {
-        self.not_added.push(json!({"code": code}));
+    /// The photo is lost. The notice tells of it until a page that showed
+    /// this answer says so, by its id: the page may be gone.
+    fn not_added(
+        &mut self,
+        controller: &Controller,
+        place: &PhotoPlace,
+        code: &str,
+        errors: Value,
+    ) {
+        let file = controller.photo_lost(place, code, errors);
+        self.not_added.push(json!({"code": code, "file": file}));
     }
 
     async fn save(
@@ -304,39 +323,51 @@ impl Outcome {
         saved: &(impl Fn() + Send + Sync),
     ) {
         let copy = match taken {
-            Taken::Photo(copy) => copy,
-            Taken::Unusable(Unusable::NotFetched) => return self.not_added("photos.not_fetched"),
-            Taken::Unusable(Unusable::TooLarge) => return self.not_added("photos.too_large"),
-            Taken::Unusable(Unusable::NotAnImage) => return self.not_added("photos.not_an_image"),
-            Taken::Cancelled | Taken::Denied | Taken::Unavailable | Taken::Done => {
-                return self.not_added("photos.failed")
-            }
+            Taken::Photo(copy) => Ok(copy),
+            Taken::Unusable(Unusable::NotFetched) => Err("photos.not_fetched"),
+            Taken::Unusable(Unusable::TooLarge) => Err("photos.too_large"),
+            Taken::Unusable(Unusable::NotAnImage) => Err("photos.not_an_image"),
+            Taken::Cancelled
+            | Taken::Denied
+            | Taken::Restricted
+            | Taken::Unavailable
+            | Taken::Done => Err("photos.failed"),
         };
-        let clean = blocking(move || {
-            clean_photo(&copy.jpeg, &copy.preview, (copy.width, copy.height))
-                .map_err(|error| error.to_string())
-        })
-        .await;
-        let Ok(clean) = clean else {
-            return self.not_added("photos.not_an_image");
+        let clean = match copy {
+            Ok(copy) => blocking(move || {
+                clean_photo(&copy.jpeg, &copy.preview, (copy.width, copy.height))
+                    .map_err(|error| error.to_string())
+            })
+            .await
+            .map_err(|_| "photos.not_an_image"),
+            Err(code) => Err(code),
+        };
+        let clean = match clean {
+            Ok(clean) => clean,
+            Err(code) => return self.not_added(controller, place, code, Value::Null),
         };
         match controller.add_photo(place, clean, source).await {
             Ok(file) => {
                 self.added.push(file);
                 saved();
             }
-            Err(refused) => self.refused(&refused),
+            Err(refused) => self.refused(controller, place, &refused),
         }
     }
 
-    fn refused(&mut self, refused: &FileProblem) {
+    fn refused(&mut self, controller: &Controller, place: &PhotoPlace, refused: &FileProblem) {
         if refused.body["kept"].is_string() {
             self.kept.push(refused.body["kept"].clone());
             return;
         }
         // The engine's own code, which says more than that something failed.
         let first = refused.body["errors"][0]["code"].as_str();
-        self.not_added(first.unwrap_or_else(|| refused.code()));
+        self.not_added(
+            controller,
+            place,
+            first.unwrap_or_else(|| refused.code()),
+            refused.body["errors"].clone(),
+        );
     }
 
     fn answer(self, cancelled: bool) -> Response<Vec<u8>> {

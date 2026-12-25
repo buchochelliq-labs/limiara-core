@@ -76,6 +76,9 @@ class PhotosPlugin: Plugin, UIImagePickerControllerDelegate, UINavigationControl
                             }
                         }
                     }
+                case .restricted:
+                    // A rule on the phone, not the member's own choice.
+                    answer.give(["outcome": "restricted"])
                 default:
                     answer.give(["outcome": "denied"])
                 }
@@ -163,12 +166,12 @@ class PhotosPlugin: Plugin, UIImagePickerControllerDelegate, UINavigationControl
                 answer.give(outcome)
             }
             // One that iCloud does not hand over holds the others up no
-            // longer than this.
+            // longer than this. It always answers, whatever the progress
+            // says: a handler that never comes would keep the picker shut.
+            // Only the first answer counts.
             DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
-                if !fetching.isFinished {
-                    fetching.cancel()
-                    answer.give(["outcome": "not_fetched"])
-                }
+                fetching.cancel()
+                answer.give(["outcome": "not_fetched"])
             }
         }
     }
@@ -182,11 +185,19 @@ class PhotosPlugin: Plugin, UIImagePickerControllerDelegate, UINavigationControl
 
     // MARK: - Showing one screen at a time
 
-    private func show(_ screen: UIViewController, for answer: Answer) {
+    /// The last screen may still be sliding away: `tries` more looks, a tenth
+    /// of a second apart, before giving up.
+    private func show(_ screen: UIViewController, for answer: Answer, tries: Int = 30) {
         // A screen left waiting is answered first, as cancelled.
         cancelled()
         guard let presenter = PhotosPlugin.presenter() else {
-            answer.reject("no view to present the camera or the photos from")
+            guard tries > 0 else {
+                answer.reject("no view to present the camera or the photos from")
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                self.show(screen, for: answer, tries: tries - 1)
+            }
             return
         }
         waiting = answer

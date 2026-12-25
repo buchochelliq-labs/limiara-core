@@ -9,7 +9,8 @@
 //! code an ordinary save goes through, and once more by the save itself.
 
 use crate::app::Controller;
-use crate::file_saves::{FileSaves, FilesOnTheirWay};
+use crate::file_saves::{FileOnItsWay, FileSaves, FilesOnTheirWay, RefusedFile};
+use chrono::Utc;
 use http::StatusCode;
 use platform_objects::{
     CleanImage, FieldType, FileDetails, FileTarget, MutationContext, ObjectError, ObjectService,
@@ -149,6 +150,30 @@ impl Controller {
             Ok(file) => Ok(file),
             Err(error) => Err(FileProblem::of(error).await),
         }
+    }
+
+    /// Keeps that a photo for this place is lost, for the member to be told
+    /// of until [`Self::refused_file_seen`] says that they were. Whoever
+    /// asked for it may be gone, and the shell cannot know: a page that shows
+    /// the answer says so by the id this gives.
+    pub fn photo_lost(&self, place: &PhotoPlace, code: &str, errors: Value) -> Uuid {
+        let file = Uuid::now_v7();
+        let (object, record, field) = place.target.place();
+        let refused = RefusedFile {
+            file: FileOnItsWay {
+                file,
+                object: object.to_owned(),
+                record: record.to_owned(),
+                field: field.to_owned(),
+                kind: "photo",
+                at: Utc::now(),
+            },
+            code: code.to_owned(),
+            errors,
+        };
+        self.file_saves()
+            .tell(place.engine.caller().tenant_id(), refused);
+        file
     }
 
     /// The open workspace's images that wait to be saved, and those refused

@@ -85,8 +85,8 @@ pub struct FileOnItsWay {
     pub at: DateTime<Utc>,
 }
 
-/// One that was refused when nobody waited for the answer. Its image is
-/// gone, so the member is told until they say they saw it.
+/// One that was refused when nobody waited for the answer, or perhaps
+/// nobody: a photo's asker says that it heard. Its image is gone, so the member is told until they say they saw it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RefusedFile {
     #[serde(flatten)]
@@ -254,15 +254,20 @@ impl FileSaves {
             .ok()
             .and_then(|body| serde_json::from_slice(&body).ok())
             .unwrap_or_default();
-        let mut state = self.state();
-        state.refused.push((
+        self.tell(
             waiting.workspace,
             RefusedFile {
                 file: waiting.on_its_way.clone(),
                 code: body["code"].as_str().unwrap_or_default().to_owned(),
                 errors: body["errors"].clone(),
             },
-        ));
+        );
+    }
+
+    /// Keeps a refusal of the workspace, open or not, until it is seen.
+    pub(crate) fn tell(&self, workspace: Uuid, refused: RefusedFile) {
+        let mut state = self.state();
+        state.refused.push((workspace, refused));
         let over = state.refused.len().saturating_sub(REFUSED_MAX);
         state.refused.drain(..over);
     }
