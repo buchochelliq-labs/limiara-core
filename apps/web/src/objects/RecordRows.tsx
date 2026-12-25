@@ -319,7 +319,7 @@ function SwipeRow({record, actions, open, menuOpen, busy, href, summary, badge, 
         </div>
         {badge && <span className="record-row__badge">{badge}</span>}
         {actions.length > 0 && <div className="record-row__more">
-          <button ref={moreRef} type="button" className="ui-icon-button ui-icon-button--quiet record-row__more-button" aria-label={t('objects.rows.actions_for', {name: record.name})}
+          <button ref={moreRef} type="button" className="ui-icon-button ui-icon-button--quiet record-row__more-button" aria-label={t.accessibleName('objects.rows.actions_for', {name: record.name})}
             aria-haspopup="menu" aria-expanded={menuOpen} aria-controls={menuOpen ? menuId : undefined}
             onClick={() => onMenuChange(!menuOpen)}
             onKeyDown={event => { if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); onMenuChange(true); } }}>
@@ -368,7 +368,7 @@ function RowMenu({id, record, actions, busy, buttonRef, onOpenChange, onRun}: {i
     else if (event.key === 'Tab') close(false);
   };
 
-  return <div ref={menuRef} id={id} className="record-row__menu" role="menu" aria-label={t('objects.rows.actions_for', {name: record.name})} onKeyDown={onKey}>
+  return <div ref={menuRef} id={id} className="record-row__menu" role="menu" aria-label={t.accessibleName('objects.rows.actions_for', {name: record.name})} onKeyDown={onKey}>
       {actions.map(action => {
         const link = linkProps(action);
         const content = <>{actionIcon(action)}<span>{menuLabel(t, action)}</span>{action.kind === 'navigate' && <span className="sr-only">{t('objects.rows.new_tab')}</span>}</>;

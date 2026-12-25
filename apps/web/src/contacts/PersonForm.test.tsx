@@ -33,6 +33,8 @@ describe('metadata-driven person form', () => {
   it('uses the same definition for an existing person and preserves the deep link values', () => {
     const markup = renderToStaticMarkup(<PersonForm client={client} personId="maya-patel" onNavigate={noop} />);
     expect(plain(markup)).toContain('Edit Maya Patel');
+    // A name voice control has to match holds no isolation marks.
+    expect(markup).toContain('aria-label="Edit Maya Patel"');
     expect(markup).toContain('value="maya@northstar.example"');
     expect(markup).toContain('value="northstar" selected=""');
     expect(markup).toContain('value="priority" selected=""');

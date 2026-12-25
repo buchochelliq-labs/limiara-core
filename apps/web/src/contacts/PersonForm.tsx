@@ -1,5 +1,5 @@
 import React, {useEffect, useMemo, useState} from 'react';
-import {activeText, useT} from '../i18n';
+import {activeAccessibleName, activeText, useT} from '../i18n';
 import {CheckCircle} from '@phosphor-icons/react';
 import {Alert, Button} from '../components/ui';
 import {useResponsiveFormFactor} from '../hooks/useResponsiveFormFactor';
@@ -253,7 +253,7 @@ export function PersonForm({onNavigate, client, personId, permissions = defaultP
   const messages = {
     'person.page.title': mode === 'edit' ? activeText('shell.title.edit', {name: person?.name ?? ''}) : activeText('shell.title.add_person'),
     'person.page.description': mode === 'edit' ? activeText('contacts.person.edit_intro') : activeText('contacts.person.add_intro'),
-    'person.form.label': mode === 'edit' ? activeText('shell.title.edit', {name: person?.name ?? ''}) : activeText('shell.title.add_person'),
+    'person.form.label': mode === 'edit' ? activeAccessibleName('shell.title.edit', {name: person?.name ?? ''}) : activeText('shell.title.add_person'),
     'person.guidance.version': mode === 'edit' ? activeText('contacts.person.version_guidance', {version: person?.version ?? 0}) : activeText('contacts.person.add_guidance'),
   };
 
