@@ -26,8 +26,11 @@ request answers `403 local.unavailable`:
 - objects: list, create, read, change and delete; fields: create, change,
   delete and lookup candidates; validation rules: list, create, change and
   delete;
-- records: list, create, read, change, delete and undelete, with their
-  related lists, timeline, history and activity;
+- quick actions: list, create, change, delete and run, and the messages they
+  prepare;
+- records: list, create, read, change, delete, undelete, archive and
+  unarchive, with their related lists, timeline, history and activity;
+- the draft settings, since the workspace keeps its own drafts;
 - composite requests, which create, change and delete several records all
   or none, as the guided create wizard does (ADR 0046);
 - `search` and `query`;
@@ -35,9 +38,10 @@ request answers `403 local.unavailable`:
   with deleting for good and emptying it, and when its
   [recycle bins](#emptying-the-recycle-bins) start being emptied.
 
-Quick actions, automations, object and field permissions, sharing, owner
-changes, archiving, reports, bulk jobs, draft settings, the assistant policy
-and the change log are not served.
+Automations, object and field permissions, sharing, owner changes, reports,
+bulk jobs, the assistant policy and the change log are not served, and the web
+shell offers none of them there. What is served answers as a server does: the
+owner's permissions, the field rules and which plugins are on decide.
 
 The app's controller creates, lists, opens, closes and deletes local
 workspaces. This is not part of the server's HTTP API: the app shell serves

@@ -808,15 +808,26 @@ Everything else answers `local.unavailable` and is hidden, with a "not
 available in a local workspace" state where a page would otherwise be
 empty:
 
-- automations and quick actions;
+- automations (quick actions too in the first slice; served since, see the
+  note below);
 - sharing, object permissions, members and roles (there is one member);
-- reports and dashboards, bulk jobs and imports, archiving;
+- reports and dashboards, bulk jobs and imports (archiving too in the first
+  slice; served since);
 - the worker's recycle-bin purge: the app empties the bins itself, once
   the member was told and the date has come (ADR 0055; see
   [Emptying the recycle bins](../api/device.md#emptying-the-recycle-bins));
 - plugins, the change stream, the audit log page and the assistant
   bridge;
 - backup, sync and publish.
+
+*(Amended 2026-12-25: a standalone workspace behaves as one with a server
+wherever its one member has a use for it. Its quick actions are listed and
+defined, not only run, records are archived and unarchived, and the draft
+settings are its own. Each goes through the same engine and the same checks
+as on a server; only a synced replica still leaves archiving to its server.
+What stays refused is not offered: record pages have no Sharing section,
+Settings no Members or Devices, and the Object Manager no automations,
+assistant access or access by role or field.)*
 
 The engine still writes audit evidence and outbox events into the file in
 the same transaction as each change, as on a server. Nothing publishes the

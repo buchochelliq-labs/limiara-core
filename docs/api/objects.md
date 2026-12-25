@@ -956,7 +956,8 @@ A record in the recycle bin keeps its `archived_at`: `status=deleted` lists
 it, and undeleting it brings it back archived. On a synced device
 archiving and unarchiving are made on the server: the command bridge
 answers `403 sync.server_only`, and the replica takes the server's
-`archived_at` with each record it pulls.
+`archived_at` with each record it pulls. A workspace kept only on a device
+archives and unarchives its own.
 
 ### Recycle bin
 

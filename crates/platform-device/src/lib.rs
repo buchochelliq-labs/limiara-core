@@ -642,6 +642,9 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         // 0047 §8) and address lookup (ADR 0046 §4.3) are its own to
         // choose.
         ["objects", "workspace-settings"] => get || *method == Method::PUT,
+        // How long its record drafts, kept in the file, last (ADR 0036
+        // §10).
+        ["objects", "draft-settings"] => get || *method == Method::PUT,
         ["objects", name] if object(name) => get || patch || delete,
         ["objects", name, "fields"] if object(name) => post,
         ["objects", name, "fields", _] if object(name) => patch || delete,
@@ -655,6 +658,9 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         ["objects", name, "records"] if object(name) => get || post,
         ["objects", name, "records", _] if object(name) => get || patch || delete,
         ["objects", name, "records", _, "undelete"] if object(name) => post,
+        // Archiving (ADR 0035 G1): the file is the authority here, as a
+        // server's is, so the engine makes the change itself.
+        ["objects", name, "records", _, "archive" | "unarchive"] if object(name) => post,
         // The files in a record's fields (ADR 0055 §§5 and 7).
         ["objects", name, "records", _, "files", _] if object(name) => post,
         ["objects", name, "records", _, "files", _, _] if object(name) => get,
@@ -665,6 +671,11 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         // A save to the phone's Contacts (ADR 0052 §4), audited in the
         // workspace's own trail under the same rules as on a server.
         ["objects", name, "records", _, "device-contacts-exports"] if object(name) => post,
+        // Quick actions (ADR 0041): what a record page offers, which the
+        // engine decides for the member as on a server, running one, and
+        // the owner's own definitions.
+        ["objects", name, "quick-actions"] if object(name) => get || post,
+        ["objects", name, "quick-actions", _] if object(name) => patch || delete,
         ["objects", name, "records", _, "quick-actions", _] if object(name) => post,
         // The message an action prepares for the member to send from
         // their own phone (ADR 0041 §9), written here as the member, and

@@ -717,12 +717,12 @@ const ROUTES: &[(&str, &str, bool)] = &[
     (
         "GET",
         "/api/v1/workspaces/:workspace_id/objects/draft-settings",
-        false,
+        true,
     ),
     (
         "PUT",
         "/api/v1/workspaces/:workspace_id/objects/draft-settings",
-        false,
+        true,
     ),
     (
         "GET",
@@ -797,22 +797,22 @@ const ROUTES: &[(&str, &str, bool)] = &[
     (
         "GET",
         "/api/v1/workspaces/:workspace_id/objects/:object/quick-actions",
-        false,
+        true,
     ),
     (
         "POST",
         "/api/v1/workspaces/:workspace_id/objects/:object/quick-actions",
-        false,
+        true,
     ),
     (
         "PATCH",
         "/api/v1/workspaces/:workspace_id/objects/:object/quick-actions/:action",
-        false,
+        true,
     ),
     (
         "DELETE",
         "/api/v1/workspaces/:workspace_id/objects/:object/quick-actions/:action",
-        false,
+        true,
     ),
     (
         "GET",
@@ -1034,12 +1034,12 @@ const ROUTES: &[(&str, &str, bool)] = &[
     (
         "POST",
         "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/archive",
-        false,
+        true,
     ),
     (
         "POST",
         "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/unarchive",
-        false,
+        true,
     ),
     ("GET", "/api/v1/workspaces/:workspace_id/search", true),
     ("GET", "/api/v1/workspaces/:workspace_id/query", true),
@@ -1592,5 +1592,156 @@ async fn a_save_to_contacts_is_audited_in_the_workspace_itself() {
         "no values: {text}"
     );
     assert_eq!(audited[0].2["export_id"], json!(save));
+    world.finish().await;
+}
+
+/// Quick actions on a phone with no server (ADR 0041): the list a record's
+/// buttons come from is the engine's own, as on a server, and the owner,
+/// who holds `objects.manage`, makes, changes and removes them too.
+#[tokio::test]
+async fn the_owner_lists_and_defines_quick_actions() {
+    let world = World::new();
+    world
+        .ok(
+            "POST",
+            "/objects",
+            Some(json!({"name": "ticket", "label": "Ticket", "plural_label": "Tickets"})),
+        )
+        .await;
+    world
+        .ok(
+            "POST",
+            "/objects/custom:ticket/fields",
+            Some(json!({"name": "urgent", "label": "Urgent", "field_type": "boolean"})),
+        )
+        .await;
+    let path = "/objects/custom:ticket/quick-actions";
+    assert_eq!(world.ok("GET", path, None).await["data"], json!([]));
+    let made = world
+        .ok(
+            "POST",
+            path,
+            Some(json!({
+                "name": "escalate",
+                "label": "Escalate",
+                "kind": "update",
+                "fields": [],
+                "presets": {"custom:urgent": true},
+            })),
+        )
+        .await;
+    let listed = world.ok("GET", path, None).await;
+    assert_eq!(listed["data"][0]["name"], "escalate", "{listed}");
+    let record = world
+        .ok(
+            "POST",
+            "/objects/custom:ticket/records",
+            Some(json!({"name": "Leaking tap"})),
+        )
+        .await;
+    let ran = world
+        .ok(
+            "POST",
+            &format!(
+                "/objects/custom:ticket/records/{}/quick-actions/escalate",
+                record["id"].as_str().expect("id")
+            ),
+            Some(json!({"expected_version": 1, "values": {}})),
+        )
+        .await;
+    assert_eq!(ran["custom:urgent"], true, "{ran}");
+    let one = format!("{path}/escalate");
+    let changed = world
+        .ok(
+            "PATCH",
+            &one,
+            Some(json!({"label": "Make urgent", "expected_version": made["version"]})),
+        )
+        .await;
+    assert_eq!(changed["label"], "Make urgent", "{changed}");
+    let (status, removed) = world
+        .call(
+            "DELETE",
+            &world.path(&format!("{one}?expected_version={}", changed["version"])),
+            None,
+        )
+        .await;
+    assert!((200..300).contains(&status), "{removed}");
+    assert_eq!(world.ok("GET", path, None).await["data"], json!([]));
+    // An object the workspace does not have lists nothing, as on a server.
+    let (status, _) = world
+        .call(
+            "GET",
+            &world.path("/objects/custom:nothing/quick-actions"),
+            None,
+        )
+        .await;
+    assert_eq!(status, 404);
+    world.finish().await;
+}
+
+/// Archiving (ADR 0035 G1) on a phone with no server is the server's own:
+/// the record leaves the everyday list, stays readable, and comes back.
+#[tokio::test]
+async fn the_owner_archives_a_record_and_brings_it_back() {
+    let world = World::new();
+    world
+        .ok(
+            "POST",
+            "/objects",
+            Some(json!({"name": "ticket", "label": "Ticket", "plural_label": "Tickets"})),
+        )
+        .await;
+    let records = "/objects/custom:ticket/records";
+    let record = world
+        .ok("POST", records, Some(json!({"name": "Leaking tap"})))
+        .await;
+    let one = format!("{records}/{}", record["id"].as_str().expect("id"));
+    let archived = world
+        .ok("POST", &format!("{one}/archive?expected_version=1"), None)
+        .await;
+    assert!(archived["archived_at"].is_string(), "{archived}");
+    assert_eq!(world.ok("GET", records, None).await["data"], json!([]));
+    let kept = world
+        .ok("GET", &format!("{records}?status=archived"), None)
+        .await;
+    assert_eq!(kept["data"][0]["id"], record["id"], "{kept}");
+    let (status, again) = world
+        .call(
+            "POST",
+            &world.path(&format!("{one}/archive?expected_version=2")),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, again["code"].clone()),
+        (409, json!("records.already_archived"))
+    );
+    let back = world
+        .ok("POST", &format!("{one}/unarchive?expected_version=2"), None)
+        .await;
+    assert_eq!(back["archived_at"], Value::Null, "{back}");
+    world.finish().await;
+}
+
+/// The Record drafts settings (ADR 0036 §10) are the workspace's own on a
+/// phone with no server, which keeps its drafts itself.
+#[tokio::test]
+async fn the_owner_reads_and_changes_the_draft_settings() {
+    let world = World::new();
+    let path = "/objects/draft-settings";
+    let before = world.ok("GET", path, None).await;
+    let after = world
+        .ok(
+            "PUT",
+            path,
+            Some(json!({"expiry_days": 7, "expected_version": before["version"]})),
+        )
+        .await;
+    assert_eq!(after["expiry_days"], 7, "{after}");
+    let (_, ui) = world
+        .call("GET", &world.path("/ui/contributions"), None)
+        .await;
+    assert_eq!(ui["drafts"]["expiry_days"], 7, "{ui}");
     world.finish().await;
 }

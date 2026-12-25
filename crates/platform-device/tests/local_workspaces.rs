@@ -4834,3 +4834,64 @@ async fn the_page_is_told_how_many_files_go_with_a_field() {
     );
     on.phone.shut_down().await;
 }
+
+/// The buttons on a record page come from this list (ADR 0041): on a phone
+/// with no server it answered 403, and the page showed none. It is the
+/// engine's own answer, as on a server, so a plugin that is off offers
+/// nothing.
+#[tokio::test]
+async fn a_standalone_workspace_lists_a_plugins_quick_actions_only_while_it_is_on() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local_with("Tuga", "Ada Lovelace", &every_plugin())
+        .await
+        .expect("created");
+    let visits = format!(
+        "/api/v1/workspaces/{}/objects/platform.fieldservice:visit/quick-actions",
+        created.id
+    );
+    let (status, listed) = call(&controller, "GET", &visits, None).await;
+    assert_eq!(status, 200, "{listed}");
+    let names: Vec<&str> = listed["data"]
+        .as_array()
+        .expect("data")
+        .iter()
+        .filter_map(|action| action["name"].as_str())
+        .collect();
+    for name in ["on_my_way", "start", "done"] {
+        assert!(names.contains(&name), "{name}: {names:?}");
+    }
+
+    controller
+        .set_local_plugins(&[("platform.fieldservice".into(), false)])
+        .await
+        .expect("turned off");
+    let (status, hidden) = call(&controller, "GET", &visits, None).await;
+    assert_eq!(status, 404, "{hidden}");
+    phone.shut_down().await;
+}
+
+/// A new local workspace stores no time zone, so it runs in the phone's own
+/// one, and a phone number typed without its country code is read there.
+#[tokio::test]
+async fn a_new_local_workspace_takes_the_devices_own_time_zone() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create");
+    let path = format!(
+        "/api/v1/workspaces/{}/objects/workspace-settings",
+        created.id
+    );
+    let (status, settings) = call(&controller, "GET", &path, None).await;
+    assert_eq!(status, 200, "{settings}");
+    assert_eq!(settings["time_zone"], Value::Null);
+    assert_eq!(
+        settings["effective_time_zone"],
+        platform_objects::system_time_zone().name()
+    );
+    phone.shut_down().await;
+}
