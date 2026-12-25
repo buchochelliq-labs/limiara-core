@@ -139,7 +139,7 @@ pub use recycle_bin::{
 };
 pub use related::{RelatedList, RelatedTarget, Relationship};
 pub use removal_date::{
-    OwnPurge, RemovalBin, RemovalState, RemovalStatus, SystemWallClock, WallClock,
+    OwnPurge, RemovalBin, RemovalFiles, RemovalState, RemovalStatus, SystemWallClock, WallClock,
     REMOVED_FILES_BATCH,
 };
 pub use replica::{

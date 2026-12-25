@@ -17,6 +17,7 @@ use platform_device::capabilities::PluginDeclaration;
 use platform_device::{DatabaseKey, DatabaseKeys, KeyError, MemoryKeys};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::future::Future as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -3313,8 +3314,13 @@ async fn removal(controller: &Controller, workspace: Uuid) -> Value {
 }
 
 async fn told(controller: &Controller, workspace: Uuid, bins: Value) -> Value {
+    told_files(controller, workspace, bins, json!([])).await
+}
+
+async fn told_files(controller: &Controller, workspace: Uuid, bins: Value, files: Value) -> Value {
     let path = format!("/api/v1/workspaces/{workspace}/recycle-bin/told");
-    let (status, body) = call(controller, "POST", &path, Some(json!({"bins": bins}))).await;
+    let body = json!({"bins": bins, "files": files});
+    let (status, body) = call(controller, "POST", &path, Some(body)).await;
     assert_eq!(status, 200, "{body}");
     body
 }
@@ -3333,6 +3339,19 @@ async fn in_the_bin(controller: &Controller, workspace: Uuid) -> usize {
     let (status, body) = call(controller, "GET", &path, None).await;
     assert_eq!(status, 200, "{body}");
     body["data"].as_array().expect("records").len()
+}
+
+/// Waits until the opening's own pass is over: it is the first to read the
+/// clock, and holds the workspace until it is done.
+async fn opening_pass(controller: &Controller, clock: &TestClock) {
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while clock.1.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the opening checks the clock");
+    controller.empty_recycle_bins().await.expect("pass");
 }
 
 /// Three weeks of using the app every week, so the clock never jumps.
@@ -3613,16 +3632,7 @@ async fn a_locked_phone_empties_no_recycle_bin() {
         .create_local("Notebook", "Ada")
         .await
         .expect("created");
-    // The opening's own pass is over: it is the first to read the clock, and
-    // holds the workspace until it is done.
-    tokio::time::timeout(std::time::Duration::from_secs(20), async {
-        while clock.1.load(std::sync::atomic::Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the opening checks the clock");
-    controller.empty_recycle_bins().await.expect("pass");
+    opening_pass(&controller, &clock).await;
     let record = define_and_save(&controller, local.id).await;
     delete_note(&controller, local.id, &record).await;
     told(&controller, local.id, json!(["custom:note"])).await;
@@ -3806,13 +3816,24 @@ async fn emptying_the_bins_takes_the_files_of_what_goes() {
     // Undated, then dated and not there yet.
     three_weeks_and_a_day(&controller, &clock, local.id).await;
     controller.empty_recycle_bins().await.expect("pass");
-    told(&controller, local.id, json!(["custom:note"])).await;
+    // A page that does not name the removed file sets no date.
+    let status = told(&controller, local.id, json!(["custom:note"])).await;
+    assert_eq!(status["set"], false, "{status}");
+    assert_eq!(
+        status["files"],
+        json!([{"object": "custom:note", "plural_label": "Notes", "files": 1}])
+    );
+    let bins = json!(["custom:note"]);
+    let status = told_files(&controller, local.id, bins.clone(), bins).await;
+    assert_eq!(status["set"], true, "{status}");
     clock.pass(7);
     controller.empty_recycle_bins().await.expect("pass");
     assert!(going.iter().all(|path| path.exists()), "{going:?}");
 
     three_weeks_and_a_day(&controller, &clock, local.id).await;
-    controller.empty_recycle_bins().await.expect("pass");
+    let pass = controller.empty_recycle_bins().await.expect("pass");
+    let pass = pass.expect("a workspace is open");
+    assert_eq!((pass.purged, pass.files), (1, 2));
     assert_eq!(in_the_bin(&controller, local.id).await, 0);
     assert!(going.iter().all(|path| !path.exists()), "{going:?}");
     assert!(staying.iter().all(|path| path.exists()));
@@ -4021,6 +4042,166 @@ async fn deleting_for_good_that_was_cut_short_is_backed_up() {
         .await
         .expect("background");
     assert_eq!(backups_in(folder.path()).len(), 2);
+    controller.close_local().await;
+    phone.shut_down().await;
+}
+
+/// A purge batch cut short while it commits can have removed records without
+/// saying so. The close that cuts it short then backs the workspace up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_purge_cut_short_after_it_committed_is_backed_up() {
+    // A pass can also finish in the step that commits; another one is tried.
+    for _ in 0..10 {
+        let phone = Phone::new();
+        let controller = phone.launch().await;
+        let clock = TestClock::new();
+        controller.set_wall_clock(clock.clone());
+        let local = controller
+            .create_local("Notebook", "Ada")
+            .await
+            .expect("created");
+        opening_pass(&controller, &clock).await;
+        let record = define_and_save(&controller, local.id).await;
+        delete_note(&controller, local.id, &record).await;
+        told(&controller, local.id, json!(["custom:note"])).await;
+        three_weeks_and_a_day(&controller, &clock, local.id).await;
+        controller.new_recovery_key().await.expect("key");
+        let folder = tempfile::tempdir().expect("folder");
+        controller
+            .choose_backup_folder(folder_of(folder.path()))
+            .await
+            .expect("chosen");
+        assert_eq!(backups_in(folder.path()).len(), 1);
+
+        // The pass goes on only when polled, until its commit was made.
+        let databases = beside(&phone, local.id);
+        let pool = databases.pool(local.id).await.expect("pool");
+        let mut pass = Box::pin(controller.empty_recycle_bins());
+        let mut left = 1_i64;
+        let mut finished = false;
+        while left > 0 && !finished {
+            finished = std::future::poll_fn(|context| {
+                std::task::Poll::Ready(pass.as_mut().poll(context).is_ready())
+            })
+            .await;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            left = sqlx::query_scalar("SELECT count(*) FROM records")
+                .fetch_one(&pool)
+                .await
+                .expect("count");
+        }
+        assert_eq!(left, 0);
+        databases.close_all().await;
+        if finished {
+            drop(pass);
+            phone.shut_down().await;
+            continue;
+        }
+        let close = {
+            let controller = controller.clone();
+            tokio::spawn(async move { controller.close_local().await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let cut = pass.await.expect("cut short").expect("it was open");
+        assert_eq!((cut.purged, cut.complete), (0, false));
+        close.await.expect("closed");
+        phone.shut_down().await;
+        assert_eq!(backups_in(folder.path()).len(), 2);
+        return;
+    }
+    panic!("no pass was cut short after its commit");
+}
+
+/// Deleting another workspace closes nothing of the open one, so neither its
+/// purge nor the member's own emptying of its bin stops for that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deleting_another_workspace_does_not_end_the_open_ones_purge() {
+    for by_member in [false, true] {
+        let phone = Phone::new();
+        let controller = phone.launch().await;
+        let clock = TestClock::new();
+        controller.set_wall_clock(clock.clone());
+        let other = controller
+            .create_local("Old", "Ada")
+            .await
+            .expect("created");
+        opening_pass(&controller, &clock).await;
+        controller.close_local().await;
+        clock.1.store(0, std::sync::atomic::Ordering::SeqCst);
+        let local = controller
+            .create_local("Notebook", "Ada")
+            .await
+            .expect("created");
+        opening_pass(&controller, &clock).await;
+        let record = define_and_save(&controller, local.id).await;
+        delete_note(&controller, local.id, &record).await;
+        told(&controller, local.id, json!(["custom:note"])).await;
+        three_weeks_and_a_day(&controller, &clock, local.id).await;
+        let empty = format!("/api/v1/workspaces/{}/recycle-bin/empty", local.id);
+        let (status, asked) = call(&controller, "GET", &empty, None).await;
+        assert_eq!((status, &asked["count"]), (200, &json!(1)), "{asked}");
+
+        let databases = beside(&phone, local.id);
+        let write = databases.begin(local.id).await.expect("write");
+        let purge = {
+            let controller = controller.clone();
+            tokio::spawn(async move {
+                if by_member {
+                    let batch = json!({
+                        "cutoff": asked["cutoff"],
+                        "count": 1,
+                        "fingerprint": asked["fingerprint"],
+                    });
+                    let (status, done) = call(&controller, "POST", &empty, Some(batch)).await;
+                    assert_eq!((status, &done["deleted"]), (200, &json!(1)), "{done}");
+                } else {
+                    let pass = controller.empty_recycle_bins().await.expect("pass");
+                    let pass = pass.expect("a workspace is open");
+                    assert!(pass.complete && pass.purged == 1, "{pass:?}");
+                }
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let delete = {
+            let controller = controller.clone();
+            tokio::spawn(async move { controller.delete_local(other.id).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        drop(write);
+        databases.close_all().await;
+        purge.await.expect("the purge went on");
+        delete.await.expect("task").expect("deleted");
+        assert_eq!(in_the_bin(&controller, local.id).await, 0);
+        controller.close_local().await;
+        phone.shut_down().await;
+    }
+}
+
+/// A purge the lock cut short can leave files no key opens: the unlock
+/// sweeps them, and does not wait for the next day (ADR 0055 §4).
+#[tokio::test]
+async fn an_unlock_sweeps_files_no_row_knows() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let local = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("created");
+    controller.close_local().await;
+    let folder = sealed_folder(&phone, local.id);
+    std::fs::create_dir(&folder).expect("folder");
+    let at_opening = folder.join(Uuid::now_v7().to_string());
+    std::fs::write(&at_opening, "sealed").expect("left behind");
+    controller.open_local(local.id).await.expect("open");
+    until("the opening's sweep", || !at_opening.exists()).await;
+
+    for _ in 0..2 {
+        controller.suspend_local().await;
+        let left = folder.join(Uuid::now_v7().to_string());
+        std::fs::write(&left, "sealed").expect("left behind");
+        controller.resume_local().await;
+        until("the unlock's sweep", || !left.exists()).await;
+    }
     controller.close_local().await;
     phone.shut_down().await;
 }

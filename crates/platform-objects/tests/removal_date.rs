@@ -123,9 +123,16 @@ impl World {
     }
 
     async fn told(&self, bins: &[&str], dismissed: bool) -> RemovalStatus {
-        let bins: Vec<String> = bins.iter().map(|bin| (*bin).to_owned()).collect();
+        self.told_files(bins, &[], dismissed).await
+    }
+
+    /// Told of files as well.
+    async fn told_files(&self, bins: &[&str], files: &[&str], dismissed: bool) -> RemovalStatus {
+        let names = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|name| (*name).to_owned()).collect()
+        };
         self.owner
-            .removal_told(&bins, dismissed)
+            .removal_told(&names(bins), &names(files), dismissed)
             .await
             .expect("told")
     }
@@ -583,7 +590,7 @@ async fn an_engine_that_is_not_a_local_workspaces_keeps_no_date_and_purges_nothi
             Err(ObjectError::PermissionDenied)
         ));
         assert!(engine.removal_status().await.is_err());
-        assert!(engine.removal_told(&[], false).await.is_err());
+        assert!(engine.removal_told(&[], &[], false).await.is_err());
     }
     assert!(world.holds(&note).await);
 }
@@ -818,7 +825,7 @@ async fn files_go_with_the_records_and_removals_only_once_the_date_comes() {
     // No date, and then one that has not come: nothing goes, however old.
     world.use_until(40).await;
     assert_eq!(world.purge().await, OwnPurge::Held);
-    world.told(&[NOTE], false).await;
+    world.told_files(&[NOTE], &[NOTE], false).await;
     world.use_until(61).await;
     assert_eq!(world.purge().await, OwnPurge::Held);
     for id in going {
@@ -828,9 +835,10 @@ async fn files_go_with_the_records_and_removals_only_once_the_date_comes() {
     world.use_until(62).await;
     // Removed today, so it stays its 15 days.
     let recent = world.removed_file(&live, held.id).await;
+    // The one that went with its record counts as well.
     let gone = OwnPurge::Ran {
         purged: 1,
-        files: 2,
+        files: 3,
         more: false,
     };
     assert_eq!(world.purge().await, gone);
@@ -868,7 +876,7 @@ async fn removed_files_go_in_batches_until_none_is_due() {
         assert!(tx.set_file_removed(id, Some(now)).await.expect("removed"));
     }
     tx.commit().await.expect("commit");
-    world.told(&[], false).await;
+    world.told_files(&[], &[NOTE], false).await;
     world.use_until(22).await;
     let app = ObjectService::new(world.store.clone(), ObjectCaller::system(world.tenant))
         .with_own_recycle_bin(world.clock.clone());
@@ -895,7 +903,7 @@ async fn a_purge_that_cannot_erase_removed_files_keeps_everything() {
         world.removed_file(&live, held.id).await,
     ];
     world.delete(NOTE, &binned).await;
-    world.told(&[NOTE], false).await;
+    world.told_files(&[NOTE], &[NOTE], false).await;
     world.use_until(22).await;
     let pool = world.files.pool(world.tenant).await.expect("pool");
     sqlx::query(
@@ -928,7 +936,7 @@ async fn a_purge_cut_short_at_any_moment_loses_and_orphans_nothing() {
     ];
     let stays = world.file(&live, held.id).await;
     world.delete(NOTE, &binned).await;
-    world.told(&[NOTE], false).await;
+    world.told_files(&[NOTE], &[NOTE], false).await;
     world.use_until(22).await;
     let folder = world.files.files().folder_for(world.tenant);
     let sealed = std::fs::read(folder.join(files[0].to_string())).expect("sealed");
@@ -942,7 +950,7 @@ async fn a_purge_cut_short_at_any_moment_loses_and_orphans_nothing() {
         }
         cuts += 1;
         let mut run = PurgeRun::new();
-        let mut purge = std::pin::pin!(app.purge_own_batch(&mut run));
+        let mut purge = Box::pin(app.purge_own_batch(&mut run));
         let mut left = cuts;
         std::future::poll_fn(|cx| match left {
             0 => std::task::Poll::Ready(()),
@@ -954,6 +962,13 @@ async fn a_purge_cut_short_at_any_moment_loses_and_orphans_nothing() {
             }
         })
         .await;
+        drop(purge);
+        // Whoever cut it short knows when it may have gone all the same.
+        if !world.holds(&binned).await {
+            assert!(run.may_have_removed());
+        } else if cuts == 1 {
+            assert!(!run.may_have_removed());
+        }
     }
     assert!(cuts > 10, "cut only {cuts} times");
     // As if the phone had died between the commit and the deletes.
@@ -999,5 +1014,237 @@ async fn deleting_a_field_or_an_object_while_the_clock_is_behind_sets_the_date_a
         };
         assert_eq!(world.purge().await, gone);
         assert!(!world.keeps(file).await);
+    }
+}
+
+fn waiting(object: &str, plural_label: &str, files: i64) -> RemovalFiles {
+    RemovalFiles {
+        object: object.into(),
+        plural_label: plural_label.into(),
+        files,
+    }
+}
+
+/// The member is told of files that wait to be erased as of records, and no
+/// date is set by a notice that did not name them (ADR 0055 §5).
+#[tokio::test]
+async fn files_waiting_to_be_erased_are_named_before_a_date_is_set() {
+    let world = World::new().await;
+    let held = world.held_field().await;
+    let live = world.add(NOTE, json!({"name": "Live"})).await;
+    let binned = world.add(NOTE, json!({"name": "Old"})).await;
+    let stays = world.file(&live, held.id).await;
+    // It goes with its record, whose bin the notice names.
+    world.file(&binned, held.id).await;
+    // Restoring that record would not keep this one.
+    let of_binned = world.removed_file(&binned, held.id).await;
+    let removed = world.removed_file(&live, held.id).await;
+    world.delete(NOTE, &binned).await;
+
+    let status = world.status().await;
+    assert!(!status.set && status.notice, "{status:?}");
+    assert_eq!(status.files, [waiting(NOTE, "Notes", 2)]);
+    // A page that names only the bin, however often, sets no date.
+    let status = world.told(&[NOTE], true).await;
+    assert!(!status.set && status.notice, "{status:?}");
+    world.use_until(40).await;
+    assert_eq!(world.purge().await, OwnPurge::Held);
+    assert!(world.keeps(removed).await && world.keeps(of_binned).await);
+
+    let status = world.told_files(&[NOTE], &[NOTE], false).await;
+    assert!(status.set && status.notice, "{status:?}");
+    assert_eq!(status.removes_from, day(62));
+    assert_eq!(status.files, [waiting(NOTE, "Notes", 2)]);
+    world.use_until(62).await;
+    // Removed today, so it does not go when the date comes.
+    world.removed_file(&live, held.id).await;
+    assert_eq!(world.status().await.files, [waiting(NOTE, "Notes", 2)]);
+    world.purge().await;
+    assert!(!world.keeps(removed).await && !world.keeps(of_binned).await);
+    assert!(world.keeps(stays).await);
+    let status = world.status().await;
+    assert!(status.set && !status.notice, "{status:?}");
+    assert_eq!(status.files, []);
+}
+
+/// With nothing in the bins, files alone are a notice of their own, and
+/// those of a deleted field or a deleted object count too.
+#[tokio::test]
+async fn files_of_deleted_fields_and_objects_are_named_with_empty_bins() {
+    for whole_object in [false, true] {
+        let world = World::new().await;
+        let held = world.held_field().await;
+        let live = world.add(NOTE, json!({"name": "Live"})).await;
+        let file = world.file(&live, held.id).await;
+        assert!(!world.status().await.notice);
+        if whole_object {
+            let (object, _) = world.owner.describe(NOTE).await.expect("object");
+            let deleted = world.owner.delete_object(NOTE, object.version, context());
+            deleted.await.expect("deleted");
+        } else {
+            let deleted = world
+                .owner
+                .delete_field(NOTE, &held.api_name, held.version, context());
+            deleted.await.expect("deleted");
+        }
+        let status = world.told(&[], false).await;
+        assert!(!status.set && status.notice, "{status:?}");
+        assert!(status.bins.is_empty(), "{status:?}");
+        assert_eq!(status.files, [waiting(NOTE, "Notes", 1)]);
+        let status = world.told_files(&[], &[NOTE], true).await;
+        assert!(status.set && !status.notice, "{status:?}");
+        world.use_until(22).await;
+        world.purge().await;
+        assert!(!world.keeps(file).await);
+    }
+}
+
+/// A record the bin holds for a turned-off plugin keeps all its files: those
+/// it stopped holding, and those of a field deleted since. The notice does
+/// not name them until the plugin is on again.
+#[tokio::test]
+async fn files_of_a_record_held_for_a_turned_off_plugin_are_kept_and_not_named() {
+    let world = World::new().await;
+    let held = world.held_field().await;
+    let dropped = json!({"name": "old", "label": "Old", "field_type": "text"});
+    let dropped = world
+        .owner
+        .create_field(
+            NOTE,
+            serde_json::from_value(dropped).expect("field"),
+            context(),
+        )
+        .await
+        .expect("field");
+    let installer = world.install_plugin().await;
+    world
+        .owner
+        .create_field(
+            TICKET,
+            serde_json::from_value(json!({
+                "name": "note", "label": "Note", "field_type": "master_detail",
+                "reference_object": NOTE,
+            }))
+            .expect("field"),
+            context(),
+        )
+        .await
+        .expect("master-detail");
+    let note = world.add(NOTE, json!({"name": "Roof"})).await;
+    world
+        .add(
+            TICKET,
+            json!({"name": "Slates", "custom:note": note.public_id}),
+        )
+        .await;
+    let live = world.add(NOTE, json!({"name": "Live"})).await;
+    let kept = [
+        world.file(&note, held.id).await,
+        world.removed_file(&note, held.id).await,
+        world.file(&note, dropped.id).await,
+    ];
+    let going = world.removed_file(&live, held.id).await;
+    world.delete(NOTE, &note).await;
+    world
+        .owner
+        .delete_field(NOTE, &dropped.api_name, dropped.version, context())
+        .await
+        .expect("field deleted");
+    installer
+        .suspend_plugin_objects(PLUGIN, context())
+        .await
+        .expect("off");
+
+    let status = world.told_files(&[], &[NOTE], false).await;
+    assert!(status.set && status.bins.is_empty(), "{status:?}");
+    world.use_until(22).await;
+    let one = OwnPurge::Ran {
+        purged: 0,
+        files: 1,
+        more: false,
+    };
+    assert_eq!(world.purge().await, one);
+    assert!(!world.keeps(going).await);
+    for id in kept {
+        assert!(world.keeps(id).await);
+    }
+    assert_eq!(status.files, [waiting(NOTE, "Notes", 1)]);
+
+    installer
+        .resume_plugin_objects(PLUGIN, context())
+        .await
+        .expect("on");
+    let status = world.status().await;
+    assert!(!status.set && status.notice, "{status:?}");
+    assert_eq!(status.files, [waiting(NOTE, "Notes", 2)]);
+    world.told_files(&[NOTE, TICKET], &[NOTE], false).await;
+    world.use_until(44).await;
+    let all = OwnPurge::Ran {
+        purged: 2,
+        files: 3,
+        more: false,
+    };
+    assert_eq!(world.purge().await, all);
+}
+
+/// What a question before deleting a field or an object has to say.
+#[tokio::test]
+async fn files_that_would_go_with_a_field_or_an_object_are_counted() {
+    let world = World::new().await;
+    let held = world.held_field().await;
+    let other = json!({"name": "other", "label": "Other", "field_type": "text"});
+    let other = world
+        .owner
+        .create_field(
+            NOTE,
+            serde_json::from_value(other).expect("field"),
+            context(),
+        )
+        .await
+        .expect("field");
+    let live = world.add(NOTE, json!({"name": "Live"})).await;
+    let binned = world.add(NOTE, json!({"name": "Old"})).await;
+    world.file(&live, held.id).await;
+    world.removed_file(&live, held.id).await;
+    world.file(&binned, held.id).await;
+    world.file(&live, other.id).await;
+    world.delete(NOTE, &binned).await;
+    let count = |field: Option<&'static str>| world.owner.files_going_with(NOTE, field);
+    assert_eq!(count(Some("custom:held")).await.expect("held"), 3);
+    assert_eq!(count(Some("custom:other")).await.expect("other"), 1);
+    assert_eq!(count(None).await.expect("object"), 4);
+    assert!(matches!(
+        count(Some("custom:none")).await,
+        Err(ObjectError::NotFound)
+    ));
+
+    // One who may delete the field but not read it learns nothing of it.
+    let hide = json!({"expected_version": other.version, "read_permission": "notes.secret.read"});
+    world
+        .owner
+        .update_field(
+            NOTE,
+            "custom:other",
+            serde_json::from_value(hide).expect("update"),
+            context(),
+        )
+        .await
+        .expect("hidden");
+    for field in [Some("custom:other"), None] {
+        assert!(matches!(
+            count(field).await,
+            Err(ObjectError::PermissionDenied)
+        ));
+    }
+    assert_eq!(count(Some("custom:held")).await.expect("held"), 3);
+    let member = ObjectService::new(
+        world.store.clone(),
+        ObjectCaller::new(world.tenant, Uuid::now_v7(), Default::default(), Vec::new()),
+    );
+    for field in [Some("custom:held"), None] {
+        assert!(matches!(
+            member.files_going_with(NOTE, field).await,
+            Err(ObjectError::PermissionDenied)
+        ));
     }
 }

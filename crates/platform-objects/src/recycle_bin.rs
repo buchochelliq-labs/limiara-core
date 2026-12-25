@@ -164,6 +164,8 @@ pub struct PurgeRun {
     after: Option<(DateTime<Utc>, Uuid)>,
     /// Records the pass leaves alone; `None` before they were read.
     held: Option<BTreeSet<Uuid>>,
+    /// See [`PurgeRun::may_have_removed`].
+    pub(crate) may_have_removed: bool,
 }
 
 impl PurgeRun {
@@ -173,7 +175,15 @@ impl PurgeRun {
             batches: 0,
             after: None,
             held: None,
+            may_have_removed: false,
         }
+    }
+
+    /// Whether the last batch of [`ObjectService::purge_own_batch`] removed
+    /// something for good, or was given up or failed when it may have: the
+    /// commit it was making can have been made without its answer.
+    pub fn may_have_removed(&self) -> bool {
+        self.may_have_removed
     }
 
     /// What the run leaves alone, read by [`ObjectService::prepare_purge`].
@@ -197,6 +207,8 @@ impl Default for PurgeRun {
 pub struct PurgeOutcome {
     /// Records removed.
     pub purged: u64,
+    /// Files erased, where the workspace keeps any.
+    pub files: u64,
     /// Transactions that removed records.
     pub batches: u32,
     /// Whether the pass reached the end of what was due; false when it
@@ -428,9 +440,10 @@ pub async fn purge_recycle_bin(
     service.prepare_purge(&mut run).await?;
     let mut outcome = PurgeOutcome::default();
     loop {
-        let (purged, more) = service.purge_batch(cutoff, &mut run).await?;
+        let (purged, files, more) = service.purge_batch(cutoff, &mut run).await?;
         if purged > 0 {
             outcome.purged += purged;
+            outcome.files += files;
             outcome.batches += 1;
         }
         if !more {
@@ -529,19 +542,20 @@ impl ObjectService {
     }
 
     /// One purge transaction: up to [`PURGE_BATCH`] due records, with the
-    /// details that go with them. Returns how many records went and
-    /// whether more may be due.
+    /// details that go with them. Returns how many records and
+    /// files went and whether more may be due.
     async fn purge_batch(
         &self,
         cutoff: DateTime<Utc>,
         run: &mut PurgeRun,
-    ) -> Result<(u64, bool), ObjectError> {
+    ) -> Result<(u64, u64, bool), ObjectError> {
         let mut tx = self.begin().await?;
-        let done = self
+        let (purged, more) = self
             .purge_batch_in(tx.as_mut(), cutoff, run, Utc::now())
             .await?;
+        let files = tx.files_erased();
         tx.commit().await?;
-        Ok(done)
+        Ok((purged, files, more))
     }
 
     /// [`purge_batch`](Self::purge_batch) inside a caller's transaction,

@@ -8,8 +8,8 @@
 //!
 //! - **While there is no date, nothing is purged.** It is set only when the
 //!   page reports that it showed the member the notice, naming every bin
-//!   that holds something, or was in front with nothing to name
-//!   ([`ObjectService::removal_told`]).
+//!   that holds something and every object with files waiting to be erased,
+//!   or was in front with nothing to name ([`ObjectService::removal_told`]).
 //! - **It is [`REMOVAL_NOTICE`] ahead,** the 15 days of the bin and 7 more:
 //!   the largest jump of the clock that goes unnoticed ([`CLOCK_JUMP`]).
 //! - **A jump of the clock sets it again** from the clock's new time: more
@@ -115,6 +115,17 @@ pub struct RemovalBin {
     pub restorable: bool,
 }
 
+/// The files of one object's records that wait to be erased: those a record
+/// stopped holding, and those of a deleted field or of the object itself once
+/// it was deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RemovalFiles {
+    /// The object's API name.
+    pub object: String,
+    pub plural_label: String,
+    pub files: i64,
+}
+
 /// What the page needs to tell the member.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RemovalStatus {
@@ -127,6 +138,9 @@ pub struct RemovalStatus {
     /// The bins the notice names: those holding records that go once the
     /// date comes.
     pub bins: Vec<RemovalBin>,
+    /// The files it names, by object: those erased once the date comes,
+    /// beyond the ones that go with their records.
+    pub files: Vec<RemovalFiles>,
 }
 
 /// Removed files erased per transaction.
@@ -139,7 +153,7 @@ pub enum OwnPurge {
     Held,
     Ran {
         purged: u64,
-        /// Files erased beyond those of the records that went.
+        /// Files erased, those of the records that went included.
         files: u64,
         /// Whether more may be due.
         more: bool,
@@ -204,11 +218,14 @@ impl ObjectService {
         // by then goes on it.
         let before = state.removes_from.map(|date| date - RECYCLE_BIN_RETENTION);
         let bins = tx.removal_bins(before).await?;
+        let files = tx.waiting_files(before).await?;
+        let some = !bins.is_empty() || !files.is_empty();
         Ok(RemovalStatus {
             set: state.removes_from.is_some(),
             removes_from: state.removes_from.unwrap_or_else(|| state.next_date()),
-            notice: !bins.is_empty() && (state.removes_from.is_none() || state.notice_open),
+            notice: some && (state.removes_from.is_none() || state.notice_open),
             bins,
+            files,
         })
     }
 
@@ -220,14 +237,16 @@ impl ObjectService {
         self.removal_status_of(state).await
     }
 
-    /// The page showed the member, in front, a notice naming `bins` (object
-    /// API names), or was in front with none to name. Without a date, that
-    /// sets it, unless a bin holding something was not named: the answer
-    /// then names it, for the page to show. `dismissed` when the member
-    /// closed the notice.
+    /// The page showed the member, in front, a notice naming `bins` and the
+    /// objects whose `files` wait to be erased (object API names), or was in
+    /// front with none to name. Without a date, that sets it, unless a bin
+    /// holding something, or files, were not named: the answer then names
+    /// them, for the page to show. `dismissed` when the member closed the
+    /// notice.
     pub async fn removal_told(
         &self,
         bins: &[String],
+        files: &[String],
         dismissed: bool,
     ) -> Result<RemovalStatus, ObjectError> {
         let mut tx = self.begin().await?;
@@ -236,9 +255,12 @@ impl ObjectService {
             // Under the write lock, so that a plugin turned on meanwhile
             // opens no bin the member was not told about.
             let holding = tx.removal_bins(None).await?;
-            if holding.iter().all(|bin| bins.contains(&bin.object)) {
+            let waiting = tx.waiting_files(None).await?;
+            if holding.iter().all(|bin| bins.contains(&bin.object))
+                && waiting.iter().all(|kept| files.contains(&kept.object))
+            {
                 state.removes_from = Some(state.next_date());
-                state.notice_open = !holding.is_empty();
+                state.notice_open = !holding.is_empty() || !waiting.is_empty();
             }
         }
         if dismissed && state.removes_from.is_some() {
@@ -255,6 +277,7 @@ impl ObjectService {
     /// go with the records, up to [`REMOVED_FILES_BATCH`] of them. Refused for
     /// any other workspace, whose server purges it.
     pub async fn purge_own_batch(&self, run: &mut PurgeRun) -> Result<OwnPurge, ObjectError> {
+        run.may_have_removed = false;
         let mut tx = self.begin().await?;
         let (mut state, mut now) = self.read_removal(tx.as_mut()).await?;
         let due = |state: RemovalState, now| state.removes_from.is_some_and(|date| now >= date);
@@ -269,11 +292,15 @@ impl ObjectService {
             let cutoff = now - RECYCLE_BIN_RETENTION;
             let (purged, more) = self.purge_batch_in(tx.as_mut(), cutoff, run, now).await?;
             // Those of the records that went are erased already.
-            let files = tx.erase_removed_files(cutoff, REMOVED_FILES_BATCH).await?;
+            let removed = tx.erase_removed_files(cutoff, REMOVED_FILES_BATCH).await?;
+            let files = tx.files_erased();
+            // From here an answer that never comes, or an error, does not
+            // say whether the commit was made.
+            run.may_have_removed = purged > 0 || files > 0;
             OwnPurge::Ran {
                 purged,
                 files,
-                more: more || files == u64::from(REMOVED_FILES_BATCH),
+                more: more || removed == u64::from(REMOVED_FILES_BATCH),
             }
         } else {
             OwnPurge::Held
