@@ -119,23 +119,38 @@ fn photo() -> Result<Taken, String> {
     Ok(Taken::Photo(copy()))
 }
 
+/// What stays on the phone when the app ends.
+#[derive(Clone, Default)]
+struct Kept {
+    keys: Arc<MemoryKeys>,
+    local_workspaces: Arc<MemoryLocalWorkspaces>,
+    local_keys: Arc<MemoryLocalKeys>,
+    backup_keys: Arc<platform_device::backup::MemoryBackupKeys>,
+}
+
 struct Phone {
     shell: Shell,
     camera: Arc<Scripted>,
     protection: Arc<Protected>,
+    kept: Kept,
     workspace: String,
     /// The record's path, and the record.
     base: String,
     record: String,
-    _directory: tempfile::TempDir,
+    directory: tempfile::TempDir,
 }
 
 impl Phone {
-    async fn new() -> Self {
-        let directory = tempfile::tempdir().expect("dir");
+    /// The app as it starts.
+    fn start(
+        directory: &std::path::Path,
+        kept: &Kept,
+        camera: &Arc<Scripted>,
+        protection: &Arc<Protected>,
+    ) -> Shell {
         let assets: HashMap<String, Asset> = HashMap::new();
         let controller = Controller::new(
-            directory.path().join("workspaces"),
+            directory.join("workspaces"),
             AppSettings {
                 redirect_uri: "http://127.0.0.1:47185/callback".into(),
                 device_name: "Test".into(),
@@ -143,10 +158,10 @@ impl Phone {
             },
             Services {
                 vault: Arc::new(MemoryVault::default()),
-                keys: Arc::new(MemoryKeys::new()),
-                local_workspaces: Arc::new(MemoryLocalWorkspaces::default()),
-                local_keys: Arc::new(MemoryLocalKeys::default()),
-                backup_keys: Arc::new(platform_device::backup::MemoryBackupKeys::default()),
+                keys: kept.keys.clone(),
+                local_workspaces: kept.local_workspaces.clone(),
+                local_keys: kept.local_keys.clone(),
+                backup_keys: kept.backup_keys.clone(),
                 backup_folders: Arc::new(platform_device::auto_backup::DirectoryFolders),
                 browser: Arc::new(NoBrowser),
                 redirects: Arc::new(
@@ -154,24 +169,44 @@ impl Phone {
                 ),
             },
         );
-        let protection = Arc::new(Protected::default());
         controller.set_file_protection(protection.clone());
         controller.set_signature_images(Arc::new(Signatures));
-        let camera = Arc::new(Scripted::default());
-        let shell = Shell::new(
+        Shell::new(
             controller,
             Arc::new(assets),
-            directory.path().join("demonstration"),
+            directory.join("demonstration"),
         )
-        .with_photos(Photos::new(Some(camera.clone())));
+        .with_photos(Photos::new(Some(camera.clone())))
+    }
+
+    /// The app is closed and opened again, with its workspace.
+    async fn restart(&mut self) {
+        self.shell.controller().shut_down().await;
+        self.shell = Self::start(
+            self.directory.path(),
+            &self.kept,
+            &self.camera,
+            &self.protection,
+        );
+        let open = format!("/api/device/local/{}", self.workspace);
+        self.ok("POST", &open, None).await;
+    }
+
+    async fn new() -> Self {
+        let directory = tempfile::tempdir().expect("dir");
+        let protection = Arc::new(Protected::default());
+        let camera = Arc::new(Scripted::default());
+        let kept = Kept::default();
+        let shell = Self::start(directory.path(), &kept, &camera, &protection);
         let mut phone = Self {
             shell,
             camera,
             protection,
+            kept,
             workspace: String::new(),
             base: String::new(),
             record: String::new(),
-            _directory: directory,
+            directory,
         };
         let made = json!({"name": "Notebook", "owner_name": "Ada"});
         phone.ok("POST", "/api/device/local", Some(made)).await;
@@ -468,7 +503,7 @@ async fn a_photo_outlives_the_page_and_a_lock() {
     let _ = release.send(());
     let mut waiting = Value::Null;
     for _ in 0..500 {
-        waiting = phone.ok("GET", "/api/device/files", None).await;
+        waiting = json!({"waiting": phone.shell.controller().files_waiting()});
         if waiting["waiting"]
             .as_array()
             .is_some_and(|of| !of.is_empty())
@@ -546,6 +581,59 @@ async fn a_photo_whose_workspace_closed_is_told_of_when_it_opens() {
     let told = phone.refused(1).await;
     assert_eq!(told.len(), 1);
     assert_eq!(told[0]["code"], "storage.workspace_locked");
+}
+
+/// The notice stays until the member hides it, also when the app is closed
+/// meanwhile, and does not come back after that.
+#[tokio::test]
+async fn what_was_lost_is_told_of_after_the_app_was_closed() {
+    let mut phone = Phone::new().await;
+    phone
+        .camera
+        .next_ones([Ok(Taken::Unusable(Unusable::TooLarge))]);
+    phone.add("camera").await;
+    let told = phone.refused(1).await;
+    assert_eq!(told.len(), 1);
+    phone.restart().await;
+    assert_eq!(phone.refused(1).await, told);
+    let seen = format!(
+        "/api/device/files/refused/{}",
+        told[0]["file"].as_str().expect("id")
+    );
+    phone.ok("DELETE", &seen, None).await;
+    phone.restart().await;
+    assert!(phone.refused(0).await.is_empty());
+}
+
+/// Refused behind a locked phone: written once it is unlocked.
+#[tokio::test]
+async fn what_was_lost_behind_a_lock_is_kept_after_it() {
+    let mut phone = Phone::new().await;
+    phone
+        .camera
+        .next_ones([Ok(Taken::Unusable(Unusable::NotFetched))]);
+    let place = phone.asked("camera");
+    let place = phone
+        .shell
+        .controller()
+        .photo_place(
+            place["object"].as_str().expect("object"),
+            place["record"].as_str().expect("record"),
+            place["field"].as_str().expect("field"),
+        )
+        .await
+        .expect("place");
+    phone.shell.controller().suspend_local().await;
+    let file = phone
+        .shell
+        .controller()
+        .photo_lost(&place, "photos.not_fetched");
+    phone.shell.controller().resume_local().await;
+    assert_eq!(phone.refused(1).await.len(), 1);
+    phone.restart().await;
+    let told = phone.refused(1).await;
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0]["file"], json!(file));
 }
 
 /// Each photo that is not added has one id, in the answer and in the notice:

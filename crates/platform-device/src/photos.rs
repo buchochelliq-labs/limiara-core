@@ -9,7 +9,7 @@
 //! code an ordinary save goes through, and once more by the save itself.
 
 use crate::app::Controller;
-use crate::file_saves::{FileOnItsWay, FileSaves, FilesOnTheirWay, RefusedFile};
+use crate::file_saves::{telling_code, FileOnItsWay, FileSaves, FilesOnTheirWay};
 use chrono::Utc;
 use http::StatusCode;
 use platform_objects::{
@@ -48,6 +48,12 @@ impl FileProblem {
     /// The problem's stable code.
     pub fn code(&self) -> &str {
         self.body["code"].as_str().unwrap_or_default()
+    }
+
+    /// The engine's own code for the value, if it gave one, which says more
+    /// than that something failed.
+    pub fn telling_code(&self) -> &str {
+        telling_code(&self.body)
     }
 }
 
@@ -111,8 +117,7 @@ impl Controller {
         }
         // Those that wait take their places too.
         let waiting = self
-            .files_on_their_way()
-            .waiting
+            .files_waiting()
             .iter()
             .filter(|one| {
                 target.place() == (one.object.as_str(), one.record.as_str(), one.field.as_str())
@@ -156,34 +161,51 @@ impl Controller {
     /// of until [`Self::refused_file_seen`] says that they were. Whoever
     /// asked for it may be gone, and the shell cannot know: a page that shows
     /// the answer says so by the id this gives.
-    pub fn photo_lost(&self, place: &PhotoPlace, code: &str, errors: Value) -> Uuid {
+    pub fn photo_lost(&self, place: &PhotoPlace, code: &str) -> Uuid {
         let file = Uuid::now_v7();
-        let (object, record, field) = place.target.place();
-        let refused = RefusedFile {
-            file: FileOnItsWay {
-                file,
-                object: object.to_owned(),
-                record: record.to_owned(),
-                field: field.to_owned(),
-                kind: "photo",
-                at: Utc::now(),
-            },
-            code: code.to_owned(),
-            errors,
-        };
-        self.file_saves()
-            .tell(place.engine.caller().tenant_id(), refused);
+        self.file_saves().tell(
+            place.engine.caller().tenant_id(),
+            place.target.refused(file, Utc::now(), code),
+        );
         file
     }
 
-    /// The open workspace's images that wait to be saved, and those refused
-    /// when nobody waited for the answer.
-    pub fn files_on_their_way(&self) -> FilesOnTheirWay {
-        self.file_saves().on_their_way()
+    /// The open workspace's images that wait to be saved.
+    pub fn files_waiting(&self) -> Vec<FileOnItsWay> {
+        self.file_saves().waiting()
+    }
+
+    /// Those, and the images refused when nobody waited for the answer that
+    /// the member may be told of. The files are read for that, so a locked
+    /// workspace answers that it is.
+    pub async fn files_on_their_way(&self) -> Result<FilesOnTheirWay, FileProblem> {
+        let Some(engine) = self.files_engine() else {
+            return Ok(FilesOnTheirWay::default());
+        };
+        match self.file_saves().refused(&engine).await {
+            Ok(refused) => Ok(FilesOnTheirWay {
+                waiting: self.files_waiting(),
+                refused,
+            }),
+            Err(error) => Err(FileProblem::of(NotAdded::Refused(error)).await),
+        }
     }
 
     /// The member saw that this image was refused.
-    pub fn refused_file_seen(&self, file: Uuid) {
-        self.file_saves().refusal_seen(file);
+    pub async fn refused_file_seen(&self, file: Uuid) -> Result<(), FileProblem> {
+        let Some(engine) = self.files_engine() else {
+            return Ok(());
+        };
+        match self.file_saves().refusal_seen(&engine, file).await {
+            Ok(()) => Ok(()),
+            Err(error) => Err(FileProblem::of(NotAdded::Refused(error)).await),
+        }
+    }
+
+    /// The open workspace's engine, if it keeps files.
+    fn files_engine(&self) -> Option<ObjectService> {
+        let bridge = self.bridge()?;
+        let host = bridge.host();
+        host.keeps_files().then(|| host.engine().clone())
     }
 }

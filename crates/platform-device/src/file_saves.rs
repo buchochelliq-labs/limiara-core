@@ -19,16 +19,20 @@
 //!
 //! An image that waits is only in memory, or on disk under a key that is
 //! only in memory: it is lost if the app ends first, as ADR 0055 §7 accepts.
+//!
+//! That one was refused is kept in its workspace until the member hides the
+//! notice. While the workspace is closed or locked it waits here, and is
+//! written when it can be; if the app ends first, nobody is told.
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use platform_objects::file_fields::{Unprepared, SIGNATURE_BYTES_MAX};
 use platform_objects::record_files::{
-    FileError, FileVariant, RecordFileError, RecordFiles, Unsaved,
+    FileError, FileVariant, RecordFileError, RecordFiles, RefusedImage, Unsaved, REFUSED_FILES_MAX,
 };
 use platform_objects::{
     AcceptedFile, CleanImage, FieldType, FileDetails, FileSave, FileTarget, ImageRefused,
-    MutationContext, ObjectService,
+    MutationContext, ObjectError, ObjectService,
 };
 use platform_objects_http::{not_added, FileKeeper, NotAdded, SignatureUpload};
 use serde::Serialize;
@@ -48,8 +52,6 @@ const WAITING_MAX: usize = 20;
 /// fill the memory nor take this one's whole room at once.
 const WAITING_TOTAL_MAX: usize = 2 * WAITING_MAX;
 
-/// The most refusals kept for the member to see, the last ones.
-const REFUSED_MAX: usize = 100;
 /// More than a refusal's problem ever takes.
 const REFUSAL_BYTES_MAX: usize = 64 * 1024;
 
@@ -86,18 +88,35 @@ pub struct FileOnItsWay {
 }
 
 /// One that was refused when nobody waited for the answer, or perhaps
-/// nobody: a photo's asker says that it heard. Its image is gone, so the member is told until they say they saw it.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// nobody: a photo's asker says that it heard. Its image is gone, so the
+/// member is told until they say they saw it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RefusedFile {
     #[serde(flatten)]
     pub file: FileOnItsWay,
-    /// The refusal, as the file routes answer it.
+    /// The refusal's most telling code.
     pub code: String,
-    pub errors: Value,
+}
+
+/// The one word the page and the routes have for a file of this field.
+pub(crate) fn kind_of(field: FieldType) -> &'static str {
+    match field {
+        FieldType::Signature => "signature",
+        _ => "photo",
+    }
+}
+
+/// The most telling code of a problem: the engine's own for a value, else
+/// the problem's.
+pub(crate) fn telling_code(problem: &Value) -> &str {
+    problem["errors"][0]["code"]
+        .as_str()
+        .or_else(|| problem["code"].as_str())
+        .unwrap_or_default()
 }
 
 /// The open workspace's images that are not in their records.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct FilesOnTheirWay {
     pub waiting: Vec<FileOnItsWay>,
     pub refused: Vec<RefusedFile>,
@@ -106,6 +125,7 @@ pub struct FilesOnTheirWay {
 struct Waiting {
     workspace: Uuid,
     file: Uuid,
+    target: FileTarget,
     on_its_way: FileOnItsWay,
     /// Locked through each try, so two never run at once.
     step: tokio::sync::Mutex<Step>,
@@ -140,8 +160,9 @@ struct State {
     open: Option<(Uuid, RecordFiles)>,
     /// In the order they came, those of a closed workspace too.
     waiting: Vec<Arc<Waiting>>,
-    /// Refused with nobody waiting for the answer, by workspace.
-    refused: Vec<(Uuid, RefusedFile)>,
+    /// Refused with nobody waiting for the answer, by workspace, until its
+    /// database has them.
+    refused: Vec<(Uuid, RefusedImage)>,
     tasks: Vec<JoinHandle<()>>,
     /// The retry under way.
     retrying: Option<AbortHandle>,
@@ -159,6 +180,9 @@ pub(crate) struct FileSaves {
     /// One for each thread that makes one, until it ends.
     cleaners: Arc<Semaphore>,
     clean_wait: Duration,
+    /// Held while refusals are written or one is forgotten, so that none
+    /// is written after it was seen.
+    refusals: tokio::sync::Mutex<()>,
     /// The workspace changed since its last automatic backup.
     changed: Arc<AtomicBool>,
 }
@@ -171,6 +195,7 @@ impl FileSaves {
             cleaning: tokio::sync::Mutex::default(),
             cleaners: Arc::new(Semaphore::new(CLEANERS_MAX)),
             clean_wait: CLEAN_WAIT,
+            refusals: tokio::sync::Mutex::default(),
             changed,
         }
     }
@@ -192,12 +217,12 @@ impl FileSaves {
     /// The workspace is closing: no save starts, and none is left when this
     /// answers. Those not finished keep their images.
     pub(crate) async fn close(&self) {
-        let tasks = {
+        let (open, tasks) = {
             let mut state = self.state();
-            state.open = None;
+            let open = state.open.take();
             state.retrying = None;
             state.again = false;
-            std::mem::take(&mut state.tasks)
+            (open, std::mem::take(&mut state.tasks))
         };
         let until = tokio::time::Instant::now() + CLOSE_WAIT;
         for mut task in tasks {
@@ -205,6 +230,11 @@ impl FileSaves {
                 task.abort();
                 let _ = task.await;
             }
+        }
+        // What is not written now is when it opens again.
+        if let Some((workspace, files)) = open {
+            let writing = self.write_refused(workspace, &files);
+            let _ = tokio::time::timeout(CLOSE_WAIT, writing).await;
         }
     }
 
@@ -217,34 +247,70 @@ impl FileSaves {
         state.refused.retain(|(refused, _)| *refused != workspace);
     }
 
-    /// The open workspace's images that wait, and those refused meanwhile.
-    pub(crate) fn on_their_way(&self) -> FilesOnTheirWay {
+    /// The open workspace's images that wait.
+    pub(crate) fn waiting(&self) -> Vec<FileOnItsWay> {
         let state = self.state();
         let Some((open, _)) = &state.open else {
-            return FilesOnTheirWay::default();
+            return Vec::new();
         };
         let waiting = state.waiting.iter().filter(|one| one.workspace == *open);
-        let refused = state.refused.iter().filter(|(of, _)| of == open);
-        FilesOnTheirWay {
-            waiting: waiting.map(|one| one.on_its_way.clone()).collect(),
-            refused: refused.map(|(_, one)| one.clone()).collect(),
-        }
+        waiting.map(|one| one.on_its_way.clone()).collect()
+    }
+
+    /// The workspace's refusals that its database does not have yet.
+    fn unwritten(&self, workspace: Uuid) -> Vec<RefusedImage> {
+        let state = self.state();
+        let refused = state.refused.iter().filter(|(of, _)| *of == workspace);
+        refused.map(|(_, one)| one.clone()).collect()
+    }
+
+    /// The images refused, as far as the caller may be told of them.
+    pub(crate) async fn refused(
+        &self,
+        engine: &ObjectService,
+    ) -> Result<Vec<RefusedFile>, ObjectError> {
+        let unwritten = self.unwritten(engine.caller().tenant_id());
+        let refused = engine.refused_files(&unwritten).await?;
+        Ok(refused
+            .into_iter()
+            .map(|one| RefusedFile {
+                file: FileOnItsWay {
+                    file: one.id,
+                    object: one.object,
+                    record: one.record,
+                    field: one.field,
+                    kind: kind_of(one.kind),
+                    at: one.at,
+                },
+                code: one.code,
+            })
+            .collect())
     }
 
     /// The member saw that this image was refused.
-    pub(crate) fn refusal_seen(&self, file: Uuid) {
-        let mut state = self.state();
-        let Some((open, _)) = state.open.clone() else {
-            return;
-        };
-        state
+    pub(crate) async fn refusal_seen(
+        &self,
+        engine: &ObjectService,
+        file: Uuid,
+    ) -> Result<(), ObjectError> {
+        let _turn = self.refusals.lock().await;
+        let workspace = engine.caller().tenant_id();
+        let unwritten = self.unwritten(workspace);
+        if engine.refused_file_seen(file, &unwritten).await? {
+            self.written(workspace, file);
+        }
+        Ok(())
+    }
+
+    fn written(&self, workspace: Uuid, file: Uuid) {
+        self.state()
             .refused
-            .retain(|(of, one)| *of != open || one.file.file != file);
+            .retain(|(of, one)| *of != workspace || one.id != file);
     }
 
     /// Keeps a refusal that nobody waited for. Anything else is no refusal:
     /// the image is saved, or waits.
-    async fn note_refusal(&self, waiting: &Waiting, error: NotAdded) {
+    async fn note_refusal(self: &Arc<Self>, waiting: &Waiting, error: NotAdded) {
         if matches!(error, NotAdded::Kept { .. }) {
             return;
         }
@@ -254,22 +320,43 @@ impl FileSaves {
             .ok()
             .and_then(|body| serde_json::from_slice(&body).ok())
             .unwrap_or_default();
-        self.tell(
-            waiting.workspace,
-            RefusedFile {
-                file: waiting.on_its_way.clone(),
-                code: body["code"].as_str().unwrap_or_default().to_owned(),
-                errors: body["errors"].clone(),
-            },
-        );
+        let refused =
+            waiting
+                .target
+                .refused(waiting.file, waiting.on_its_way.at, telling_code(&body));
+        self.tell(waiting.workspace, refused);
     }
 
     /// Keeps a refusal of the workspace, open or not, until it is seen.
-    pub(crate) fn tell(&self, workspace: Uuid, refused: RefusedFile) {
+    pub(crate) fn tell(self: &Arc<Self>, workspace: Uuid, refused: RefusedImage) {
         let mut state = self.state();
         state.refused.push((workspace, refused));
-        let over = state.refused.len().saturating_sub(REFUSED_MAX);
+        let over = state.refused.len().saturating_sub(REFUSED_FILES_MAX);
         state.refused.drain(..over);
+        self.start_writing(&mut state);
+    }
+
+    /// Writes the open workspace's refusals, if there are any.
+    fn start_writing(self: &Arc<Self>, state: &mut State) {
+        let Some((workspace, files)) = state.open.clone() else {
+            return;
+        };
+        if state.refused.iter().any(|(of, _)| *of == workspace) {
+            let me = self.clone();
+            let task = tokio::spawn(async move { me.write_refused(workspace, &files).await });
+            track(&mut state.tasks, task);
+        }
+    }
+
+    async fn write_refused(&self, workspace: Uuid, files: &RecordFiles) {
+        let _turn = self.refusals.lock().await;
+        for refused in self.unwritten(workspace) {
+            if let Err(error) = files.keep_refusal(&refused).await {
+                tracing::warn!(%error, "a refused image is noted later");
+                return;
+            }
+            self.written(workspace, refused.id);
+        }
     }
 
     /// Tries the open workspace's images again, in the order they came. While
@@ -277,6 +364,7 @@ impl FileSaves {
     /// passed by before an unlock is tried again after it.
     pub(crate) fn retry(self: &Arc<Self>) {
         let mut state = self.state();
+        self.start_writing(&mut state);
         let Some((workspace, _)) = &state.open else {
             return;
         };
@@ -297,7 +385,7 @@ impl FileSaves {
         track(&mut state.tasks, task);
     }
 
-    async fn retry_all(&self) {
+    async fn retry_all(self: &Arc<Self>) {
         loop {
             let (files, again) = {
                 let mut state = self.state();
@@ -329,7 +417,7 @@ impl FileSaves {
         }
     }
 
-    async fn try_again(&self, files: &RecordFiles, waiting: &Waiting, step: &mut Step) {
+    async fn try_again(self: &Arc<Self>, files: &RecordFiles, waiting: &Waiting, step: &mut Step) {
         // Saved, refused or forgotten since the list was made.
         let waits = self
             .state()
@@ -432,15 +520,13 @@ impl FileSaves {
             let waiting = Arc::new(Waiting {
                 workspace,
                 file,
+                target: target.clone(),
                 on_its_way: FileOnItsWay {
                     file,
                     object: object.to_owned(),
                     record: record.to_owned(),
                     field: field.to_owned(),
-                    kind: match target.kind() {
-                        FieldType::Signature => "signature",
-                        _ => "photo",
-                    },
+                    kind: kind_of(target.kind()),
                     at,
                 },
                 step: tokio::sync::Mutex::new(step),
@@ -759,6 +845,15 @@ mod tests {
             }
         }
 
+        async fn refused(&self) -> Vec<RefusedFile> {
+            self.saves.refused(&self.engine).await.expect("refused")
+        }
+
+        async fn seen(&self, file: Uuid) {
+            let seen = self.saves.refusal_seen(&self.engine, file).await;
+            seen.expect("seen");
+        }
+
         async fn target(&self) -> FileTarget {
             self.engine
                 .file_target(NOTE, &self.note, PICTURES)
@@ -884,22 +979,22 @@ mod tests {
         let target = device.target().await;
         device.databases.suspend().await;
         let _ = device.add(target, "photo").await;
-        let waiting = device.saves.on_their_way();
-        assert_eq!(waiting.waiting.len(), 1);
-        assert_eq!(waiting.waiting[0].kind, "photo");
+        let waiting = device.saves.waiting();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].kind, "photo");
         assert_eq!(
             (
-                waiting.waiting[0].object.as_str(),
-                waiting.waiting[0].record.as_str(),
-                waiting.waiting[0].field.as_str()
+                waiting[0].object.as_str(),
+                waiting[0].record.as_str(),
+                waiting[0].field.as_str()
             ),
             (NOTE, device.note.as_str(), PICTURES)
         );
-        assert!(waiting.refused.is_empty());
         device.databases.resume().await;
         device.saves.retry();
         device.settled().await;
-        assert_eq!(device.saves.on_their_way(), FilesOnTheirWay::default());
+        assert!(device.saves.waiting().is_empty());
+        assert!(device.refused().await.is_empty());
 
         let mark = device
             .engine
@@ -922,24 +1017,58 @@ mod tests {
         device.saves.retry();
         device.settled().await;
         assert_eq!(device.signed().await, Some(kept[0]));
-        let told = device.saves.on_their_way();
-        assert!(told.waiting.is_empty());
-        assert_eq!(told.refused.len(), 1);
-        assert_eq!(told.refused[0].file.file, kept[1]);
-        assert_eq!(told.refused[0].file.kind, "signature");
-        assert_eq!(told.refused[0].code, "records.signature_changed");
+        let told = device.refused().await;
+        assert!(device.saves.waiting().is_empty());
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].file.file, kept[1]);
+        assert_eq!(told[0].file.kind, "signature");
+        assert_eq!(told[0].code, "records.signature_changed");
 
-        // Of no concern to another workspace, and there again in its own.
+        // Written as the workspace closes, and there when it opens again.
         device.saves.close().await;
-        device.saves.open(Uuid::now_v7(), device.files.clone());
-        device.saves.refusal_seen(kept[1]);
-        assert!(device.saves.on_their_way().refused.is_empty());
-        device.saves.close().await;
+        assert!(device.saves.state().refused.is_empty());
         device.saves.open(device.workspace, device.files.clone());
-        assert_eq!(device.saves.on_their_way(), told);
-        device.saves.refusal_seen(kept[1]);
-        assert!(device.saves.on_their_way().refused.is_empty());
+        assert_eq!(device.refused().await, told);
+        device.seen(kept[1]).await;
+        assert!(device.refused().await.is_empty());
         device.saves.close().await;
+        device.databases.close_all().await;
+    }
+
+    /// Refused while its workspace is closed: it waits in memory, only so
+    /// many of them, and goes with the workspace when that is deleted.
+    #[tokio::test]
+    async fn a_refusal_waits_for_its_workspace_and_is_written_when_it_opens() {
+        let device = Device::new().await;
+        let target = device.target().await;
+        let one = |at: usize| {
+            let at = Utc::now() + chrono::TimeDelta::seconds(at as i64);
+            target.refused(Uuid::now_v7(), at, "photos.not_fetched")
+        };
+        device.saves.close().await;
+        for at in 0..=REFUSED_FILES_MAX {
+            device.saves.tell(device.workspace, one(at));
+        }
+        assert_eq!(device.saves.unwritten(device.workspace).len(), 100);
+        device.saves.open(device.workspace, device.files.clone());
+        for _ in 0..500 {
+            if device.saves.unwritten(device.workspace).is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(device.saves.unwritten(device.workspace).is_empty());
+        assert_eq!(device.refused().await.len(), 100);
+
+        // Seen before it could be written: it is not written after that.
+        device.saves.close().await;
+        let late = one(500);
+        device.saves.tell(device.workspace, late.clone());
+        device.seen(late.id).await;
+        assert!(device.saves.unwritten(device.workspace).is_empty());
+        device.saves.tell(device.workspace, late);
+        device.saves.forget(device.workspace);
+        assert!(device.saves.unwritten(device.workspace).is_empty());
         device.databases.close_all().await;
     }
 
@@ -959,53 +1088,17 @@ mod tests {
         let _ = signing.await;
         device.open_gate();
         for _ in 0..500 {
-            if !device.saves.on_their_way().refused.is_empty() {
+            if !device.refused().await.is_empty() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let refused = device.saves.on_their_way().refused;
+        let refused = device.refused().await;
         assert_eq!(refused.len(), 1);
-        assert_eq!(refused[0].errors[0]["code"], "files.image_invalid");
+        assert_eq!(refused[0].code, "files.image_invalid");
         // One the page was told of is not told twice.
         assert!(matches!(device.sign(b"broken").await, Err(NotAdded::Image)));
-        assert_eq!(device.saves.on_their_way().refused.len(), 1);
-        // The last ones are kept, and no more of them.
-        {
-            let mut state = device.saves.state();
-            let one = state.refused[0].clone();
-            state.refused = vec![one; REFUSED_MAX];
-        }
-        let waiting = Waiting {
-            workspace: device.workspace,
-            file: Uuid::nil(),
-            on_its_way: FileOnItsWay {
-                file: Uuid::nil(),
-                ..refused[0].file.clone()
-            },
-            step: tokio::sync::Mutex::new(Step::Ready(Box::new(
-                device
-                    .engine
-                    .new_file(
-                        &device.files,
-                        device.target().await,
-                        CleanImage::photo(vec![0xFF, 0xD8, 0xFF], vec![0xFF, 0xD8, 0xFF], (1, 1))
-                            .expect("photo"),
-                        FileDetails::Photo {
-                            source: PhotoSource::Camera,
-                            caption: None,
-                        },
-                        context(),
-                    )
-                    .expect("save"),
-            ))),
-        };
-        device.saves.note_refusal(&waiting, NotAdded::Image).await;
-        let kept = device.saves.on_their_way().refused;
-        assert_eq!(kept.len(), REFUSED_MAX);
-        assert_eq!(kept[REFUSED_MAX - 1].file.file, Uuid::nil());
-        device.saves.forget(device.workspace);
-        assert!(device.saves.on_their_way().refused.is_empty());
+        assert_eq!(device.refused().await.len(), 1);
         device.saves.close().await;
         device.databases.close_all().await;
     }

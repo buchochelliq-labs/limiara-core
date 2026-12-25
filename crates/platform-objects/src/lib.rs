@@ -116,7 +116,7 @@ pub use drafts::{
 pub use field_security::{FieldAccess, FieldSecurity, FIELD_NOT_WRITABLE};
 pub use file_fields::{
     AcceptedFile, ChangedAfterSigning, CleanImage, FileDetails, FileSave, FileTarget, ImageRefused,
-    PhotoSource, RemovedFile, Unprepared,
+    PhotoSource, RefusedFile, RemovedFile, Unprepared,
 };
 pub use guided_creates::{
     PluginGuidedCreateIssue, ResolvedCreateOption, ResolvedCreateRecord, ResolvedGuidedCreate,

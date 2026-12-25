@@ -5,7 +5,7 @@ use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use platform_objects::file_fields::{
     SHOWN_VERSION_INVALID, SIGNATURE_CHANGED, SIGNATURE_NOT_RESTORED, TOO_MANY_FILES,
 };
-use platform_objects::record_files::{RecordFiles, Unsaved};
+use platform_objects::record_files::{RecordFiles, RefusedImage, Unsaved, REFUSED_FILES_MAX};
 use platform_objects::service::{ListRecords, FILE_FIELDS_UNAVAILABLE};
 use platform_objects::store::{SqliteObjectStore, SQLITE_MIGRATIONS};
 use platform_objects::*;
@@ -2097,7 +2097,9 @@ async fn an_upgrade_keeps_the_rows_that_are_there() {
             "ALTER TABLE record_files DROP COLUMN reference",
             "ALTER TABLE record_history DROP COLUMN version",
             "ALTER TABLE record_activity DROP COLUMN unrecorded",
-            "DELETE FROM migration_ledger WHERE id LIKE '0082_%' OR id LIKE '0083_%'",
+            "DROP TABLE refused_files",
+            "DELETE FROM migration_ledger WHERE id LIKE '0082_%' OR id LIKE '0083_%' \
+               OR id LIKE '0084_%'",
         ] {
             sqlx::query(sql).execute(&pool).await.expect(sql);
         }
@@ -2140,4 +2142,179 @@ async fn an_upgrade_keeps_the_rows_that_are_there() {
         .expect("saved");
     assert_eq!(world.removed(&note, PHOTOS).await.len(), 1);
     assert_eq!(world.changed(&note).await, [PHOTOS, "custom:text"]);
+}
+
+/// An image of the note's that could not be saved, `at` this many days.
+async fn refused(world: &World, note: &Record, field: &str, at: i64) -> RefusedImage {
+    world
+        .owner
+        .file_target(NOTE, &note.public_id, field)
+        .await
+        .expect("target")
+        .refused(Uuid::now_v7(), day(at), "files.image_invalid")
+}
+
+async fn told(engine: &ObjectService, more: &[RefusedImage]) -> Vec<Uuid> {
+    let told = engine.refused_files(more).await.expect("refused");
+    told.iter().map(|one| one.id).collect()
+}
+
+/// Kept in the workspace's own file as ids, when and why, and nothing else;
+/// told of until it is seen, a deleted record's too.
+#[tokio::test]
+async fn an_image_that_could_not_be_saved_is_told_of_until_it_is_seen() {
+    let world = World::new().await;
+    let note = world.note().await;
+    let photo = refused(&world, &note, PHOTOS, 1).await;
+    let mark = refused(&world, &note, SIGNATURE, 0).await;
+    for one in [&photo, &mark, &photo] {
+        world.files.keep_refusal(one).await.expect("kept");
+    }
+    let all = world.owner.refused_files(&[]).await.expect("refused");
+    assert_eq!(all.len(), 2);
+    assert_eq!(
+        all[1],
+        RefusedFile {
+            id: photo.id,
+            object: NOTE.into(),
+            record: note.public_id.clone(),
+            field: PHOTOS.into(),
+            kind: FieldType::Photos,
+            at: day(1),
+            code: "files.image_invalid".into(),
+        }
+    );
+    assert_eq!((all[0].id, all[0].kind), (mark.id, FieldType::Signature));
+    let columns = world
+        .rows("pragma_table_info('refused_files')", "name")
+        .await;
+    assert_eq!(
+        columns,
+        ["tenant_id", "id", "record_id", "field_id", "at", "code"]
+    );
+
+    let version = world.read(&note).await.version;
+    world
+        .owner
+        .delete_record(NOTE, &note.public_id, version, context())
+        .await
+        .expect("deleted");
+    assert_eq!(told(&world.owner, &[]).await, [mark.id, photo.id]);
+    assert!(world
+        .owner
+        .refused_file_seen(photo.id, &[])
+        .await
+        .expect("seen"));
+    assert_eq!(told(&world.owner, &[]).await, [mark.id]);
+
+    // The purge takes the record's, and one that comes after it is not kept.
+    let budget = std::time::Duration::from_secs(60);
+    purge_recycle_bin(world.store.clone(), world.tenant, day(30), budget)
+        .await
+        .expect("purged");
+    world.files.keep_refusal(&photo).await.expect("not kept");
+    assert!(world.rows("refused_files", "id").await.is_empty());
+    assert!(told(&world.owner, &[photo]).await.is_empty());
+}
+
+/// The last hundred, and no code longer than any there is.
+#[tokio::test]
+async fn only_so_many_refused_images_are_kept() {
+    let world = World::new().await;
+    let note = world.note().await;
+    let first = refused(&world, &note, PHOTOS, 0).await;
+    let mut all = Vec::new();
+    for at in 0..=REFUSED_FILES_MAX as i64 {
+        let one = RefusedImage {
+            id: Uuid::now_v7(),
+            at: day(at),
+            code: "x".repeat(5_000),
+            ..first.clone()
+        };
+        world.files.keep_refusal(&one).await.expect("kept");
+        all.push(one.id);
+    }
+    assert_eq!(told(&world.owner, &[]).await, all[1..]);
+    let codes = world.rows("refused_files", "code").await;
+    assert!(codes.iter().all(|code| code.len() == 100));
+}
+
+/// Nobody hears of a record or a field they may not read, nor hides its
+/// notice, whether the workspace has it yet or not.
+#[tokio::test]
+async fn a_refused_image_is_told_of_only_to_who_may_read_its_record_and_field() {
+    let world = World::new().await;
+    let note = world.note().await;
+    let one = refused(&world, &note, PHOTOS, 0).await;
+    let late = refused(&world, &note, PHOTOS, 1).await;
+    world.files.keep_refusal(&one).await.expect("kept");
+    let more = [late.clone(), one.clone()];
+    assert_eq!(told(&world.owner, &more).await, [one.id, late.id]);
+    let reader = world.member(&[RECORDS_MODIFY_ALL_PERMISSION]);
+    assert_eq!(told(&reader, &more).await, [one.id, late.id]);
+    let stranger = world.member(&[]);
+    assert!(told(&stranger, &more).await.is_empty());
+
+    let (object, _) = world.owner.describe(NOTE).await.expect("object");
+    let version = object.field(PHOTOS).expect("field").version;
+    let read = json!({"expected_version": version, "read_permission": "notes.held.read"});
+    world
+        .owner
+        .update_field(NOTE, PHOTOS, from(read), context())
+        .await
+        .expect("read permission");
+    for engine in [&reader, &stranger] {
+        assert!(told(engine, &more).await.is_empty());
+        for id in [one.id, late.id] {
+            let seen = engine.refused_file_seen(id, &more).await.expect("answer");
+            assert!(!seen);
+        }
+    }
+    assert_eq!(world.rows("refused_files", "id").await.len(), 1);
+}
+
+/// A detail goes to the recycle bin with its master, and is still told of.
+#[tokio::test]
+async fn a_refused_image_of_a_detail_is_told_of_with_its_master_deleted() {
+    let world = World::new().await;
+    let note = world.note().await;
+    let made = json!({"name": "part", "label": "Part", "plural_label": "Parts"});
+    world
+        .owner
+        .create_object(from(made), context())
+        .await
+        .expect("object");
+    for field in [
+        json!({"name": "note", "label": "Note", "field_type": "master_detail",
+            "reference_object": NOTE}),
+        json!({"name": "pictures", "label": "Pictures", "field_type": "photos"}),
+    ] {
+        world
+            .owner
+            .create_field("custom:part", from(field), context())
+            .await
+            .expect("field");
+    }
+    let values = json!({"name": "A part", "custom:note": note.public_id});
+    let part = world
+        .owner
+        .create_record("custom:part", &body(values), context())
+        .await
+        .expect("part");
+    let one = world
+        .owner
+        .file_target("custom:part", &part.public_id, PHOTOS)
+        .await
+        .expect("target")
+        .refused(Uuid::now_v7(), day(0), "photos.not_fetched");
+    world.files.keep_refusal(&one).await.expect("kept");
+    let version = world.read(&note).await.version;
+    world
+        .owner
+        .delete_record(NOTE, &note.public_id, version, context())
+        .await
+        .expect("deleted");
+    assert_eq!(told(&world.owner, &[]).await, [one.id]);
+    let stranger = world.member(&[]);
+    assert!(told(&stranger, &[]).await.is_empty());
 }

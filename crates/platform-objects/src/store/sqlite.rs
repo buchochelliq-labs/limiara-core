@@ -6,7 +6,7 @@ use super::{BinEntry, BinMaster, BinRecord, ObjectStore, ObjectTx};
 use crate::query::bin::{self, BinPlan, BinScope};
 use crate::query::plan::{AggregatePlan, Cell, CellKind, Param, RecordPlan};
 use crate::query::sql::{self, Dialect, Rendered};
-use crate::record_files::RecordFile;
+use crate::record_files::{RecordFile, RefusedImage};
 use crate::values::name_key;
 use crate::{
     AccessFlags, ActivityKind, ChangeKind, DefinitionStatus, DeleteBehaviour, FieldDefinition,
@@ -6296,6 +6296,7 @@ impl ObjectTx for SqliteObjectTx {
                 "DELETE FROM record_shares WHERE tenant_id = ?1 AND record_id = ?2",
                 "DELETE FROM record_history WHERE tenant_id = ?1 AND record_id = ?2",
                 "DELETE FROM record_activity WHERE tenant_id = ?1 AND record_id = ?2",
+                "DELETE FROM refused_files WHERE tenant_id = ?1 AND record_id = ?2",
                 "DELETE FROM replica_versions WHERE tenant_id = ?1 AND record_id = ?2",
                 "DELETE FROM replica_pending_references WHERE tenant_id = ?1 AND record_id = ?2",
                 "DELETE FROM replica_bases WHERE tenant_id = ?1 AND record_id = ?2",
@@ -7286,6 +7287,7 @@ impl ObjectTx for SqliteObjectTx {
             "DELETE FROM record_shares WHERE tenant_id = ?1 AND record_id = ?2",
             "DELETE FROM record_history WHERE tenant_id = ?1 AND record_id = ?2",
             "DELETE FROM record_activity WHERE tenant_id = ?1 AND record_id = ?2",
+            "DELETE FROM refused_files WHERE tenant_id = ?1 AND record_id = ?2",
             "DELETE FROM replica_versions WHERE tenant_id = ?1 AND record_id = ?2",
             "DELETE FROM replica_pending_references WHERE tenant_id = ?1 AND record_id = ?2",
             "DELETE FROM replica_bases WHERE tenant_id = ?1 AND record_id = ?2",
@@ -7697,6 +7699,67 @@ impl ObjectTx for SqliteObjectTx {
         .fetch_all(&mut *self.tx)
         .await?;
         self.erase_after_commit(erased)
+    }
+
+    async fn add_refused_file(
+        &mut self,
+        refused: &RefusedImage,
+        most: usize,
+    ) -> Result<(), ObjectError> {
+        sqlx::query(
+            "INSERT INTO refused_files (tenant_id, id, record_id, field_id, at, code) \
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6 \
+             WHERE EXISTS (SELECT 1 FROM records WHERE tenant_id = ?1 AND id = ?3) \
+             ON CONFLICT (tenant_id, id) DO NOTHING",
+        )
+        .bind(&self.tenant)
+        .bind(refused.id.to_string())
+        .bind(refused.record_id.to_string())
+        .bind(refused.field_id.to_string())
+        .bind(timestamp(refused.at))
+        .bind(&refused.code)
+        .execute(&mut *self.tx)
+        .await?;
+        sqlx::query(
+            "DELETE FROM refused_files WHERE tenant_id = ?1 AND id IN (SELECT id \
+               FROM refused_files WHERE tenant_id = ?1 ORDER BY at DESC, id DESC \
+               LIMIT -1 OFFSET ?2)",
+        )
+        .bind(&self.tenant)
+        .bind(i64::try_from(most).map_err(|_| ObjectError::Invariant)?)
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn refused_files(&mut self) -> Result<Vec<RefusedImage>, ObjectError> {
+        let rows = sqlx::query(
+            "SELECT id, record_id, field_id, at, code FROM refused_files \
+             WHERE tenant_id = ?1 ORDER BY at, id",
+        )
+        .bind(&self.tenant)
+        .fetch_all(&mut *self.tx)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(RefusedImage {
+                    id: uuid(row, "id")?,
+                    record_id: uuid(row, "record_id")?,
+                    field_id: uuid(row, "field_id")?,
+                    at: time(row, "at")?,
+                    code: row.try_get("code")?,
+                })
+            })
+            .collect()
+    }
+
+    async fn forget_refused_file(&mut self, id: Uuid) -> Result<(), ObjectError> {
+        sqlx::query("DELETE FROM refused_files WHERE tenant_id = ?1 AND id = ?2")
+            .bind(&self.tenant)
+            .bind(id.to_string())
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(())
     }
 
     async fn forget_erased_files(&mut self) -> Result<u64, ObjectError> {

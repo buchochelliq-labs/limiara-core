@@ -143,10 +143,13 @@ impl Photos {
     ) -> Response<Vec<u8>> {
         let path = request.uri().path();
         match (path, request.method()) {
-            (FILES_PATH, &Method::GET) => {
-                let files = serde_json::to_value(controller.files_on_their_way());
-                crate::json_response(StatusCode::OK, &files.unwrap_or_default())
-            }
+            (FILES_PATH, &Method::GET) => match controller.files_on_their_way().await {
+                Ok(files) => crate::json_response(
+                    StatusCode::OK,
+                    &serde_json::to_value(files).unwrap_or_default(),
+                ),
+                Err(refused) => crate::json_response(refused.status, &refused.body),
+            },
             (PHOTOS_PATH, &Method::GET) => self.available().await,
             (PHOTOS_PATH, &Method::POST) => self.add(controller, request, saved).await,
             (PHOTOS_PATH | FILES_PATH, _) => crate::plain(StatusCode::METHOD_NOT_ALLOWED),
@@ -156,8 +159,10 @@ impl Photos {
                     .and_then(|file| Uuid::parse_str(file).ok());
                 match file {
                     Some(file) if method == Method::DELETE => {
-                        controller.refused_file_seen(file);
-                        crate::plain(StatusCode::NO_CONTENT)
+                        match controller.refused_file_seen(file).await {
+                            Ok(()) => crate::plain(StatusCode::NO_CONTENT),
+                            Err(refused) => crate::json_response(refused.status, &refused.body),
+                        }
                     }
                     Some(_) => crate::plain(StatusCode::METHOD_NOT_ALLOWED),
                     None => crate::plain(StatusCode::NOT_FOUND),
@@ -293,7 +298,7 @@ async fn choose(
             // This one failed, and those after it may not.
             Err(error) => {
                 eprintln!("reading a chosen photo failed: {error}");
-                outcome.not_added(controller, place, "photos.failed", Value::Null);
+                outcome.not_added(controller, place, "photos.failed");
             }
         }
     }
@@ -303,14 +308,8 @@ async fn choose(
 impl Outcome {
     /// The photo is lost. The notice tells of it until a page that showed
     /// this answer says so, by its id: the page may be gone.
-    fn not_added(
-        &mut self,
-        controller: &Controller,
-        place: &PhotoPlace,
-        code: &str,
-        errors: Value,
-    ) {
-        let file = controller.photo_lost(place, code, errors);
+    fn not_added(&mut self, controller: &Controller, place: &PhotoPlace, code: &str) {
+        let file = controller.photo_lost(place, code);
         self.not_added.push(json!({"code": code, "file": file}));
     }
 
@@ -344,7 +343,7 @@ impl Outcome {
         };
         let clean = match clean {
             Ok(clean) => clean,
-            Err(code) => return self.not_added(controller, place, code, Value::Null),
+            Err(code) => return self.not_added(controller, place, code),
         };
         match controller.add_photo(place, clean, source).await {
             Ok(file) => {
@@ -360,14 +359,7 @@ impl Outcome {
             self.kept.push(refused.body["kept"].clone());
             return;
         }
-        // The engine's own code, which says more than that something failed.
-        let first = refused.body["errors"][0]["code"].as_str();
-        self.not_added(
-            controller,
-            place,
-            first.unwrap_or_else(|| refused.code()),
-            refused.body["errors"].clone(),
-        );
+        self.not_added(controller, place, refused.telling_code());
     }
 
     fn answer(self, cancelled: bool) -> Response<Vec<u8>> {

@@ -5,7 +5,7 @@
 //! conformance suite.
 
 use crate::query::plan::{AggregatePlan, Cell, RecordPlan};
-use crate::record_files::{RecordFile, FILES_UNAVAILABLE};
+use crate::record_files::{RecordFile, RefusedImage, FILES_UNAVAILABLE};
 use crate::{
     AccessFlags, FieldDefinition, GranteeKind, HistoryEntry, ObjectDefinition, ObjectError, Record,
     RecordActivity, RecordChange, RecordIndex, RecordQuery, RecordShare, RolePermission,
@@ -1348,6 +1348,23 @@ pub trait ObjectTx: Send {
     /// Erases the files whose record is gone. Returns how many.
     async fn erase_files_without_record(&mut self) -> Result<u64, ObjectError> {
         Ok(0)
+    }
+    /// Keeps that an image was refused, unless its record is purged, and the
+    /// last `most` of them.
+    async fn add_refused_file(
+        &mut self,
+        _refused: &RefusedImage,
+        _most: usize,
+    ) -> Result<(), ObjectError> {
+        Err(ObjectError::Conflict(FILES_UNAVAILABLE))
+    }
+    /// The images refused, the first first.
+    async fn refused_files(&mut self) -> Result<Vec<RefusedImage>, ObjectError> {
+        Ok(Vec::new())
+    }
+    /// Forgets that an image was refused.
+    async fn forget_refused_file(&mut self, _id: Uuid) -> Result<(), ObjectError> {
+        Ok(())
     }
     /// Forgets the markers of erased files. Returns how many.
     async fn forget_erased_files(&mut self) -> Result<u64, ObjectError> {

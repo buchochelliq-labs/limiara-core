@@ -4631,12 +4631,12 @@ async fn a_photo_is_added_by_the_app_and_never_by_the_page() {
         .expect_err("kept");
     assert_eq!(kept.code(), "storage.workspace_locked");
     let file = kept.body["kept"].as_str().expect("kept").to_owned();
-    let waiting = on.controller.files_on_their_way().waiting;
+    let waiting = on.controller.files_waiting();
     assert_eq!(waiting.len(), 1);
     assert_eq!(waiting[0].file.to_string(), file);
     on.controller.resume_local().await;
     for _ in 0..500 {
-        if on.controller.files_on_their_way().waiting.is_empty() {
+        if on.controller.files_waiting().is_empty() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
