@@ -9,7 +9,7 @@
 use super::contacts::contacts;
 use super::field_service::field_service;
 use super::sales::sales;
-use super::{caller, context, service, ADMIN_PERMISSIONS};
+use super::{caller, context, object, service, ADMIN_PERMISSIONS};
 use platform_objects::*;
 use plugin_contract::Manifest;
 use serde_json::json;
@@ -335,18 +335,24 @@ pub async fn several_plugins(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     ];
     let person = format!("objects.{PERSON}");
     let organisation = format!("objects.{ORGANISATION}");
-    // Contacts is not in the workspace: reported to the host, not shown.
-    let absent = installer(FIELD_SERVICE)
-        .check_plugin_apps(&jobs)
-        .await
-        .expect("check");
-    assert_eq!(
-        absent
-            .iter()
-            .map(|issue| issue.item.as_str())
-            .collect::<Vec<_>>(),
-        [PERSON, ORGANISATION]
-    );
+    let unresolved = |issues: Vec<PluginAppIssue>| -> Vec<String> {
+        issues.into_iter().map(|issue| issue.item).collect()
+    };
+    let checks = installer(FIELD_SERVICE);
+    // Contacts is not in the workspace: not shown, and nothing to report,
+    // because the plugin only asks for it when it is there.
+    let absent = checks.check_plugin_apps(&jobs).await.expect("check");
+    assert!(unresolved(absent).is_empty());
+    let mut required = jobs.clone();
+    let contacts_dependency = required
+        .optional_dependencies
+        .remove(CONTACTS)
+        .expect("an optional dependency");
+    required
+        .dependencies
+        .insert(CONTACTS.into(), contacts_dependency);
+    let absent = checks.check_plugin_apps(&required).await.expect("check");
+    assert_eq!(unresolved(absent), [PERSON, ORGANISATION]);
     let resolved = admin.resolve_apps(&every_plugin, true).await.expect("apps");
     assert_eq!(jobs_items(resolved), own);
     // Installed but still asleep, as before a workspace's cutover (ADR 0035).
@@ -365,6 +371,13 @@ pub async fn several_plugins(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .wake_plugin_objects(CONTACTS, &[PERSON, ORGANISATION], context())
         .await
         .expect("wake");
+    // In service, it is expected to have what the app names.
+    let mut mistaken = jobs.clone();
+    mistaken.apps[0].items.push(
+        serde_json::from_value(json!({"object": "platform.contacts:household"})).expect("item"),
+    );
+    let missing = checks.check_plugin_apps(&mistaken).await.expect("check");
+    assert_eq!(unresolved(missing), ["platform.contacts:household"]);
     // In service, but not for a member who may not read them.
     let resolved = office
         .resolve_apps(&every_plugin, true)
@@ -429,6 +442,36 @@ pub async fn several_plugins(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         ),
         [person.as_str(), organisation.as_str()]
     );
+    // Its plugin's own report counts only where the host serves reports.
+    directory.apps[0]
+        .items
+        .push(serde_json::from_value(json!({"report": "unscheduled_jobs"})).expect("item"));
+    for (reports, offered) in [
+        (true, &[][..]),
+        (false, &[person.as_str(), organisation.as_str()][..]),
+    ] {
+        let apps = people_only
+            .resolve_apps(&[&directory], reports)
+            .await
+            .expect("apps");
+        assert_eq!(jobs_items(apps), offered, "reports served: {reports}");
+    }
+    // An item shows an object only if the plugin it names owns it. The
+    // workspace's own objects belong to no plugin.
+    admin
+        .create_object(object("kit", "Kit"), context())
+        .await
+        .expect("a workspace object");
+    let mut borrowed = jobs.clone();
+    borrowed.apps[0]
+        .items
+        .push(serde_json::from_value(json!({"object": "custom:kit"})).expect("item"));
+    let readable = admin.list_objects().await.expect("objects");
+    assert!(readable
+        .iter()
+        .any(|(object, access)| object.api_name == "custom:kit" && access.read));
+    let resolved = admin.resolve_apps(&[&borrowed], true).await.expect("apps");
+    assert!(!jobs_items(resolved).contains(&"objects.custom:kit".to_owned()));
     // Switched off, Contacts takes its items with it and the app stays.
     engine
         .suspend_plugin_objects(CONTACTS, context())

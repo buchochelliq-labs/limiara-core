@@ -26,8 +26,9 @@
 //!
 //! [`ObjectService::check_plugin_apps`] runs when a workspace enables a
 //! plugin, where its dependencies' objects are known: it reports the items
-//! that name a dependency's object or report the workspace does not have.
-//! Such an item is never shown; enabling goes ahead.
+//! that name a dependency's object or report the workspace does not have,
+//! unless it is an optional dependency that is not there at all. Such an
+//! item is never shown; enabling goes ahead.
 
 use crate::dashboard_cards::ResolvedCard;
 use crate::model::ObjectDefinition;
@@ -154,13 +155,14 @@ impl ObjectService {
                 continue;
             }
             let mut items = Vec::new();
-            // Usable with one of its plugin's own, or, when it lists none, with any.
+            // Usable with one of its plugin's own, or, when it lists none, with
+            // any. Reports the host does not serve are not among them.
             let own = |item: &AppItem| item.plugin() == Some(manifest.id.as_str());
             let needs_own = app
                 .items
                 .iter()
                 .filter_map(|item| item.resolve(&manifest.id))
-                .any(|item| own(&item));
+                .any(|item| own(&item) && (reports || !matches!(item, AppItem::Report { .. })));
             let mut usable = false;
             for item in app
                 .items
@@ -310,7 +312,9 @@ impl ObjectService {
     }
 
     /// The items of `manifest`'s apps that name a dependency's object or
-    /// report the caller's workspace does not have. Only a plugin installer
+    /// report the caller's workspace does not have. An optional dependency
+    /// with nothing in service there is expected and not reported; one in
+    /// service that lacks the item is. Only a plugin installer
     /// for `manifest.id` may ask; the plugin's own objects and reports are
     /// checked by the contract when the manifest is read.
     pub async fn check_plugin_apps(
@@ -326,13 +330,24 @@ impl ObjectService {
         }
         let mut tx = self.begin().await?;
         let reports = tx.reports().await?;
+        let in_service = tx.list_objects().await?;
+        let absent = |plugin: &str| {
+            manifest.optional_dependencies.contains_key(plugin)
+                && !in_service.iter().any(|object| owned_by(object, plugin))
+                && !reports
+                    .iter()
+                    .any(|report| report.owner_plugin.as_deref() == Some(plugin))
+        };
         for app in &manifest.apps {
             for item in app
                 .items
                 .iter()
                 .filter_map(|item| item.resolve(&manifest.id))
             {
-                let Some(plugin) = item.plugin().filter(|plugin| *plugin != manifest.id) else {
+                let Some(plugin) = item
+                    .plugin()
+                    .filter(|plugin| *plugin != manifest.id && !absent(plugin))
+                else {
                     continue;
                 };
                 let (found, named) = match &item {
