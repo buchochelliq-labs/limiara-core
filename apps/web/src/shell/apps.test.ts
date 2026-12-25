@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {activeAppItem, allFeaturesAppId, appForRoute, appPreferenceKey, defaultApp, memberDefaultApp, readAppChoice, shellApps, writeAppChoice, type ShellApp} from './apps';
+import {activeAppItem, allFeaturesAppId, appForRoute, appPreferenceKey, defaultApp, memberDefaultApp, readAppChoice, shellApps, writeAppChoice, writeOpeningApp, type ShellApp} from './apps';
 import type {AppContribution, NavigationContribution} from './types';
 
 const sales: AppContribution = {id: 'platform.sales:sales', label: 'Sales', icon: 'sales', items: [
@@ -48,6 +48,20 @@ describe('apps in the shell (ADR 0041 §6)', () => {
     expect(defaultApp(apps, {member: jobs.id})?.id).toBe(jobs.id);
     expect(defaultApp(apps, {member: jobs.id, device: sales.id})?.id).toBe(sales.id);
     expect(memberDefaultApp(apps, {member: jobs.id, device: sales.id})?.id).toBe(jobs.id);
+  });
+
+  it('keeps one app to open, in place of a choice made for this device only', () => {
+    const apps = shellApps([sales, jobs], navigation);
+    const choices = () => ({device: readAppChoice('device', scope), member: readAppChoice('default', scope)});
+    writeAppChoice('device', scope, sales.id);
+    expect(writeOpeningApp(scope, jobs.id)).toBe(true);
+    expect(choices()).toEqual({device: undefined, member: jobs.id});
+    expect(defaultApp(apps, choices())?.id).toBe(jobs.id);
+    // Refused by the storage, it says so and the earlier choice stands.
+    const refuse = vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => { throw new Error('refused'); });
+    expect(writeOpeningApp(scope, sales.id)).toBe(false);
+    refuse.mockRestore();
+    expect(defaultApp(apps, choices())?.id).toBe(jobs.id);
   });
 
   it('skips a stored default the member can no longer use', () => {
