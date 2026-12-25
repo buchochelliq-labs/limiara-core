@@ -20,7 +20,7 @@
 //! label then falls back to the language's parent and to the source. It can
 //! only name what the same manifest declares, never a plugin's own name.
 
-use crate::{languages::Language, messages::valid_message_locale, objects, Manifest};
+use crate::{languages::Language, objects, Manifest};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use unicode_normalization::UnicodeNormalization;
@@ -146,19 +146,50 @@ pub struct TranslatableText<'a> {
     choice: Option<String>,
 }
 
-/// Whether `character` may be part of a translation: no control, format,
-/// private-use, unassigned or separator character other than a space.
+/// Characters that are drawn as nothing: Unicode's
+/// `Default_Ignorable_Code_Point`, and the blank Braille pattern. Two
+/// labels apart only by one of them are one label to a member.
+fn unseen(character: char) -> bool {
+    matches!(character,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}'
+        | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}'
+        | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}'
+        | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
+        | '\u{fff0}'..='\u{fff8}' | '\u{1bca0}'..='\u{1bca3}'
+        | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// Whether more than two combining marks follow each other, which draws
+/// over the text around them.
+fn stacks_marks(text: &str) -> bool {
+    let mut run = 0_usize;
+    text.chars().any(|character| {
+        run = match character.general_category() {
+            GeneralCategory::NonspacingMark
+            | GeneralCategory::SpacingMark
+            | GeneralCategory::EnclosingMark => run + 1,
+            _ => 0,
+        };
+        run > 2
+    })
+}
+
+/// Whether `character` may be part of a translation: none that is unseen,
+/// and no control, format, private-use, unassigned or separator character
+/// other than a space.
 fn text_char(character: char) -> bool {
-    !matches!(
-        character.general_category(),
-        GeneralCategory::Control
-            | GeneralCategory::Format
-            | GeneralCategory::PrivateUse
-            | GeneralCategory::Unassigned
-            | GeneralCategory::Surrogate
-            | GeneralCategory::LineSeparator
-            | GeneralCategory::ParagraphSeparator
-    )
+    !unseen(character)
+        && !matches!(
+            character.general_category(),
+            GeneralCategory::Control
+                | GeneralCategory::Format
+                | GeneralCategory::PrivateUse
+                | GeneralCategory::Unassigned
+                | GeneralCategory::Surrogate
+                | GeneralCategory::LineSeparator
+                | GeneralCategory::ParagraphSeparator
+        )
 }
 
 /// Every shipped language is written in Latin letters, so a letter of
@@ -187,6 +218,12 @@ fn checked_text(text: &str, max: usize) -> Result<String, (&'static str, &'stati
         return Err((
             INVALID_TEXT,
             "the text has a control, invisible, private or unassigned character",
+        ));
+    }
+    if stacks_marks(&text) {
+        return Err((
+            INVALID_TEXT,
+            "the text has more than two combining marks in a row",
         ));
     }
     if text.chars().any(foreign_letter) {
@@ -434,17 +471,17 @@ impl Manifest {
         Ok(())
     }
 
-    /// The manifest's source language, checked: a language, optionally with
-    /// a region, in canonical form.
+    /// The manifest's source language, checked: one the platform ships, or
+    /// its parent.
     pub(crate) fn check_source_language(&self) -> Result<(), TranslationIssue> {
-        if valid_message_locale(&self.source_language) {
+        if Language::exact(&self.source_language).is_some() {
             return Ok(());
         }
         Err(TranslationIssue::new(
             LANGUAGE_NOT_ALLOWED,
             &self.source_language,
             "source_language",
-            "the source language is a tag such as en or pt-PT",
+            "the platform does not ship this language",
         ))
     }
 
@@ -682,11 +719,19 @@ options = { open = "Por fazer {x} <b>" }
         ] {
             assert_eq!(refused(language, ""), LANGUAGE_NOT_ALLOWED, "{language}");
         }
-        let odd = PLUGIN.replace("source_language = \"en\"", "source_language = \"en-x-a\"");
-        assert!(matches!(
-            Manifest::parse_toml(&odd),
-            Err(ManifestError::Translation(issue)) if issue.code == LANGUAGE_NOT_ALLOWED
-        ));
+        for source in ["en-x-a", "fr", "de-CH", "xx", "EN"] {
+            let odd = PLUGIN.replace(
+                "source_language = \"en\"",
+                &format!("source_language = \"{source}\""),
+            );
+            assert!(
+                matches!(
+                    Manifest::parse_toml(&odd),
+                    Err(ManifestError::Translation(issue)) if issue.code == LANGUAGE_NOT_ALLOWED
+                ),
+                "{source}"
+            );
+        }
         // Without one, the manifest is in English.
         let unsaid = PLUGIN.replace("source_language = \"en\"", "");
         assert_eq!(
@@ -745,9 +790,25 @@ options = { open = "Por fazer {x} <b>" }
             "Tare\u{378}fa",
             "Tare\u{2028}fa",
             "T\u{430}refa",
+            // Default-ignorable marks, and a blank Braille pattern.
+            "Tarefa\u{34f}",
+            "Tarefa\u{17b4}",
+            "Tarefa\u{180b}",
+            "Tarefa\u{180f}",
+            "Tarefa\u{fe00}",
+            "Tarefa\u{fe0f}",
+            "Tarefa\u{e0100}",
+            "Tarefa\u{e01ef}",
+            "Tarefa\u{2800}",
+            "Tarefa\u{115f}",
+            "Tarefa\u{3164}",
+            "Tarefa\u{ffa0}",
+            // Marks stacked over the text around it.
+            "Tarefx\u{301}\u{302}\u{303}",
         ] {
             assert_eq!(refused("pt", &label(text)), INVALID_TEXT, "{text:?}");
         }
+        assert!(read("pt", &label("Tarefx\u{301}\u{302}")).is_ok());
         // Kept in NFC.
         let manifest = read("pt", &label("Ta\u{301}refa n.º 1 (€)")).expect("reads");
         assert_eq!(
