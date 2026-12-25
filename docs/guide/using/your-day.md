@@ -47,10 +47,13 @@ the day. Tap one for **Directions** or to open it.
 does not keep or send your position. **Hide where I am** takes you off again.
 
 ::: info An address needs a map position
-Limiara does not find the position from the address yet, even when you chose a
-suggestion. A visit without one is in the list under the map, not on it. To add
-one, open the visit, tap **Edit**, and fill in **Latitude** and **Longitude**
-under **Map position (optional)**. A maps app can give you the two numbers.
+The iPhone can find it from the address. Tap **Turn on map positions** on the
+map. It sends the addresses of your visits, today's and later ones, to Apple.
+**Approximate position** means the street was found, but not the door.
+
+A visit without a position is in the list under the map, not on it. To add one,
+open the visit, tap **Edit**, and fill in **Latitude** and **Longitude** under
+**Map position (optional)**. A maps app can give you the two numbers.
 :::
 
 ## Let the phone help

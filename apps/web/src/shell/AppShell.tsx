@@ -93,7 +93,7 @@ import {AddressLookupSettingsPage, addressLookupSettingsRoute} from '../workspac
 import {AddToContactsSettingsPage, addToContactsSettingsRoute} from '../workspace/AddToContactsSettingsPage';
 import {AddressLookupContext} from '../workspace/AddressFinder';
 import {createAddressLookupClient} from '../workspace/addressLookup';
-import {contactsExportManagePermission, mapsSettingsManagePermission} from '../workspace/settings';
+import {contactsExportManagePermission, createWorkspaceSettingsClient, mapsSettingsManagePermission} from '../workspace/settings';
 import type {DraftsContribution} from '../drafts/types';
 
 type AppShellProps = {
@@ -649,8 +649,6 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   // offered; choices are kept on this device, per workspace and member.
   const apps = useMemo(() => shellApps(model.apps, model.navigation), [model.apps, model.navigation]);
   const guidedCreates = useMemo(() => model.guidedCreates ?? [], [model.guidedCreates]);
-  // Address lookup on the place step is the device shell's: a browser has no maps to ask (ADR 0046 §4).
-  const addressLookup = useMemo(() => inDeviceShell() && model.status === 'ready' ? {client: createAddressLookupClient()} : null, [model.status]);
   const themes = useMemo(() => model.themes ?? themesFromApi(undefined), [model.themes]);
   const appearanceScope = useMemo(() => ({workspaceId: model.activeWorkspaceId, userId: model.user.id}), [model.activeWorkspaceId, model.user.id]);
   // The workspace keeps a copy of the choice (ADR 0047 §8): in a browser,
@@ -658,6 +656,19 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   // replica. A local workspace keeps the choice on the device only.
   const workspaceMode = model.workspaces.find(workspace => workspace.id === model.activeWorkspaceId)?.mode;
   const appearanceClient = useMemo(() => workspaceKeepsAppearance(inDeviceShell(), workspaceMode) ? createAppearanceClient(model.activeWorkspaceId) : null, [model.activeWorkspaceId, workspaceMode]);
+  // Address lookup on the place step is the device shell's: a browser has no maps to ask (ADR 0046 §4).
+  // Only a local workspace is changed here: a synced device leaves its settings to the server.
+  const turnsOnLookup = workspaceMode === 'local' && (model.permissions ?? []).includes(mapsSettingsManagePermission);
+  const addressLookup = useMemo(() => {
+    if (!inDeviceShell() || model.status !== 'ready') return null;
+    const settings = createWorkspaceSettingsClient(model.activeWorkspaceId);
+    // Saved addresses are looked up only while lookup itself is not off.
+    const turnOn = async () => {
+      const now = await settings.get();
+      await settings.setAddressLookup({...(now.addressLookup.ios === false ? {ios: true} : {}), saved_ios: true}, now.version);
+    };
+    return {client: createAddressLookupClient(), ...(turnsOnLookup ? {turnOn} : {})};
+  }, [model.status, model.activeWorkspaceId, turnsOnLookup]);
   const memberId = model.user.id;
   const workspaceId = model.activeWorkspaceId;
   const [choices, setChoices] = useState<AppChoices>({});

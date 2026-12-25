@@ -37,6 +37,7 @@ use crate::assistant::confirm::{AssistantClock, SystemClock};
 use crate::assistant::{AssistantBridge, AssistantService};
 use crate::feed::{ChangeSubscription, ReplicaFeed};
 use crate::maps::{MapHandle, MapService};
+use crate::positions::PositionService;
 use crate::reminders::{ReminderHandle, ReminderService};
 use crate::route::{RouteContext, RouteSubscription};
 use std::collections::BTreeSet;
@@ -201,6 +202,7 @@ pub struct LocalServices {
     activity: ActivityService,
     reminders: ReminderService,
     maps: MapService,
+    positions: PositionService,
 }
 
 impl Default for LocalServices {
@@ -225,14 +227,19 @@ impl LocalServices {
         clock: std::sync::Arc<dyn AssistantClock>,
     ) -> Self {
         let assistant = AssistantService::new(feed.clone(), routes.clone(), assistant, clock);
+        let positions = PositionService::default();
+        let (arrival, maps) = (ArrivalService::default(), MapService::default());
+        arrival.attach(&positions);
+        maps.attach(&positions);
         Self {
             feed,
             routes,
             assistant,
-            arrival: ArrivalService::default(),
+            arrival,
             activity: ActivityService::default(),
             reminders: ReminderService::default(),
-            maps: MapService::default(),
+            maps,
+            positions,
         }
     }
 
@@ -262,9 +269,17 @@ impl LocalServices {
         &self.maps
     }
 
+    /// Where addresses without coordinates are (ADR 0046 §4.4), for the map
+    /// and the arrival prompt: opened and closed with the workspace, a local
+    /// one included.
+    pub fn positions(&self) -> &PositionService {
+        &self.positions
+    }
+
     /// The services with `arrival` in place of the default arrival
     /// service, for tests that set its clock.
     pub fn with_arrival(mut self, arrival: ArrivalService) -> Self {
+        arrival.attach(&self.positions);
         self.arrival = arrival;
         self
     }

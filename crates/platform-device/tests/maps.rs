@@ -163,6 +163,8 @@ fn asking(page: &str, ids: &[&str]) -> MapRequest {
                 detail: "10:30".to_owned(),
             })
             .collect(),
+        approximate: "approximate position".to_owned(),
+        retry: false,
     }
 }
 

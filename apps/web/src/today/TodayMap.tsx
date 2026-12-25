@@ -1,11 +1,13 @@
-import React, {useEffect, useId, useMemo, useRef, useState} from 'react';
+import React, {useContext, useEffect, useId, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {CaretLeft, Check, MapTrifold, Minus, NavigationArrow} from '@phosphor-icons/react';
 import {Button} from '../components/ui';
-import {MAX_PIN_DETAIL, type DeviceMapClient, type MapPin, type MapUnread, type PinLook} from '../device/map';
+import {MAX_PIN_DETAIL, type DeviceMapClient, type MapMissing, type MapPin, type MapUnread, type PinLook} from '../device/map';
 import {useT, type MessageId} from '../i18n';
 import {addressLines, isMaskedValue, mapsDirectionsUrl, readAddress} from '../objects/address';
 import {optionOutcome, type ObjectDescription} from '../objects/api';
+import {AddressLookupContext} from '../workspace/AddressFinder';
+import {addressLookupProviders} from '../workspace/addressLookup';
 import type {CardMap} from './api';
 import {formatCardValue, type ShownRecord} from './format';
 import {useDeviceMap} from './useDeviceMap';
@@ -56,6 +58,15 @@ const failures = {
   not_available: 'today.map.unavailable',
   failed: 'today.map.failed',
 } as const satisfies Record<Exclude<MapUnread, 'loading'>, MessageId>;
+
+/** What a record without a pin says of its address. */
+const missingMessages = {
+  looking: 'today.map.looking',
+  not_found: 'today.map.not_found',
+  waiting: 'today.map.waiting',
+  off: 'today.map.waiting',
+  undecided: 'today.map.waiting',
+} as const satisfies Record<MapMissing, MessageId>;
 
 const focusable = 'a[href], button:not([disabled])';
 
@@ -115,6 +126,7 @@ export function TodayMap({client, map, records, locked, describe, onNavigate, on
   };
   const period = ({record}: Stop) => [time(record.map?.starts), time(record.map?.ends)].filter(Boolean).join(' \u2013 ');
   const said = (stop: Stop) => stop.look === 'next' ? t('today.map.next') : stop.status;
+  const approximate = t('today.map.approximate');
   const pins: MapPin[] | null = description === undefined ? null
     : stops.map(stop => ({record: stop.record.id, look: stop.look, detail: clip([time(stop.record.map?.starts), said(stop)].filter(Boolean).join(', '), MAX_PIN_DETAIL)}));
   // A chosen record that left the list has no details to show, nor again if it comes back.
@@ -122,8 +134,8 @@ export function TodayMap({client, map, records, locked, describe, onNavigate, on
   const left = chosen !== null && !stop;
   useEffect(() => { if (left) setChosen(null); }, [left]);
   const choose = (record: string) => { setChosen(record); setReturnTo(record); };
-  const {state, position, showPosition, retry} = useDeviceMap(client, {
-    object: map.object, address: map.address, pins, selected: stop?.record.id ?? null, hidden: locked, slot: slotRef, onTapped: choose, onChanged,
+  const {state, position, showPosition, retry, lookAgain} = useDeviceMap(client, {
+    object: map.object, address: map.address, pins, approximate, selected: stop?.record.id ?? null, hidden: locked, slot: slotRef, onTapped: choose, onChanged,
   });
 
   // The details take focus when a record is chosen, and its row gets it back.
@@ -172,6 +184,21 @@ export function TodayMap({client, map, records, locked, describe, onNavigate, on
 
   const ready = state.status === 'ready' ? state : undefined;
   const placed = ready ? stops.filter(({record}) => ready.placed.has(record.id)).length : 0;
+  /** Why the listed records without a pin have none, as far as the phone looks addresses up. */
+  const why = new Set(ready ? stops.flatMap(({record}) => ready.missing.get(record.id) ?? []) : []);
+  /** Asked for with a button that goes with its line: focus stays in the map, unless it is elsewhere by now. */
+  const lookNow = () => {
+    const at = document.activeElement;
+    if (at === null || at === document.body || at.closest('.today-map__lookup')) layerRef.current?.focus();
+    lookAgain();
+  };
+  // Back online: what could not be looked up is tried again, once.
+  const wasOnline = useRef(online);
+  const waits = why.has('waiting');
+  useEffect(() => {
+    if (online && !wasOnline.current && waits) lookAgain();
+    wasOnline.current = online;
+  }, [online, waits, lookAgain]);
   /** Not every record listed is one the phone has read: the count waits. */
   const counted = ready && stops.every(({record}) => ready.placed.has(record.id) || ready.unplaced.has(record.id));
   /** Locked, the names go with the pins, and stay away until the records have been read again. */
@@ -183,12 +210,20 @@ export function TodayMap({client, map, records, locked, describe, onNavigate, on
     if (isMaskedValue(record.address)) return {text: t('today.map.hidden_address'), missing: true};
     const address = readAddress(record.address);
     if (!address) return {text: t('today.map.no_address'), missing: true};
-    if (ready?.unplaced.has(record.id)) return {text: t('today.map.no_position'), missing: true};
-    return {text: addressLines(address)[0] ?? '', missing: false};
+    if (ready?.unplaced.has(record.id)) {
+      const reason = ready.missing.get(record.id);
+      return {text: t(reason ? missingMessages[reason] : 'today.map.no_position'), missing: true};
+    }
+    const line = addressLines(address)[0] ?? '';
+    return ready?.approximate.has(record.id) ? {text: [line, approximate].filter(Boolean).join(' \u00b7 '), missing: false, note: t('today.map.approximate_alone')} : {text: line, missing: false};
   };
   const badge = (stop: Stop, missing: boolean) => <span className={`today-map__badge today-map__badge--${missing ? 'missing' : stop.look}`} aria-hidden="true">
     {!missing && stop.look === 'finished' ? <Check weight="bold" /> : !missing && stop.look === 'stopped' ? <Minus weight="bold" /> : t.intl.formatNumber(stop.number)}
   </span>;
+
+  const lookup = why.has('off') || why.has('undecided') ? <LookupOff onTurnedOn={lookNow} />
+    : waits ? <div className="today-map__lookup"><p role="status">{t('today.map.lookup_waiting')}</p>
+      {online && <Button size="small" variant="secondary" onClick={lookNow}>{t('common.try_again')}</Button>}</div> : null;
 
   return createPortal(<div ref={layerRef} className="today-map" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}
     // Its events also reach the card it was opened from, whose long press starts arranging.
@@ -218,13 +253,14 @@ export function TodayMap({client, map, records, locked, describe, onNavigate, on
         <p role="alert">{t(hidden && state.reason === 'failed' ? 'today.card.failed' : failures[state.reason])}</p>
         <Button size="small" variant="secondary" onClick={retry}>{t('common.try_again')}</Button>
       </div>}
-      {!locked && counted && placed === 0 && stops.length > 0 && <div className="today-map__message"><MapTrifold aria-hidden="true" /><p>{t('today.map.none_placed')}</p></div>}
+      {!locked && counted && placed === 0 && stops.length > 0 && <div className="today-map__message"><MapTrifold aria-hidden="true" />{why.has('looking') ? <p role="status">{t('today.map.looking_all')}</p> : lookup ?? <p>{t('today.map.none_placed')}</p>}</div>}
     </div>
     <div className="today-map__sheet">
       {hidden ? null : stop ? <StopDetails stop={stop} heading={detailRef} line={[t.intl.formatNumber(stop.number), period(stop), said(stop)].filter(Boolean).join(' \u00b7 ')}
         note={place(stop)} object={description?.label} onBack={() => setChosen(null)} onNavigate={onNavigate} />
         : stops.length === 0 ? <p className="today-map__empty">{t('today.card.empty_list')}</p>
           : <>
+            {counted && placed > 0 && lookup}
             {ready && <p className="today-map__count">{!counted ? t('today.map.loading') : plural ? t('today.map.count', {...count, objects: insideSentence(plural)}) : t('today.map.count_plain', count)}</p>}
             <ol className="today-map__list" aria-label={t('today.map.list')}>
               {stops.map(item => {
@@ -243,12 +279,31 @@ export function TodayMap({client, map, records, locked, describe, onNavigate, on
   </div>, document.body);
 }
 
+/** Address lookup has no yes for this workspace: what turning it on sends and to whom, or who can. */
+function LookupOff({onTurnedOn}: {onTurnedOn: () => void}) {
+  const t = useT();
+  const context = useContext(AddressLookupContext);
+  const [state, setState] = useState<'idle' | 'saving' | 'failed'>('idle');
+  const turnOn = context?.turnOn;
+  const company = addressLookupProviders[context?.platform ?? 'ios']?.company ?? '';
+  return <div className="today-map__lookup">
+    <p>{t(turnOn ? 'today.map.lookup_off' : 'today.map.lookup_off_ask', {company})}</p>
+    {state === 'failed' && <p role="alert">{t('address_lookup.settings.save_failed')}</p>}
+    {turnOn && <Button size="small" variant="secondary" aria-busy={state === 'saving' || undefined} aria-disabled={state === 'saving' || undefined} onClick={() => {
+      // Not `disabled`, which would take the focus away.
+      if (state === 'saving') return;
+      setState('saving');
+      turnOn().then(() => { setState('idle'); onTurnedOn(); }, () => setState('failed'));
+    }}>{t('today.map.lookup_turn_on')}</Button>}
+  </div>;
+}
+
 /** One record: what its pin stands for, with the way there and its page. */
 function StopDetails({stop, heading, line, note, object, onBack, onNavigate}: {
   stop: Stop;
   heading: React.RefObject<HTMLHeadingElement | null>;
   line: string;
-  note: {text: string; missing: boolean};
+  note: {text: string; missing: boolean; note?: string};
   object: string | undefined;
   onBack: () => void;
   onNavigate: (route: string) => void;
@@ -265,7 +320,7 @@ function StopDetails({stop, heading, line, note, object, onBack, onNavigate}: {
     <h3 ref={heading} tabIndex={-1} className="today-map__heading">{record.name || t('today.card.unnamed')}</h3>
     {record.through?.map(field => <p key={field.key} className="today-map__through" aria-label={`${field.label}: ${field.text}`}>{field.text}</p>)}
     {address && <address className="today-map__address" aria-label={t('today.card.address')}>{addressLines(address).join(', ')}</address>}
-    {note.missing && <p className="today-map__where">{note.text}</p>}
+    {(note.missing || note.note) && <p className="today-map__where">{note.missing ? note.text : note.note}</p>}
     <div className="today-map__actions">
       {directions && <a className="ui-button ui-button--primary ui-button--medium" href={directions} target="_blank" rel="noopener noreferrer" aria-describedby={newTabId}><span><NavigationArrow aria-hidden="true" weight="fill" />{t('today.card.directions')}</span></a>}
       {directions && <span id={newTabId} hidden>{t('today.card.new_tab')}</span>}

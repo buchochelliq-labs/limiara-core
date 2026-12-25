@@ -102,6 +102,8 @@ final class MapCanvas: NSObject {
     /// Whether the map already shows all its pins: it does so once, and
     /// then the member moves it.
     private var fitted = false
+    /// The part of the world it showed then, and how wide that was drawn.
+    private var fittedTo: (rect: MKMapRect, width: Double)?
     /// Whether the member may be shown on it, while it is on screen.
     private var showsPosition = false
 
@@ -128,6 +130,7 @@ final class MapCanvas: NSObject {
     func clear() {
         drawn = nil
         fitted = false
+        fittedTo = nil
         showsPosition = false
         guard let map = surface else { return }
         surface = nil
@@ -158,7 +161,17 @@ final class MapCanvas: NSObject {
         drawn = drawing
         if before?.map != drawing.map {
             fitted = false
+            fittedTo = nil
             showsPosition = false
+        }
+        // An address looked up since the map was drawn: its pin is brought
+        // into view, unless the member already moved the map.
+        if fitted, let map = surface, isUntouched(map),
+            drawing.pins.contains(where: { pin in
+                !(before?.pins.contains { $0.number == pin.number } ?? false)
+            })
+        {
+            fitted = false
         }
 
         // The page measures from its own top left, which iOS may have
@@ -190,6 +203,7 @@ final class MapCanvas: NSObject {
         if !fitted && !empty {
             fitted = true
             fit(map, drawing.pins)
+            fittedTo = (map.visibleMapRect, Double(map.bounds.width))
         }
         if let selected = drawing.selected, before?.selected != selected {
             reveal(selected, on: map, among: drawing.pins)
@@ -218,6 +232,19 @@ final class MapCanvas: NSObject {
         }
         guard !all.isNull else { return }
         map.setVisibleMapRect(all, edgePadding: margins(map), animated: false)
+    }
+
+    /// Whether the map still shows about what it was last fitted to: the
+    /// same middle and the same scale, whatever its height is since.
+    private func isUntouched(_ map: MKMapView) -> Bool {
+        guard let fit = fittedTo, fit.width > 0, fit.rect.size.width > 0, map.bounds.width > 0
+        else { return false }
+        let now = map.visibleMapRect
+        let scale =
+            (now.size.width / Double(map.bounds.width)) / (fit.rect.size.width / fit.width)
+        let slack = fit.rect.size.width / 10
+        return abs(scale - 1) < 0.1 && abs(now.midX - fit.rect.midX) < slack
+            && abs(now.midY - fit.rect.midY) < slack
     }
 
     /// Moves the map only when the pin chosen in the list is not on it.

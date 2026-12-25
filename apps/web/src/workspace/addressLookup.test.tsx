@@ -46,11 +46,11 @@ describe('address lookup clients', () => {
   it('reads and changes the setting with the version read', async () => {
     const fetcher = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(answer({time_zone: null, effective_time_zone: 'UTC', address_lookup: {}, version: 0}))
-      .mockResolvedValueOnce(answer({time_zone: null, effective_time_zone: 'UTC', address_lookup: {ios: true, windows: true, web: 'yes'}, version: 1}));
+      .mockResolvedValueOnce(answer({time_zone: null, effective_time_zone: 'UTC', address_lookup: {ios: true, saved_ios: true, windows: true, web: 'yes'}, version: 1}));
     const client = createWorkspaceSettingsClient(workspaceId, fetcher);
     expect((await client.get()).addressLookup).toEqual({});
     // Only known platforms with a decision are read.
-    expect((await client.setAddressLookup({ios: true}, 0)).addressLookup).toEqual({ios: true});
+    expect((await client.setAddressLookup({ios: true}, 0)).addressLookup).toEqual({ios: true, saved_ios: true});
     const [url, init] = fetcher.mock.calls[1] ?? [];
     expect(url).toBe(`/api/v1/workspaces/${workspaceId}/objects/workspace-settings`);
     expect(init?.method).toBe('PUT');
@@ -82,6 +82,8 @@ const choose = async (select: HTMLSelectElement, value: string) => {
   await act(async () => { select.value = value; select.dispatchEvent(new Event('change', {bubbles: true})); });
 };
 
+const save = () => act(async () => { container.querySelector('form')?.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})); });
+
 describe('Settings → Address lookup', () => {
   it('offers the iPhone’s own maps, on by default, or off, and says what is sent and to whom', async () => {
     const {state, client} = workspace();
@@ -90,28 +92,61 @@ describe('Settings → Address lookup', () => {
     expect(container.querySelector('input[type="radio"]')).toBeNull();
     expect(text(container.querySelector(`label[for="${CSS.escape(select.id)}"]`) as Element)).toBe('Suggestions on iPhone');
     const described = container.querySelector(`#${CSS.escape(select.getAttribute('aria-describedby') ?? '')}`);
-    expect(text(described as Element)).toBe('Only what is typed in the address box is sent to Apple. Names, phone numbers, notes and other fields are never sent.');
+    expect(text(described as Element)).toBe('The address box sends only what is typed in it to Apple. Names, phone numbers, notes and other fields are never sent.');
     expect([...select.options].map(option => text(option))).toEqual(['Apple Maps (default)', 'Off']);
     // Nothing chosen yet is the default: on.
     expect(select.value).toBe('platform');
 
     await choose(select, 'off');
-    await act(async () => { container.querySelector('form')?.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})); });
+    await save();
     expect(client.setAddressLookup).toHaveBeenLastCalledWith({ios: false}, 3);
     expect(container.querySelector('[role="status"]')?.textContent).toBe('Address lookup is saved.');
 
     // Back to Apple Maps is back to the default.
     await choose(select, 'platform');
-    await act(async () => { container.querySelector('form')?.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})); });
+    await save();
     expect(client.setAddressLookup).toHaveBeenLastCalledWith({ios: null}, 4);
     expect(state.settings.addressLookup).toEqual({});
+  });
+
+  it.each([{}, {ios: true}])('asks about saved addresses apart, off until turned on, with %j stored', async stored => {
+    const {state, client} = workspace(stored);
+    await act(async () => { root.render(<AddressLookupSettingsPage workspaceId={workspaceId} canManage client={client} />); });
+    const [, positions] = [...container.querySelectorAll('select')];
+    expect(text(container.querySelector(`label[for="${CSS.escape(positions!.id)}"]`) as Element)).toBe('Map positions on iPhone');
+    // A yes to what is typed is none to what is saved.
+    expect(positions!.value).toBe('off');
+    const said = text(container.querySelector(`#${CSS.escape(positions!.getAttribute('aria-describedby') ?? '')}`) as Element);
+    expect(said).toContain('sends the saved addresses on a member’s schedule, today’s and later ones, to Apple');
+    expect(said).toContain('even when the map is not opened, to ask when they arrive');
+    await save();
+    expect(client.setAddressLookup).not.toHaveBeenCalled();
+    await choose(positions!, 'on');
+    await save();
+    expect(client.setAddressLookup).toHaveBeenLastCalledWith({saved_ios: true}, 3);
+    await choose(positions!, 'off');
+    await save();
+    expect(client.setAddressLookup).toHaveBeenLastCalledWith({saved_ios: false}, 4);
+    expect(state.settings.addressLookup).toEqual({...stored, saved_ios: false});
+  });
+
+  it('has no map positions while lookup is off', async () => {
+    const {client} = workspace({ios: false, saved_ios: true});
+    await act(async () => { root.render(<AddressLookupSettingsPage workspaceId={workspaceId} canManage client={client} />); });
+    const [suggestions, positions] = [...container.querySelectorAll('select')];
+    expect([positions!.disabled, positions!.value]).toEqual([true, 'off']);
+    // What was decided about them is as it was once lookup is back.
+    await choose(suggestions!, 'platform');
+    expect([positions!.disabled, positions!.value]).toEqual([false, 'on']);
+    await save();
+    expect(client.setAddressLookup).toHaveBeenLastCalledWith({ios: null}, 3);
   });
 
   it('reads a workspace that turned it on as Apple Maps, and saves nothing unchanged', async () => {
     const {client} = workspace({ios: true});
     await act(async () => { root.render(<AddressLookupSettingsPage workspaceId={workspaceId} canManage client={client} />); });
     expect((container.querySelector('select') as HTMLSelectElement).value).toBe('platform');
-    await act(async () => { container.querySelector('form')?.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})); });
+    await save();
     expect(client.setAddressLookup).not.toHaveBeenCalled();
   });
 
@@ -132,10 +167,10 @@ describe('Settings → Address lookup', () => {
     await act(async () => { root.render(<AddressLookupSettingsPage workspaceId={workspaceId} canManage={false} client={client} />); });
     expect(container.querySelector('input')).toBeNull();
     expect(container.querySelector('button')).toBeNull();
-    expect(text(container.querySelector('dl') as Element)).toBe('iPhoneApple Maps');
+    expect(text(container.querySelector('dl') as Element)).toBe('Suggestions on iPhoneApple MapsMap positions on iPhoneOff');
     expect(text(container)).toContain('Only members who can manage map settings can change this.');
     const offClient = workspace({ios: false}).client;
     await act(async () => { root.render(<AddressLookupSettingsPage workspaceId={workspaceId} canManage={false} client={offClient} />); });
-    expect(text(container.querySelector('dl') as Element)).toBe('iPhoneOff');
+    expect(text(container.querySelector('dl') as Element)).toBe('Suggestions on iPhoneOffMap positions on iPhoneOff');
   });
 });

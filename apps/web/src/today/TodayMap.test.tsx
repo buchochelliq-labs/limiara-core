@@ -2,15 +2,18 @@
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {DeviceMapError, type DeviceMapClient, type MapAnswer, type MapPin, type MapPosition, type MapUnread, type MapView} from '../device/map';
+import {DeviceMapError, type DeviceMapClient, type MapAnswer, type MapMissing, type MapPin, type MapPosition, type MapUnread, type MapView} from '../device/map';
 import {DeviceMapContext} from '../device/mapContext';
 import {LanguageProvider} from '../i18n';
+import {AddressLookupContext} from '../workspace/AddressFinder';
+import {createAddressLookupClient} from '../workspace/addressLookup';
 import type {ObjectDescription, ObjectField} from '../objects/api';
 import type {AppCardContribution} from '../shell/types';
 import {cardBodyFromApi, createDashboardCardsApiClient, DashboardCardsError, type CardBody, type DashboardCardsClient} from './api';
 import {TodayCards} from './TodayCards';
 import {insideSentence, stopsOf} from './TodayMap';
 import type {ShownRecord} from './format';
+import portuguese from '../locales/pt.json';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -35,11 +38,11 @@ const card: AppCardContribution = {id: 'acme.rounds:today', plugin: 'acme.rounds
 function phone(options: {available?: boolean; placed?: string[]; position?: MapPosition; refuse?: DeviceMapError; unread?: MapUnread} = {}) {
   let wake: ((answer: MapAnswer | Error) => void) | undefined;
   const log: string[] = [];
-  const state = {placed: options.placed ?? ['a', 'b', 'c'], unplaced: ['d'], refuse: options.refuse, unread: options.unread ?? null as MapUnread | null, next: 1, change: 1, read: 0, pages: new Map<string, number>()};
-  const base = (map: number): MapAnswer => ({map, change: state.change, read: state.read, unread: state.unread, placed: state.placed, unplaced: state.unplaced, pictureMissing: false, tapped: null, position: null});
+  const state = {placed: options.placed ?? ['a', 'b', 'c'], unplaced: ['d'], approximate: [] as string[], missing: {} as Record<string, MapMissing>, refuse: options.refuse, unread: options.unread ?? null as MapUnread | null, next: 1, change: 1, read: 0, pages: new Map<string, number>()};
+  const base = (map: number): MapAnswer => ({map, change: state.change, read: state.read, unread: state.unread, placed: state.placed, unplaced: state.unplaced, approximate: state.approximate, missing: state.missing, pictureMissing: false, tapped: null, position: null});
   const client = {
     available: vi.fn(async () => options.available ?? true),
-    show: vi.fn(async (page: string, _object: string, _address: string, pins: readonly MapPin[]) => {
+    show: vi.fn(async (page: string, _object: string, _address: string, pins: readonly MapPin[], _lookup: {approximate: string; retry: boolean}) => {
       log.push(`show ${pins.map(pin => pin.record).join('')}`);
       if (state.refuse) throw state.refuse;
       const map = state.pages.get(page) ?? state.next++;
@@ -76,7 +79,7 @@ afterEach(() => {
 });
 
 const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
-async function mount(map: DeviceMapClient | null, read: () => CardBody | DashboardCardsError | Promise<CardBody> = day) {
+async function mount(map: DeviceMapClient | null, read: () => CardBody | DashboardCardsError | Promise<CardBody> = day, turnOn?: () => Promise<void>) {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -87,9 +90,9 @@ async function mount(map: DeviceMapClient | null, read: () => CardBody | Dashboa
   const describe = async () => description;
   const nobody = async () => undefined;
   await act(async () => {
-    root?.render(<LanguageProvider><DeviceMapContext.Provider value={map}>
+    root?.render(<LanguageProvider><AddressLookupContext.Provider value={{client: createAddressLookupClient(), turnOn}}><DeviceMapContext.Provider value={map}>
       <TodayCards cards={list} client={cards} describe={describe} userName={nobody} onNavigate={onNavigate} />
-    </DeviceMapContext.Provider></LanguageProvider>);
+    </DeviceMapContext.Provider></AddressLookupContext.Provider></LanguageProvider>);
   });
   await settle();
   return {cards, onNavigate};
@@ -205,7 +208,7 @@ describe('the map', () => {
     await press(button('Today', layer()!));
     // At once: the word it was asked for with voids it.
     expect(client.hide.mock.calls).toEqual([[client.show.mock.calls[0]![0]]]);
-    await act(async () => { finish?.({map: 9, change: 1, read: 0, unread: null, placed: ['a'], unplaced: [], pictureMissing: false, tapped: null, position: null}); });
+    await act(async () => { finish?.({map: 9, change: 1, read: 0, unread: null, placed: ['a'], unplaced: [], approximate: [], missing: {}, pictureMissing: false, tapped: null, position: null}); });
     await settle();
     expect(client.hide).toHaveBeenCalledTimes(1);
     expect(log).toEqual(['hide unseen']);
@@ -333,7 +336,7 @@ describe('the map', () => {
     // By the record, whatever number its pin still has.
     expect(device.log[device.log.length - 1]).toBe('view 1 b');
     await press(button('Back to the list', layer()!));
-    await act(async () => { finish?.({map: 1, change: 9, read: 1, unread: null, placed: ['a', 'b'], unplaced: ['n', 'd'], pictureMissing: false, tapped: null, position: null}); });
+    await act(async () => { finish?.({map: 1, change: 9, read: 1, unread: null, placed: ['a', 'b'], unplaced: ['n', 'd'], approximate: [], missing: {}, pictureMissing: false, tapped: null, position: null}); });
     await settle();
     expect(text('n')).toContain('No map position');
     expect(plain(layer()?.querySelector('.today-map__count')?.textContent)).toBe('2 of 4 stops on the map');
@@ -415,7 +418,7 @@ describe('the map', () => {
     await device.changes({placed: ['a', 'c']});
     await settle();
     expect(cards.card.mock.calls.length).toBe(reads + 1);
-    expect(device.client.show).toHaveBeenLastCalledWith(device.client.show.mock.calls[0]![0], stop, 'site', expect.arrayContaining([expect.objectContaining({record: 'c', look: 'next'})]));
+    expect(device.client.show).toHaveBeenLastCalledWith(device.client.show.mock.calls[0]![0], stop, 'site', expect.arrayContaining([expect.objectContaining({record: 'c', look: 'next'})]), {approximate: 'approximate position', retry: false});
     // The chosen record is no longer there: its details are not either.
     expect(layer()?.textContent).not.toContain('Leak');
   });
@@ -696,5 +699,149 @@ describe('how the records look', () => {
 
   it('writes an object\'s name inside a sentence', () => {
     expect([insideSentence('Visits'), insideSentence('SLAs'), insideSentence('')]).toEqual(['visits', 'SLAs', '']);
+  });
+});
+
+describe('addresses without coordinates', () => {
+  it('are spoken of in Portuguese with the glossary’s words: ativar, never ligar', () => {
+    const texts = Object.entries(portuguese).filter(([id]) => id.startsWith('today.map.lookup_'));
+    expect(texts.length).toBeGreaterThan(3);
+    expect(texts.filter(([, text]) => /\b(des)?lig(a|á|ue)(?!ç)/i.test(text))).toEqual([]);
+  });
+
+  const rowText = (id: string) => plain(layer()?.querySelector(`[data-stop="${id}"]`)?.textContent);
+  const none = (missing: Record<string, MapMissing>) => {
+    const device = phone({placed: []});
+    Object.assign(device.state, {unplaced: ['a', 'b', 'c', 'd'], missing});
+    return device;
+  };
+
+  it('are listed while they are looked up, and drawn when found', async () => {
+    const {client, state, says} = none({a: 'looking', b: 'looking', c: 'looking', d: 'looking'});
+    await mount(client);
+    await open();
+    expect(rowText('b')).toContain('Leak');
+    expect(rowText('b')).toContain('Looking up this address…');
+    expect(layer()?.querySelector('.today-map__slot [role="status"]')?.textContent).toBe('Looking up the addresses. They are in the list meanwhile.');
+    Object.assign(state, {placed: ['a', 'b'], unplaced: ['c', 'd'], approximate: ['b'], missing: {c: 'not_found'}});
+    await says({});
+    expect(rowText('a')).not.toContain('approximate');
+    expect(rowText('b')).toContain('Rua Leak 1 \u00b7 approximate position');
+    expect(rowText('c')).toContain('This address was not found on the map');
+    expect(rowText('d')).toContain('No map position for this address');
+    // The phone says so of the pin too, in the page's words.
+    expect(client.show.mock.calls[0]![4]).toEqual({approximate: 'approximate position', retry: false});
+    await press(layer()?.querySelector<HTMLElement>('[data-stop="b"]') ?? undefined);
+    expect(layer()?.querySelector('.today-map__details .today-map__where')?.textContent).toBe('Approximate position');
+  });
+
+  it('are tried again when the member asks and when the phone is back online', async () => {
+    const {client} = none({a: 'waiting', b: 'waiting'});
+    online.mockReturnValue(false);
+    await mount(client);
+    await open();
+    expect(rowText('a')).toContain('Map position not looked up yet');
+    expect(layer()?.textContent).toContain('They are tried again when there is a connection.');
+    expect(button('Try again', layer()!)).toBeUndefined();
+    expect(client.show).toHaveBeenCalledTimes(1);
+    online.mockReturnValue(true);
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    await settle();
+    expect(client.show).toHaveBeenCalledTimes(2);
+    expect(client.show.mock.calls[1]![4].retry).toBe(true);
+    await press(button('Try again', layer()!));
+    expect(client.show).toHaveBeenCalledTimes(3);
+    expect(client.show.mock.calls[2]![4].retry).toBe(true);
+  });
+
+  it('are not tried again by the page while the phone stays online', async () => {
+    const {client, state, says} = none({a: 'looking'});
+    await mount(client);
+    await open();
+    Object.assign(state, {missing: {a: 'waiting'}});
+    await says({});
+    await settle();
+    expect(rowText('a')).toContain('Map position not looked up yet');
+    expect(client.show).toHaveBeenCalledTimes(1);
+  });
+
+  it('are tried again once each time the phone comes back online, and by no other request', async () => {
+    const {client, state, says} = none({a: 'waiting'});
+    let status = 'planned';
+    await mount(client, () => answer([row('a', 'Boiler', status, 9)]));
+    await open();
+    const goes = async (up: boolean) => {
+      online.mockReturnValue(up);
+      await act(async () => { window.dispatchEvent(new Event(up ? 'online' : 'offline')); });
+      await settle();
+    };
+    const retries = () => client.show.mock.calls.map(call => call[4].retry);
+    await goes(false);
+    await goes(true);
+    expect(retries()).toEqual([false, true]);
+    // Still waiting: one try for one return.
+    Object.assign(state, {missing: {a: 'looking'}});
+    await says({});
+    Object.assign(state, {missing: {a: 'waiting'}});
+    await says({});
+    await settle();
+    expect(retries()).toEqual([false, true]);
+    // The records changed: they are drawn again, and nothing is retried.
+    status = 'done';
+    state.read += 1;
+    await says({});
+    await settle();
+    expect(retries()).toEqual([false, true, false]);
+    await goes(false);
+    await goes(true);
+    expect(retries()).toEqual([false, true, false, true]);
+  });
+
+  it('keep the focus in the map when the button that was pressed goes', async () => {
+    const {client, state, says} = none({a: 'waiting'});
+    await mount(client);
+    await open();
+    const again = button('Try again', layer()!);
+    again?.focus();
+    expect(document.activeElement).toBe(again);
+    Object.assign(state, {missing: {a: 'looking'}});
+    await press(again);
+    await says({});
+    expect(button('Try again', layer()!)).toBeUndefined();
+    expect(document.activeElement).toBe(layer());
+  });
+
+  it.each(['off', 'undecided'] as const)('say that lookup is %s, what it sends, and turn it on', async why => {
+    const {client, state} = none({a: why, b: why});
+    const turnOn = vi.fn(async () => undefined).mockRejectedValueOnce(new Error('no'));
+    await mount(client, day, turnOn);
+    await open();
+    // Everything a yes covers, before it is given: these addresses, later
+    // ones, and that the arrival prompt sends them without the map.
+    const said = plain(layer()?.querySelector('.today-map__lookup')?.textContent);
+    expect(said).toContain('the phone sends the saved addresses on the schedule, today’s and later ones, to Apple');
+    expect(said).toContain('even when this map is not opened, to ask when someone arrives');
+    expect(said).toContain('The address box sends what is typed in it');
+    const turn = button('Turn on map positions', layer()!);
+    turn?.focus();
+    await press(turn);
+    expect(layer()?.querySelector('[role="alert"]')?.textContent).toBe('The setting could not be saved. Try again in a moment.');
+    expect(client.show).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(button('Turn on map positions', layer()!));
+    Object.assign(state, {missing: {a: 'looking', b: 'looking'}});
+    await press(button('Turn on map positions', layer()!));
+    expect(turnOn).toHaveBeenCalledTimes(2);
+    expect(client.show).toHaveBeenCalledTimes(2);
+    expect(button('Turn on map positions', layer()!)).toBeUndefined();
+    expect(document.activeElement).toBe(layer());
+  });
+
+  it('say who can turn lookup on to a member who may not', async () => {
+    const {client, state} = phone({placed: ['a']});
+    Object.assign(state, {unplaced: ['b', 'c', 'd'], missing: {b: 'off'}});
+    await mount(client);
+    await open();
+    expect(layer()?.querySelector('.today-map__sheet')?.textContent).toContain('Someone who manages its map settings can turn them on in a browser');
+    expect(button('Turn on map positions', layer()!)).toBeUndefined();
   });
 });

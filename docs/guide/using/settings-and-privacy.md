@@ -13,6 +13,7 @@ A workspace on your phone stays on your phone, except when:
 | Type in **Find the address**, or tap a suggestion | What you typed, and the suggestion | Apple |
 | Tap **Navigate**, **Directions** or **Open in Maps** | The address or its map position | Apple Maps |
 | Open the **Map** of today's visits | The area the map shows | Apple |
+| Have **Map positions** on, and open the map or use **Ask when I arrive** | The addresses of your visits, today's and later ones | Apple |
 | Send the **On my way** message | The message | Your customer, from your phone |
 | Tap **Add to Contacts** and save | That customer's name, number and other details | The iPhone's Contacts, and iCloud if yours sync there |
 | Make a backup | A locked copy | The folder or app you choose |
@@ -36,6 +37,12 @@ They are on from the start. To turn them off:
 2. Choose **Off** and tap **Save**.
 
 You can still type addresses yourself.
+
+**Map positions** in the same place is off until you turn it on. The phone then
+sends the saved addresses of your visits, today's and later ones, to Apple, to
+show them on the map and to ask when you arrive, even when the map is closed.
+Names, phone numbers and notes are not sent. What it finds stays on the phone for
+7 days at most.
 
 ## Your position
 

@@ -963,7 +963,9 @@ Android are not offered.
   and coordinates through the engine as the member and hands the plugin a
   number, a label for VoiceOver, a look and a place for each pin: no
   record id, no address, no client. A record whose address is masked,
-  unreadable or without coordinates has no pin, and nothing is looked up.
+  unreadable or without coordinates has no pin. (2026-12-25: on iPhone an
+  address without coordinates is looked up, and one found only by its
+  street is marked approximate: ADR 0046 §4.4.)
 - **One session for the page's life.** The page opens a session with its
   first records, under a word it makes up. The session stays open with no
   records and after a read that failed, so the page always hears what
@@ -1210,6 +1212,8 @@ is not stored. Only the member's own "Start" does anything.
 - **Coordinates** come from the address field. Until geocoding exists
   (open questions), the member can set them on the phone with "Use my
   current location" on the address, or by placing a pin on the map (§10).
+  (2026-12-25: otherwise a position looked up on the phone serves, when it
+  is the address's door and not only its street: ADR 0046 §4.4.)
 - **Native code** registers circles and shows the prompt; which visits are
   watched, and starting one, are decided in Rust through the bridge. The
   plugin declares a local capability, `device.arrival`, granted per

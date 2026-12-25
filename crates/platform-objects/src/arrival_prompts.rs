@@ -17,13 +17,15 @@
 //! - **Only coordinates the member may read.** The first of the prompt's
 //!   address fields that is readable and holds coordinates; a hidden field
 //!   is skipped, and so is a record a lookup points at that the member
-//!   cannot open.
+//!   cannot open. A record none of whose addresses holds coordinates is
+//!   answered apart ([`ArrivalAnswer::unplaced`]), with the first address
+//!   it has: a device that may look addresses up can place it.
 //!
 //! Nothing is written, and nothing here knows where the device is.
 
 use crate::model::{FieldType, ObjectDefinition};
 use crate::query::QueryRequest;
-use crate::record_places::coordinates;
+use crate::record_places::{coordinates, AddressPath};
 use crate::service::ObjectService;
 use crate::{ObjectError, QuickActionKind, Record};
 use chrono::{DateTime, Utc};
@@ -56,6 +58,41 @@ pub struct ArrivalCandidate {
     pub longitude: f64,
 }
 
+/// A record a device could ask about if it knew where it is: everything of
+/// an [`ArrivalCandidate`] but the coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnplacedArrival {
+    pub prompt: String,
+    pub object: String,
+    pub record: String,
+    pub name: String,
+    pub version: i64,
+    pub action: String,
+    pub starts: DateTime<Utc>,
+    pub ends: Option<DateTime<Utc>>,
+    /// The first of the prompt's addresses that says something the member
+    /// may read.
+    pub address: AddressPath,
+}
+
+impl UnplacedArrival {
+    /// The candidate, once a device knows where it is.
+    pub fn at(self, latitude: f64, longitude: f64) -> ArrivalCandidate {
+        ArrivalCandidate {
+            prompt: self.prompt,
+            object: self.object,
+            record: self.record,
+            name: self.name,
+            version: self.version,
+            action: self.action,
+            starts: self.starts,
+            ends: self.ends,
+            latitude,
+            longitude,
+        }
+    }
+}
+
 /// What a device may ask its member about today.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ArrivalAnswer {
@@ -64,6 +101,15 @@ pub struct ArrivalAnswer {
     pub prompts: Vec<String>,
     /// The records, in order of start.
     pub candidates: Vec<ArrivalCandidate>,
+    /// Those with an address but no coordinates, in order of start. Nothing
+    /// is watched for them unless the device places them itself.
+    pub unplaced: Vec<UnplacedArrival>,
+}
+
+/// One record a prompt names.
+enum Due {
+    Placed(ArrivalCandidate),
+    Unplaced(UnplacedArrival),
 }
 
 /// Errors that mean the prompt is not for this member, rather than a fault.
@@ -102,11 +148,16 @@ impl ObjectService {
         for manifest in plugins {
             for decl in &manifest.arrival_prompts {
                 match self.arrival_prompt(manifest, decl).await {
-                    Ok(Some(candidates)) => {
+                    Ok(Some(records)) => {
                         answer
                             .prompts
                             .push(format!("{}:{}", manifest.id, decl.name));
-                        answer.candidates.extend(candidates);
+                        for record in records {
+                            match record {
+                                Due::Placed(record) => answer.candidates.push(record),
+                                Due::Unplaced(record) => answer.unplaced.push(record),
+                            }
+                        }
                     }
                     Ok(None) => {}
                     Err(error) if not_for_member(&error) => {}
@@ -117,6 +168,9 @@ impl ObjectService {
         answer
             .candidates
             .sort_by(|a, b| (a.starts, &a.record).cmp(&(b.starts, &b.record)));
+        answer
+            .unplaced
+            .sort_by(|a, b| (a.starts, &a.record).cmp(&(b.starts, &b.record)));
         Ok(answer)
     }
 
@@ -125,7 +179,7 @@ impl ObjectService {
         &self,
         manifest: &Manifest,
         decl: &ArrivalPromptDecl,
-    ) -> Result<Option<Vec<ArrivalCandidate>>, ObjectError> {
+    ) -> Result<Option<Vec<Due>>, ObjectError> {
         let name = |short: &str| format!("{}:{short}", manifest.id);
         let plan = {
             let mut tx = self.begin().await?;
@@ -197,8 +251,8 @@ impl ObjectService {
         Ok(Some(candidates))
     }
 
-    /// The record `id` as a candidate, when its action would run for the
-    /// member now and it has coordinates they may read.
+    /// The record `id`, when its action would run for the member now and it
+    /// has an address they may read.
     async fn arrival_candidate(
         &self,
         plan: &Plan,
@@ -206,7 +260,7 @@ impl ObjectService {
         id: &str,
         starts: DateTime<Utc>,
         ends: Option<DateTime<Utc>>,
-    ) -> Result<Option<ArrivalCandidate>, ObjectError> {
+    ) -> Result<Option<Due>, ObjectError> {
         let (record, rights) = match self
             .get_record_with_rights(&plan.object.api_name, id, false)
             .await
@@ -219,16 +273,32 @@ impl ObjectService {
             return Ok(None);
         }
         let mut place = None;
+        let mut first = None;
         for path in &decl.address {
-            place = self.arrival_coordinates(plan, &record, path).await?;
+            let own = |short: &str| format!("{}:{short}", plan.plugin);
+            let path = match path.split_once('.') {
+                Some((lookup, field)) => AddressPath {
+                    through: Some(own(lookup)),
+                    field: own(field),
+                },
+                None => AddressPath::own(own(path)),
+            };
+            let address = self
+                .address_at(&plan.object, &plan.hidden, &record, &path)
+                .await?;
+            place = coordinates(address.as_ref());
             if place.is_some() {
+                first = Some(path);
                 break;
             }
+            if address.is_some_and(|address| !crate::address::lines(&address).is_empty()) {
+                first = first.or(Some(path));
+            }
         }
-        let Some((latitude, longitude)) = place else {
+        let Some(address) = first else {
             return Ok(None);
         };
-        Ok(Some(ArrivalCandidate {
+        let due = UnplacedArrival {
             prompt: plan.id.clone(),
             object: plan.object.api_name.clone(),
             record: record.public_id,
@@ -237,8 +307,11 @@ impl ObjectService {
             action: plan.action.clone(),
             starts,
             ends,
-            latitude,
-            longitude,
+            address,
+        };
+        Ok(Some(match place {
+            Some((latitude, longitude)) => Due::Placed(due.at(latitude, longitude)),
+            None => Due::Unplaced(due),
         }))
     }
 
@@ -258,67 +331,6 @@ impl ObjectService {
                 && crate::quick_actions::offered_on(action, record)
                 && crate::quick_actions::completable(&access, &plan.object, action)
         }))
-    }
-
-    /// The coordinates `path` holds for `record`, as the member reads
-    /// them: a field of the record, or of the record its lookup points at.
-    async fn arrival_coordinates(
-        &self,
-        plan: &Plan,
-        record: &Record,
-        path: &str,
-    ) -> Result<Option<(f64, f64)>, ObjectError> {
-        let own = |short: &str| format!("{}:{short}", plan.plugin);
-        let readable_address = |object: &ObjectDefinition, hidden: &BTreeSet<String>, key: &str| {
-            object.field(key).is_some_and(|field| {
-                field.is_active() && field.field_type == FieldType::Address && !hidden.contains(key)
-            })
-        };
-        let Some((lookup, field)) = path.split_once('.') else {
-            let key = own(path);
-            if !readable_address(&plan.object, &plan.hidden, &key) {
-                return Ok(None);
-            }
-            return Ok(coordinates(record.values.get(&key)));
-        };
-        let lookup = own(lookup);
-        if plan.hidden.contains(&lookup) {
-            return Ok(None);
-        }
-        let Some(reference) = plan
-            .object
-            .field(&lookup)
-            .filter(|field| field.is_active() && field.field_type == FieldType::Lookup)
-            .and_then(|field| field.reference_object_id)
-        else {
-            return Ok(None);
-        };
-        let Some(target_id) = record.values.get(&lookup).and_then(Value::as_str) else {
-            return Ok(None);
-        };
-        let (target, hidden) = {
-            let mut tx = self.begin().await?;
-            let access = self.access(tx.as_mut()).await?;
-            let Some(target) = tx
-                .object_by_id(reference)
-                .await?
-                .filter(|target| target.is_active() && access.for_object(target.id).read)
-            else {
-                return Ok(None);
-            };
-            let hidden = self.hidden_fields(tx.as_mut(), &access, &target).await?;
-            tx.commit().await?;
-            (target, hidden)
-        };
-        let key = own(field);
-        if !readable_address(&target, &hidden, &key) {
-            return Ok(None);
-        }
-        match self.get_record(&target.api_name, target_id, false).await {
-            Ok(found) => Ok(coordinates(found.values.get(&key))),
-            Err(error) if not_for_member(&error) => Ok(None),
-            Err(error) => Err(error),
-        }
     }
 }
 
