@@ -3224,6 +3224,8 @@ impl Controller {
         self.local.maps().ask();
         // The hours the phone slept did not count towards the next pass.
         self.removal_ask.notify_one();
+        // The lock may have left files that no key opens.
+        self.file_sweep.ask();
     }
 
     /// Checks the open local workspace's clock and, once its removal date
@@ -3263,10 +3265,16 @@ impl Controller {
             // with its files left for the sweep.
             let done = tokio::select! {
                 biased;
-                () = async { let _ = closing.wait_for(|waiting| *waiting > 0).await; } => {
-                    return Ok(Some(outcome));
-                }
-                done = engine.purge_own_batch(&mut run) => done?,
+                () = async { let _ = closing.wait_for(|waiting| *waiting > 0).await; } => None,
+                done = engine.purge_own_batch(&mut run) => Some(done),
+            };
+            if run.may_have_removed() {
+                // A change for the next automatic backup, as a write is,
+                // however the batch ended.
+                self.changed_since_backup.store(true, Ordering::SeqCst);
+            }
+            let Some(done) = done.transpose()? else {
+                return Ok(Some(outcome));
             };
             let platform_objects::OwnPurge::Ran {
                 purged,
@@ -3281,10 +3289,7 @@ impl Controller {
                 outcome.purged += purged;
                 outcome.batches += 1;
             }
-            if purged > 0 || erased > 0 {
-                // A change for the next automatic backup, as a write is.
-                self.changed_since_backup.store(true, Ordering::SeqCst);
-            }
+            outcome.files += erased;
             drop(open);
             if !more {
                 outcome.complete = true;
@@ -3308,8 +3313,12 @@ impl Controller {
                     return;
                 };
                 match controller.empty_recycle_bins().await {
-                    Ok(Some(outcome)) if outcome.purged > 0 => {
-                        tracing::info!(records = outcome.purged, "recycle bins emptied");
+                    Ok(Some(outcome)) if outcome.purged > 0 || outcome.files > 0 => {
+                        tracing::info!(
+                            records = outcome.purged,
+                            files = outcome.files,
+                            "recycle bins emptied"
+                        );
                     }
                     Ok(_) => {}
                     // The phone locked, or the file could not be read.
@@ -3582,7 +3591,17 @@ impl Controller {
     /// list. It cannot be undone. The shell confirms with the member and
     /// asks for the phone's own owner check before it calls this.
     pub async fn delete_local(&self, id: Uuid) -> Result<(), LocalError> {
-        let mut open = self.local_open_to_close().await;
+        // Another workspace than the open one goes without closing it, so
+        // the open one's purge goes on; this waits for its batch.
+        let is_open = self
+            .status
+            .lock()
+            .is_ok_and(|status| status.local_id == Some(id));
+        let mut open = if is_open {
+            self.local_open_to_close().await
+        } else {
+            self.local_open.lock().await
+        };
         let _mark = self.mark(crate::marks::Action::LocalDelete);
         let workspaces = self.read_local_list().await?;
         if !workspaces.iter().any(|local| local.id == id) {

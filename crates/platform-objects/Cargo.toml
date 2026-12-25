@@ -36,5 +36,6 @@ unicode-properties = { version = "0.1.4", default-features = false, features = [
 uuid.workspace = true
 
 [dev-dependencies]
+tracing-subscriber.workspace = true
 tokio.workspace = true
 tempfile = "3"

@@ -577,3 +577,52 @@ async fn emptying_cut_short_at_any_moment_loses_and_orphans_nothing() {
     let mut tx = workspace.store.begin_read(workspace.id).await.expect("tx");
     assert!(tx.record_by_id(record.id).await.expect("read").is_none());
 }
+
+/// Files of a deleted field wait like the others, and are kept like them
+/// while a plugin that is off hides the field or its object.
+#[tokio::test]
+async fn files_of_a_deleted_field_are_kept_while_a_plugin_that_is_off_hides_it() {
+    let workspace = Workspace::new().await;
+    let record = workspace.record().await;
+    let id = workspace.file(&record).await;
+    let field = &workspace.field;
+    let deleted =
+        workspace
+            .engine
+            .delete_field("custom:note", &field.api_name, field.version, context());
+    deleted.await.expect("deleted");
+    let pool = workspace.databases.pool(workspace.id).await.expect("pool");
+    for (off, on) in [
+        (
+            "UPDATE object_definitions SET suspended = 1",
+            "UPDATE object_definitions SET suspended = 0",
+        ),
+        (
+            "UPDATE field_definitions SET suspended = 1",
+            "UPDATE field_definitions SET suspended = 0",
+        ),
+    ] {
+        sqlx::query(off).execute(&pool).await.expect("off");
+        assert_eq!(workspace.erase_removed(16, 100).await, 0, "{off}");
+        let mut tx = workspace.store.begin(workspace.id).await.expect("tx");
+        assert_eq!(tx.waiting_files(None).await.expect("waiting"), [], "{off}");
+        drop(tx);
+        sqlx::query(on).execute(&pool).await.expect("on");
+    }
+    assert!(workspace.reads(id).await);
+    assert_eq!(workspace.erase_removed(16, 100).await, 1);
+}
+
+#[tokio::test]
+async fn a_purge_counts_the_files_that_went() {
+    let workspace = Workspace::new().await;
+    let record = workspace.record().await;
+    for _ in 0..2 {
+        workspace.file(&record).await;
+    }
+    workspace.delete(&record).await;
+    let later = chrono::Utc::now() + chrono::TimeDelta::days(16);
+    let pass = purge_recycle_bin(workspace.store.clone(), workspace.id, later, PURGE_BUDGET);
+    let pass = pass.await.expect("purge");
+    assert_eq!((pass.purged, pass.files), (1, 2));
+}

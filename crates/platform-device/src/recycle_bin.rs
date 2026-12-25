@@ -1,7 +1,7 @@
 //! The bridge's routes for when a local workspace's recycle bins start
 //! being emptied (ADR 0055 §5).
 //!
-//! - `GET .../recycle-bin`: the removal date, and the bins to name.
+//! - `GET .../recycle-bin`: the removal date, and the bins and files to name.
 //! - `POST .../recycle-bin/told`: the page showed the notice in front, or
 //!   had none to show; `dismissed` when the member closed it.
 //!
@@ -25,6 +25,10 @@ const BINS_MAX: usize = 10_000;
 pub(crate) struct Told {
     /// The API names of the objects whose bins the notice named.
     bins: Vec<String>,
+    /// The API names of the objects whose files it named. A page that does
+    /// not know of them leaves them out, and then sets no date while any wait.
+    #[serde(default)]
+    files: Vec<String>,
     #[serde(default)]
     dismissed: bool,
 }
@@ -66,16 +70,20 @@ pub(crate) async fn told(
     let Ok(Json(told)) = body else {
         return invalid();
     };
-    if told.bins.len() > BINS_MAX {
+    if told.bins.len() > BINS_MAX || told.files.len() > BINS_MAX {
         return invalid();
     }
-    answer(host.engine().removal_told(&told.bins, told.dismissed).await)
+    answer(
+        host.engine()
+            .removal_told(&told.bins, &told.files, told.dismissed)
+            .await,
+    )
 }
 
 fn invalid() -> Response {
     problem(
         StatusCode::BAD_REQUEST,
         "recycle_bin.told_invalid",
-        "bins lists object names, and dismissed is true or false",
+        "bins and files list object names, and dismissed is true or false",
     )
 }

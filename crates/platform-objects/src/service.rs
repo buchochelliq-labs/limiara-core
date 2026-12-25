@@ -1697,6 +1697,39 @@ impl ObjectService {
         Ok(field)
     }
 
+    /// How many files deleting one field, or the object, would newly leave
+    /// to be erased (ADR 0055 §5), which the member should be told before:
+    /// those its records hold, in the recycle bin too. Not those that wait
+    /// already, because a record stopped holding them or their field was
+    /// deleted, nor those a turned-off plugin keeps from being erased. Only
+    /// for those who may delete it. A member who may not read the field, or
+    /// some field of the object, must not learn that it has files, so they
+    /// are refused (§8); a field out of service is never counted.
+    pub async fn files_going_with(
+        &self,
+        api_name: &str,
+        field_api_name: Option<&str>,
+    ) -> Result<u64, ObjectError> {
+        let mut tx = self.begin_read().await?;
+        let object = match field_api_name {
+            Some(_) => self.customisable_object(tx.as_mut(), api_name).await?,
+            None => {
+                self.caller.require_manage()?;
+                self.active_object(tx.as_mut(), api_name).await?
+            }
+        };
+        let field = field_api_name
+            .map(|name| object.field(name).ok_or(ObjectError::NotFound))
+            .transpose()?;
+        let access = self.access(tx.as_mut()).await?;
+        let hidden = self.hidden_fields(tx.as_mut(), &access, &object).await?;
+        if field.map_or(!hidden.is_empty(), |field| hidden.contains(&field.api_name)) {
+            return Err(ObjectError::PermissionDenied);
+        }
+        tx.count_field_files(object.id, field.map(|field| field.id))
+            .await
+    }
+
     pub async fn delete_field(
         &self,
         api_name: &str,
