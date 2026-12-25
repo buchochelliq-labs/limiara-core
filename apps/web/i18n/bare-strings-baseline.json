@@ -11,10 +11,6 @@
   "src/objects/QueryConsole.tsx": 16,
   "src/objects/QuickActions.tsx": 60,
   "src/objects/Reports.tsx": 57,
-  "src/plugin-ui/extension-fields/FieldArrangement.tsx": 23,
-  "src/plugin-ui/renderer/MetadataPageRenderer.tsx": 8,
-  "src/plugin-ui/renderer/hostComponents.tsx": 7,
-  "src/plugin-ui/renderer/interactions.tsx": 8,
-  "src/showcase/UiShowcase.tsx": 54,
-  "src/users/UserRecordPage.tsx": 18
+  "src/plugin-ui/renderer/MetadataPageRenderer.tsx": 6,
+  "src/showcase/UiShowcase.tsx": 54
 }

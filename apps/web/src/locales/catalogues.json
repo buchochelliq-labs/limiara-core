@@ -85,6 +85,8 @@
     "objects.sharing.transfer_ownership",
     "objects.sharing.transferred",
     "objects.sharing.transferred_unknown",
+    "page_parts.form.changes_kept",
+    "page_parts.form.discard",
     "shell.organisations.no_write",
     "shell.page.feature_unavailable",
     "shell.state.denied",

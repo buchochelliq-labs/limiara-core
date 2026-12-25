@@ -6,6 +6,7 @@ import type {ObjectsClient, QueryResult} from './api';
 import {calendarFixtureObject, createCalendarFixtureClient, DUE_ON, ENDS_AT, STARTS_AT, VISIT} from './calendarFixture';
 import {calendarFieldsOf, CALENDAR_MAX_ENTRIES, CALENDAR_PAGE} from './calendarRange';
 import {ObjectHome} from './ObjectPages';
+import {sourceText} from '../i18n';
 import {moveProblem, RecordCalendar} from './RecordCalendar';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
@@ -557,7 +558,7 @@ describe('the calendar view (#357)', () => {
     });
 
     it('shows only the generic message for an error that is not the API\'s', () => {
-      expect(moveProblem('en-GB', new Error('TypeError: fetch failed at bridge.ts:41'), 'Visit A', 'Starts at')).toBe('Visit A could not be moved.');
+      expect(moveProblem(sourceText, new Error('TypeError: fetch failed at bridge.ts:41'), 'Visit A', 'Starts at').replace(/[\u2068\u2069]/g, '')).toBe('Visit A could not be moved.');
     });
   });
 
