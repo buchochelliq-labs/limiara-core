@@ -1,5 +1,7 @@
 import React, {useEffect, useState} from 'react';
+import {useActionDelete} from './ActionDelete';
 import {AddressInput} from './AddressField';
+import {DeleteButton, keepOther} from './AskedDelete';
 import {Alert, Badge, Button, Select, Skeleton, TagInput, TextField} from '../components/ui';
 import {useT} from '../i18n';
 import {formatValue, holdsReference, quickActionsMax, referenceTargets, type ObjectDescription, type ObjectField, type ObjectsClient, type QuickAction, type QuickActionKind, type ValidationIssue} from './api';
@@ -60,15 +62,12 @@ export function QuickActions({client, object, onNotice, onChanged}: {client: Cli
       .catch(() => { if (!controller.signal.aborted) setLoad({status: 'failed'}); });
     return () => controller.abort();
   }, [client, object.apiName, attempt]);
-  const reload = (message: string) => { setEditing(null); onNotice(message); setAttempt(value => value + 1); onChanged?.(); };
-  const remove = async (action: QuickAction) => {
-    try {
-      await client.deleteQuickAction(object.apiName, action.name, action.version);
-      reload(`${action.label} was deleted.`);
-    } catch (reason) {
-      onNotice(issuesText(reason, `${action.label} could not be deleted.`).message);
-    }
-  };
+  const reload = (message: string) => { setEditing(null); deletion.clear(); onNotice(message); setAttempt(value => value + 1); onChanged?.(); };
+  const deletion = useActionDelete({
+    client, apiName: object.apiName, load,
+    onStart: () => onNotice(''),
+    onReload: action => { setEditing(keepOther(action)); setAttempt(value => value + 1); onChanged?.(); },
+  });
   const targetOf = (action: QuickAction) => targets.targets.find(target => target.object.apiName === action.targetObject && target.field.apiName === action.targetField);
   const formOf = (action: QuickAction) => action.kind === 'update' ? object : targetOf(action)?.object;
   const fieldName = (form: ObjectDescription | undefined, apiName: string) => apiName === 'name' ? form?.nameLabel ?? 'Name' : form?.fields.find(field => field.apiName === apiName)?.label ?? apiName;
@@ -78,7 +77,8 @@ export function QuickActions({client, object, onNotice, onChanged}: {client: Cli
   };
   const full = load.status === 'ready' && load.actions.length >= quickActionsMax;
   return <section className="object-section" aria-labelledby="quick-actions-heading">
-    <div className="object-section__header"><h2 id="quick-actions-heading">Quick actions</h2>{editing === null && load.status === 'ready' && !full && <Button size="small" onClick={() => setEditing('new')}>New quick action</Button>}</div>
+    <div className="object-section__header"><h2 id="quick-actions-heading" ref={deletion.heading} tabIndex={-1}>Quick actions</h2>{editing === null && load.status === 'ready' && !full && <Button size="small" onClick={() => setEditing('new')}>New quick action</Button>}</div>
+    {deletion.view}
     <p>Buttons on each {object.label.toLowerCase()} page, next to Edit and Delete. An action asks only for its fields and applies its presets. It grants nothing: members see it only where they could already edit the record or create the related one.</p>
     {full && <p className="object-form__meta">This object has the most quick actions it can have ({quickActionsMax}). Delete one to add another.</p>}
     {editing !== null && <QuickActionForm key={editing === 'new' ? 'new' : `${editing.name}@${editing.version}`} client={client} object={object} action={editing === 'new' ? null : editing} targets={targets} onCancel={() => setEditing(null)} onSaved={reload} />}
@@ -102,7 +102,7 @@ export function QuickActions({client, object, onNotice, onChanged}: {client: Cli
             ? <span className="object-form__meta">{t('objects.plugin.kept', {plugin: action.ownerPlugin})}</span>
             : <>
               <Button size="small" variant="quiet" aria-label={`Edit ${action.label}`} onClick={() => setEditing(action)}>Edit</Button>
-              <Button size="small" variant="quiet" aria-label={`Delete ${action.label}`} onClick={() => void remove(action)}>Delete</Button>
+              <DeleteButton deletion={deletion} item={action} itemKey={action.name} name={action.label} />
             </>}
           </td>
         </tr>;

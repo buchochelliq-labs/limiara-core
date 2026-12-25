@@ -1,6 +1,8 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {Alert, Badge, Button, Select, Skeleton, TextField} from '../components/ui';
 import {automationTriggers, isReference, type Assignment, type Automation, type AutomationJob, type AutomationRun, type AutomationAction, type AutomationTiming, type AutomationTrigger, type ObjectDescription, type ObjectsClient, type ObjectSummary, type ValidationIssue} from './api';
+import {DeleteButton, keepOther} from './AskedDelete';
+import {background, useAutomationDelete} from './AutomationDelete';
 import {Issues, issuesText} from './issues';
 import {useT} from '../i18n';
 import {formatLocale} from '../i18n/format';
@@ -16,7 +18,6 @@ const timings: {value: AutomationTiming; label: string; description: string}[] =
 ];
 
 const timingWords: Record<AutomationTiming, string> = {before_save: 'before saving', after_save: 'after saving', async: 'in the background', scheduled: 'on a schedule'};
-const background = (timing: AutomationTiming) => timing === 'async' || timing === 'scheduled';
 
 const emptyAssignment = (): Assignment => ({field: '', formula: ''});
 
@@ -63,7 +64,7 @@ export function Automations({client, object, onNotice}: {client: Client; object:
       .catch(() => undefined);
     return () => controller.abort();
   }, [client, object.apiName, attempt]);
-  const reload = (message: string) => { setEditing(null); onNotice(message); setAttempt(value => value + 1); };
+  const reload = (message: string) => { setEditing(null); deletion.clear(); onNotice(message); setAttempt(value => value + 1); };
   const toggle = async (automation: Automation, active: boolean) => {
     try {
       await client.updateAutomation(object.apiName, automation.name, automation.version, {active});
@@ -72,16 +73,18 @@ export function Automations({client, object, onNotice}: {client: Client; object:
       onNotice(issuesText(reason, `${automation.name} could not be changed.`).message);
     }
   };
-  const remove = async (automation: Automation) => {
-    try {
-      await client.deleteAutomation(object.apiName, automation.name, automation.version);
-      reload(`${automation.name} was deleted.`);
-    } catch (reason) {
-      onNotice(issuesText(reason, `${automation.name} could not be deleted.`).message);
-    }
-  };
+  const deletion = useAutomationDelete({
+    client, apiName: object.apiName, load,
+    onStart: () => onNotice(''),
+    onReload: automation => {
+      setEditing(keepOther(automation));
+      setShowingRuns(current => current === automation.name ? null : current);
+      setAttempt(value => value + 1);
+    },
+  });
   return <section className="object-section" aria-labelledby="automations-heading">
-    <div className="object-section__header"><h2 id="automations-heading">Automations</h2>{editing === null && <Button size="small" onClick={() => setEditing('new')}>New automation</Button>}</div>
+    <div className="object-section__header"><h2 id="automations-heading" ref={deletion.heading} tabIndex={-1}>Automations</h2>{editing === null && <Button size="small" onClick={() => setEditing('new')}>New automation</Button>}</div>
+    {deletion.view}
     <p>An automation runs when records are saved. It can set fields before a record is saved, or create records and update related records afterwards. Automations run for every member, whatever they can see, and a failure stops the save.</p>
     {editing !== null && <AutomationForm key={editing === 'new' ? 'new' : `${editing.name}@${editing.version}`} client={client} object={object} objects={objects} automation={editing === 'new' ? null : editing} onCancel={() => setEditing(null)} onSaved={reload} />}
     {load.status === 'loading' && <Skeleton label="Loading automations" lines={2} />}
@@ -98,7 +101,7 @@ export function Automations({client, object, onNotice}: {client: Client; object:
         <td className="object-page__actions">
           <Button size="small" variant="quiet" aria-label={`Runs of ${automation.name}`} aria-expanded={showingRuns === automation.name} onClick={() => setShowingRuns(showingRuns === automation.name ? null : automation.name)}>Runs</Button>
           <Button size="small" variant="quiet" aria-label={`Edit ${automation.name}`} onClick={() => setEditing(automation)}>Edit</Button>
-          <Button size="small" variant="quiet" aria-label={`Delete ${automation.name}`} onClick={() => void remove(automation)}>Delete</Button>
+          <DeleteButton deletion={deletion} item={automation} itemKey={automation.name} name={automation.name} />
         </td>
       </tr>)}</tbody>
     </table></div>}

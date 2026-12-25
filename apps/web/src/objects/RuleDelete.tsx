@@ -1,7 +1,7 @@
 /** What is asked before a validation rule is deleted, and said after (ADR 0021 §3). */
 import {useT} from '../i18n';
 import type {ObjectsClient, ValidationRule} from './api';
-import {useAskedDelete, type AskedDelete, type DeleteWords} from './AskedDelete';
+import {useSectionDelete, type DeleteWords} from './AskedDelete';
 
 const words: DeleteWords = {
   ask: 'objects.manager.delete_rule.ask',
@@ -27,21 +27,22 @@ function WhatChanges({active}: {active: boolean}) {
 }
 
 /** Deletes a validation rule of the object. Nothing else goes with one, so there is nothing to check first. */
-export function useRuleDelete({client, apiName, rules, onStart, onDone}: {
+export function useRuleDelete({client, apiName, load, onStart, onReload}: {
   client: Pick<ObjectsClient, 'deleteValidationRule'>;
   apiName: string;
-  rules: readonly ValidationRule[] | undefined;
+  load: {status: 'loading' | 'failed'} | {status: 'ready'; rules: readonly ValidationRule[]};
   onStart: () => void;
-  onDone: (message: string, reload: boolean, rule: ValidationRule) => void;
-}): AskedDelete<ValidationRule> {
-  return useAskedDelete<ValidationRule>({
-    items: rules,
+  onReload: (rule: ValidationRule) => void;
+}) {
+  return useSectionDelete<ValidationRule>({
+    load,
+    items: load.status === 'ready' ? load.rules : undefined,
     keyOf: rule => rule.name,
     nameOf: rule => rule.name,
     words,
     body: rule => <WhatChanges active={rule.active} />,
     remove: (rule, signal) => client.deleteValidationRule(apiName, rule.name, rule.version, signal),
     onStart,
-    onDone,
+    onReload,
   });
 }

@@ -634,7 +634,7 @@ export type ObjectsClient = {
   quickActions(apiName: string, signal?: AbortSignal): Promise<QuickAction[]>;
   createQuickAction(apiName: string, input: NewQuickAction): Promise<QuickAction>;
   updateQuickAction(apiName: string, name: string, version: number, changes: QuickActionChanges): Promise<QuickAction>;
-  deleteQuickAction(apiName: string, name: string, version: number): Promise<void>;
+  deleteQuickAction(apiName: string, name: string, version: number, signal?: AbortSignal): Promise<void>;
   /** The messages an object's actions prepare (ADR 0041 §9), for whoever may customise it. */
   actionMessages?(apiName: string, signal?: AbortSignal): Promise<ActionMessageTemplate[]>;
   /** Saves the workspace's own text for an action's message; null goes back to the plugin's. */
@@ -652,7 +652,7 @@ export type ObjectsClient = {
   automations(apiName: string, signal?: AbortSignal): Promise<Automation[]>;
   createAutomation(apiName: string, input: NewAutomation): Promise<Automation>;
   updateAutomation(apiName: string, name: string, version: number, changes: AutomationChanges): Promise<Automation>;
-  deleteAutomation(apiName: string, name: string, version: number): Promise<void>;
+  deleteAutomation(apiName: string, name: string, version: number, signal?: AbortSignal): Promise<void>;
   automationRuns(apiName: string, name: string, cursor?: string, signal?: AbortSignal): Promise<AutomationRunPage>;
   automationJobs(apiName: string, name: string, signal?: AbortSignal): Promise<AutomationJob[]>;
   changeAutomationJob(apiName: string, name: string, id: string, change: 'retry' | 'cancel'): Promise<AutomationJob>;
@@ -1027,8 +1027,8 @@ export function createObjectsApiClient(workspaceId: string, fetcher: typeof fetc
     async updateQuickAction(apiName, name, version, changes) {
       return quickActionFromApi(await request<ApiQuickAction>(`${object(apiName)}/quick-actions/${encodeURIComponent(name)}`, {method: 'PATCH', json: {...changes, expected_version: version}}));
     },
-    async deleteQuickAction(apiName, name, version) {
-      await request<unknown>(`${object(apiName)}/quick-actions/${encodeURIComponent(name)}?expected_version=${version}`, {method: 'DELETE'});
+    async deleteQuickAction(apiName, name, version, signal) {
+      await request<unknown>(`${object(apiName)}/quick-actions/${encodeURIComponent(name)}?expected_version=${version}`, {method: 'DELETE', signal});
     },
     async actionMessages(apiName, signal) {
       const body = await request<{data?: ApiActionMessage[]}>(`${object(apiName)}/action-messages`, {signal});
@@ -1070,8 +1070,8 @@ export function createObjectsApiClient(workspaceId: string, fetcher: typeof fetc
     async updateAutomation(apiName, name, version, changes) {
       return automationFromApi(await request<ApiAutomation>(`${object(apiName)}/automations/${encodeURIComponent(name)}`, {method: 'PATCH', json: {...changes, expected_version: version}}));
     },
-    async deleteAutomation(apiName, name, version) {
-      await request<unknown>(`${object(apiName)}/automations/${encodeURIComponent(name)}?expected_version=${version}`, {method: 'DELETE'});
+    async deleteAutomation(apiName, name, version, signal) {
+      await request<unknown>(`${object(apiName)}/automations/${encodeURIComponent(name)}?expected_version=${version}`, {method: 'DELETE', signal});
     },
     async automationRuns(apiName, name, cursor, signal) {
       const params = new URLSearchParams({limit: '20'});

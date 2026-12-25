@@ -1,6 +1,6 @@
 /** Deleting one thing of a list for good, once the member was asked and said yes. */
-import {useEffect, useRef, useState, type ReactNode} from 'react';
-import {Button} from '../components/ui';
+import {useEffect, useRef, useState, type ReactNode, type RefObject} from 'react';
+import {Alert, Button} from '../components/ui';
 import {quote, useT, type MessageId} from '../i18n';
 import {ObjectsApiError} from './api';
 import {Question} from './Question';
@@ -167,6 +167,56 @@ export function useAskedDelete<Item, Told = never>({items, keyOf, nameOf, words,
       {asked && <Question title={t.rich(words.ask, {name: quote(nameOf(asked.item))})} confirm={t(words.confirm)} opener={asked.opener} onConfirm={() => void confirmed(asked.item)} onCancel={() => setAsked(null)}>{body(asked.item, asked.told)}</Question>}
     </>,
   };
+}
+
+type AskedDeleteOptions<Item, Told> = Parameters<typeof useAskedDelete<Item, Told>>[0];
+
+/**
+ * A deletion in a section of its own on a long page: what came of it is said
+ * there, beside the list, and once the list loaded again without the button
+ * that had the focus, the section's heading has it. `load` is a new value at
+ * each load.
+ */
+export function useSectionDelete<Item, Told = never>({load, onStart, onReload, ...options}: Omit<AskedDeleteOptions<Item, Told>, 'onStart' | 'onDone'> & {
+  load: {status: 'loading' | 'ready' | 'failed'};
+  /** What the page says elsewhere no longer holds. */
+  onStart: () => void;
+  /** The item may be gone or another: load the list again. */
+  onReload: (item: Item) => void;
+}): AskedDelete<Item> & {heading: RefObject<HTMLHeadingElement | null>; clear: () => void} {
+  const [outcome, setOutcome] = useState('');
+  const heading = useRef<HTMLHeadingElement>(null);
+  const lostFocus = useRef(false);
+  const deletion = useAskedDelete<Item, Told>({
+    ...options,
+    // Said again after it was gone, the same refusal is announced again.
+    onStart: () => { setOutcome(''); onStart(); },
+    onDone: (message, reload, item) => {
+      setOutcome(message);
+      lostFocus.current = reload;
+      if (reload) onReload(item);
+    },
+  });
+  useEffect(() => {
+    if (load.status === 'loading' || !lostFocus.current) return;
+    lostFocus.current = false;
+    if (document.activeElement === null || document.activeElement === document.body) heading.current?.focus();
+  }, [load]);
+  return {
+    ...deletion,
+    heading,
+    clear: () => setOutcome(''),
+    view: <>
+      <div className="sr-only" aria-live="polite">{outcome}</div>
+      {outcome && <div className="object-page__notice"><Alert variant="info" title={outcome} /></div>}
+      {deletion.view}
+    </>,
+  };
+}
+
+/** What a list's form is left on once `gone` may be: a form of that one is closed, any other kept. */
+export function keepOther<Item extends {name: string}>(gone: Item): (editing: Item | 'new' | null) => Item | 'new' | null {
+  return editing => editing !== null && editing !== 'new' && editing.name === gone.name ? null : editing;
 }
 
 /** The Delete of one item, and what is under way with it. `itemKey` is the deletion's own key of it. */

@@ -967,7 +967,7 @@ describe('quick actions (ADR 0032)', () => {
 
   it('renders the Object Manager section and its form with labelled states', () => {
     const section = renderToStaticMarkup(<QuickActions client={createFixtureObjectsClient()} object={project} onNotice={noop} />);
-    expect(section).toContain('<h2 id="quick-actions-heading">Quick actions</h2>');
+    expect(section).toContain('<h2 id="quick-actions-heading" tabindex="-1">Quick actions</h2>');
     expect(section).toContain('Loading quick actions');
     const ready = {status: 'ready' as const, targets: actionTargets([contact], 'custom:account')};
     const blank = renderToStaticMarkup(<QuickActionForm client={createFixtureObjectsClient()} object={project} action={null} targets={ready} onCancel={noop} onSaved={noop} />);
