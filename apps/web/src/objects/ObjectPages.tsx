@@ -30,7 +30,7 @@ import {PhoneInput} from './PhoneInput';
 import {RecordNotes} from './RecordNotes';
 import {RecordRows} from './RecordRows';
 import {recycleBinRoute} from './binRoute';
-import {quote, useT} from '../i18n';
+import {activeText, quote, useT} from '../i18n';
 import {telHref, useCallTarget} from './callTarget';
 import {AddToContactsButton} from './contactExport';
 import './objects.css';
@@ -88,7 +88,8 @@ function LoadState({load, what, onRetry}: {load: Load<unknown>; what: 'object' |
 
 /** What a page shows for something a local workspace does not serve. */
 export function LocalUnavailable() {
-  return <Alert variant="info" title="Not available in a local workspace">A local workspace keeps objects, records, history and search on this device. This needs a workspace on a server.</Alert>;
+  const t = useT();
+  return <Alert variant="info" title={t('objects.local.title')}>{t('objects.local.help')}</Alert>;
 }
 
 /** Tells the member what an undelete did with the links its deletion cleared on other records (ADR 0035 G3). */
@@ -153,23 +154,23 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
     return () => controller.abort();
   }, [client, object, submitted, shown, cursor, attempt, showTable]);
 
-  useEffect(() => { if (object) document.title = `${object.pluralLabel} - Limiara`; }, [object]);
+  useEffect(() => { if (object) document.title = t('shell.document_title', {page: object.pluralLabel}); }, [object, t]);
 
   // Fields the member cannot read are never listed (G5).
   const columns = useMemo(() => object ? readableFields(object.fields).slice(0, 4) : [], [object]);
 
-  if (!object) return <div className="content-canvas object-page"><PageHeader breadcrumb="Objects" title="Records" headingRef={headingRef} /><LoadState load={objectLoad} what="object" onRetry={retryObject} /></div>;
+  if (!object) return <div className="content-canvas object-page"><PageHeader breadcrumb={t('objects.title')} title={t('shell.title.records')} headingRef={headingRef} /><LoadState load={objectLoad} what="object" onRetry={retryObject} /></div>;
 
   const searchLabel = t('objects.list.search_label', {objects: object.pluralLabel.toLowerCase()});
-  const viewSwitch = (boardField || calendarFields.length > 0) && <div className="object-view-switch" role="group" aria-label="View">
-        <Button type="button" size="small" variant={showTable ? 'secondary' : 'quiet'} aria-pressed={showTable} onClick={() => chooseView('table')}>Table</Button>
-        {boardField && <Button type="button" size="small" variant={showBoard ? 'secondary' : 'quiet'} aria-pressed={showBoard} onClick={() => chooseView('board')}>Board</Button>}
-        {calendarFields.length > 0 && <Button type="button" size="small" variant={showCalendar ? 'secondary' : 'quiet'} aria-pressed={showCalendar} onClick={() => chooseView('calendar')}>Calendar</Button>}
+  const viewSwitch = (boardField || calendarFields.length > 0) && <div className="object-view-switch" role="group" aria-label={t('objects.view.label')}>
+        <Button type="button" size="small" variant={showTable ? 'secondary' : 'quiet'} aria-pressed={showTable} onClick={() => chooseView('table')}>{t('objects.view.table')}</Button>
+        {boardField && <Button type="button" size="small" variant={showBoard ? 'secondary' : 'quiet'} aria-pressed={showBoard} onClick={() => chooseView('board')}>{t('objects.view.board')}</Button>}
+        {calendarFields.length > 0 && <Button type="button" size="small" variant={showCalendar ? 'secondary' : 'quiet'} aria-pressed={showCalendar} onClick={() => chooseView('calendar')}>{t('objects.view.calendar')}</Button>}
       </div>;
 
   return <div className="content-canvas object-page">
     <PageHeader breadcrumb={t.rich('objects.breadcrumb', {object: quote(object.label)})} title={object.pluralLabel} headingRef={headingRef}>
-      {object.access.create && <Button aria-haspopup="dialog" onClick={() => guided ? setGuiding(true) : setCreating({})}>{guided ? guided.label : `New ${object.label.toLowerCase()}`}</Button>}
+      {object.access.create && <Button aria-haspopup="dialog" onClick={() => guided ? setGuiding(true) : setCreating({})}>{guided ? guided.label : t.rich('objects.record.new', {object: quote(object.label.toLowerCase())})}</Button>}
     </PageHeader>
     {guiding && guided && <GuidedCreateModal client={client} guided={guided} onNavigate={onNavigate} onClose={() => setGuiding(false)} onFullForm={() => { setGuiding(false); setCreating({}); }} />}
     {creating && <RecordModal client={client} object={object} presets={creating.presets} onNavigate={onNavigate} onClose={() => setCreating(false)} onSaved={(saved, next) => {
@@ -185,10 +186,10 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
     <form id={`object-filters-${object.keyPrefix}`} hidden={!showFilters} className="object-toolbar" role="search" onSubmit={event => { event.preventDefault(); setCursor(undefined); setSubmitted(search.trim()); }}>
       <TextField label={t.accessibleName('objects.list.search_label', {objects: object.pluralLabel.toLowerCase()})} hideLabel placeholder={searchLabel} value={search} maxLength={100} onChange={event => setSearch(event.target.value)} />
       <Button type="submit" variant="secondary">{t('objects.list.search')}</Button>
-      <Select label="Show" value={shown} onChange={event => { setCursor(undefined); setShown(event.target.value as typeof shown); }}>
-        <option value="active">Active records</option>
-        <option value="archived">Archived records</option>
-        <option value="all">All records</option>
+      <Select label={t('objects.list.show')} value={shown} onChange={event => { setCursor(undefined); setShown(event.target.value as typeof shown); }}>
+        <option value="active">{t('objects.list.show_active')}</option>
+        <option value="archived">{t('objects.list.show_archived')}</option>
+        <option value="all">{t('objects.list.show_all')}</option>
       </Select>
       {object.access.delete && <Button type="button" variant="quiet" onClick={() => onNavigate(recycleBinRoute(object.apiName))}>{t('recycle_bin.open')}</Button>}
       {!compact && viewSwitch}
@@ -198,7 +199,7 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
     {showCalendar && <RecordCalendar key={`${submitted}|${shown}|${attempt}`} client={client} object={object} fields={calendarFields} search={submitted} status={shown} onOpen={id => onNavigate(recordRoute(object.apiName, id))} onNew={presets => setCreating({presets})} preferenceScope={preferenceScope} />}
     {showTable && <>
     {page.status !== 'ready' && <LoadState load={page} what="list" onRetry={() => setAttempt(value => value + 1)} />}
-    {page.status === 'ready' && page.value.records.length === 0 && <EmptyState title={submitted ? 'No matching records' : shown === 'archived' ? `No archived ${object.pluralLabel.toLowerCase()}` : `No ${object.pluralLabel.toLowerCase()} yet`} description={submitted ? 'Try a different search.' : shown === 'archived' ? 'Archived records appear here. They stay readable but leave lists and search.' : object.access.create ? `Create the first ${object.label.toLowerCase()} to get started.` : 'Records you can see will appear here.'} />}
+    {page.status === 'ready' && page.value.records.length === 0 && <EmptyState title={submitted ? t('objects.list.no_match') : t.rich(shown === 'archived' ? 'objects.list.none_archived' : 'objects.list.none', {objects: quote(object.pluralLabel.toLowerCase())})} description={submitted ? t('objects.list.no_match_hint') : shown === 'archived' ? t('objects.list.archived_hint') : object.access.create ? t.rich('objects.list.create_first', {object: quote(object.label.toLowerCase())}) : t('objects.list.visible_hint')} />}
     {/* On a phone, rows that swipe to their actions (and offer them in a ••• menu) stand in for the table. */}
     {page.status === 'ready' && page.value.records.length > 0 && compact && <RecordRows client={client} object={object} records={page.value.records} routeOf={record => recordRoute(object.apiName, record.id)} onNavigate={onNavigate}
       onChanged={saved => { setNotice(saved); setAttempt(value => value + 1); }} onCloseWithForm={(record, field, value) => setClosingRow({record, field, value})} />}
@@ -206,7 +207,7 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
     {page.status === 'ready' && page.value.records.length > 0 && !compact && <div className="object-table-wrap">
       <table className="object-table">
         <caption className="sr-only">{object.pluralLabel}</caption>
-        <thead><tr><th scope="col">{object.nameLabel}</th>{columns.map(field => <th scope="col" key={field.apiName}>{field.label}</th>)}<th scope="col">Last modified</th></tr></thead>
+        <thead><tr><th scope="col">{object.nameLabel}</th>{columns.map(field => <th scope="col" key={field.apiName}>{field.label}</th>)}<th scope="col">{t('objects.list.last_modified')}</th></tr></thead>
         <tbody>{page.value.records.map(record => <tr key={record.id}>
           <th scope="row"><a href={recordRoute(object.apiName, record.id)} onClick={event => { event.preventDefault(); onNavigate(recordRoute(object.apiName, record.id)); }}>{record.name}</a>{record.archivedAt && <> <Badge variant="warning">{t('objects.archived')}</Badge></>}</th>
           {columns.map(field => <td key={field.apiName}>{formatValue(field, record.values[field.apiName], record.related)}</td>)}
@@ -250,15 +251,18 @@ function rememberView(key: string, view: ObjectView) {
 }
 
 function UserLink({user, onNavigate}: {user: ObjectRecord['owner']; onNavigate: Navigate}) {
-  if (!user) return <>Not recorded</>;
+  const t = useT();
+  if (!user) return <>{t('common.not_recorded')}</>;
   const route = `/users/${encodeURIComponent(user.id)}`;
-  return <a href={route} onClick={event => { event.preventDefault(); onNavigate(route); }}>{user.name ?? 'Workspace member'}</a>;
+  return <a href={route} onClick={event => { event.preventDefault(); onNavigate(route); }}>{user.name ?? t('objects.workspace_member')}</a>;
 }
 
 function FieldValue({field, value, related, relatedObjects = {}, onNavigate}: {field: ObjectField; value: unknown; related: Record<string, string>; relatedObjects?: Record<string, string>; onNavigate: Navigate}) {
-  if (field.type === 'address') return <AddressDisplay value={value} empty={<span className="object-value--empty">Not set</span>} />;
+  const t = useT();
+  const empty = <span className="object-value--empty">{t('objects.not_set')}</span>;
+  if (field.type === 'address') return <AddressDisplay value={value} empty={empty} />;
   const text = formatValue(field, value, related);
-  if (!text) return <span className="object-value--empty">Not set</span>;
+  if (!text) return empty;
   // A related-to value names its object only when the caller can read the target.
   const target = typeof value === 'string' ? (field.type === 'related_to' ? relatedObjects[value] : isReference(field.type) ? field.referenceObject : null) : null;
   if (target && typeof value === 'string') {
@@ -278,9 +282,9 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
   const [attempt, setAttempt] = useState(0);
   const [editing, setEditing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<React.ReactNode>('');
   const [archiving, setArchiving] = useState(false);
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState<React.ReactNode>('');
   const [running, setRunning] = useState<QuickAction | null>(null);
   const [pressing, setPressing] = useState<string | null>(null);
   const runningNow = useRef(false);
@@ -353,7 +357,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
   }, [drafts.loaded, returnedMark, editing, running]);
   // Call (the record's own phone, or the first related record's): a link only, so it grants nothing.
   const call = useCallTarget(client, object, record && !record.isDeleted ? record : undefined);
-  useEffect(() => { if (record) document.title = `${record.name} - Limiara`; }, [record]);
+  useEffect(() => { if (record) document.title = t('shell.document_title', {page: record.name}); }, [record, t]);
   // Open from Drafts: an edit draft opens Edit, an action draft its action, or Edit when the action is gone (ADR 0036 §5).
   useEffect(() => {
     const wanted = opening.current;
@@ -370,7 +374,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
 
   if (!object || !record) {
     const pending = !object ? objectLoad : load;
-    return <div className="content-canvas object-page"><PageHeader breadcrumb={object ? `Objects / ${object.label}` : 'Objects'} title={object?.label ?? 'Record'} headingRef={headingRef} /><LoadState load={pending} what={!object ? 'object' : 'record'} onRetry={!object ? retryObject : () => setAttempt(value => value + 1)} /></div>;
+    return <div className="content-canvas object-page"><PageHeader breadcrumb={object ? t.rich('objects.breadcrumb', {object: quote(object.label)}) : t('objects.title')} title={object?.label ?? t('objects.record.title')} headingRef={headingRef} /><LoadState load={pending} what={!object ? 'object' : 'record'} onRetry={!object ? retryObject : () => setAttempt(value => value + 1)} /></div>;
   }
 
   const remove = async () => {
@@ -380,8 +384,8 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
     } catch (reason) {
       setConfirmDelete(false);
       setError(reason instanceof ObjectsApiError && reason.code === 'records.delete_restricted'
-        ? 'This record cannot be deleted while other records point to it.'
-        : reason instanceof Error ? reason.message : 'The record could not be deleted.');
+        ? t('objects.record.delete_restricted')
+        : reason instanceof Error ? reason.message : t('objects.record.delete_failed'));
     }
   };
 
@@ -396,7 +400,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
         ? await client.archiveRecord(object.apiName, record.id, record.version)
         : await client.unarchiveRecord(object.apiName, record.id, record.version);
       setLoad({status: 'ready', value: {...saved, rights: saved.rights ?? record.rights}});
-      setNotice(archive ? `${record.name} was archived.` : `${record.name} was restored from the archive.`);
+      setNotice(t.rich(archive ? 'objects.record.archived' : 'objects.record.unarchived', {record: quote(record.name)}));
     } catch (reason) {
       setError(archiveProblem(reason, archive));
     } finally {
@@ -415,9 +419,9 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
       const saved = await client.updateRecord(object.apiName, record.id, record.version, {[pathField.apiName]: value});
       setLoad({status: 'ready', value: {...saved, rights: saved.rights ?? record.rights}});
       const label = pathField.options.find(option => option.value === value)?.label ?? value;
-      setNotice(`${pathField.label} is now ${label}.`);
+      setNotice(t.rich('objects.record.field_now', {field: quote(pathField.label), value: quote(label)}));
     } catch (reason) {
-      setError(pathProblem(reason, pathField.label));
+      setError(pathProblem(t, reason, pathField.label));
       // A rule or someone else's change kept the step: show the record as it is now.
       if (reason instanceof ObjectsApiError && (reason.reason === 'conflict' || reason.reason === 'invalid')) await refreshRecord();
     } finally {
@@ -480,7 +484,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
   const closeForm = () => { setResume(undefined); setDraftsSeen(value => value + 1); };
 
   return <div className="content-canvas object-page">
-    <PageHeader breadcrumb={`Objects / ${object.label}`} title={record.name} headingRef={headingRef} badge={record.archivedAt && <Badge variant="warning">Archived</Badge>}>
+    <PageHeader breadcrumb={t.rich('objects.breadcrumb', {object: quote(object.label)})} title={record.name} headingRef={headingRef} badge={record.archivedAt && <Badge variant="warning">{t('objects.archived')}</Badge>}>
       {call && <a className="ui-button ui-button--secondary ui-button--medium" href={call.href}><span><Phone aria-hidden="true" weight="bold" />{call.own ? t('objects.record.call') : t('objects.record.call_name', {name: call.name})}</span></a>}
       <AddToContactsButton object={object} record={record} onNotice={setNotice} onError={setError} />
       {available.map(action => action.kind === 'update' && action.fields.length === 0
@@ -489,9 +493,9 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
           {confirming === action.name && <Button variant="quiet" aria-disabled={pressing !== null || undefined} onClick={() => { if (pressing === null) setConfirming(null); }}>{t('common.cancel')}</Button>}
         </React.Fragment>
         : <Button key={action.name} variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setRunning(action); }}>{action.label}</Button>)}
-      {canEdit && <Button variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setEditing(true); }}>Edit</Button>}
-      {canEdit && <Button variant="secondary" disabled={archiving} aria-busy={archiving || undefined} onClick={() => void toggleArchive()}>{record.archivedAt ? 'Unarchive' : 'Archive'}</Button>}
-      {canDelete && <Button variant="danger" onClick={() => setConfirmDelete(true)}>Delete</Button>}
+      {canEdit && <Button variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setEditing(true); }}>{t('objects.record.edit')}</Button>}
+      {canEdit && <Button variant="secondary" disabled={archiving} aria-busy={archiving || undefined} onClick={() => void toggleArchive()}>{t(record.archivedAt ? 'objects.record.unarchive' : 'objects.record.archive')}</Button>}
+      {canDelete && <Button variant="danger" onClick={() => setConfirmDelete(true)}>{t('common.delete')}</Button>}
     </PageHeader>
     <div className="sr-only" aria-live="polite">{notice}</div>
     {error && <Alert variant="danger" title={error} />}
@@ -499,7 +503,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
     <ArchivedNotice record={record} />
     <RecordConflictNotice apiName={object.apiName} recordId={record.id} onNavigate={onNavigate} />
     <ReturnedEditsNotice draft={returnedDraft} onNavigate={onNavigate} />
-    {editDraft && !editing && canEdit && <p className="draft-notice">Unsaved draft from {formatDraftTime(editDraft.meta.changedAt)} <Button type="button" size="small" variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setEditing(true); }}>Continue editing</Button></p>}
+    {editDraft && !editing && canEdit && <p className="draft-notice">{t.rich('objects.record.draft_from', {time: quote(formatDraftTime(editDraft.meta.changedAt))})} <Button type="button" size="small" variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setEditing(true); }}>{t('objects.record.continue_editing')}</Button></p>}
     {confirmDelete && <div className="object-confirm" role="alertdialog" aria-labelledby="object-confirm-title" aria-describedby="object-confirm-help">
       <p><strong id="object-confirm-title">{t.rich('objects.rows.delete_confirm', {name: quote(record.name)})}</strong> <span id="object-confirm-help">{t('objects.rows.delete_help', {days: RECYCLE_BIN_RETENTION_DAYS})}</span></p>
       <div className="object-page__actions"><Button variant="danger" onClick={() => void remove()} autoFocus>{t('common.delete')}</Button><Button variant="secondary" onClick={() => setConfirmDelete(false)}>{t('common.cancel')}</Button></div>
@@ -518,12 +522,14 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
       messages.clear();
       if (ran) void prepareMessage(ran);
     }} />}
-    {closing && pathField && <RecordModal client={client} object={object} record={record} title={`Close as ${closing.label}`} changes={{[pathField.apiName]: closing.value}} offerNew={false} onNavigate={onNavigate} onClose={() => setClosing(null)} onSaved={saved => {
+    {closing && pathField && <RecordModal client={client} object={object} record={record} title={t.rich('objects.rows.close_as', {value: quote(closing.label)})} changes={{[pathField.apiName]: closing.value}} offerNew={false} onNavigate={onNavigate} onClose={() => setClosing(null)} onSaved={saved => {
       setLoad({status: 'ready', value: {...saved, rights: saved.rights ?? record.rights}});
       // The member may pick another value in the form: say what was saved.
       const value = saved.values[pathField.apiName];
       const option = pathField.options.find(item => item.value === value);
-      setNotice(option ? (optionOutcome(option) === 'open' ? `${pathField.label} is now ${option.label}.` : `${saved.name} was closed as ${option.label}.`) : `${saved.name} was saved.`);
+      setNotice(!option ? t.rich('objects.rows.saved', {name: quote(saved.name)})
+        : optionOutcome(option) === 'open' ? t.rich('objects.record.field_now', {field: quote(pathField.label), value: quote(option.label)})
+        : t.rich('objects.record.closed_as', {record: quote(saved.name), stage: quote(option.label)}));
       setClosing(null);
     }} />}
     {running?.kind === 'create' && runningTarget && running.targetField && <RecordModal client={client} object={runningTarget} title={running.label} presets={{[running.targetField]: {value: record.id, label: record.name}}} only={running.fields} always={running.presets} draftContext={{parent: {object: object.apiName, id: record.id, field: running.targetField, name: record.name}, action: {name: running.name, label: running.label}}} onNavigate={onNavigate}
@@ -531,8 +537,8 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
       onClose={() => setRunning(null)} onSaved={(_, next) => { setRelatedRefresh(value => value + 1); if (next === 'close') setRunning(null); }} />}
     <RecordProgress object={object.apiName} record={record} />
     {pathField && <RecordPath object={object} field={pathField} record={record} canEdit={canEdit} busy={moving} onMove={value => void move(value)} onClose={option => { setError(''); setClosing(option); }} />}
-    <section aria-label="Details" className="object-section">
-      <h2>Details</h2>
+    <section aria-label={t('objects.record.details')} className="object-section">
+      <h2>{t('objects.record.details')}</h2>
       <dl className="object-fields">
         <div><dt>{object.nameLabel}</dt><dd>{record.name}</dd></div>
         {readableFields(object.fields).filter(field => isShown(object, field, apiName => record.values[apiName])).map(field => <div key={field.apiName}><dt>{field.label}</dt><dd><FieldValue field={field} value={record.values[field.apiName]} related={record.related} relatedObjects={record.relatedObjects} onNavigate={onNavigate} /></dd></div>)}
@@ -542,13 +548,13 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
     <RelatedLists client={client} apiName={object.apiName} recordId={record.id} recordName={record.name} refresh={relatedRefresh} onNavigate={onNavigate} />
     {/* Its actions reuse the quick-action modal above; a save refreshes it with the related lists. */}
     <ActivityTimeline client={client} apiName={object.apiName} recordId={record.id} recordName={record.name} actions={available} refresh={relatedRefresh} onRun={action => { setError(''); setRunning(action); }} onNavigate={onNavigate} />
-    <section aria-label="System information" className="object-section">
-      <h2>System information</h2>
+    <section aria-label={t('objects.record.system')} className="object-section">
+      <h2>{t('objects.record.system')}</h2>
       <dl className="object-fields">
-        <div><dt>Owner</dt><dd><UserLink user={record.owner} onNavigate={onNavigate} /></dd></div>
-        <div><dt>Created by</dt><dd><UserLink user={record.createdBy} onNavigate={onNavigate} />, {formatRecordTimestamp(record.createdAt)}</dd></div>
-        <div><dt>Last modified by</dt><dd><UserLink user={record.updatedBy} onNavigate={onNavigate} />, {formatRecordTimestamp(record.updatedAt)}</dd></div>
-        <div><dt>Record ID</dt><dd><code>{record.id}</code></dd></div>
+        <div><dt>{t('objects.record.owner')}</dt><dd><UserLink user={record.owner} onNavigate={onNavigate} /></dd></div>
+        <div><dt>{t('objects.record.created_by')}</dt><dd>{t.rich('objects.record.user_at', {user: <UserLink user={record.createdBy} onNavigate={onNavigate} />, time: quote(formatRecordTimestamp(record.createdAt))})}</dd></div>
+        <div><dt>{t('objects.record.modified_by')}</dt><dd>{t.rich('objects.record.user_at', {user: <UserLink user={record.updatedBy} onNavigate={onNavigate} />, time: quote(formatRecordTimestamp(record.updatedAt))})}</dd></div>
+        <div><dt>{t('objects.record.id')}</dt><dd><code>{record.id}</code></dd></div>
       </dl>
     </section>
     {/* After a transfer the caller may no longer see the record; reload to find out. */}
@@ -560,16 +566,17 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
 /** What the member reads when archiving or unarchiving fails. */
 export function archiveProblem(reason: unknown, archive: boolean): string {
   const code = reason instanceof ObjectsApiError ? reason.code : '';
-  if (code === 'records.already_archived' || code === 'records.not_archived' || code === 'records.version_conflict') return 'This record changed since it was opened. Reload it and try again.';
-  if (code === 'records.deleted') return 'This record is in the recycle bin. Restore it first.';
-  if (reason instanceof ObjectsApiError && reason.reason === 'denied') return 'You do not have permission to change this record.';
-  return archive ? 'The record could not be archived. Try again in a moment.' : 'The record could not be restored from the archive. Try again in a moment.';
+  if (code === 'records.already_archived' || code === 'records.not_archived' || code === 'records.version_conflict') return activeText('objects.archive.changed');
+  if (code === 'records.deleted') return activeText('objects.archive.deleted');
+  if (reason instanceof ObjectsApiError && reason.reason === 'denied') return activeText('objects.archive.denied');
+  return activeText(archive ? 'objects.archive.failed' : 'objects.archive.restore_failed');
 }
 
 /** The archived state of a record (ADR 0035 G1): readable by id, left out of lists. */
 export function ArchivedNotice({record}: {record: ObjectRecord}) {
+  const t = useT();
   if (!record.archivedAt) return null;
-  return <Alert variant="info" title="This record is archived">Archived {formatRecordTimestamp(record.archivedAt)}. It stays readable here but is left out of lists, search, lookup pickers and related lists.</Alert>;
+  return <Alert variant="info" title={t('objects.archive.title')}>{t.rich('objects.archive.help', {time: quote(formatRecordTimestamp(record.archivedAt))})}</Alert>;
 }
 
 /** The child object a create action makes records of, when the member's description of it names the action's reference field. */
@@ -641,8 +648,9 @@ export function RelatedLists({client, apiName, recordId, recordName, refresh = 0
       });
     return () => controller.abort();
   }, [client, apiName, recordId, attempt]);
-  if (load.status === 'loading') return <section aria-label="Related" className="object-section"><h2>Related</h2><Skeleton lines={3} /></section>;
-  if (load.status !== 'ready') return <section aria-label="Related" className="object-section"><h2>Related</h2><p className="object-form__meta">Related records could not be loaded.</p></section>;
+  const t = useT();
+  if (load.status === 'loading') return <section aria-label={t('objects.related.title')} className="object-section"><h2>{t('objects.related.title')}</h2><Skeleton lines={3} /></section>;
+  if (load.status !== 'ready') return <section aria-label={t('objects.related.title')} className="object-section"><h2>{t('objects.related.title')}</h2><p className="object-form__meta">{t('objects.related.load_failed')}</p></section>;
   if (load.value.length === 0) return null;
   const key = (list: RelatedList) => `${list.object}/${list.field}`;
   // Two lists from one object are told apart by the field they use.
@@ -658,23 +666,23 @@ export function RelatedLists({client, apiName, recordId, recordName, refresh = 0
       setMore(state => ({...state, [key(list)]: 'error'}));
     }
   };
-  return <section aria-label="Related" className="object-section">
-    <h2>Related</h2>
+  return <section aria-label={t('objects.related.title')} className="object-section">
+    <h2>{t('objects.related.title')}</h2>
     {load.value.map(list => {
       const headingId = `related-${list.object}-${list.field}`.replace(/[^a-zA-Z0-9_-]/g, '-');
       return <section key={key(list)} className="object-related" aria-labelledby={headingId}>
         <div className="object-related__header">
-          <h3 id={headingId}>{list.objectPluralLabel}{repeated.has(list.object) ? ` (${list.fieldLabel})` : ''}</h3>
-          {children[list.object]?.access.create && canSetField(children[list.object] as ObjectDescription, list.field) && <Button size="small" variant="secondary" aria-haspopup="dialog" aria-label={`New ${children[list.object]?.label.toLowerCase()}${repeated.has(list.object) ? ` (${list.fieldLabel})` : ''}`} onClick={() => setCreating(list)}>New</Button>}
+          <h3 id={headingId}>{repeated.has(list.object) ? t.rich('objects.related.by_field', {objects: quote(list.objectPluralLabel), field: quote(list.fieldLabel)}) : list.objectPluralLabel}</h3>
+          {children[list.object]?.access.create && canSetField(children[list.object] as ObjectDescription, list.field) && <Button size="small" variant="secondary" aria-haspopup="dialog" aria-label={t.accessibleName(repeated.has(list.object) ? 'objects.record.new_by_field' : 'objects.record.new', {object: children[list.object]?.label.toLowerCase(), field: list.fieldLabel})} onClick={() => setCreating(list)}>{t('objects.related.new')}</Button>}
         </div>
         {list.records.length === 0
-          ? <p className="object-form__meta">No {list.objectPluralLabel.toLowerCase()} you can see.</p>
+          ? <p className="object-form__meta">{t.rich('objects.related.none', {objects: quote(list.objectPluralLabel.toLowerCase())})}</p>
           : <ul className="object-related__list">{list.records.map(item => <li key={item.id}><a href={recordRoute(list.object, item.id)} onClick={event => { event.preventDefault(); onNavigate(recordRoute(list.object, item.id)); }}>{item.name}</a></li>)}</ul>}
-        {list.nextCursor && <Button variant="secondary" loading={more[key(list)] === 'loading'} onClick={() => void showMore(list)}>Show more</Button>}
-        {more[key(list)] === 'error' && <Alert variant="danger" title={`More ${list.objectPluralLabel.toLowerCase()} could not be loaded. Try again.`} />}
+        {list.nextCursor && <Button variant="secondary" loading={more[key(list)] === 'loading'} onClick={() => void showMore(list)}>{t('common.show_more')}</Button>}
+        {more[key(list)] === 'error' && <Alert variant="danger" title={t.rich('objects.related.more_failed', {objects: quote(list.objectPluralLabel.toLowerCase())})} />}
       </section>;
     })}
-    {refreshFailed && <Alert variant="warning" title="The related lists could not be refreshed. Reload the page to see the latest records." />}
+    {refreshFailed && <Alert variant="warning" title={t('objects.related.refresh_failed')} />}
     {creating && children[creating.object] && <RecordModal client={client} object={children[creating.object] as ObjectDescription} presets={{[creating.field]: {value: recordId, label: recordName ?? recordId}}} draftContext={{parent: {object: apiName, id: recordId, field: creating.field, name: recordName ?? recordId}}} onNavigate={onNavigate}
       // The member stays on this record; the list shows what they added.
       onClose={() => setCreating(null)} onSaved={(_, next) => { setAttempt(value => value + 1); if (next === 'close') setCreating(null); }} />}
@@ -689,8 +697,10 @@ function useSaveAndNew() {
 }
 
 function Created({object, record, onNavigate}: {object: ObjectDescription; record: ObjectRecord; onNavigate: Navigate}) {
-  return <Alert variant="success" title={`${record.name} was saved.`}>
-    Enter the next {object.label.toLowerCase()}, or <a href={recordRoute(object.apiName, record.id)} onClick={event => { event.preventDefault(); onNavigate(recordRoute(object.apiName, record.id)); }}>open {record.name}</a>.
+  const t = useT();
+  const open = (chunks: React.ReactNode[]) => <a href={recordRoute(object.apiName, record.id)} onClick={event => { event.preventDefault(); onNavigate(recordRoute(object.apiName, record.id)); }}>{chunks}</a>;
+  return <Alert variant="success" title={t.rich('objects.rows.saved', {name: quote(record.name)})}>
+    {t.rich('objects.form.created_next', {object: quote(object.label.toLowerCase()), record: quote(record.name), a: open})}
   </Alert>;
 }
 
@@ -727,7 +737,8 @@ function useCreateChooser(object: ObjectDescription, creating: boolean, context:
  * (or, when editing, shows it updated); Save & New keeps the modal open on
  * a blank form for the next record.
  */
-export function RecordModal({client, object, record, presets, title, only, always, changes, offerNew, run, onClose, onSaved, onNavigate, draftContext = {}, resume}: {client: ObjectsClient; object: ObjectDescription; record?: ObjectRecord; presets?: Presets; title?: string; only?: readonly string[]; always?: Record<string, unknown>; changes?: Record<string, unknown>; offerNew?: boolean; run?: string; onClose: () => void; onSaved: (record: ObjectRecord, next: AfterSave) => void; onNavigate: Navigate; draftContext?: DraftContext; resume?: StoredDraft}) {
+export function RecordModal({client, object, record, presets, title, only, always, changes, offerNew, run, onClose, onSaved, onNavigate, draftContext = {}, resume}: {client: ObjectsClient; object: ObjectDescription; record?: ObjectRecord; presets?: Presets; title?: React.ReactNode; only?: readonly string[]; always?: Record<string, unknown>; changes?: Record<string, unknown>; offerNew?: boolean; run?: string; onClose: () => void; onSaved: (record: ObjectRecord, next: AfterSave) => void; onNavigate: Navigate; draftContext?: DraftContext; resume?: StoredDraft}) {
+  const t = useT();
   const sequence = useSaveAndNew();
   // After Save & New on an edit, the modal goes on to create a record.
   const [editing, setEditing] = useState(record);
@@ -737,10 +748,9 @@ export function RecordModal({client, object, record, presets, title, only, alway
   const cancel = useRef<(() => void) | null>(null);
   const chooser = useCreateChooser(object, !editing && sequence.form === 0, draftContext, resume);
   const newDraft = useMemo(() => crypto.randomUUID(), [sequence.form]);
-  const noun = object.label.toLowerCase();
   // An edit that became a create after Save & New starts its drafts afresh, without the action.
   const context = editing || sequence.form === 0 ? draftContext : {parent: draftContext.parent};
-  return <Modal title={title ?? (editing ? `Edit ${editing.name}` : `New ${noun}`)} onClose={() => (cancel.current ?? onClose)()} busy={saving}>
+  return <Modal title={title ?? (editing ? t.rich('shell.title.edit', {name: quote(editing.name)}) : t.rich('objects.record.new', {object: quote(object.label.toLowerCase())}))} onClose={() => (cancel.current ?? onClose)()} busy={saving}>
     {sequence.created && <Created object={object} record={sequence.created} onNavigate={onNavigate} />}
     {chooser.offering && <CreateDraftChooser drafts={chooser.drafts} expiryDays={chooser.expiryDays} onContinue={chooser.choose} onStartNew={() => chooser.choose('new')} />}
     {/* Each form after Save & New takes focus, since the one that had it is gone. */}
@@ -754,6 +764,7 @@ export function RecordModal({client, object, record, presets, title, only, alway
 /** Create page for an engine object, for links straight to a new record; `draftId` continues a draft from Drafts. */
 export function NewRecordPage({client, apiName, onNavigate, headingRef, draftId}: {client: ObjectsClient; apiName: string; onNavigate: Navigate; headingRef?: RefObject<HTMLHeadingElement | null>; draftId?: string}) {
   const [objectLoad, retryObject] = useObject(client, apiName);
+  const t = useT();
   const sequence = useSaveAndNew();
   const object = objectLoad.status === 'ready' ? objectLoad.value : undefined;
   const opened = useOpenedDraft(client, draftId);
@@ -762,16 +773,16 @@ export function NewRecordPage({client, apiName, onNavigate, headingRef, draftId}
   const [fullForm, setFullForm] = useState(false);
   const openedKey = opened.status === 'ready' ? opened.draft.document.key : undefined;
   const guidedDraft = !fullForm && guided && openedKey?.kind === 'create' && openedKey.guided === guided.id && opened.status === 'ready' ? opened.draft : undefined;
-  useEffect(() => { if (object) document.title = `New ${object.label.toLowerCase()} - Limiara`; }, [object]);
-  if (!object || opened.status === 'loading') return <div className="content-canvas object-page"><PageHeader breadcrumb="Objects" title="New record" headingRef={headingRef} /><LoadState load={object ? {status: 'loading'} : objectLoad} what="object" onRetry={retryObject} /></div>;
+  useEffect(() => { if (object) document.title = t('shell.document_title', {page: t('objects.record.new', {object: object.label.toLowerCase()})}); }, [object, t]);
+  if (!object || opened.status === 'loading') return <div className="content-canvas object-page"><PageHeader breadcrumb={t('objects.title')} title={t('objects.record.new_record')} headingRef={headingRef} /><LoadState load={object ? {status: 'loading'} : objectLoad} what="object" onRetry={retryObject} /></div>;
   return <div className="content-canvas object-page">
-    <PageHeader breadcrumb={`Objects / ${object.label}`} title={`New ${object.label.toLowerCase()}`} headingRef={headingRef} />
+    <PageHeader breadcrumb={t.rich('objects.breadcrumb', {object: quote(object.label)})} title={t.rich('objects.record.new', {object: quote(object.label.toLowerCase())})} headingRef={headingRef} />
     {sequence.created && <Created object={object} record={sequence.created} onNavigate={onNavigate} />}
-    {opened.status === 'gone' && <Alert variant="info" title="That draft is no longer here. It may have been saved, discarded or expired." />}
+    {opened.status === 'gone' && <Alert variant="info" title={t('objects.form.draft_gone')} />}
     {guidedDraft && guided && <GuidedCreateModal client={client} guided={guided} resume={guidedDraft} onNavigate={onNavigate} onClose={() => onNavigate(objectRoute(object.apiName))} onFullForm={() => setFullForm(true)} />}
     {object.access.create
       ? !guidedDraft && <NewRecordForm key={sequence.form} client={client} object={object} first={sequence.form === 0} resume={sequence.form === 0 && opened.status === 'ready' && !(openedKey?.kind === 'create' && openedKey.guided) ? opened.draft : undefined} presets={sequence.form === 0 && opened.status === 'ready' ? opened.presets : undefined} context={sequence.form === 0 && opened.status === 'ready' ? opened.context : {}} onCancel={() => onNavigate(objectRoute(object.apiName))} onSaved={(saved, next) => next === 'new' ? sequence.next(saved) : onNavigate(recordRoute(object.apiName, saved.id))} />
-      : <Alert variant="warning" title="Permission needed">You do not have permission to create {object.pluralLabel.toLowerCase()}.</Alert>}
+      : <Alert variant="warning" title={t('objects.load.denied_title')}>{t.rich('objects.form.create_denied', {objects: quote(object.pluralLabel.toLowerCase())})}</Alert>}
   </div>;
 }
 
@@ -848,6 +859,7 @@ export const inputTypes: Partial<Record<ObjectField['type'], string>> = {email: 
 
 /** A lookup picker over the records the field may point at: those the member sees that meet its filter (ADR 0028). */
 function LookupInput({client, objectApiName, field, target, recordId, value, currentName, error, onChange}: {client: ObjectsClient; objectApiName: string; field: ObjectField; target?: string; recordId?: string; value: string; currentName?: string; error?: string; onChange: (value: string, name?: string) => void}) {
+  const t = useT();
   const [options, setOptions] = useState<Load<RecordLink[]>>({status: 'loading'});
   const [search, setSearch] = useState('');
   const [more, setMore] = useState(false);
@@ -862,16 +874,16 @@ function LookupInput({client, objectApiName, field, target, recordId, value, cur
     return () => { clearTimeout(timer); controller.abort(); };
   }, [client, objectApiName, field.apiName, search, target, recordId]);
   if (options.status !== 'ready' && options.status !== 'loading') {
-    return <TextField label={field.label} required={field.required} value={value} error={error} description="Enter the record ID; the related records could not be listed." onChange={event => onChange(event.target.value)} />;
+    return <TextField label={field.label} required={field.required} value={value} error={error} description={t('objects.form.enter_id')} onChange={event => onChange(event.target.value)} />;
   }
   const records = options.status === 'ready' ? options.value : [];
   const known = records.some(record => record.id === value);
-  const notes = [field.lookupFilter ? 'Only records that meet this field’s filter are listed.' : '', more ? 'Search to find records not listed.' : ''].filter(Boolean).join(' ');
+  const notes = [field.lookupFilter ? t('objects.form.lookup_filtered') : '', more ? t('objects.form.lookup_more') : ''].filter(Boolean).join(' ');
   return <div className="object-lookup">
-    <TextField label={`Search ${field.label.toLowerCase()}`} type="search" value={search} onChange={event => setSearch(event.target.value)} />
-    <Select label={field.label} required={field.required} value={value} error={error} description={options.status === 'loading' ? 'Loading records…' : notes || undefined} onChange={event => onChange(event.target.value, records.find(record => record.id === event.target.value)?.name ?? (event.target.value === value ? currentName : undefined))}>
-      <option value="">None</option>
-      {!known && value && <option value={value}>{currentName ?? `Current record (${value})`}</option>}
+    <TextField label={t.accessibleName('objects.form.lookup_search', {field: field.label.toLowerCase()})} type="search" value={search} onChange={event => setSearch(event.target.value)} />
+    <Select label={field.label} required={field.required} value={value} error={error} description={options.status === 'loading' ? t('objects.form.lookup_loading') : notes || undefined} onChange={event => onChange(event.target.value, records.find(record => record.id === event.target.value)?.name ?? (event.target.value === value ? currentName : undefined))}>
+      <option value="">{t('objects.form.none')}</option>
+      {!known && value && <option value={value}>{currentName ?? t('objects.form.current_record', {id: value})}</option>}
       {records.map(record => <option key={record.id} value={record.id}>{record.name}</option>)}
     </Select>
   </div>;
@@ -883,6 +895,7 @@ function LookupInput({client, objectApiName, field, target, recordId, value, cur
  * value, since a record belongs to one object.
  */
 function RelatedToInput({client, objectApiName, field, recordId, value, currentName, currentObject, error, onChange}: {client: ObjectsClient; objectApiName: string; field: ObjectField; recordId?: string; value: string; currentName?: string; currentObject?: string; error?: string; onChange: (value: string, name?: string, object?: string) => void}) {
+  const t = useT();
   const allowed = field.referenceObjects ?? [];
   // A value to an object taken out of the allowlist is kept and shown as is.
   const [target, setTarget] = useState(() => currentObject ?? allowed[0] ?? '');
@@ -899,10 +912,10 @@ function RelatedToInput({client, objectApiName, field, recordId, value, currentN
   const objectLabel = (apiName: string) => labels[apiName] ?? apiName;
   return <fieldset className="object-related-to">
     <legend>{field.label}</legend>
-    <Select label={`${field.label}: object`} value={target} onChange={event => { setTarget(event.target.value); if (value) onChange(''); }}>
+    <Select label={t.accessibleName('objects.form.related_object', {field: field.label})} value={target} onChange={event => { setTarget(event.target.value); if (value) onChange(''); }}>
       {choices.map(apiName => <option key={apiName} value={apiName}>{objectLabel(apiName)}</option>)}
     </Select>
-    {target && <LookupInput key={target} client={client} objectApiName={objectApiName} field={{...field, label: `${field.label}: ${objectLabel(target)}`}} target={target} recordId={recordId} value={value} currentName={target === currentObject ? currentName : undefined} error={error} onChange={(next, name) => onChange(next, name, target)} />}
+    {target && <LookupInput key={target} client={client} objectApiName={objectApiName} field={{...field, label: t.accessibleName('common.label_value', {label: field.label, value: objectLabel(target)})}} target={target} recordId={recordId} value={value} currentName={target === currentObject ? currentName : undefined} error={error} onChange={(next, name) => onChange(next, name, target)} />}
   </fieldset>;
 }
 
@@ -1036,20 +1049,20 @@ export function RecordForm({client, object, record, presets = {}, only, always, 
     } catch (reason) {
       if (reason instanceof ObjectsApiError && reason.reason === 'invalid' && reason.issues.length) {
         setIssues(reason.issues);
-        setError('Some values need attention.');
+        setError(t('objects.form.attention'));
         // A part of an address this version carried and the engine refuses is left out, so the next save goes through.
         setDraft(current => withoutUnkeptAddressParts(object.fields, current, reason.issues));
       } else if (reason instanceof ObjectsApiError && reason.code === 'records.field_not_writable') {
         setIssues(reason.issues);
-        setError('You may not change some of these fields.');
+        setError(t('objects.form.fields_denied'));
       } else if (reason instanceof ObjectsApiError && reason.code === 'records.duplicate_value') {
-        setError('Another record already uses one of these unique values.');
+        setError(t('objects.form.duplicate'));
       } else if (reason instanceof ObjectsApiError && reason.code === 'records.version_conflict') {
-        setError('Someone changed this record since you opened it. Reload it to see their changes.');
+        setError(t('objects.form.conflict'));
       } else if (reason instanceof ObjectsApiError && reason.code === 'quick_actions.not_offered') {
         setError(t('objects.action.not_offered'));
       } else {
-        setError(reason instanceof Error ? reason.message : 'The record could not be saved.');
+        setError(reason instanceof Error ? reason.message : t('objects.form.save_failed'));
       }
     } finally {
       setSaving(false);
@@ -1059,40 +1072,40 @@ export function RecordForm({client, object, record, presets = {}, only, always, 
   const phase = autosave.phase;
   return <form className="object-form" onSubmit={event => void submit(event)} noValidate aria-busy={saving || undefined}>
     {phase.kind === 'prompt' && <RestorePrompt draft={phase.draft} notices={phase.notices} expiryDays={autosave.expiryDays} onRestore={() => void autosave.restore()} onDiscard={() => void autosave.discard()} />}
-    {phase.kind === 'restoring' && <Skeleton label="Restoring your draft" lines={2} />}
+    {phase.kind === 'restoring' && <Skeleton label={t('guided.restoring')} lines={2} />}
     <DraftMessages message={autosave.message} dropped={autosave.dropped} />
     {phase.kind === 'blocked' && <BlockedDraft onKeep={autosave.keepBlocked} onDiscard={() => void autosave.discard()} />}
-    {error && <Alert variant="danger" title={error}>{issues.length > 0 && <ul>{issues.map(issue => <li key={`${issue.field}-${issue.code}-${issue.detail}`}>{issue.field === 'record' ? issueMessage(issue, t) : <>{object.fields.find(field => field.apiName === issue.field)?.label ?? (issue.field === 'name' ? object.nameLabel : issue.field)}: {issueMessage(issue, t)}</>}</li>)}</ul>}</Alert>}
+    {error && <Alert variant="danger" title={error}>{issues.length > 0 && <ul>{issues.map(issue => <li key={`${issue.field}-${issue.code}-${issue.detail}`}>{issue.field === 'record' ? issueMessage(issue, t) : t.rich('common.label_value', {label: quote(object.fields.find(field => field.apiName === issue.field)?.label ?? (issue.field === 'name' ? object.nameLabel : issue.field)), value: quote(issueMessage(issue, t))})}</li>)}</ul>}</Alert>}
     {showsName && <TextField label={object.nameLabel} required autoFocus={focusFirst} value={String(draft.name ?? '')} error={issueFor('name')} maxLength={255} onChange={event => set('name', event.target.value)} />}
     {visible.map(field => <FieldControl key={field.apiName} client={client} object={object} field={field} value={draft[field.apiName]} error={issueFor(field.apiName)} related={record?.related ?? {}} preset={record ? undefined : presets[field.apiName]} base={base} currentName={lookupNames[field.apiName] ?? base?.related[String(draft[field.apiName] ?? '')]} currentObject={chosenObjects[field.apiName] ?? base?.relatedObjects?.[String(draft[field.apiName] ?? '')]} onSet={next => set(field.apiName, next)} onReference={(next, name, chosen) => setReference(field.apiName, next, name, chosen)} />)}
     {cancelling
       ? <CancelChoice onKeep={() => { setCancelling(false); onCancel(); }} onDiscard={() => void autosave.discard().then(() => { setCancelling(false); onCancel(); })} onBack={() => setCancelling(false)} />
       : <div className="object-page__actions">
-        <Button type="submit" loading={saving} onClick={() => { next.current = 'close'; }}>Save</Button>
-        {offerNew && object.access.create && <Button type="submit" variant="secondary" disabled={saving} onClick={() => { next.current = 'new'; }}>Save &amp; New</Button>}
-        <Button type="button" variant="quiet" onClick={requestCancel} disabled={saving}>Cancel</Button>
+        <Button type="submit" loading={saving} onClick={() => { next.current = 'close'; }}>{t('common.save')}</Button>
+        {offerNew && object.access.create && <Button type="submit" variant="secondary" disabled={saving} onClick={() => { next.current = 'new'; }}>{t('objects.form.save_new')}</Button>}
+        <Button type="button" variant="quiet" onClick={requestCancel} disabled={saving}>{t('common.cancel')}</Button>
       </div>}
     {(phase.kind === 'active' || phase.kind === 'unavailable') && <DraftStatus state={autosave.state} unavailable={phase.kind === 'unavailable'} maxDrafts={autosave.maxDrafts} />}
-    {autosave.state.kind === 'failed' && autosave.state.reason === 'other_tab' && <Button type="button" size="small" variant="secondary" onClick={() => void autosave.takeOver()}>Take over here</Button>}
-    {base && <p className="object-form__meta"><Badge variant="neutral">Version {base.version}</Badge></p>}
+    {autosave.state.kind === 'failed' && autosave.state.reason === 'other_tab' && <Button type="button" size="small" variant="secondary" onClick={() => void autosave.takeOver()}>{t('guided.draft.take_over')}</Button>}
+    {base && <p className="object-form__meta"><Badge variant="neutral">{t('objects.record.version', {version: base.version})}</Badge></p>}
   </form>;
 }
 
 /** One field's input on a create or edit form, built from its metadata. */
 export function FieldControl({client, object, field, value, error, related = {}, preset, base, currentName, currentObject, address, onSet, onReference}: {client: ObjectsClient; object: ObjectDescription; field: ObjectField; value: Draft[string] | undefined; error?: string; related?: Record<string, string>; preset?: {value: string; label: string}; base?: ObjectRecord; currentName?: string; currentObject?: string; address?: {defaultCountry?: string; position?: boolean; find?: boolean; countryChosen?: boolean; onCountryChosen?: () => void}; onSet: (value: Draft[string]) => void; onReference: (value: string, name?: string, object?: string) => void}) {
   const t = useT();
-  if (!canEditField(field)) return <TextField label={field.label} value={formatValue(field, toApiValue(field, value ?? ''), related)} readOnly description="You can see this field but not change it." error={error} />;
+  if (!canEditField(field)) return <TextField label={field.label} value={formatValue(field, toApiValue(field, value ?? ''), related)} readOnly description={t('issue.records.field_not_writable')} error={error} />;
   if (field.type === 'boolean') return <label className="object-checkbox"><input type="checkbox" checked={value === true} onChange={event => onSet(event.target.checked)} />{field.label}{error && <span className="ui-field__error">{error}</span>}</label>;
   if (field.type === 'picklist') return <Select label={field.label} required={field.required} value={String(value ?? '')} error={error} onChange={event => onSet(event.target.value)}>
-    <option value="">None</option>
+    <option value="">{t('objects.form.none')}</option>
     {field.options.filter(option => option.active || option.value === value).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
   </Select>;
   if (field.type === 'multi_picklist') return <fieldset className="object-multi"><legend>{field.label}</legend>
     {field.options.filter(option => option.active).map(option => <label key={option.value} className="object-checkbox"><input type="checkbox" checked={Array.isArray(value) && value.includes(option.value)} onChange={event => onSet(event.target.checked ? [...(Array.isArray(value) ? value : []), option.value] : (Array.isArray(value) ? value : []).filter(item => item !== option.value))} />{option.label}</label>)}
     {error && <span className="ui-field__error">{error}</span>}
   </fieldset>;
-  if (preset && holdsReference(field.type)) return <TextField label={field.label} value={preset.label} readOnly description={`Set to ${preset.label}.`} />;
-  if (field.type === 'master_detail' && base) return <TextField label={field.label} value={base.related[String(value ?? '')] ?? String(value ?? '')} readOnly description="A record stays with its master." />;
+  if (preset && holdsReference(field.type)) return <TextField label={field.label} value={preset.label} readOnly description={t('objects.form.preset', {value: preset.label})} />;
+  if (field.type === 'master_detail' && base) return <TextField label={field.label} value={base.related[String(value ?? '')] ?? String(value ?? '')} readOnly description={t('objects.form.master')} />;
   if (field.type === 'related_to') return <RelatedToInput key={`${field.apiName}-${currentObject ?? ''}`} client={client} objectApiName={object.apiName} field={field} recordId={base?.id} value={String(value ?? '')} currentName={currentName} currentObject={currentObject} error={error} onChange={onReference} />;
   if (isReference(field.type)) return <LookupInput client={client} objectApiName={object.apiName} field={field} recordId={base?.id} value={String(value ?? '')} currentName={currentName} error={error} onChange={(next, name) => onReference(next, name)} />;
   if (field.type === 'long_text') return <div className="ui-field">
@@ -1103,19 +1116,19 @@ export function FieldControl({client, object, field, value, error, related = {},
   if (field.type === 'address') return <AddressInput label={field.label} required={field.required} value={value} error={error} defaultCountry={address?.defaultCountry} countryChosen={address?.countryChosen} onCountryChosen={address?.onCountryChosen} position={address?.position} find={address?.find} onChange={next => onSet(next)} />;
   if (field.type === 'text_list') {
     const tags = splitTextListDraft(value ?? []);
-    return <TagInput label={field.label} required={field.required} values={tags.values} text={tags.text} error={error} max={TEXT_LIST_MAX_VALUES} maxLength={TEXT_LIST_MAX_CHARS} description={`Press Enter after each value. Up to ${TEXT_LIST_MAX_VALUES}, of up to ${TEXT_LIST_MAX_CHARS} characters each.`} onChange={(next, text) => onSet(textListDraft(next, text))} />;
+    return <TagInput label={field.label} required={field.required} values={tags.values} text={tags.text} error={error} max={TEXT_LIST_MAX_VALUES} maxLength={TEXT_LIST_MAX_CHARS} description={t('objects.form.text_list', {max: TEXT_LIST_MAX_VALUES, length: TEXT_LIST_MAX_CHARS})} onChange={(next, text) => onSet(textListDraft(next, text))} />;
   }
   if (field.type === 'phone') return <PhoneInput client={client} objectApiName={object.apiName} field={field.apiName} label={field.label} required={field.required} value={String(value ?? '')} error={error} description={field.unique ? t('objects.field.must_be_unique') : undefined} onChange={next => onSet(next)} />;
   return <TextField label={field.label} type={inputTypes[field.type] ?? 'text'} step={field.type === 'currency' ? '0.01' : field.type === 'number' || field.type === 'percent' ? 'any' : undefined} required={field.required} value={String(value ?? '')} error={error} description={field.unique ? t('objects.field.must_be_unique') : undefined} onChange={event => onSet(event.target.value)} />;
 }
 
 /** Why a path move was not saved, in words the member can act on. */
-function pathProblem(reason: unknown, fieldLabel: string): string {
+function pathProblem(t: ReturnType<typeof useT>, reason: unknown, fieldLabel: string): React.ReactNode {
   if (reason instanceof ObjectsApiError) {
-    if (reason.reason === 'conflict') return 'This record changed since you opened it. Reload it to see the latest, then try again.';
+    if (reason.reason === 'conflict') return t('objects.path.problem_conflict');
     // A validation rule may need other values for this step: its message says which.
-    if (reason.reason === 'invalid') return reason.issues.map(issue => issue.detail).filter(Boolean).join(' ') || `${fieldLabel} could not be changed: the record needs other values first. Use Edit to see them.`;
-    if (reason.reason === 'denied') return `You do not have permission to change ${fieldLabel.toLowerCase()}.`;
+    if (reason.reason === 'invalid') return reason.issues.map(issue => issueMessage(issue, t)).filter(Boolean).join(' ') || t.rich('objects.path.problem_invalid', {field: quote(fieldLabel)});
+    if (reason.reason === 'denied') return t.rich('objects.path.problem_denied', {field: quote(fieldLabel.toLowerCase())});
   }
-  return reason instanceof Error ? reason.message : `${fieldLabel} could not be changed.`;
+  return reason instanceof Error ? reason.message : t.rich('objects.path.problem_failed', {field: quote(fieldLabel)});
 }

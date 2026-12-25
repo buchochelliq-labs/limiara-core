@@ -1,4 +1,4 @@
-export {LanguageProvider, prepareLanguage, quote, selectableLanguages, previewLanguages, availableLanguages, useLanguage, useT, sourceText, formatText, formatRich, loadMessages} from './LanguageProvider';
+export {LanguageProvider, prepareLanguage, quote, selectableLanguages, previewLanguages, availableLanguages, useLanguage, useT, sourceText, activeText, formatText, formatRich, loadMessages} from './LanguageProvider';
 export type {LanguageState, MessageValues, RichValues, InitialLanguage} from './LanguageProvider';
 export type {MessageId} from './messages';
 export {formatLocale} from './format';

@@ -1,5 +1,6 @@
 import {useEffect, useState} from 'react';
 import {Alert, Button, Skeleton} from '../components/ui';
+import {activeText, useT} from '../i18n';
 import {formatRecordTimestamp} from '../plugin-ui/standard-fields/model';
 import {formatValue, type ChangeSource, type HistoryEntry, type ObjectDescription, type ObjectRecord, type ObjectsClient, type UserReference} from './api';
 import {failed, type Load} from './ObjectPages';
@@ -11,16 +12,7 @@ type Props = {
   onNavigate: (route: string) => void;
 };
 
-const lifecycle: Record<Exclude<HistoryEntry['kind'], 'changed'>, string> = {
-  created: 'Created.',
-  updated: 'Changed; details not recorded.',
-  deleted: 'Moved to the recycle bin.',
-  undeleted: 'Restored from the recycle bin.',
-  archived: 'Archived.',
-  unarchived: 'Restored from the archive.',
-};
-
-const assistants: Record<string, string> = {siri: 'Siri', gemini: 'Gemini'};
+const assistants: ReadonlySet<string> = new Set(['siri', 'gemini']);
 
 /**
  * What a change came through (#233), as "via …" text, or null when it was
@@ -31,14 +23,10 @@ const assistants: Record<string, string> = {siri: 'Siri', gemini: 'Gemini'};
 export function describeSource(source: ChangeSource): string | null {
   if (!source) return null;
   switch (source.kind) {
-    case 'web': return 'via web app';
-    case 'api_client': return 'via API client';
-    case 'device': return 'via device';
-    case 'automation': return source.detail ? `via automation ${source.detail}` : 'via automation';
-    case 'quick_action': return source.detail ? `via quick action ${source.detail}` : 'via quick action';
-    case 'assistant': return `via ${(source.detail && assistants[source.detail]) || 'assistant'}`;
-    case 'import': return 'via import';
-    case 'system': return 'via system';
+    case 'automation': return source.detail ? activeText('objects.history.via_automation', {name: source.detail}) : activeText('objects.history.via', {source: 'automation'});
+    case 'quick_action': return source.detail ? activeText('objects.history.via_quick_action', {name: source.detail}) : activeText('objects.history.via', {source: 'quick_action'});
+    case 'assistant': return activeText('objects.history.via', {source: source.detail && assistants.has(source.detail) ? source.detail : 'assistant'});
+    default: return activeText('objects.history.via', {source: source.kind});
   }
 }
 
@@ -48,6 +36,7 @@ export function describeSource(source: ChangeSource): string | null {
  * records the viewer can see.
  */
 export function HistoryPanel({client, object, record, onNavigate}: Props) {
+  const t = useT();
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [related, setRelated] = useState<Record<string, string>>({});
   const [cursor, setCursor] = useState<string | null>(null);
@@ -88,10 +77,10 @@ export function HistoryPanel({client, object, record, onNavigate}: Props) {
     }
   };
 
-  const fieldLabel = (field: string) => field === 'name' ? object.nameLabel : field === 'owner' ? 'Owner' : object.fields.find(item => item.apiName === field)?.label ?? field;
+  const fieldLabel = (field: string) => field === 'name' ? object.nameLabel : field === 'owner' ? t('objects.history.owner') : object.fields.find(item => item.apiName === field)?.label ?? field;
   const user = (reference: UserReference) => reference
-    ? <a href={`/users/${encodeURIComponent(reference.id)}`} onClick={event => { event.preventDefault(); onNavigate(`/users/${encodeURIComponent(reference.id)}`); }}>{reference.name ?? 'Former member'}</a>
-    : <span className="object-value--empty">Not recorded</span>;
+    ? <a href={`/users/${encodeURIComponent(reference.id)}`} onClick={event => { event.preventDefault(); onNavigate(`/users/${encodeURIComponent(reference.id)}`); }}>{reference.name ?? t('common.former_member')}</a>
+    : <span className="object-value--empty">{t('common.not_recorded')}</span>;
   // The member who made the change, and what it came through.
   const changedBy = (entry: HistoryEntry) => {
     const via = describeSource(entry.source);
@@ -102,24 +91,24 @@ export function HistoryPanel({client, object, record, onNavigate}: Props) {
     const raw = side === 'old' ? entry.oldValue : entry.newValue;
     const field = object.fields.find(item => item.apiName === entry.field);
     const text = field ? formatValue(field, raw, related) : raw === null || raw === undefined ? '' : String(raw);
-    return text ? text : <span className="object-value--empty">Blank</span>;
+    return text ? text : <span className="object-value--empty">{t('objects.history.blank')}</span>;
   };
 
   return <section className="object-section" aria-labelledby="history-heading">
-    <h2 id="history-heading">History</h2>
-    {load.status === 'loading' && <Skeleton label="Loading history" lines={3} />}
-    {load.status !== 'loading' && load.status !== 'ready' && <Alert variant="danger" title="History could not be loaded" />}
-    {load.status === 'ready' && entries.length === 0 && <p className="object-value--empty">No tracked changes yet.</p>}
+    <h2 id="history-heading">{t('objects.history.title')}</h2>
+    {load.status === 'loading' && <Skeleton label={t('objects.history.loading')} lines={3} />}
+    {load.status !== 'loading' && load.status !== 'ready' && <Alert variant="danger" title={t('objects.history.load_failed')} />}
+    {load.status === 'ready' && entries.length === 0 && <p className="object-value--empty">{t('objects.history.empty')}</p>}
     {load.status === 'ready' && entries.length > 0 && <div className="object-table-wrap"><table className="object-table">
-      <caption className="sr-only">History of {record.name}</caption>
-      <thead><tr><th scope="col">Date</th><th scope="col">Field</th><th scope="col">User</th><th scope="col">Original value</th><th scope="col">New value</th></tr></thead>
+      <caption className="sr-only">{t.accessibleName('objects.history.caption', {record: record.name})}</caption>
+      <thead><tr><th scope="col">{t('objects.history.date')}</th><th scope="col">{t('objects.history.field')}</th><th scope="col">{t('objects.history.user')}</th><th scope="col">{t('objects.history.original')}</th><th scope="col">{t('objects.history.new')}</th></tr></thead>
       <tbody>{entries.map(entry => <tr key={entry.id}>
         <td>{formatRecordTimestamp(entry.changedAt)}</td>
         {entry.kind === 'changed'
           ? <><th scope="row">{fieldLabel(entry.field ?? '')}</th>{changedBy(entry)}<td>{value(entry, 'old')}</td><td>{value(entry, 'new')}</td></>
-          : <><th scope="row">{lifecycle[entry.kind]}</th>{changedBy(entry)}<td /><td /></>}
+          : <><th scope="row">{t('objects.history.kind', {kind: entry.kind})}</th>{changedBy(entry)}<td /><td /></>}
       </tr>)}</tbody>
     </table></div>}
-    {load.status === 'ready' && cursor && <div><Button variant="secondary" loading={more} onClick={() => void loadMore()}>Show older changes</Button></div>}
+    {load.status === 'ready' && cursor && <div><Button variant="secondary" loading={more} onClick={() => void loadMore()}>{t('objects.history.older')}</Button></div>}
   </section>;
 }
