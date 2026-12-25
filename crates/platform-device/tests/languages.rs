@@ -7,7 +7,7 @@
 use platform_device::{device_databases, Bridge, DeviceHost, LocalOwner, MemoryKeys, Workspace};
 use platform_objects::replica_definitions::RemoteObject;
 use platform_objects::store::sqlite::SqliteObjectStore;
-use platform_objects::{ObjectCaller, ObjectService, ObjectStore};
+use platform_objects::{AccessFlags, ObjectCaller, ObjectService, ObjectStore};
 use plugin_contract::languages::Language;
 use plugin_contract::Manifest;
 use serde_json::{json, Value};
@@ -210,14 +210,23 @@ async fn a_synced_replica_names_what_the_server_describes_from_what_the_app_carr
     let files = device_databases(directory.path(), Arc::new(MemoryKeys::new()));
     let replica = ObjectService::new(
         Arc::new(SqliteObjectStore::new(files.clone())),
-        ObjectCaller::new(server.workspace, server.owner, Default::default(), vec![]),
+        ObjectCaller::new(
+            server.workspace,
+            server.owner,
+            Default::default(),
+            vec![Uuid::now_v7()],
+        ),
     )
     .with_replica();
     // The server describes jobs only, and has since renamed one field.
-    let (mut job, access) = office
+    let (mut job, _) = office
         .describe("platform.fieldservice:job")
         .await
         .expect("job");
+    let access = AccessFlags {
+        read: true,
+        ..AccessFlags::default()
+    };
     for field in &mut job.fields {
         if field.api_name == "platform.fieldservice:status" {
             field.label = "Progress".into();
