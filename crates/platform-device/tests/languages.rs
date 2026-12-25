@@ -138,6 +138,36 @@ async fn a_phone_only_workspace_names_everything_in_the_language_asked() {
         assert_eq!(visit["label"], "Visit");
     }
 
+    // A rule's message is the plugin's own in that language.
+    let job = world
+        .answer(
+            "POST",
+            "/objects/platform.fieldservice:job/records",
+            None,
+            Some(json!({"name": "Fuga"})),
+        )
+        .await;
+    let job: Value = serde_json::from_slice(job.body()).expect("json");
+    let backwards = json!({
+        "name": "Reparar", "platform.fieldservice:job": job["id"],
+        "platform.fieldservice:scheduled_start": "2026-12-20T10:00:00Z",
+        "platform.fieldservice:scheduled_end": "2026-12-20T09:00:00Z",
+    });
+    let refused = world
+        .answer(
+            "POST",
+            "/objects/platform.fieldservice:visit/records",
+            Some("pt-PT"),
+            Some(backwards),
+        )
+        .await;
+    assert_eq!(refused.status(), 400);
+    let refused = String::from_utf8(refused.body().clone()).expect("text");
+    assert!(
+        refused.contains("O fim agendado tem de ser depois do início agendado."),
+        "{refused}"
+    );
+
     // The notice of what leaves the recycle bin names the bins.
     let leads = "/objects/platform.sales:lead/records";
     let lead = world
@@ -290,4 +320,238 @@ async fn a_synced_replica_names_what_the_server_describes_from_what_the_app_carr
     assert_eq!(job.label, "Job");
     files.close_all().await;
     server.files.close_all().await;
+}
+
+/// A draft's labels are replaced only from definitions its member reads now.
+#[tokio::test]
+async fn a_draft_is_relabelled_only_from_what_the_member_reads() {
+    const HIDDEN: &str = "platform.sales:email";
+    let world = World::new().await;
+    let role = Uuid::now_v7();
+    let engine = |permissions: &[&str]| {
+        ObjectService::new(
+            world.store.clone(),
+            ObjectCaller::new(
+                world.workspace,
+                world.owner,
+                permissions.iter().map(|name| (*name).to_owned()).collect(),
+                vec![role],
+            ),
+        )
+    };
+    // The office restricted the field.
+    let pool = world.files.pool(world.workspace).await.expect("pool");
+    let restricted = sqlx::query(
+        "UPDATE field_definitions SET read_permission = 'leads.email.read' WHERE api_name = ?1",
+    )
+    .bind(HIDDEN)
+    .execute(&pool)
+    .await
+    .expect("restricted");
+    assert_eq!(restricted.rows_affected(), 1);
+    drop(pool);
+    let draft = Uuid::now_v7();
+    let saved = world
+        .answer(
+            "PUT",
+            &format!("/drafts/{draft}"),
+            Some("en"),
+            Some(json!({
+                "key": "[\"create\",\"platform.fieldservice:visit\",1]",
+                "kind": "create", "object": "platform.fieldservice:visit",
+                "document": {"format": 1, "objectLabel": "Visit", "fields": {}},
+                "expected_revision": 0, "writer": "tab-1",
+            })),
+        )
+        .await;
+    assert_eq!(saved.status(), 200);
+    let drafts = world.get("/drafts", "pt-PT").await;
+    assert_eq!(drafts["data"][0]["document"]["objectLabel"], "Visita");
+    world.files.close_all().await;
+}
+
+/// The update path of every phone already in use: the workspace has this
+/// version's objects and no translations, and the app that opens it carries
+/// the same plugin versions with them.
+#[tokio::test]
+async fn a_workspace_from_before_translations_has_them_once_it_opens() {
+    let world = World::new().await;
+    let pool = world.files.pool(world.workspace).await.expect("pool");
+    sqlx::query("DELETE FROM metadata_translations")
+        .execute(&pool)
+        .await
+        .expect("as an earlier app left it");
+    let path = "/objects/platform.fieldservice:job";
+    assert_eq!(world.get(path, "pt-PT").await["label"], "Job");
+    platform_device::plugins::upgrade(&world.store, world.workspace, world.owner)
+        .await
+        .expect("opened");
+    assert_eq!(world.get(path, "pt-PT").await["label"], "Trabalho");
+    // Opening it again writes nothing.
+    let changes = "SELECT count(*) FROM audit_log";
+    let before: i64 = sqlx::query_scalar(changes)
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    platform_device::plugins::upgrade(&world.store, world.workspace, world.owner)
+        .await
+        .expect("opened again");
+    let after: i64 = sqlx::query_scalar(changes)
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(before, after);
+    drop(pool);
+    world.files.close_all().await;
+}
+
+#[tokio::test]
+async fn a_synced_replica_names_what_the_server_describes_from_what_the_app_carries() {
+    let server = World::new().await;
+    let office = ObjectService::new(
+        server.store.clone(),
+        ObjectCaller::new(
+            server.workspace,
+            server.owner,
+            [platform_objects::OBJECTS_MANAGE_PERMISSION.to_owned()].into(),
+            vec![],
+        ),
+    );
+    let directory = tempfile::tempdir().expect("dir");
+    let files = device_databases(directory.path(), Arc::new(MemoryKeys::new()));
+    let replica = ObjectService::new(
+        Arc::new(SqliteObjectStore::new(files.clone())),
+        ObjectCaller::new(
+            server.workspace,
+            server.owner,
+            Default::default(),
+            vec![Uuid::now_v7()],
+        ),
+    )
+    .with_replica();
+    // The server describes jobs only, and has since renamed one field.
+    let (mut job, _) = office
+        .describe("platform.fieldservice:job")
+        .await
+        .expect("job");
+    let access = AccessFlags {
+        read: true,
+        ..AccessFlags::default()
+    };
+    for field in &mut job.fields {
+        if field.api_name == "platform.fieldservice:status" {
+            field.label = "Progress".into();
+        }
+    }
+    replica
+        .apply_remote_definitions(&[RemoteObject::from_definition(&job, access, None)])
+        .await
+        .expect("applied");
+    let manifests: Vec<Manifest> = [(
+        include_str!("../../../plugins/field-service/plugin.toml"),
+        include_str!("../../../plugins/field-service/locales/pt.toml"),
+    )]
+    .into_iter()
+    .map(|(toml, pt)| Manifest::parse_package(toml, [("pt", pt)]).expect("a package"))
+    .collect();
+    replica
+        .put_carried_translations(&manifests)
+        .await
+        .expect("taken");
+    assert!(office.put_carried_translations(&manifests).await.is_err());
+
+    let member = replica.clone().speaking(Language::exact("pt-PT"));
+    let named: Vec<String> = member
+        .list_objects()
+        .await
+        .expect("objects")
+        .into_iter()
+        .map(|(object, _)| object.label)
+        .collect();
+    assert_eq!(named, ["Trabalho"], "nothing the server did not describe");
+    let (job, _) = member
+        .describe("platform.fieldservice:job")
+        .await
+        .expect("job");
+    let status = job.field("platform.fieldservice:status").expect("status");
+    assert_eq!(status.label, "Progress", "the server's newer label");
+    let (job, _) = replica
+        .describe("platform.fieldservice:job")
+        .await
+        .expect("job");
+    assert_eq!(job.label, "Job");
+    files.close_all().await;
+    server.files.close_all().await;
+}
+
+/// A draft's labels are replaced only from definitions its member reads now.
+#[tokio::test]
+async fn a_draft_is_relabelled_only_from_what_the_member_reads() {
+    const HIDDEN: &str = "platform.sales:email";
+    let world = World::new().await;
+    let role = Uuid::now_v7();
+    let engine = |permissions: &[&str]| {
+        ObjectService::new(
+            world.store.clone(),
+            ObjectCaller::new(
+                world.workspace,
+                world.owner,
+                permissions.iter().map(|name| (*name).to_owned()).collect(),
+                vec![role],
+            ),
+        )
+    };
+    let admin = engine(&[
+        platform_objects::OBJECTS_MANAGE_PERMISSION,
+        platform_objects::RECORDS_MODIFY_ALL_PERMISSION,
+    ]);
+    let (lead, _) = admin.describe("platform.sales:lead").await.expect("lead");
+    let email = lead.field(HIDDEN).expect("email");
+    admin
+        .update_field(
+            "platform.sales:lead",
+            HIDDEN,
+            serde_json::from_value(json!({
+                "expected_version": email.version, "read_permission": "leads.email.read",
+            }))
+            .expect("a change"),
+            platform_objects::MutationContext::new(Uuid::now_v7()),
+        )
+        .await
+        .expect("restricted");
+    let draft = Uuid::now_v7();
+    let member = engine(&[platform_objects::RECORDS_MODIFY_ALL_PERMISSION])
+        .speaking(Language::exact("pt-PT"));
+    member
+        .put_local_draft(
+            draft,
+            serde_json::from_value(json!({
+                "key": "[\"create\",\"platform.sales:lead\",1]",
+                "kind": "create", "object": "platform.sales:lead",
+                "document": {"format": 1, "objectLabel": "Lead", "kept": {"values": {
+                    HIDDEN: {"label": "Email"},
+                    "platform.sales:status": {"label": "Status", "options": {"new": "New"}},
+                }}},
+                "expected_revision": 0, "writer": "tab-1",
+            }))
+            .expect("a draft"),
+        )
+        .await
+        .expect("kept");
+    let read = member.local_draft(draft).await.expect("draft").document;
+    assert_eq!(read["objectLabel"], "Potencial cliente");
+    let kept = &read["kept"]["values"];
+    assert_eq!(kept["platform.sales:status"]["label"], "Estado");
+    assert_eq!(kept["platform.sales:status"]["options"]["new"], "Novo");
+    assert_eq!(kept[HIDDEN]["label"], "Email", "a field they may not read");
+    // Without the object, nothing of it is read either.
+    let outsider = engine(&[]).speaking(Language::exact("pt-PT"));
+    let read = outsider.local_draft(draft).await.expect("draft").document;
+    assert_eq!(read["objectLabel"], "Lead");
+    assert_eq!(read["kept"]["values"][HIDDEN]["label"], "Email");
+    assert_eq!(
+        read["kept"]["values"]["platform.sales:status"]["label"],
+        "Status"
+    );
+    world.files.close_all().await;
 }

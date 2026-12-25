@@ -16,7 +16,7 @@ use platform_device::app::{
 use platform_device::{device_databases, MemoryKeys};
 use platform_objects::store::sqlite::{SqliteObjectStore, SQLITE_MIGRATIONS};
 use platform_objects::{
-    ObjectCaller, ObjectService, ObjectStore, OBJECTS_MANAGE_PERMISSION,
+    MutationContext, ObjectCaller, ObjectService, ObjectStore, OBJECTS_MANAGE_PERMISSION,
     RECORDS_MODIFY_ALL_PERMISSION,
 };
 use platform_objects_http::{Caller, ObjectsHost};
@@ -1439,5 +1439,60 @@ async fn the_next_member_to_sign_in_starts_with_reminders_off() {
         assert_ne!(theirs.id, first.id, "{name}");
     }
     controller.sign_out().await;
+    world.finish(&controller).await;
+}
+
+/// Opening a synced workspace takes the names the app carries, so the
+/// member's language needs nothing from the server (ADR 0042 §4).
+#[tokio::test]
+async fn a_synced_workspace_opens_with_the_names_the_app_carries() {
+    let world = World::new(&[]).await;
+    let mut sales =
+        plugin_contract::Manifest::parse_toml(include_str!("../../../plugins/sales/plugin.toml"))
+            .expect("Sales");
+    sales.translations = Default::default();
+    let installer = ObjectService::new(
+        Arc::new(SqliteObjectStore::new(world.server_files.clone())),
+        ObjectCaller::plugin_installer(world.workspace, world.admin, "platform.sales"),
+    );
+    let context = || MutationContext::new(Uuid::now_v7());
+    installer
+        .install_plugin_objects(&sales, context())
+        .await
+        .expect("installed");
+    installer
+        .resume_plugin_objects("platform.sales", context())
+        .await
+        .expect("in service");
+    let (status, body) = world
+        .call(
+            world.admin,
+            "PUT",
+            &format!("/objects/platform.sales:lead/permissions/{}", world.role),
+            Some(json!({"read": true})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let controller = world.device(&[]).await;
+    let label = |language: &'static str| {
+        let bridge = controller.bridge().expect("the replica is open");
+        let request = http::Request::builder()
+            .uri(format!(
+                "/api/v1/workspaces/{}/objects/platform.sales:lead",
+                world.workspace
+            ))
+            .header("accept-language", language)
+            .body(Vec::new())
+            .expect("request");
+        async move {
+            let response = bridge.handle(request).await;
+            serde_json::from_slice::<Value>(response.body()).expect("json")["label"].clone()
+        }
+    };
+    eventually("the object arrives", || async {
+        label("en").await == "Lead"
+    })
+    .await;
+    assert_eq!(label("pt-PT").await, "Potencial cliente");
     world.finish(&controller).await;
 }

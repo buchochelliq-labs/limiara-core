@@ -1705,3 +1705,58 @@ async fn a_conflict_on_a_deleted_object_is_no_longer_available() {
     assert_eq!(status, 409, "{refused}");
     world.finish().await;
 }
+
+/// A conflict names the object and its fields in the request's language.
+#[tokio::test]
+async fn a_conflict_is_named_in_the_language_asked() {
+    let world = World::new().await;
+    let visit = world.visit().await;
+    world
+        .edit_on_device(&visit.public_id, json!({STATUS: "in_progress"}))
+        .await;
+    world
+        .edit_at_office(&visit.public_id, json!({STATUS: "cancelled"}))
+        .await;
+    world.sync().await;
+    let (object, _) = world.admin.describe(VISIT).await.expect("visit");
+    let status = object.field(STATUS).expect("status");
+    let pool = world.files[1].pool(world.workspace).await.expect("pool");
+    for (kind, target, source, text) in [
+        ("object", VISIT.to_owned(), &object.label, "Visita"),
+        (
+            "field",
+            format!("{VISIT}#{STATUS}"),
+            &status.label,
+            "Estado",
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO metadata_translations (tenant_id, kind, target, key, language, source, \
+             plugin_id, plugin_version, source_text, text, updated_at) \
+             VALUES (?1, ?2, ?3, 'label', 'pt', 'plugin', 'acme.visits', '1.0.0', ?4, ?5, ?6)",
+        )
+        .bind(world.workspace.to_string())
+        .bind(kind)
+        .bind(target)
+        .bind(source)
+        .bind(text)
+        .bind("2026-12-25T00:00:00Z")
+        .execute(&pool)
+        .await
+        .expect("a translation");
+    }
+    let request = http::Request::builder()
+        .uri(world.path("/sync/conflicts"))
+        .header("accept-language", "pt-PT")
+        .body(Vec::new())
+        .expect("request");
+    let response = world.bridge.handle(request).await;
+    let body: Value = serde_json::from_slice(response.body()).expect("json");
+    let entry = &body["data"][0];
+    assert_eq!(entry["object_label"], "Visita", "{body}");
+    assert_eq!(field(entry, STATUS)["label"], "Estado");
+    let source = world.conflicts().await;
+    assert_eq!(source["data"][0]["object_label"], json!(object.label));
+    drop(pool);
+    world.finish().await;
+}

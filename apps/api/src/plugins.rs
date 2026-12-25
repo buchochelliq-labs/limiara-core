@@ -810,10 +810,7 @@ async fn install_plugin_objects(
                     for issue in issues {
                         tracing::warn!(plugin_id, field = %issue.field, code = issue.code, "plugin object refused");
                     }
-                    (
-                        platform_objects::plugin_objects::PLUGIN_OBJECTS_INVALID,
-                        "the plugin declares objects the object engine refuses",
-                    )
+                    refusal(issues)
                 }
                 other => {
                     tracing::error!(error_type = %std::any::type_name_of_val(other), "plugin object installation failed");
@@ -836,6 +833,26 @@ async fn install_plugin_objects(
             Err(problem(StatusCode::CONFLICT, code, detail).into_response())
         }
     }
+}
+
+/// What refused an installation: a fault in the package's translations by
+/// its own code (ADR 0042 §4), anything else as invalid objects.
+fn refusal(issues: &[platform_objects::ValidationIssue]) -> (&'static str, &'static str) {
+    issues
+        .iter()
+        .find(|issue| issue.code.starts_with("plugin.translation_"))
+        .map_or(
+            (
+                platform_objects::plugin_objects::PLUGIN_OBJECTS_INVALID,
+                "the plugin declares objects the object engine refuses",
+            ),
+            |issue| {
+                (
+                    issue.code,
+                    "the plugin's names in another language are refused",
+                )
+            },
+        )
 }
 
 /// Brings the plugin's objects in line with its new state: in service when
@@ -1165,6 +1182,18 @@ mod tests {
         let projection = build_activation_projection(vec![record], &permissions(&[PEOPLE_READ]));
         assert!(projection.is_active("platform.contacts"));
         assert!(projection.navigation(None).is_empty());
+    }
+
+    #[test]
+    fn a_refused_translation_is_reported_by_its_own_code() {
+        let issue = |code| platform_objects::ValidationIssue::new("locales/pt", code, "refused");
+        let other = issue("objects.name_invalid");
+        let translation = issue("plugin.translation_unknown_key");
+        assert_eq!(refusal(&[other.clone()]).0, "plugin.objects_invalid");
+        assert_eq!(
+            refusal(&[other, translation]).0,
+            "plugin.translation_unknown_key"
+        );
     }
 
     #[tokio::test]

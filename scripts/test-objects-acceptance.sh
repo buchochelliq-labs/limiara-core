@@ -1477,4 +1477,33 @@ API_BASE="$api_base" SESSION_TOKEN="$member_token" VIEWER_TOKEN="$viewer_token" 
   node tests/objects-acceptance/recycle-bin.mjs || fail "the recycle bin page did not complete the journey"
 [[ "$(sql --command="SELECT count(*) FROM records WHERE tenant_id = '$tenant' AND deleted_at IS NOT NULL;")" == 0 ]] || fail "the page emptied the bin"
 
+log "names in the member's language (ADR 0042 §4), and their end with the plugin"
+lead_api="$workspace/objects/platform.sales:lead"
+# `call` as the member, asking in language $1; the answer's headers are kept.
+answer_headers="$work_root/answer-headers"
+call_in() {
+  curl --max-time 20 --silent --output "$body" --dump-header "$answer_headers" --write-out '%{http_code}' \
+    --header "$member_cookie" --header "Accept-Language: $1" "$2"
+}
+expect 200 "$(call_in en "$workspace/ui/contributions")" "contributions in English"
+english_revision=$(field '.revision')
+[[ "$(field '.navigation[] | select(.id == "contacts") | .label')" == People ]] || fail "English navigation: $(cat "$body")"
+expect 200 "$(call_in pt-PT "$workspace/ui/contributions")" "contributions in Portuguese"
+[[ "$(field '.navigation[] | select(.id == "contacts") | .label')" == Pessoas ]] || fail "Portuguese navigation: $(cat "$body")"
+[[ "$(field '.revision')" != "$english_revision" ]] || fail "the shell takes the navigation again in another language"
+grep -qi '^content-language: pt-PT' "$answer_headers" && grep -qi '^vary:.*accept-language' "$answer_headers" || fail "the answer says its language: $(cat "$answer_headers")"
+expect 200 "$(call_in pt-PT "$workspace/extensions/fields?resource=platform.contacts.person")" "field zones in Portuguese"
+[[ "$(field '[.zones[].label] | index("Destaques") != null')" == true ]] || fail "zone labels: $(cat "$body")"
+expect 200 "$(call_in pt-PT "$lead_api")" "a lead in Portuguese"
+[[ "$(field '.label')" == "Potencial cliente" && "$(field '.api_name')" == platform.sales:lead ]] || fail "the object's Portuguese name: $(cat "$body")"
+expect 200 "$(call_in 'fr, ../../pt' "$lead_api")" "a language that is not shipped"
+[[ "$(field '.label')" == Lead ]] || fail "the source language is the fallback: $(cat "$body")"
+count_names="SELECT count(*) FROM metadata_translations WHERE tenant_id = '$tenant' AND plugin_id = 'platform.sales';"
+[[ "$(sql --command="$count_names")" -gt 0 ]] || fail "Sales' names are kept"
+[[ "$(app_sql --command="SELECT count(*) FROM metadata_translations;")" == 0 ]] || fail "metadata_translations leaks rows without tenant context"
+expect 200 "$(call "$member_cookie" POST "$sales/disable")" "disable Sales"
+[[ "$(sql --command="$count_names")" -gt 0 ]] || fail "a disabled plugin keeps its names"
+expect 200 "$(call "$member_cookie" POST "$sales/remove")" "remove Sales"
+[[ "$(sql --command="$count_names")" == 0 ]] || fail "a removed plugin's names go with it"
+
 printf 'object engine acceptance passed for definitions, fields, records, validation, uniqueness, lookups, lists, recycle bin, deleting for good, restored lookups, archiving, permissions, sharing, transfer, reporting lines, master-detail, roll-up summaries, saved reports, related lists, lookup filters, related-to fields, plugin-declared objects, the Activities plugin, the Activity timeline, the Sales plugin, field history, change data capture, sync, queries, search, validation rules, quick actions, the assistant policy, formula fields, automations, composite requests, bulk jobs, API clients, devices, device sync, record drafts, RLS, evidence and the browser pages\n'

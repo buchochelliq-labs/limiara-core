@@ -292,7 +292,8 @@ pub(crate) fn declared_translations(
                 language: language.to_owned(),
                 plugin_id: manifest.id.clone(),
                 plugin_version: manifest.version.to_string(),
-                source_text: text.text.to_owned(),
+                // As the engine stores the label.
+                source_text: text.text.trim().to_owned(),
                 text: translation.clone(),
             });
         }
@@ -434,5 +435,51 @@ impl ObjectService {
             tx.replace_plugin_translations(None, &rows).await?;
         }
         tx.commit().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(kind: &str, target: &str, key: &str, language: &str, text: &str) -> MetadataTranslation {
+        MetadataTranslation {
+            kind: kind.into(),
+            target: target.into(),
+            key: key.into(),
+            language: language.into(),
+            plugin_id: "platform.sales".into(),
+            plugin_version: "0.1.0".into(),
+            source_text: "Leads".into(),
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn the_nearest_language_wins_whatever_order_the_rows_come_in() {
+        let near = row("object", "a:b", "plural_label", "pt-PT", "near");
+        let far = row("object", "a:b", "plural_label", "pt", "far");
+        for rows in [[near.clone(), far.clone()], [far, near]] {
+            for (language, expected) in [("pt-PT", "near"), ("pt", "far"), ("en", "Leads")] {
+                let language = Language::exact(language).expect("shipped");
+                let book = LabelBook::new(language, rows.to_vec(), HashMap::new());
+                let mut label = "Leads".to_owned();
+                book.plural("a:b", &mut label);
+                assert_eq!(label, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn a_label_changed_since_keeps_its_own_words() {
+        let rows = vec![row("object", "a:b", "plural_label", "pt", "far")];
+        let book = LabelBook::new(
+            Language::exact("pt").expect("shipped"),
+            rows,
+            HashMap::new(),
+        );
+        let mut label = "Prospects".to_owned();
+        book.plural("a:b", &mut label);
+        assert_eq!(label, "Prospects");
     }
 }

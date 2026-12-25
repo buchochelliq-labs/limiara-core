@@ -151,6 +151,48 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid, other: Uuid) -> i64 
         Err(ObjectError::NotFound)
     ));
 
+    // --- A store writes no definition from a transaction that speaks -------
+    let mut tx = store.begin(tenant).await.expect("begin");
+    tx.speak(Some(pt));
+    let mut shown = tx
+        .object_by_api_name(LEAD)
+        .await
+        .expect("read")
+        .expect("lead");
+    assert_eq!(shown.label, "Potencial cliente");
+    let version = shown.version;
+    let field = shown.fields[0].clone();
+    let action = tx
+        .quick_actions(shown.id)
+        .await
+        .expect("actions")
+        .into_iter()
+        .next();
+    shown.version += 1;
+    let refused = |result: Result<(), ObjectError>, what: &str| {
+        assert!(matches!(result, Err(ObjectError::Invariant)), "{what}");
+    };
+    refused(tx.insert_object(&shown).await, "insert object");
+    refused(
+        tx.update_object(&shown, version).await.map(drop),
+        "update object",
+    );
+    refused(tx.insert_field(&field).await, "insert field");
+    refused(
+        tx.update_field(&field, field.version).await.map(drop),
+        "update field",
+    );
+    if let Some(action) = action {
+        refused(tx.insert_quick_action(&action).await, "insert action");
+        refused(
+            tx.update_quick_action(&action, action.version)
+                .await
+                .map(drop),
+            "update action",
+        );
+    }
+    drop(tx);
+
     // --- A form shown in Portuguese writes no Portuguese over the source ----
     let source = lead.field("platform.sales:source").expect("source").clone();
     let mut options: Vec<Value> = source.options.iter().map(|option| json!(option)).collect();

@@ -227,6 +227,9 @@ impl ObjectService {
             for kept in &mut files {
                 labels.plural(&kept.object, &mut kept.plural_label);
             }
+            // In the order of the names shown.
+            bins.sort_by(|a, b| (&a.plural_label, &a.object).cmp(&(&b.plural_label, &b.object)));
+            files.sort_by(|a, b| (&a.plural_label, &a.object).cmp(&(&b.plural_label, &b.object)));
         }
         let some = !bins.is_empty() || !files.is_empty();
         Ok(RemovalStatus {
