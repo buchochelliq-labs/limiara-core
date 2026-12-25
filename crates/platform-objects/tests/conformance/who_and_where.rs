@@ -332,10 +332,19 @@ pub async fn how_each_is_greeted(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         day.message(&visit).await,
         ready("+351961000999", "Hi Ana Rita")
     );
-    // The first name is hidden from her: nothing is made up for it.
-    day.install(hiding(contacts(), "person", "first_name"))
+    // Saved by surname alone: nothing is made up for a first name.
+    let lopes = day
+        .create(
+            PERSON,
+            json!({
+                "platform.contacts:last_name": "Lopes",
+                TELEPHONE: "+351 961 000 888",
+            }),
+        )
         .await;
-    assert_eq!(day.message(&visit).await, ready("+351961000999", "Hi"));
+    let job = day.job_for(&lopes).await;
+    let visit = day.visit(&job, 11, Value::Null).await;
+    assert_eq!(day.message(&visit).await, ready("+351961000888", "Hi"));
 }
 
 /// A customer the member may not open, by sharing, is no one: not their
