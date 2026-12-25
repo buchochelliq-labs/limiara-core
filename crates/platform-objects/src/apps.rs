@@ -16,7 +16,13 @@
 //! - **The reports page** is shown only in an app the caller can already
 //!   use, and only where the host serves reports.
 //! - **An app with no readable object or report is left out whole**: its
-//!   name, its items and their number never reach the caller.
+//!   name, its items and their number never reach the caller. An app that
+//!   lists any of its plugin's own needs one of those: another plugin's
+//!   objects alone do not offer it.
+//! - **The apps come in the order they ask for** (`order`, lowest first),
+//!   those that ask for none after them, then by plugin id, then as their
+//!   plugin declares them, whatever order the host names the plugins in.
+//!   The first is the one a member who chose none opens on.
 //!
 //! [`ObjectService::check_plugin_apps`] runs when a workspace enables a
 //! plugin, where its dependencies' objects are known: it reports the items
@@ -128,11 +134,18 @@ impl ObjectService {
         } else {
             Vec::new()
         };
+        let mut declared: Vec<_> = plugins
+            .iter()
+            .flat_map(|manifest| manifest.apps.iter().map(move |app| (*manifest, app)))
+            .collect();
+        // Stable, so a plugin's own apps keep the order it declares them in.
+        declared
+            .sort_by_key(|(manifest, app)| (app.order.is_none(), app.order, manifest.id.as_str()));
         let mut apps = Vec::new();
         // Cards are resolved in one transaction, each once.
         let mut cards_tx = None;
         let mut card_cache = BTreeMap::new();
-        for manifest in plugins {
+        for (manifest, app) in declared {
             let serving = manifest.objects.is_empty()
                 || in_service
                     .iter()
@@ -140,149 +153,155 @@ impl ObjectService {
             if !serving {
                 continue;
             }
-            for app in &manifest.apps {
-                let mut items = Vec::new();
-                let mut usable = false;
-                for item in app
-                    .items
-                    .iter()
-                    .filter_map(|item| item.resolve(&manifest.id))
-                {
-                    match item {
-                        AppItem::Object { api_name, view } => {
-                            let plugin = api_name.split_once(':').map_or("", |(plugin, _)| plugin);
-                            let Some(object) = readable
-                                .get(api_name.as_str())
-                                .filter(|object| owned_by(object, plugin))
-                            else {
-                                continue;
-                            };
-                            usable = true;
-                            let view = view.map(AppViewDecl::as_str);
-                            items.push(ResolvedAppItem {
-                                id: match view {
-                                    Some(view) => format!("objects.{api_name}.{view}"),
-                                    None => format!("objects.{api_name}"),
-                                },
-                                kind: AppItemKind::Object,
-                                label: object.plural_label.clone(),
-                                route: match view {
-                                    Some(view) => format!("/o/{api_name}?view={view}"),
-                                    None => format!("/o/{api_name}"),
-                                },
-                                object: Some(api_name.clone()),
-                                view,
-                            });
+            let mut items = Vec::new();
+            // Usable with one of its plugin's own, or, when it lists none, with any.
+            let own = |item: &AppItem| item.plugin() == Some(manifest.id.as_str());
+            let needs_own = app
+                .items
+                .iter()
+                .filter_map(|item| item.resolve(&manifest.id))
+                .any(|item| own(&item));
+            let mut usable = false;
+            for item in app
+                .items
+                .iter()
+                .filter_map(|item| item.resolve(&manifest.id))
+            {
+                let counts = !needs_own || own(&item);
+                match item {
+                    AppItem::Object { api_name, view } => {
+                        let plugin = api_name.split_once(':').map_or("", |(plugin, _)| plugin);
+                        let Some(object) = readable
+                            .get(api_name.as_str())
+                            .filter(|object| owned_by(object, plugin))
+                        else {
+                            continue;
+                        };
+                        usable |= counts;
+                        let view = view.map(AppViewDecl::as_str);
+                        items.push(ResolvedAppItem {
+                            id: match view {
+                                Some(view) => format!("objects.{api_name}.{view}"),
+                                None => format!("objects.{api_name}"),
+                            },
+                            kind: AppItemKind::Object,
+                            label: object.plural_label.clone(),
+                            route: match view {
+                                Some(view) => format!("/o/{api_name}?view={view}"),
+                                None => format!("/o/{api_name}"),
+                            },
+                            object: Some(api_name.clone()),
+                            view,
+                        });
+                    }
+                    AppItem::Report { plugin, name } => {
+                        let Some(report) = visible_reports
+                            .iter()
+                            .find(|report| same_report(report, &plugin, &name))
+                        else {
+                            continue;
+                        };
+                        // Its rows come from the object its query starts
+                        // from: a member who cannot read that sees nothing.
+                        let base = crate::query::parse::parse(&report.query)
+                            .ok()
+                            .and_then(|query| query.from.segments.first().cloned());
+                        if !base.is_some_and(|base| readable.contains_key(base.as_str())) {
+                            continue;
                         }
-                        AppItem::Report { plugin, name } => {
-                            let Some(report) = visible_reports
-                                .iter()
-                                .find(|report| same_report(report, &plugin, &name))
-                            else {
-                                continue;
-                            };
-                            // Its rows come from the object its query starts
-                            // from: a member who cannot read that sees nothing.
-                            let base = crate::query::parse::parse(&report.query)
-                                .ok()
-                                .and_then(|query| query.from.segments.first().cloned());
-                            if !base.is_some_and(|base| readable.contains_key(base.as_str())) {
-                                continue;
-                            }
-                            usable = true;
+                        usable |= counts;
+                        items.push(ResolvedAppItem {
+                            id: format!("reports.{plugin}:{name}"),
+                            kind: AppItemKind::Report,
+                            label: report.name.clone(),
+                            route: format!("/reports/{}", report.id),
+                            object: None,
+                            view: None,
+                        });
+                    }
+                    AppItem::ReportsPage => {
+                        // The contract refuses a second reports page.
+                        if reports {
                             items.push(ResolvedAppItem {
-                                id: format!("reports.{plugin}:{name}"),
-                                kind: AppItemKind::Report,
-                                label: report.name.clone(),
-                                route: format!("/reports/{}", report.id),
+                                id: "reports".into(),
+                                kind: AppItemKind::Reports,
+                                label: "Reports".into(),
+                                route: "/reports".into(),
                                 object: None,
                                 view: None,
                             });
                         }
-                        AppItem::ReportsPage => {
-                            // The contract refuses a second reports page.
-                            if reports {
-                                items.push(ResolvedAppItem {
-                                    id: "reports".into(),
-                                    kind: AppItemKind::Reports,
-                                    label: "Reports".into(),
-                                    route: "/reports".into(),
-                                    object: None,
-                                    view: None,
-                                });
-                            }
-                        }
                     }
                 }
-                if !usable {
-                    continue;
-                }
-                let cards = if app.cards.is_empty() {
-                    Vec::new()
-                } else {
-                    let tx = match &mut cards_tx {
-                        Some(tx) => tx,
-                        None => {
-                            let mut tx = self.begin().await?;
-                            let context = self.card_context(tx.as_mut(), reports).await?;
-                            cards_tx.insert((tx, context))
-                        }
-                    };
-                    let refs: Vec<CardRef> = app
-                        .cards
-                        .iter()
-                        .map(|card| CardRef::resolve(card, &manifest.id))
-                        .collect();
-                    self.resolve_cards(tx.0.as_mut(), &tx.1, plugins, &refs, &mut card_cache)
-                        .await?
-                };
-                // Then the reports the workspace added to this app.
-                let app_id = format!("{}:{}", manifest.id, app.name);
-                let mut cards = cards;
-                if reports {
-                    let tx = match &mut cards_tx {
-                        Some(tx) => tx,
-                        None => {
-                            let mut tx = self.begin().await?;
-                            let context = self.card_context(tx.as_mut(), reports).await?;
-                            cards_tx.insert((tx, context))
-                        }
-                    };
-                    let added = self
-                        .resolve_workspace_cards(tx.0.as_mut(), &tx.1, &manifest.id, &app_id)
-                        .await?;
-                    // A report the plugin's cards already show is not shown twice.
-                    let added: Vec<_> = added
-                        .into_iter()
-                        .filter(|card| !cards_show_report(&cards, card.report))
-                        .collect();
-                    cards.extend(added);
-                }
-                // Then the member's own widgets (ADR 0048 §5).
-                {
-                    let tx = match &mut cards_tx {
-                        Some(tx) => tx,
-                        None => {
-                            let mut tx = self.begin().await?;
-                            let context = self.card_context(tx.as_mut(), reports).await?;
-                            cards_tx.insert((tx, context))
-                        }
-                    };
-                    let own = self
-                        .resolve_personal_widgets(tx.0.as_mut(), &tx.1, &manifest.id, &app_id)
-                        .await?;
-                    cards.extend(own);
-                }
-                apps.push(ResolvedApp {
-                    id: app_id,
-                    plugin: manifest.id.clone(),
-                    label: app.label.clone(),
-                    description: app.description.clone(),
-                    icon: app.icon.clone(),
-                    items,
-                    cards,
-                });
             }
+            if !usable {
+                continue;
+            }
+            let cards = if app.cards.is_empty() {
+                Vec::new()
+            } else {
+                let tx = match &mut cards_tx {
+                    Some(tx) => tx,
+                    None => {
+                        let mut tx = self.begin().await?;
+                        let context = self.card_context(tx.as_mut(), reports).await?;
+                        cards_tx.insert((tx, context))
+                    }
+                };
+                let refs: Vec<CardRef> = app
+                    .cards
+                    .iter()
+                    .map(|card| CardRef::resolve(card, &manifest.id))
+                    .collect();
+                self.resolve_cards(tx.0.as_mut(), &tx.1, plugins, &refs, &mut card_cache)
+                    .await?
+            };
+            // Then the reports the workspace added to this app.
+            let app_id = format!("{}:{}", manifest.id, app.name);
+            let mut cards = cards;
+            if reports {
+                let tx = match &mut cards_tx {
+                    Some(tx) => tx,
+                    None => {
+                        let mut tx = self.begin().await?;
+                        let context = self.card_context(tx.as_mut(), reports).await?;
+                        cards_tx.insert((tx, context))
+                    }
+                };
+                let added = self
+                    .resolve_workspace_cards(tx.0.as_mut(), &tx.1, &manifest.id, &app_id)
+                    .await?;
+                // A report the plugin's cards already show is not shown twice.
+                let added: Vec<_> = added
+                    .into_iter()
+                    .filter(|card| !cards_show_report(&cards, card.report))
+                    .collect();
+                cards.extend(added);
+            }
+            // Then the member's own widgets (ADR 0048 §5).
+            {
+                let tx = match &mut cards_tx {
+                    Some(tx) => tx,
+                    None => {
+                        let mut tx = self.begin().await?;
+                        let context = self.card_context(tx.as_mut(), reports).await?;
+                        cards_tx.insert((tx, context))
+                    }
+                };
+                let own = self
+                    .resolve_personal_widgets(tx.0.as_mut(), &tx.1, &manifest.id, &app_id)
+                    .await?;
+                cards.extend(own);
+            }
+            apps.push(ResolvedApp {
+                id: app_id,
+                plugin: manifest.id.clone(),
+                label: app.label.clone(),
+                description: app.description.clone(),
+                icon: app.icon.clone(),
+                items,
+                cards,
+            });
         }
         if let Some((tx, _)) = cards_tx {
             tx.commit().await?;
