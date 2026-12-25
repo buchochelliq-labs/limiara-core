@@ -83,23 +83,9 @@ xcodegen generate --spec apps/device-shell/ui-tests/project.yml --project "$root
 windows() { echo "WINDOWS $name $1"; ask scratch.cmd windows; }
 typed() { launch; shot "$1-0-signin"; windows "$1 at sign-in"; ask scratch.cmd typing; sleep 2; windows "$1 after typing"; shot "$1-1-typed"; open; windows "$1 workspace open"; shot "$1-2-open"; }
 if device now "$now" "$newest"; then
-  touch "$box/scratch-old"
-  launch; windows "old, no typing, at sign-in"; open; windows "old, no typing"; shot 60-old-untyped
-  typed 61-old
-  picker 61-old
-  ask scratch.cmd dismiss; sleep 2; ask scratch.cmd unpaint; sleep 2; shot 61-old-3-unpainted
-  xcrun simctl terminate "$sim" "$id"
-  ui now-old & running=$!
-  for _ in $(seq 1 200); do grep -q "Tap Application" "$out/now-old.log" 2>/dev/null && break; sleep 1; done
-  sleep 12; windows "old, under the UI test"; shot 62-old-ui
-  ask scratch.cmd unpaint; sleep 2; shot 62-old-ui-unpainted
-  wait "$running"
-  mv "$box/scratch-old" "$box/scratch-off"
-  typed 63-fixed; picker 63-fixed
-  ui now-fixed
+  touch "$box/scratch-old"; ui theme-before
+  mv "$box/scratch-old" "$box/scratch-off"; ui theme-after
 fi
-xcrun simctl shutdown "$sim"
-if device old "$new" "$oldest"; then typed 63-fixed; ui old-fixed; fi
 xcrun simctl shutdown "$sim"
 kill "$server"
 echo "=== done $(date +%T), $asked questions"
