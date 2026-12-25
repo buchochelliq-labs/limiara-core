@@ -575,21 +575,29 @@ photos.unavailable`. No released app offers them yet.
   `from` is `camera` or `library`, first checks that the member may change the
   field and that it has room. Then it opens the camera or the system's photo
   picker and answers once the member is done:
-  `{"cancelled": bool, "added": [id], "kept": [id], "not_added": [{"code"}]}`.
+  `{"cancelled": bool, "added": [id], "kept": [id], "not_added": [{"code", "file"}]}`.
   `kept` ones are held by the app, which saves them itself after the
-  unlock. Each photo is made smaller, turned the right way up and freed of
+  unlock. Those in `not_added` are gone, each with why and an id. Each photo is made smaller, turned the right way up and freed of
   everything but the picture before it is stored.
 - `GET /api/device/files` answers `{"waiting": [...], "refused": [...]}`: the
   photos and signatures of the open workspace still to be saved, and those that
   could not be. Each is `{"file", "object", "record", "field", "kind", "at"}`,
-  and a refused one has a problem's `code` and `errors` as well.
-- `DELETE /api/device/files/refused/{file}` answers `204`: the member saw it.
+  and a refused one has its `code` as well. Every photo in a `not_added` is
+  among the refused, since the page that asked may be gone. Only those of a
+  record and a field the member may read are there. While the phone is locked it
+  answers `409 storage.workspace_locked`.
+- `DELETE /api/device/files/refused/{file}` answers `204`: the member saw it, in
+  the notice or in the answer to `POST`. The same id counts for both.
 
-Both lists are in memory and end with the app.
+`waiting` is in memory and ends with the app. `refused` is kept in the workspace,
+the last 100, until each is deleted here or its record is purged. One that was
+refused while the workspace was closed or locked is written once it is open
+again, and lost if the app ends first.
 
 | Code | When |
 | --- | --- |
 | `photos.denied` (403) | The member has not allowed the camera; the library still works |
+| `photos.restricted` (403) | A restriction on the phone, such as Screen Time, keeps the camera off; the library still works |
 | `photos.unavailable` (503) | There is no camera or picker here |
 | `photos.busy` (409) | One of them is open already |
 | `photos.failed` (502) | The phone answered nothing usable |
