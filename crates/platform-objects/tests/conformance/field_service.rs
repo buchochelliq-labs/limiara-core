@@ -2763,6 +2763,202 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
     audited
 }
 
+/// What On my way writes to the client, in both languages, whoever and
+/// whatever is known: the client's name, the member's and the workspace's
+/// may each be missing, and no text then says something untrue, such as
+/// that the client works at the workspace. A workspace on the plugin's
+/// earlier starting text gets this one with the upgrade; one with a text
+/// of its own keeps it. Needs a `tenant` of its own.
+pub async fn on_my_way_reads_well(store: Arc<dyn ObjectStore>, tenant: Uuid) {
+    const EARLIER_EN: &str = "Hi[[ {{record.job.client_name|first_word}}]][[, this is {{member.first_name}}]][[ from {{workspace.name}}]]. I am on my way.";
+    const EARLIER_PT: &str = "Olá[[ {{record.job.client_name|first_word}}]][[, daqui fala {{member.first_name}}]][[, da {{workspace.name}}]]. Estou a caminho.";
+    let office_id = Uuid::now_v7();
+    let office = service(&store, caller(tenant, office_id, &ADMIN_PERMISSIONS, &[]));
+    let installer = service(
+        &store,
+        ObjectCaller::plugin_installer(tenant, office_id, PLUGIN),
+    );
+    let mut earlier = field_service();
+    for object in &mut earlier.objects {
+        for action in &mut object.quick_actions {
+            if let Some(message) = &mut action.message {
+                message.template = [("en", EARLIER_EN), ("pt-PT", EARLIER_PT)]
+                    .map(|(language, text)| (language.to_owned(), text.to_owned()))
+                    .into();
+            }
+        }
+    }
+    installer
+        .install_plugin_objects(&earlier, context())
+        .await
+        .expect("install");
+    installer
+        .resume_plugin_objects(PLUGIN, context())
+        .await
+        .expect("resume");
+    let mut visits = Vec::new();
+    for client in [Some("João Pereira"), None] {
+        let mut job = json!({"name": "Boiler", field("client_phone"): "+351 912 345 678"});
+        if let Some(client) = client {
+            job[field("client_name")] = json!(client);
+        }
+        let job = office
+            .create_record(JOB, &body(job), context())
+            .await
+            .expect("a job");
+        let visit = office
+            .create_record(
+                VISIT,
+                &body(json!({
+                    "name": "First visit",
+                    field("job"): job.public_id,
+                    field("scheduled_start"): "2026-07-01T09:00:00Z",
+                    field("scheduled_end"): "2026-07-01T10:00:00Z",
+                })),
+                context(),
+            )
+            .await
+            .expect("a visit");
+        visits.push(visit.public_id);
+    }
+    let written =
+        |visit: String, language: &'static str, member: Option<&str>, name: Option<&str>| {
+            let sender = MessageSender {
+                member_name: member.map(str::to_owned),
+                workspace_name: name.map(str::to_owned),
+            };
+            let office = office.clone();
+            async move {
+                match office
+                    .prepare_action_message(VISIT, &visit, "on_my_way", Some(language), &sender)
+                    .await
+                    .expect("prepared")
+                {
+                    PreparedMessage::Ready { body, .. } => body,
+                    other => panic!("no message: {other:?}"),
+                }
+            }
+        };
+    let (nick, company) = (Some("Nick Costa"), Some("Silva Lda"));
+    assert_eq!(
+        written(visits[0].clone(), "pt-PT", None, company).await,
+        "Olá João, da Silva Lda. Estou a caminho.",
+        "what the earlier text wrote"
+    );
+
+    // --- The upgrade replaces the plugin's own starting text ----------------
+    installer
+        .install_plugin_objects(&field_service(), context())
+        .await
+        .expect("upgrade");
+    for (with_client, member, name, english, portuguese) in [
+        (
+            true,
+            nick,
+            company,
+            "Hi João, this is Nick. I am on my way. - Silva Lda",
+            "Olá João, daqui fala Nick. Estou a caminho. - Silva Lda",
+        ),
+        (
+            true,
+            nick,
+            None,
+            "Hi João, this is Nick. I am on my way.",
+            "Olá João, daqui fala Nick. Estou a caminho.",
+        ),
+        (
+            true,
+            None,
+            company,
+            "Hi João. I am on my way. - Silva Lda",
+            "Olá João. Estou a caminho. - Silva Lda",
+        ),
+        (
+            true,
+            None,
+            None,
+            "Hi João. I am on my way.",
+            "Olá João. Estou a caminho.",
+        ),
+        (
+            false,
+            nick,
+            company,
+            "Hi, this is Nick. I am on my way. - Silva Lda",
+            "Olá, daqui fala Nick. Estou a caminho. - Silva Lda",
+        ),
+        (
+            false,
+            nick,
+            None,
+            "Hi, this is Nick. I am on my way.",
+            "Olá, daqui fala Nick. Estou a caminho.",
+        ),
+        (
+            false,
+            None,
+            company,
+            "Hi. I am on my way. - Silva Lda",
+            "Olá. Estou a caminho. - Silva Lda",
+        ),
+        (
+            false,
+            None,
+            None,
+            "Hi. I am on my way.",
+            "Olá. Estou a caminho.",
+        ),
+    ] {
+        let visit = &visits[usize::from(!with_client)];
+        for (language, expected) in [("en", english), ("pt-PT", portuguese), ("pt", portuguese)] {
+            assert_eq!(
+                written(visit.clone(), language, member, name).await,
+                expected,
+                "{language}"
+            );
+        }
+    }
+
+    // --- A text the workspace saved is its own, even the earlier one -------
+    installer
+        .install_plugin_objects(&earlier, context())
+        .await
+        .expect("back to the earlier text");
+    for own in ["Já vou, {{member.first_name}}", EARLIER_PT] {
+        let version = office
+            .action_message_template(VISIT, "on_my_way")
+            .await
+            .expect("the template")
+            .action
+            .version;
+        office
+            .update_action_message(
+                VISIT,
+                "on_my_way",
+                UpdateActionMessage {
+                    expected_version: version,
+                    body: Some(own.to_owned()),
+                },
+                context(),
+            )
+            .await
+            .expect("the workspace's text");
+        installer
+            .install_plugin_objects(&field_service(), context())
+            .await
+            .expect("upgrade");
+        let kept = office
+            .action_message_template(VISIT, "on_my_way")
+            .await
+            .expect("the template")
+            .action
+            .message
+            .expect("a message");
+        assert_eq!(kept.body.as_deref(), Some(own));
+        assert!(!kept.defaults["pt-PT"].contains(", da "));
+    }
+}
+
 /// A device takes Visit's actions whole from the server: Done's second
 /// press, On my way's message with no fields, and the plugin that declared
 /// each, so its card offers the same actions the same way. Replicas are on

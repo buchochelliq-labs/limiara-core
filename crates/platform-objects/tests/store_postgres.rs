@@ -702,7 +702,14 @@ async fn field_service_suite() {
         .await
         .expect("tenant");
     let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
-    let report = conformance::field_service::run(store, tenant).await;
+    let report = conformance::field_service::run(store.clone(), tenant).await;
+    let messages = Uuid::now_v7();
+    sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'On my way conformance')")
+        .bind(messages)
+        .execute(&migrator)
+        .await
+        .expect("tenant");
+    conformance::field_service::on_my_way_reads_well(store, messages).await;
     // Each renamed and skipped declaration is audited once, in its
     // installation.
     for (action, expected) in [

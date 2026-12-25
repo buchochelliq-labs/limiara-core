@@ -485,8 +485,8 @@ presets = { status = "on_the_way" }
 to = ["job.client_mobile", "job.client_phone"]
 
 [objects.quick_actions.message.template]
-en = "Hi[[ {{record.job.client_name|first_word}}]][[, this is {{member.first_name}}]][[ from {{workspace.name}}]]. I am on my way."
-pt-PT = "Olá[[ {{record.job.client_name|first_word}}]][[, daqui fala {{member.first_name}}]][[, da {{workspace.name}}]]. Estou a caminho."
+en = "Hi[[ {{record.job.client_name|first_word}}]][[, this is {{member.first_name}}]]. I am on my way.[[ - {{workspace.name}}]]"
+pt-PT = "Olá[[ {{record.job.client_name|first_word}}]][[, daqui fala {{member.first_name}}]]. Estou a caminho.[[ - {{workspace.name}}]]"
 ```
 
 | Setting | Rule |
@@ -507,7 +507,10 @@ A part between `[[` and `]]` is optional: it holds at least one merge
 field, holds no other `[[ ]]`, and is left out whole when a merge field in
 it is empty. Write a member's or a workspace's name inside one, since
 either may be missing; nothing else tidies the words around an empty
-merge field.
+merge field. Each part must also read well when the one before it is left
+out: a workspace's name written after the sender's (`, from Acme`) reads as
+the client's employer once the sender's name is missing, so put it at the
+end, as above.
 
 The engine writes the message as the member: a field, or a referenced
 record, the member cannot read is left out. A member's name that is an

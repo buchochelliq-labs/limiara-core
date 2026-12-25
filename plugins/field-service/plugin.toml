@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "platform.fieldservice"
 name = "Field Service"
-version = "0.1.14"
+version = "0.1.15"
 description = "Requests, jobs, visits and their checklists, each on a path (ADR 0041)"
 # A manifest-only plugin, like Sales and Activities (ADR 0033 §3): it links no
 # backend code. Its objects are engine objects the kernel installs through
@@ -40,10 +40,10 @@ distribution = "core-oob"
 source_repository = "https://github.com/buchochelliq-labs/limiara-core"
 source_revision = "f503016005d488a5ead676f7aea899b5156703d9"
 build_provenance = "https://github.com/buchochelliq-labs/limiara-core/attestations/platform.fieldservice.intoto.jsonl"
-artifact_digest = "sha256:f8423832f5c34f9ad57eeef1cce89655d0a143b0be21910bc836df12b878316d"
+artifact_digest = "sha256:c3bb3f81ebbc6823a459a827218137096f4ab1c5dd0d04687f397eab05258788"
 artifact_path = "artifact/native.link"
-signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.14/platform.fieldservice.sig"
-sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.14/platform.fieldservice.spdx.json"
+signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.15/platform.fieldservice.sig"
+sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.15/platform.fieldservice.spdx.json"
 
 # Its records live in the object engine, which both stores host.
 [storage]
@@ -405,14 +405,16 @@ offered_when = { field = "status", values = ["scheduled"] }
 # Messages app with this text to the client's number, for them to read,
 # change and send; the platform sends nothing (ADR 0041 §9). It is written
 # as the member: a field they cannot read is left out, and so is each part
-# in [[ ]] whose merge field has nothing to say. Each workspace may replace
-# the text with its own.
+# in [[ ]] whose merge field has nothing to say. The workspace's name signs
+# the text at its end: beside the client's name it would read, for a member
+# without a name, as where the client works. Each workspace may replace the
+# text with its own.
 [objects.quick_actions.message]
 to = ["job.client_phone"]
 
 [objects.quick_actions.message.template]
-en = "Hi[[ {{record.job.client_name|first_word}}]][[, this is {{member.first_name}}]][[ from {{workspace.name}}]]. I am on my way."
-pt-PT = "Olá[[ {{record.job.client_name|first_word}}]][[, daqui fala {{member.first_name}}]][[, da {{workspace.name}}]]. Estou a caminho."
+en = "Hi[[ {{record.job.client_name|first_word}}]][[, this is {{member.first_name}}]]. I am on my way.[[ - {{workspace.name}}]]"
+pt-PT = "Olá[[ {{record.job.client_name|first_word}}]][[, daqui fala {{member.first_name}}]]. Estou a caminho.[[ - {{workspace.name}}]]"
 
 [[objects.quick_actions]]
 name = "start"
