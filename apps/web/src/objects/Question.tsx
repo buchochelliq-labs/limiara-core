@@ -6,6 +6,42 @@ import {holdSecondPress, SECOND_PRESS_MS} from './secondPress';
 
 /** The history entry of a question that has just gone, to be taken back unless it comes again at once. */
 let leaving: number | undefined;
+/** That entry is being taken back. */
+let stepping = false;
+const waiting = new Set<() => void>();
+/** How long the browser may take over it. */
+const STEP_MS = 500;
+
+function leave() {
+  leaving = undefined;
+  if ((window.history.state as {question?: unknown} | null)?.question !== true) { gone(); return; }
+  stepping = true;
+  const stepped = () => {
+    window.clearTimeout(late);
+    window.removeEventListener('popstate', stepped);
+    // The browser scrolls with the step, or in the frame after it.
+    requestAnimationFrame(() => requestAnimationFrame(gone));
+  };
+  const late = window.setTimeout(stepped, STEP_MS);
+  window.addEventListener('popstate', stepped);
+  window.history.back();
+}
+function gone() {
+  stepping = false;
+  const runs = [...waiting];
+  waiting.clear();
+  for (const run of runs) run();
+}
+
+/**
+ * Runs `run` once the last question has gone from the history too, or at once
+ * when none is going: with that step the browser scrolls to where the page was
+ * when it asked, and would undo any scrolling before. Returns how to call it off.
+ */
+export function afterQuestion(run: () => void): () => void {
+  if (leaving === undefined && !stepping) run(); else waiting.add(run);
+  return () => { waiting.delete(run); };
+}
 
 /**
  * Asks before something that cannot be undone: a sheet from the bottom of a
@@ -76,10 +112,7 @@ export function Question({title, confirm, opener, onConfirm, onCancel, children}
     window.addEventListener('popstate', back);
     return () => {
       window.removeEventListener('popstate', back);
-      leaving = window.setTimeout(() => {
-        leaving = undefined;
-        if ((window.history.state as {question?: unknown} | null)?.question === true) window.history.back();
-      });
+      leaving = window.setTimeout(leave);
     };
   }, []);
 

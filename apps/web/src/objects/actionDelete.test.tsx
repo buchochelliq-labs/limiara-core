@@ -227,6 +227,10 @@ describe('the words of a quick action', () => {
     await press('Delete other');
     await answer('Delete quick action');
     expect(all).toHaveBeenCalledTimes(before);
+    await press('Delete other');
+    await answer('Delete quick action');
+    // The section's own list, and the one of "Assistant access".
+    expect(all).toHaveBeenCalledTimes(before + 2);
   });
 });
 

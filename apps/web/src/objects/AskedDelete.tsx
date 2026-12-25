@@ -3,7 +3,7 @@ import {useEffect, useRef, useState, type ReactNode, type RefObject} from 'react
 import {Alert, Button} from '../components/ui';
 import {quote, useT, type MessageId} from '../i18n';
 import {ObjectsApiError} from './api';
-import {Question} from './Question';
+import {afterQuestion, Question} from './Question';
 
 /** How long the question waits to be told what goes with the thing: without it, it says that it could not be checked. */
 const CHECK_MS = 5_000;
@@ -203,7 +203,11 @@ export function useFocusAfter<Item>({kind, owed}: AskedDelete<Item>, load: {stat
     if (load.status === 'loading' || !owed.current) return;
     const {key} = owed.current;
     owed.current = null;
-    if (focusLost()) ((key !== null && buttonOf(kind, key)) || heading.current)?.focus();
+    if (!focusLost()) return;
+    const target = (key !== null && buttonOf(kind, key)) || heading.current;
+    target?.focus();
+    // The focus scrolled there, which a question still on its way out would undo.
+    afterQuestion(() => { if (target && target === document.activeElement) target.scrollIntoView({block: 'nearest'}); });
   }, [load, kind, owed, heading]);
 }
 
@@ -263,8 +267,12 @@ export function useSectionOutcome<Item>(deletion: SectionDelete<Item>, load: {st
   useEffect(() => {
     if (outcome?.deleted) hear.current(outcome.deleted);
     if (!outcome || !unseen.current) return;
-    unseen.current = false;
-    notice.current?.scrollIntoView({block: 'nearest'});
+    // One the page draws anew before that is brought on screen then.
+    return afterQuestion(() => {
+      if (!notice.current) return;
+      unseen.current = false;
+      notice.current.scrollIntoView({block: 'nearest'});
+    });
   }, [outcome, unseen]);
   return {heading, notice: outcome && <div ref={notice} className="object-page__notice"><Alert variant="info" title={outcome.message} /></div>};
 }

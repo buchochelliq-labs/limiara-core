@@ -8,6 +8,7 @@ import {useActionDelete} from './ActionDelete';
 import {DeleteButton, keepOther, useFocusAfter, useSectionOutcome, type SectionDelete} from './AskedDelete';
 import {useAutomationDelete} from './AutomationDelete';
 import {useFieldDelete} from './FieldDelete';
+import {afterQuestion} from './Question';
 import {useRuleDelete} from './RuleDelete';
 import {NotesSetting} from './NotesSetting';
 import {QuickActions} from './QuickActions';
@@ -321,7 +322,7 @@ export function ObjectManagerDetail({client, apiName, onNavigate, headingRef}: {
     client, apiName, fields: object?.fields, onStart: quiet,
     onDone: (message, reload) => {
       announce(message);
-      if (reload) retry(); else requestAnimationFrame(() => noticeAt.current?.scrollIntoView({block: 'nearest'}));
+      if (reload) retry(); else requestAnimationFrame(() => afterQuestion(() => noticeAt.current?.scrollIntoView({block: 'nearest'})));
     },
   });
   useFocusAfter(deletion, load, fieldsHeading);

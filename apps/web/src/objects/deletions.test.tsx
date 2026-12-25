@@ -5,6 +5,8 @@ import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {LanguageProvider} from '../i18n/LanguageProvider';
 import {createFixtureObjectsClient, ObjectsApiError, type Automation, type QuickAction, type ValidationRule} from './api';
+import {useSectionOutcome, type SectionDelete} from './AskedDelete';
+import {idleDelete} from './idleDelete.testing';
 import {ObjectManagerDetail} from './ObjectManager';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
@@ -49,14 +51,14 @@ const kinds = {
 } as const;
 type Kind = keyof typeof kinds;
 
-async function open(kind: Kind) {
+async function open(kind: Kind, also: readonly Kind[] = []) {
   const client = createFixtureObjectsClient();
   await client.createField('custom:project', {name: 'site', label: kind === 'field' ? 'site' : 'Place', field_type: 'text'});
   const described = await client.describe('custom:project');
   let gone = false;
   let finish: (error?: unknown) => void = () => undefined;
   const remove = vi.fn((..._args: unknown[]) => new Promise<void>((resolve, reject) => { finish = error => { if (error) reject(error); else { gone = true; resolve(); } }; }));
-  const only = <Item,>(of: Kind, item: Item) => async () => kind === of && !gone ? [structuredClone(item)] : [];
+  const only = <Item,>(of: Kind, item: Item) => async () => (kind === of && !gone) || also.includes(of) ? [structuredClone(item)] : [];
   vi.spyOn(client, 'describe').mockImplementation(async () => structuredClone({...described, fields: described.fields.filter(field => !(gone && kind === 'field' && field.apiName === 'custom:site'))}));
   vi.spyOn(client, 'updateField').mockImplementation(async () => described.fields[0]!);
   vi.spyOn(client, 'previewFieldDeletion').mockResolvedValue({files: 0, quickActions: 0});
@@ -86,7 +88,7 @@ describe.each(Object.keys(kinds) as Kind[])('deleting a %s', kind => {
     await press('Delete site');
     await answer(0);
     await done(denied());
-    await vi.waitFor(() => { expect(brought).toEqual(['site was not deleted, because you do not have permission. {"block":"nearest"}']); });
+    await vi.waitFor(() => { expect(brought).toEqual(['site was not deleted, because you do not have permission. {"block":"nearest"}']); }, {timeout: 5_000});
     await saveElsewhere();
     expect(brought).toHaveLength(1);
   });
@@ -115,6 +117,20 @@ describe.each(Object.keys(kinds) as Kind[])('deleting a %s', kind => {
     expect(button('Delete site')).not.toBe(before);
     expect(document.activeElement).toBe(button('Delete site'));
     expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('does so among others of the same name', async () => {
+    const {saveElsewhere} = await open(kind, ['rule', 'quick action', 'automation']);
+    const mine = () => {
+      const heading = document.getElementById(kinds[kind].heading)!;
+      return [...heading.closest('section')!.querySelectorAll<HTMLElement>('button')].find(item => plain(item.getAttribute('aria-label')) === 'Delete site')!;
+    };
+    mine().focus();
+    await act(async () => { mine().click(); });
+    await settle();
+    await saveElsewhere();
+    await answer(1);
+    expect(document.activeElement).toBe(mine());
   });
 
   it('has one message on the page: the last one', async () => {
@@ -168,5 +184,21 @@ describe.each([['rule', 'updateValidationRule'], ['automation', 'updateAutomatio
       expect(shown(), String(works)).toHaveLength(1);
       expect(shown()[0]).not.toContain('was not deleted');
     }
+  });
+});
+
+describe('a section that comes back with what came of a deletion', () => {
+  it('shows it still, without taking the member there again', async () => {
+    const brought = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => undefined);
+    const deletion: SectionDelete<{name: string}> = {...idleDelete('rule'), outcome: {message: 'site was not deleted.', deleted: null}, unseen: {current: true}};
+    const ready = {status: 'ready'};
+    const Section = () => <>{useSectionOutcome(deletion, ready, () => undefined).notice}</>;
+    await act(async () => { root.render(<Section />); });
+    await vi.waitFor(() => { expect(brought).toHaveBeenCalledTimes(1); }, {timeout: 5_000});
+    await act(async () => { root.render(null); });
+    await act(async () => { root.render(<Section />); });
+    await settle();
+    expect(shown()).toEqual(['site was not deleted.']);
+    expect(brought).toHaveBeenCalledTimes(1);
   });
 });
