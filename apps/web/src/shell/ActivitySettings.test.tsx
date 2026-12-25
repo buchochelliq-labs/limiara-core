@@ -106,6 +106,15 @@ describe('Settings → Lock screen (ADR 0054 §7)', () => {
     window.removeEventListener(activityChangedEvent, changed);
   });
 
+  it('says everything one switch shows, the state before first', async () => {
+    await open(phone({...off, activities: [{...offer, earlier: {label: 'Task picked up', whenValues: ['picked_up'], sinceField: 'example.plugin:picked_up_at'}}]}));
+    expect(container.querySelectorAll('li')).toHaveLength(1);
+    expect(Array.from(container.querySelectorAll('li p')).slice(1).map(line => line.textContent?.replace(/[\u2068\u2069]/g, ''))).toEqual([
+      'The lock screen shows "Task picked up" and the time since you set off.',
+      'The lock screen shows "Task in progress" and the time since it started.',
+    ]);
+  });
+
   it('says why when the phone has Live Activities off for the app, and stays off', async () => {
     const client = phone({...off, system: 'off_in_system'}, async () => { throw new ActivityError('off_in_system'); });
     await open(client);
@@ -208,6 +217,13 @@ describe('the lock screen activity’s client', () => {
     const state = await createActivityClient(fetcher as unknown as typeof fetch).state('pt-PT');
     expect(fetcher.mock.calls[0]?.[0]).toBe('/api/device/activity?language=pt-PT');
     expect(state).toEqual({available: true, system: 'ready', language: 'en', showing: true, activities: [{id: 'p:a', setting: 'S', label: 'L', enabled: true, object: 'p:o', whenField: 'p:s', whenValues: ['x'], sinceField: 'p:t'}]});
+  });
+
+  it('reads the state before, and leaves out one it cannot read', async () => {
+    const entry = {id: 'p:a', setting: 'S', label: 'L', enabled: true, object: 'p:o', when_field: 'p:s', when_values: ['x'], since_field: 'p:t'};
+    const read = async (earlier: unknown) => (await createActivityClient((async () => json(200, {available: true, system: 'ready', activities: [{...entry, earlier}]})) as unknown as typeof fetch).state()).activities[0]?.earlier;
+    expect(await read({label: 'B', when_values: ['w', 7], since_field: 'p:u', record: 'tsk1'})).toEqual({label: 'B', whenValues: ['w'], sinceField: 'p:u'});
+    for (const none of [null, undefined, 'B', {label: 'B', when_values: ['w']}]) expect(await read(none)).toBeUndefined();
   });
 
   it('tells a read that failed from a device without it', async () => {

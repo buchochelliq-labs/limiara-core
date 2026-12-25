@@ -12,6 +12,14 @@
 //!   values, read as every query is, so sharing and field-level security
 //!   apply. A declaration whose object or fields the member cannot read is
 //!   left out, exactly as one that does not exist.
+//! - **In progress first.** A declaration may name the state before its
+//!   own (`earlier`): records in it are answered too, marked, after every
+//!   record in progress, the last to enter it first. Each state is read on
+//!   its own, so many in one hide none in the other, and the earlier one is
+//!   read first: a record that moves on between the two reads is in both,
+//!   and answered as in progress, never missing. An earlier state whose
+//!   start the member cannot read, or the workspace's version of the plugin
+//!   does not have yet, is left out alone.
 //! - **Only with a time the member may read.** A record whose `since`
 //!   field is empty, or is not a time, is left out.
 //!
@@ -44,6 +52,18 @@ pub struct ProgressOffer {
     pub when_values: Vec<String>,
     /// The date-and-time field it has been in progress since, by API name.
     pub since_field: String,
+    /// The state before it, when the plugin declares one the member can be
+    /// shown.
+    pub earlier: Option<EarlierOffer>,
+}
+
+/// The state before a declaration's own, of the same picklist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EarlierOffer {
+    /// The values the picklist holds while the record is in it.
+    pub when_values: Vec<String>,
+    /// The date-and-time field it has been in it since, by API name.
+    pub since_field: String,
 }
 
 /// One of the member's own records that is in progress.
@@ -55,7 +75,26 @@ pub struct ProgressCandidate {
     pub object: String,
     /// The record's public id.
     pub record: String,
+    /// Whether it is in the declaration's earlier state, and so not yet in
+    /// progress.
+    pub earlier: bool,
     pub since: DateTime<Utc>,
+}
+
+impl ProgressCandidate {
+    /// What a device shows first: a record in progress before one in an
+    /// earlier state. Of those in progress, the one that has been so the
+    /// longest; of those in an earlier state, the last to enter it, since
+    /// one left there would otherwise hide it. A start after `now` counts
+    /// as `now` there.
+    pub fn order(&self, now: DateTime<Utc>) -> (bool, i64, &str) {
+        let since = if self.earlier {
+            -self.since.min(now).timestamp_micros()
+        } else {
+            self.since.timestamp_micros()
+        };
+        (self.earlier, since, &self.record)
+    }
 }
 
 /// What a device may show its member as in progress.
@@ -64,7 +103,8 @@ pub struct ProgressAnswer {
     /// The declarations the member can be shown, whether or not any record
     /// is in progress.
     pub offers: Vec<ProgressOffer>,
-    /// The records in progress, the earliest started first.
+    /// The records in progress, the earliest started first, then those in
+    /// an earlier state, the last to enter it first.
     pub candidates: Vec<ProgressCandidate>,
 }
 
@@ -113,9 +153,10 @@ impl ObjectService {
                 }
             }
         }
+        let now = Utc::now();
         answer
             .candidates
-            .sort_by(|a, b| (a.since, &a.record).cmp(&(b.since, &b.record)));
+            .sort_by(|a, b| a.order(now).cmp(&b.order(now)));
         Ok(answer)
     }
 
@@ -149,43 +190,95 @@ impl ObjectService {
         if !readable(&when, FieldType::Picklist) || !readable(&since, FieldType::DateTime) {
             return Ok(None);
         }
-        let Some(values) = decl
-            .when
-            .values
-            .iter()
-            .map(|value| literal(value))
-            .collect::<Option<Vec<_>>>()
-        else {
+        let literals = |values: &[String]| {
+            values
+                .iter()
+                .map(|value| literal(value))
+                .collect::<Option<Vec<_>>>()
+        };
+        let Some(values) = literals(&decl.when.values) else {
             return Ok(None);
         };
-        // The member's own records in progress, as every query reads them:
-        // sharing applies, and a hidden field fails planning. Not ordered
-        // by the query, which sorts only by indexed fields: the answer is
-        // sorted here, and a member has far fewer in progress than a page.
-        let rows = self
-            .query(QueryRequest {
-                q: format!(
-                    "SELECT {since} FROM {object} WHERE owner = $me AND {when} IN ({values})",
-                    object = object.api_name,
-                    values = values.join(", "),
-                ),
-                page_size: Some(MAX_PROGRESS_RECORDS),
-                ..QueryRequest::default()
-            })
-            .await?
-            .rows;
+        let earlier = decl.earlier.as_ref().and_then(|earlier| {
+            let since_field = name(&earlier.since);
+            // Asked for in order, which only an indexed field can be.
+            if !readable(&since_field, FieldType::DateTime)
+                || !object
+                    .field(&since_field)
+                    .is_some_and(|field| field.indexed)
+            {
+                return None;
+            }
+            let values = literals(&earlier.when.values)?;
+            Some((
+                EarlierOffer {
+                    when_values: earlier.when.values.clone(),
+                    since_field,
+                },
+                values,
+            ))
+        });
         let activity = name(&decl.name);
-        let candidates = rows
+        // The member's own records in one state, as every query reads them:
+        // sharing applies, and a hidden field fails planning.
+        let read = |start: String, values: Vec<String>, before: bool| {
+            let q = format!(
+                "SELECT {start} FROM {object} WHERE owner = $me AND {when} IN ({values}){order}",
+                object = object.api_name,
+                values = values.join(", "),
+                order = if before {
+                    format!(" ORDER BY {start} DESC")
+                } else {
+                    // Its start need not be indexed, so the query cannot
+                    // sort by it: the answer is sorted, and a member has far
+                    // fewer in progress than a page.
+                    String::new()
+                },
+            );
+            let (activity, object) = (activity.clone(), object.api_name.clone());
+            async move {
+                let rows = self
+                    .query(QueryRequest {
+                        q,
+                        page_size: Some(MAX_PROGRESS_RECORDS),
+                        ..QueryRequest::default()
+                    })
+                    .await?
+                    .rows;
+                Ok::<_, ObjectError>(
+                    rows.iter()
+                        .filter_map(|row| {
+                            Some(ProgressCandidate {
+                                activity: activity.clone(),
+                                object: object.clone(),
+                                record: row.get("id")?.as_str()?.to_owned(),
+                                earlier: before,
+                                since: instant(row.get(&start))?,
+                            })
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            }
+        };
+        // The earlier state first: a record that moves on meanwhile is then
+        // in both, and never in neither.
+        let (earlier, before) = match earlier {
+            Some((offer, values)) => {
+                let before = read(offer.since_field.clone(), values, true).await?;
+                (Some(offer), before)
+            }
+            None => (None, Vec::new()),
+        };
+        let mut candidates = read(since.clone(), values, false).await?;
+        let moved_on: std::collections::BTreeSet<String> = candidates
             .iter()
-            .filter_map(|row| {
-                Some(ProgressCandidate {
-                    activity: activity.clone(),
-                    object: object.api_name.clone(),
-                    record: row.get("id")?.as_str()?.to_owned(),
-                    since: instant(row.get(&since))?,
-                })
-            })
+            .map(|candidate| candidate.record.clone())
             .collect();
+        candidates.extend(
+            before
+                .into_iter()
+                .filter(|candidate| !moved_on.contains(&candidate.record)),
+        );
         Ok(Some((
             ProgressOffer {
                 activity,
@@ -193,6 +286,7 @@ impl ObjectService {
                 when_field: when,
                 when_values: decl.when.values.clone(),
                 since_field: since,
+                earlier,
             },
             candidates,
         )))
@@ -204,6 +298,8 @@ impl ObjectService {
 pub struct ProgressTexts {
     /// What the lock screen shows. It names no record.
     pub label: String,
+    /// What it shows for the state before, when there is one.
+    pub earlier: Option<String>,
     /// What the member's switch on the device says.
     pub setting: String,
 }
@@ -223,6 +319,7 @@ pub fn progress_texts(plugins: &[&Manifest], id: &str, language: &str) -> Option
     let text = |texts| plugin_contract::arrival::text_in(texts, language).to_owned();
     Some(ProgressTexts {
         label: text(&decl.label),
+        earlier: decl.earlier.as_ref().map(|earlier| text(&earlier.label)),
         setting: text(&decl.setting),
     })
 }
