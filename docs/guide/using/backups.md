@@ -42,15 +42,16 @@ paper key. Keep the paper all the same.
 
 Lost the paper, but still have the phone? Tap **Make a new recovery key…** and
 write that one down. It opens only the backups made from then on; older ones still
-need the old key. Making a key does not make a backup, so tap **Export a backup**
-straight away.
+need the old key. If automatic backups are on, the app makes a backup with the new
+key at once. If they are off, a bar says **Your current recovery key does not open
+the last backup of this workspace**: tap **Export a backup** straight away.
 
 ## Make one backup by hand
 
 1. In **Backups**, tap **Export a backup**.
 2. Choose where to save it: Files, iCloud Drive or another app.
 
-The bar at the top that says there is no backup goes away. It comes back when that
+The bar at the top about backups goes away. It comes back when that
 backup is a week old, with its date, unless automatic backups are on.
 
 ## If you lose the phone
@@ -92,8 +93,9 @@ Do these in order:
 3. Only then tap **Delete this workspace…**
 
 The question that follows says when the last backup was made. Check that date. Your
-backups stay where you saved them. If it says "the app knows of no backup", stop
-and make one. The app does not know of backups you exported before it began to
+backups stay where you saved them. If it says that the last one needs the recovery
+key you had when it was made, not your current one, stop and make a new one, or
+find that older key. If it says "the app knows of no backup", stop and make one. The app does not know of backups you exported before it began to
 keep the date, or whether you have since deleted the file.
 
 ## Go back to an older backup

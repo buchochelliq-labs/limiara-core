@@ -48,10 +48,14 @@ workspaces. This is not part of the server's HTTP API: the app shell serves
 it to its own web view only, under `/api/device/local`:
 
 - `GET /api/device/local` lists them, `{"workspaces": [{"id", "name",
-  "owner_name", "created_at", "opened_at", "last_backup_at"}], "can_delete",
-  "can_export", "unavailable"}`: `last_backup_at` is when the last backup the
-  device knows of was made, automatic or saved from the export sheet, and
-  `null` when it knows of none;
+  "owner_name", "created_at", "opened_at", "last_backup_at",
+  "last_backup_earlier_key"}], "can_delete", "can_export", "unavailable"}`:
+  `last_backup_at` is when the last backup the device knows of was made,
+  automatic or saved from the export sheet, and `null` when it knows of none.
+  A date still to come, kept while the device's clock was ahead, counts as
+  none. `last_backup_earlier_key` is true when that backup needs an earlier
+  recovery key than the workspace's current one; nothing is said about either
+  key;
   `can_delete` is false where the device offers the app no owner check, and
   `unavailable` gives the reason when local workspaces cannot be used on
   this device (on iOS, when their directory could not be given complete

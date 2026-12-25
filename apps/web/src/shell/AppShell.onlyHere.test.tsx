@@ -87,6 +87,42 @@ describe('the settings of a workspace kept only on this device', () => {
     expect(all).toContain('Devices');
   });
 
+  it.each([['/settings/members', 'Members'], ['/settings/devices', 'Devices']])('say that %s is not used there when a link opens it, and ask for nothing', async (route, name) => {
+    const client = createFixtureObjectsClient();
+    const members = vi.spyOn(client, 'members').mockRejectedValue(new ObjectsApiError('denied', 'local.unavailable'));
+    const fetched = vi.fn(async () => new Response('{}', {status: 403}));
+    vi.stubGlobal('fetch', fetched);
+    await show('local', route, client);
+    expect(container.querySelector('h1')?.textContent).toBe(name);
+    expect(text()).toContain('Not used in a workspace kept only on this device. It has one member, you, and no server.');
+    expect(container.querySelector('main [role="alert"]')).toBeNull();
+    expect(members).not.toHaveBeenCalled();
+    expect(fetched.mock.calls.filter(([path]: unknown[]) => String(path).includes('devices'))).toEqual([]);
+    expect(container.querySelector('main a[href="/settings"]')).not.toBeNull();
+  });
+
+  it('keep the history of a type of record, and leave out what only other members would notice', async () => {
+    const client = createRowsFixtureClient();
+    const updated = vi.spyOn(client, 'updateObject');
+    const route = `/settings/objects/${encodeURIComponent(ROWS_OBJECT)}`;
+    const settings = () => container.querySelector('form[aria-labelledby="record-access-heading"]');
+    await show(undefined, route, client);
+    expect(settings()?.textContent).toContain('Default record access');
+    expect(settings()?.textContent).toContain('Managers see and edit');
+    act(() => root.unmount());
+    root = createRoot(container);
+    await show('local', route, client);
+    expect(settings()?.textContent).not.toContain('Default record access');
+    expect(settings()?.textContent).not.toContain('Managers see');
+    expect(settings()?.textContent).not.toContain('Members with');
+    const track = settings()?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    expect(settings()?.textContent).toContain('Track field history');
+    await act(async () => { track?.click(); });
+    await act(async () => { button('Save record settings')?.click(); });
+    // Only what is shown is sent.
+    expect(updated.mock.calls[0]?.[2]).toEqual({track_history: track?.checked});
+  });
+
   it('show no section of the Object Manager that would be refused', async () => {
     const client = createRowsFixtureClient();
     const route = `/settings/objects/${encodeURIComponent(ROWS_OBJECT)}`;

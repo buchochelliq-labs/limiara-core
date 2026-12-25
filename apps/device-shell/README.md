@@ -134,7 +134,7 @@ iOS:
   same class before its first file is written.
 - Settings → Limiara: Server address (suggested on the sign-in screen),
   Sync on mobile data, Sync only while charging, Start in local workspace,
-  Remind me there is no backup, Your name (for new local workspaces),
+  Remind me to back up, Your name (for new local workspaces),
   About, and Diagnostics (local workspaces, last synced, storage used).
   These are preferences only, never secrets or security switches.
 - To try it in the simulator: create a workspace, then lock the simulated

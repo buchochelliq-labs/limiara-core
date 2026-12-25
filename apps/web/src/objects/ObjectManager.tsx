@@ -716,6 +716,8 @@ function RecordAccessSettings({client, object, onSaved}: {client: ObjectsClient;
   const [sharingModel, setSharingModel] = useState<SharingModel>(object.sharingModel);
   const [grantHierarchy, setGrantHierarchy] = useState(object.grantHierarchy);
   const [trackHistory, setTrackHistory] = useState(object.trackHistory);
+  // Kept only on this device, the one member sees every record: who else does means nothing there.
+  const onlyHere = useOnlyHere();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const changed = sharingModel !== object.sharingModel || grantHierarchy !== object.grantHierarchy || trackHistory !== object.trackHistory;
@@ -724,7 +726,7 @@ function RecordAccessSettings({client, object, onSaved}: {client: ObjectsClient;
     setSaving(true);
     setError('');
     try {
-      await client.updateObject(object.apiName, object.version, {sharing_model: sharingModel, grant_hierarchy: grantHierarchy, track_history: trackHistory});
+      await client.updateObject(object.apiName, object.version, onlyHere ? {track_history: trackHistory} : {sharing_model: sharingModel, grant_hierarchy: grantHierarchy, track_history: trackHistory});
       onSaved(`Record settings for ${object.pluralLabel.toLowerCase()} saved. They apply to every record immediately.`);
     } catch (reason) {
       setError(issuesText(reason, 'Record access could not be saved.').message);
@@ -734,11 +736,11 @@ function RecordAccessSettings({client, object, onSaved}: {client: ObjectsClient;
   };
   return <form className="object-section object-form" onSubmit={event => void save(event)} aria-labelledby="record-access-heading">
     <h2 id="record-access-heading">Record settings</h2>
-    <p>Owners always see and edit their records. Members with View all or Modify all see every record whatever this says.</p>
+    {!onlyHere && <p>Owners always see and edit their records. Members with View all or Modify all see every record whatever this says.</p>}
     {error && <Alert variant="danger" title={error} />}
-    {object.fields.some(field => field.type === 'master_detail')
+    {!onlyHere && (object.fields.some(field => field.type === 'master_detail')
       ? <p className="object-form__meta">Controlled by the master: members see and edit these records when they can see and edit the master record.</p>
-      : <RecordAccessFields sharingModel={sharingModel} grantHierarchy={grantHierarchy} onSharingModel={setSharingModel} onGrantHierarchy={setGrantHierarchy} />}
+      : <RecordAccessFields sharingModel={sharingModel} grantHierarchy={grantHierarchy} onSharingModel={setSharingModel} onGrantHierarchy={setGrantHierarchy} />)}
     <label className="object-checkbox"><input type="checkbox" checked={trackHistory} onChange={event => setTrackHistory(event.target.checked)} />Track field history: when records are created, deleted and restored, name and owner changes, and the fields marked below</label>
     <div className="object-page__actions"><Button type="submit" loading={saving} disabled={!changed}>Save record settings</Button></div>
   </form>;

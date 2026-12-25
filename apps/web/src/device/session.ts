@@ -63,6 +63,8 @@ export type LocalWorkspace = {
   openedAt: string | null;
   /** When its last backup was made, by hand or on its own; null or absent when the device knows of none. */
   lastBackupAt?: string | null;
+  /** Whether that backup needs an earlier recovery key than the workspace's current one: a fact, and nothing about either key. */
+  lastBackupEarlierKey?: boolean;
 };
 
 export type LocalWorkspaceList = {
@@ -183,7 +185,7 @@ type ApiStatus = {
   remind_no_backup?: unknown; default_owner_name?: unknown; auto_backup?: unknown; key_sharing?: unknown;
 };
 
-type ApiLocal = {id?: unknown; name?: unknown; owner_name?: unknown; created_at?: unknown; opened_at?: unknown; last_backup_at?: unknown};
+type ApiLocal = {id?: unknown; name?: unknown; owner_name?: unknown; created_at?: unknown; opened_at?: unknown; last_backup_at?: unknown; last_backup_earlier_key?: unknown};
 
 const phases: DevicePhase[] = ['signed_out', 'browser', 'syncing', 'ready', 'demo', 'local', 'signing_out'];
 const holds: SyncHold[] = ['mobile_data', 'power'];
@@ -235,7 +237,7 @@ export function localListFromApi(body: {workspaces?: unknown; can_delete?: unkno
       const id = text(item.id);
       const name = text(item.name);
       if (!id || !name) return [];
-      return [{id, name, ownerName: text(item.owner_name) ?? '', createdAt: text(item.created_at) ?? '', openedAt: text(item.opened_at), lastBackupAt: text(item.last_backup_at)}];
+      return [{id, name, ownerName: text(item.owner_name) ?? '', createdAt: text(item.created_at) ?? '', openedAt: text(item.opened_at), lastBackupAt: text(item.last_backup_at), lastBackupEarlierKey: item.last_backup_earlier_key === true}];
     }),
     canDelete: body.can_delete === true,
     canExport: body.can_export === true,

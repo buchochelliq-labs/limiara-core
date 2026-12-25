@@ -472,6 +472,17 @@ mod tests {
         auto.last_backup_at = Some(now - DAILY);
         assert!(due(BackupTrigger::Changed, &auto, true, now));
         assert!(!due(BackupTrigger::Changed, &auto, false, now));
+        // A date ahead of the clock, kept while the clock was wrong, holds
+        // nothing back.
+        auto.last_backup_at = Some(now + Duration::days(1500));
+        assert!(due(BackupTrigger::Changed, &auto, true, now));
+        auto.failure = Some(BackupFailure {
+            at: now + Duration::days(1500),
+            problem: BackupProblem::Failed,
+        });
+        assert!(due(BackupTrigger::Changed, &auto, true, now));
+        assert_eq!(BackupStatus::from(&auto).last_backup_at, None);
+        auto.failure = None;
         // A failed attempt is still to be backed up, change or not.
         auto.last_backup_at = Some(now - Duration::hours(1));
         auto.failure = Some(BackupFailure {

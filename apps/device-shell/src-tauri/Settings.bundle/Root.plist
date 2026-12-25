@@ -84,7 +84,7 @@
 			<key>Type</key>
 			<string>PSToggleSwitchSpecifier</string>
 			<key>Title</key>
-			<string>Remind me there is no backup</string>
+			<string>Remind me to back up</string>
 			<key>Key</key>
 			<string>remind_no_backup</string>
 			<key>DefaultValue</key>

@@ -61,8 +61,14 @@ Automatic backups run when the workspace changed and is closed or goes to the
 background. While it stays open they run at most once a day, and only after a
 change. The newest five are kept.
 
-While automatic backups are off, the app reminds you when there is no backup, or
-when the last one is a week old.
+**A new recovery key** opens only the backups made after it. The last backup
+still needs the key you had when it was made. The app says so until there is a
+backup under the new key: with automatic backups on, it makes one at once; with
+them off, it reminds you straight away.
+
+While automatic backups are off, the app also reminds you when it knows of no
+backup, or when the last one is a week old. A backup dated ahead of the device's
+clock does not count.
 
 **iCloud Keychain** can keep the key too, if you turn it on. Your other Apple
 devices can then restore without the recovery key. Keep the written key all the
@@ -82,7 +88,8 @@ feature is off too: turn it on in **Features**.
 ::: warning Before you delete a workspace
 Deleting removes it from the device for good. The app says when the last backup
 was made. Backups stay where you saved them, but you need the recovery key to
-restore one.
+restore one. If the last one was made under an earlier recovery key, the app says
+that it needs that key, not your current one.
 :::
 
 ### On a server

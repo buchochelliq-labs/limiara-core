@@ -908,9 +908,11 @@ The first slice's app, as built (#300 part C):
     Until the phone first reports its power, it counts as on battery.
   - Start in local workspace (off by default): opens the local workspace
     opened last when the app starts with no server session.
-  - Remind me there is no backup (on by default): each time a local
+  - Remind me to back up (on by default): each time a local
     workspace opens, the app says it lives only on this device until the
-    member dismisses the reminder.
+    member dismisses the reminder. *(Renamed 2026-12-25 from "Remind me
+    there is no backup", as it also covers a last backup that is a week old
+    or needs an earlier recovery key.)*
   - Your name: the name the form for a new local workspace starts with.
     A name the form would refuse is not offered. It is the member's own
     name, kept in the app's settings like the server address, not a
@@ -1079,7 +1081,7 @@ backups need the same recovery key.
   in the folder. It deletes older ones only after a new one is complete,
   and touches no other file there.
 - **Feedback:** the workspace's bar shows when the last backup was made,
-  or why it failed. "Remind me there is no backup" stops reminding once
+  or why it failed. "Remind me to back up" stops reminding once
   automatic backups are on.
 
 ### Readable export
@@ -1392,7 +1394,22 @@ follow in the shell and the web app.
     backup was made. After 7 days the reminder comes back and says when the
     last backup was. The question before a delete says it too, and that
     backups stay where they were saved but need their recovery key, since
-    deleting forgets the key here.)*
+    deleting forgets the key here. The reminder says "The app knows of no
+    backup": a backup exported before the date was kept is not known.)*
+  - *(2026-12-25)* **A date ahead of the clock** counts as no backup, where
+    it is read and where the next one is kept: one kept while the device's
+    clock was wrong would hide every backup after it.
+  - *(2026-12-25)* **A new recovery key** leaves the last backup under the
+    earlier one. The workspace's entry keeps that fact
+    (`last_backup_earlier_key`), and nothing about either key; it is not in
+    a backup's manifest. It is kept before the key is replaced, so a key is
+    never replaced without it, and cleared by the first backup under the
+    current key. Meanwhile an automatic backup is due at once, the reminder
+    shows with words of its own, and the question before a delete says that
+    the backup needs the recovery key the member had when it was made.
+  - *(2026-12-25)* **Restoring** takes no device's own choice from the
+    backup, whatever its manifest says: automatic backups, the arrival
+    question, the lock screen and the reminders start off.
   - *(2026-12-25)* After a restore the app says that what each device
     chooses for itself is off (automatic backups, reminders, the question
     on arriving, the lock screen) and where to turn it on. It also names the

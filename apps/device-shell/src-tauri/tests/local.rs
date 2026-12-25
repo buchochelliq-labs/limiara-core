@@ -1506,3 +1506,45 @@ async fn a_shell_with_messages_opens_the_link_it_built() {
     assert_eq!(refused.status(), http::StatusCode::BAD_REQUEST);
     assert_eq!(phone.0.lock().expect("lock").len(), 1);
 }
+
+/// A backup opens only with the recovery key it was made under: the list
+/// says that the last one needs an earlier key, and nothing about either;
+/// with automatic backups on, one is made under the new key at once.
+#[tokio::test]
+async fn a_new_recovery_key_says_that_the_last_backup_needs_the_earlier_one() {
+    let directory = tempfile::tempdir().expect("dir");
+    let sheets = Sheets::new(directory.path());
+    let folder = directory.path().join("Backups");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let shell = shell(directory.path())
+        .with_owner_check(Scripted::new(OwnerVerdict::Passed))
+        .with_files(sheets.clone(), directory.path().join("scratch"));
+    create(&shell, "Notebook").await;
+    let earlier_key = || async {
+        let list = json_body(&send(&shell, "GET", "/api/device/local", None).await);
+        list["workspaces"][0]["last_backup_earlier_key"].clone()
+    };
+    let new_key = || async {
+        let made = send(&shell, "POST", "/api/device/local/recovery-key", None).await;
+        assert_eq!(made.status(), 200);
+    };
+    new_key().await;
+    assert_eq!(earlier_key().await, false);
+    *sheets.share.lock().expect("share") = "shared";
+    let made = send(&shell, "POST", "/api/device/local/backup", None).await;
+    assert_eq!(json_body(&made)["outcome"], "shared");
+    assert_eq!(earlier_key().await, false);
+    new_key().await;
+    shell.backups_settled().await;
+    assert_eq!(earlier_key().await, true);
+
+    *sheets.folder.lock().expect("folder") = Some(folder.clone());
+    let chosen = send(&shell, "POST", "/api/device/local/backup-folder", None).await;
+    assert_eq!(chosen.status(), 200);
+    assert_eq!(earlier_key().await, false);
+    assert_eq!(backups_in(&folder).len(), 1);
+    new_key().await;
+    shell.backups_settled().await;
+    assert_eq!(backups_in(&folder).len(), 2);
+    assert_eq!(earlier_key().await, false);
+}

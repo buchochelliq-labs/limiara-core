@@ -115,6 +115,13 @@ describe('deleting a field asks first', () => {
     }
   });
 
+  it('gives no exact day either when they could not be counted there', async () => {
+    onlyHere = true;
+    await open(new ObjectsApiError('unavailable'));
+    await ask();
+    expect(says()[1]).toBe('What goes with it could not be checked. Any files are erased after at least 15 days, and quick actions that need this field are deleted with it.');
+  });
+
   it('does not wait for a count that never comes', async () => {
     const {previewFieldDeletion} = await open(0);
     let given: AbortSignal | undefined;

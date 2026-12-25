@@ -4957,3 +4957,258 @@ async fn a_new_local_workspace_takes_the_devices_own_time_zone() {
     );
     phone.shut_down().await;
 }
+
+/// What the device keeps for the workspace `id`, as it stores it.
+async fn kept(controller: &Controller, id: Uuid) -> Value {
+    let listed = controller.local_workspaces().await.expect("list");
+    let local = listed.iter().find(|local| local.id == id).expect("listed");
+    serde_json::to_value(local).expect("json")
+}
+
+/// Whether the device knows that the last backup needs an earlier recovery
+/// key than the workspace's own.
+async fn needs_earlier_key(controller: &Controller, id: Uuid) -> bool {
+    kept(controller, id).await["last_backup_earlier_key"] == true
+}
+
+/// A clock that was ahead must not hide the backups made after it was set
+/// right: a date still to come is no backup's.
+#[tokio::test]
+async fn a_backup_dated_in_the_future_hides_no_later_one() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create");
+    let ahead = chrono::Utc::now() + chrono::Duration::days(1500);
+    let mut list = phone.local_workspaces.load().await.expect("list");
+    list[0].exported_at = Some(ahead);
+    list[0].auto_backup = Some(platform_device::auto_backup::AutoBackup {
+        last_backup_at: Some(ahead),
+        ..Default::default()
+    });
+    phone.local_workspaces.save(&list).await.expect("saved");
+    let last = || async {
+        let listed = controller.local_workspaces().await.expect("list");
+        listed.first().and_then(LocalWorkspace::last_backup_at)
+    };
+    assert_eq!(last().await, None);
+    let status = controller.backup_status().await.expect("status");
+    assert_eq!(status.last_backup_at, None);
+
+    let exports = tempfile::tempdir().expect("dir");
+    let made = controller
+        .export_backup(exports.path())
+        .await
+        .expect("backup");
+    controller.backup_saved(&made).await.expect("kept");
+    assert!(last().await.is_some_and(|at| at <= chrono::Utc::now()));
+    let kept = kept(&controller, created.id).await;
+    assert!(
+        kept["exported_at"].as_str().expect("date") < ahead.to_rfc3339().as_str(),
+        "{kept}"
+    );
+    phone.shut_down().await;
+}
+
+/// The sheet can outlast the workspace that was open: what it saved counts
+/// for the workspace it is of.
+#[tokio::test]
+async fn a_saved_backup_counts_for_its_own_workspace() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let first = controller.create_local("One", "Ada").await.expect("first");
+    controller.close_local().await;
+    let second = controller.create_local("Two", "Ada").await.expect("second");
+    let exports = tempfile::tempdir().expect("dir");
+    let made = controller
+        .export_backup(exports.path())
+        .await
+        .expect("backup");
+    controller.close_local().await;
+    controller.open_local(first.id).await.expect("open");
+    controller.backup_saved(&made).await.expect("kept");
+    assert!(kept(&controller, first.id).await["exported_at"].is_null());
+    assert!(kept(&controller, second.id).await["exported_at"].is_string());
+    phone.shut_down().await;
+}
+
+/// A backup opens only with the recovery key it was made under. Once that
+/// is replaced, the device says so, a fact and nothing about either key,
+/// until there is a backup under the new one.
+#[tokio::test]
+async fn the_last_backup_needs_the_earlier_key_until_there_is_one_under_the_new_key() {
+    use platform_device::auto_backup::BackupTrigger;
+    use std::sync::atomic::Ordering::SeqCst;
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create");
+    let id = created.id;
+    // No backup yet, so a new key leaves none behind.
+    controller.new_recovery_key().await.expect("key");
+    controller.new_recovery_key().await.expect("key");
+    assert!(!needs_earlier_key(&controller, id).await);
+
+    let exports = tempfile::tempdir().expect("dir");
+    let made = controller
+        .export_backup(exports.path())
+        .await
+        .expect("backup");
+    controller.backup_saved(&made).await.expect("kept");
+    assert!(!needs_earlier_key(&controller, id).await);
+    controller.new_recovery_key().await.expect("new key");
+    assert!(needs_earlier_key(&controller, id).await);
+    // One made under the new key counts once it is saved, not before.
+    let newer = controller
+        .export_backup(exports.path())
+        .await
+        .expect("backup");
+    assert!(needs_earlier_key(&controller, id).await);
+    controller.backup_saved(&newer).await.expect("kept");
+    assert!(!needs_earlier_key(&controller, id).await);
+
+    // Made under this key and saved after it was replaced: the last one,
+    // under the earlier key.
+    let late = controller
+        .export_backup(exports.path())
+        .await
+        .expect("backup");
+    controller.new_recovery_key().await.expect("new key");
+    controller.backup_saved(&late).await.expect("kept");
+    assert!(needs_earlier_key(&controller, id).await);
+
+    // An automatic backup clears it, and a new key makes the next one due
+    // at once: no change, and no day to wait for.
+    let folder = tempfile::tempdir().expect("folder");
+    controller
+        .choose_backup_folder(folder_of(folder.path()))
+        .await
+        .expect("chosen");
+    assert!(!needs_earlier_key(&controller, id).await);
+    controller
+        .auto_backup(BackupTrigger::Changed)
+        .await
+        .expect("asked");
+    assert_eq!(backups_in(folder.path()).len(), 1);
+    controller.new_recovery_key().await.expect("new key");
+    assert!(needs_earlier_key(&controller, id).await);
+    controller
+        .auto_backup(BackupTrigger::Changed)
+        .await
+        .expect("asked");
+    assert_eq!(backups_in(folder.path()).len(), 2);
+    assert!(!needs_earlier_key(&controller, id).await);
+
+    // Replaced while a backup is on its way to a slow folder.
+    phone.folders.held.store(true, SeqCst);
+    let writing = {
+        let controller = controller.clone();
+        tokio::spawn(async move { controller.auto_backup(BackupTrigger::Chosen).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    controller.new_recovery_key().await.expect("new key");
+    phone.folders.held.store(false, SeqCst);
+    phone.folders.release.notify_one();
+    writing.await.expect("joined").expect("written");
+    assert_eq!(backups_in(folder.path()).len(), 3);
+    assert!(needs_earlier_key(&controller, id).await);
+
+    // If the device cannot keep the fact, the key is not replaced.
+    let key = controller.backup_key_id().await.expect("id");
+    let mut list = phone.local_workspaces.load().await.expect("list");
+    let mut entry = serde_json::to_value(&list[0]).expect("json");
+    entry["last_backup_earlier_key"] = json!(false);
+    list[0] = serde_json::from_value(entry).expect("entry");
+    phone.local_workspaces.save(&list).await.expect("saved");
+    phone.local_workspaces.refuse_saves.store(true, SeqCst);
+    assert!(controller.new_recovery_key().await.is_err());
+    phone.local_workspaces.refuse_saves.store(false, SeqCst);
+    assert_eq!(controller.backup_key_id().await.expect("id"), key);
+    phone.shut_down().await;
+}
+
+/// A backup's manifest is read as another person's: whatever it claims,
+/// each device's own choices start off, and its date is not after today.
+#[tokio::test]
+async fn a_restored_workspace_starts_with_every_device_choice_off() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let recovery = platform_device::backup::RecoveryKey::generate().expect("key");
+    let key_id = recovery.backup_key().expect("derive").id;
+    let mut manifest = manifest_for(&key_id, "0a0b0c0d");
+    manifest["made_at"] = json!("2031-01-01T09:00:00Z");
+    let claims = json!({
+        "opened_at": "2026-12-01T09:00:00Z",
+        "auto_backup": {"last_backup_at": "2026-12-01T09:00:00Z", "pending": true},
+        "arrival": {"on": true},
+        "activity": {"on": ["example.trips:visit"]},
+        "reminders": {"on": ["example.trips:next_visit"]},
+        "exported_at": "2031-01-01T09:00:00Z",
+        "last_backup_earlier_key": true,
+    });
+    for (name, value) in claims.as_object().expect("object") {
+        manifest["workspace"][name] = value.clone();
+    }
+    let directory = tempfile::tempdir().expect("dir");
+    let source = crafted_backup(directory.path(), &recovery.display(), manifest).await;
+    let restored = controller
+        .restore_backup(&source, Some(&recovery.display()))
+        .await
+        .expect("restored");
+    let kept = kept(&controller, restored.id).await;
+    for name in claims.as_object().expect("object").keys() {
+        if name != "exported_at" {
+            assert!(kept[name].is_null(), "{name}: {kept}");
+        }
+    }
+    let last = restored.last_backup_at().expect("the one it came from");
+    assert!(last <= chrono::Utc::now());
+    assert!(chrono::Utc::now() - last < chrono::Duration::minutes(5));
+    phone.shut_down().await;
+}
+
+/// A backup says when it was made itself; when others were is this
+/// device's own.
+#[tokio::test]
+async fn a_backups_manifest_holds_no_other_backups_date() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create");
+    let exports = tempfile::tempdir().expect("dir");
+    let first = controller
+        .export_backup(exports.path())
+        .await
+        .expect("backup");
+    controller.backup_saved(&first).await.expect("kept");
+    let recovery = controller.new_recovery_key().await.expect("new key");
+    let second = controller
+        .export_backup(exports.path())
+        .await
+        .expect("backup");
+    let key = platform_device::backup::RecoveryKey::parse(&recovery)
+        .expect("key")
+        .backup_key()
+        .expect("derive");
+    let files = platform_storage::sqlite::SqliteTenantDatabases::new(
+        exports.path().join("read"),
+        &[],
+    )
+    .with_keys(Arc::new(MemoryKeys::new()));
+    let manifest = files
+        .read_copy_manifest(&second.path, &key.key)
+        .await
+        .expect("manifest");
+    let manifest: Value = serde_json::from_str(&manifest).expect("json");
+    assert!(manifest["made_at"].is_string());
+    for name in ["exported_at", "last_backup_earlier_key"] {
+        assert!(manifest["workspace"][name].is_null(), "{name}: {manifest}");
+    }
+    phone.shut_down().await;
+}

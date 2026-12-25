@@ -504,6 +504,7 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
   if (route === addressLookupSettingsRoute) return <AddressLookupSettingsPage workspaceId={model.activeWorkspaceId} canManage={callerPermissions.has(mapsSettingsManagePermission)} headingRef={headingRef} onNavigate={onNavigate} />;
   if (route === addToContactsSettingsRoute) return <AddToContactsSettingsPage workspaceId={model.activeWorkspaceId} canManage={callerPermissions.has(contactsExportManagePermission)} headingRef={headingRef} onNavigate={onNavigate} />;
   if (route === recycleBinRoute()) return <RecycleBinPage client={resolvedObjects} memberId={model.user.id} type={new URLSearchParams(search).get('type') || undefined} onDevice={workspaceMode === 'replica'} deviceOnly={workspaceMode === 'local'} canRemove={callerPermissions.has('records.modify_all')} stay={stay} iconOf={iconOf} ownPages={ownPages} onNavigate={onNavigate} headingRef={headingRef} />;
+  if (workspaceMode === 'local' && (route === membersRoute || route === devicesRoute)) return <NotUsedHere title={title} onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === membersRoute) return <MembersPage client={resolvedObjects} onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === deviceEnergyRoute) return <DeviceEnergyPage client={resolvedEnergy} canRead={callerPermissions.has(energyReadPermission)} onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === devicesRoute) return <DevicesPage client={resolvedDevices} address={currentWorkspaceAddress(model.activeWorkspaceId)} onNavigate={onNavigate} headingRef={headingRef} />;
@@ -536,6 +537,16 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
     </header>
     <section className="module-ready" aria-labelledby="module-ready-heading"><div className="module-ready__icon"><ObjectGlyph icon={activeContribution.icon} /></div><div><p className="app-eyebrow">{t('shell.feature.enabled')}</p><h2 id="module-ready-heading">{t.rich('shell.feature.ready', {feature: quote(activeContribution.label)})}</h2><p>{t('shell.feature.ready_detail')}</p></div></section>
   </div>;
+}
+
+/** A page about a workspace's other members or its server, opened by a link in one kept only on this device. */
+function NotUsedHere({title, onNavigate, headingRef}: {title: string; onNavigate: (route: string) => void; headingRef: React.RefObject<HTMLHeadingElement | null>}) {
+  const t = useT();
+  return <div className="content-canvas"><header className="page-header"><div>
+    <p className="page-header__breadcrumb"><a href="/settings" onClick={event => { event.preventDefault(); onNavigate('/settings'); }}>{t('settings.title')}</a></p>
+    <h1 ref={headingRef} tabIndex={-1}>{title}</h1>
+    <p>{t('shell.page.not_used_only_here')}</p>
+  </div></header></div>;
 }
 
 /** The view an address asks an object's home for, as an app item opens it (`?view=board`). */

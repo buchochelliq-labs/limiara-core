@@ -101,7 +101,7 @@ describe('the device settings for local workspaces', () => {
     fake.openLocal = async () => { phase = {...signedOut, phase: 'local', workspace: 'Notebook', member: 'Ada', localId: 'l1'}; return phase; };
     await act(async () => root.render(<DeviceGate client={fake}><p>workspace</p><DeviceMenuSection /><DeviceMenuExit /></DeviceGate>));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-    const reminder = 'There is no backup of this workspace';
+    const reminder = 'The app knows of no backup of this workspace';
     expect(container.textContent).toContain(reminder);
     const button = (label: string) => [...container.querySelectorAll('button')].find(item => item.textContent === label);
     await act(async () => button('OK')?.dispatchEvent(new MouseEvent('click', {bubbles: true})));
@@ -132,11 +132,11 @@ describe('the reminder about backups', () => {
   it('goes once a backup is made by hand', async () => {
     vi.setSystemTime(new Date('2026-12-25T12:00:00Z'));
     await show(client([listed(null), listed('2026-12-25T12:00:00Z')]));
-    expect(words()).toContain('There is no backup of this workspace');
+    expect(words()).toContain('The app knows of no backup of this workspace');
     await press('Backups');
     await press('Export a backup');
     expect(words()).toContain('The backup was saved.');
-    expect(words()).not.toContain('There is no backup of this workspace');
+    expect(words()).not.toContain('The app knows of no backup of this workspace');
     expect(words()).not.toContain('The last backup of this workspace');
   });
 
@@ -150,11 +150,45 @@ describe('the reminder about backups', () => {
     expect(words()).toContain('The last backup of this workspace is from');
   });
 
+  it('is due at once after a new recovery key, though it was hidden before', async () => {
+    vi.setSystemTime(new Date('2026-12-25T12:00:00Z'));
+    const recent = listed('2026-12-24T12:00:00Z');
+    const earlier: LocalWorkspaceList = {...recent, workspaces: recent.workspaces.map(item => ({...item, lastBackupEarlierKey: true}))};
+    await show(client([recent, earlier]));
+    expect(words()).not.toContain('last backup of this workspace');
+    await press('Backups');
+    await press('Make a new recovery key…');
+    await press('Make a new key');
+    await press('I have kept it');
+    expect(words()).toContain('Your current recovery key does not open the last backup of this workspace');
+  });
+
+  it('comes back for an earlier key after the one about its age was hidden', async () => {
+    vi.setSystemTime(new Date('2026-12-25T12:00:00Z'));
+    const old = listed('2026-12-01T12:00:00Z');
+    const earlier: LocalWorkspaceList = {...old, workspaces: old.workspaces.map(item => ({...item, lastBackupEarlierKey: true}))};
+    await show(client([old, earlier]));
+    expect(words()).toContain('The last backup of this workspace is from');
+    await press('OK');
+    expect(words()).not.toContain('last backup of this workspace');
+    await press('Backups');
+    await press('Make a new recovery key…');
+    await press('Make a new key');
+    expect(words()).toContain('Your current recovery key does not open the last backup of this workspace');
+  });
+
+  it('is not held back by a date still to come', async () => {
+    vi.setSystemTime(new Date('2026-12-25T12:00:00Z'));
+    await show(client([listed('2031-01-01T12:00:00Z')]));
+    expect(words()).toContain('The app knows of no backup of this workspace');
+    expect(words()).not.toContain('2031');
+  });
+
   it('claims nothing while the device has not said', async () => {
     const fake = client([]);
     fake.localWorkspaces = async () => { throw new Error('locked'); };
     await show(fake);
-    expect(words()).not.toContain('There is no backup');
+    expect(words()).not.toContain('no backup');
   });
 });
 

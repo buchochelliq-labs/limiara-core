@@ -3,7 +3,7 @@ import {X} from '@phosphor-icons/react';
 import {Alert, Button, IconButton} from '../components/ui';
 import brandMark from '../assets/limiara-mark.svg';
 import {createDeviceSessionClient, DeviceSessionError, type DeviceSessionClient, type DeviceStatus, type LocalPlugin, type LocalPluginList, type LocalWorkspaceList} from './session';
-import {autoBackupProblem, autoBackupSummary, backupIsDue, lastBackupOf, LocalBackups, RestoreBackup, type BackupActions} from './LocalBackups';
+import {autoBackupProblem, autoBackupSummary, backupIsDue, lastBackupEarlierKey, lastBackupOf, LocalBackups, RestoreBackup, type BackupActions} from './LocalBackups';
 import {BatteryReports} from './BatteryReports';
 import {BatteryGauge} from './BatteryGauge';
 import {DeviceMenuProvider, type DeviceMenu} from './DeviceMenu';
@@ -190,7 +190,7 @@ function LocalWorkspaces({status, locals, localName = '', localOwner = '', local
       {locals.workspaces.map(local => <li key={local.id}>
         <span><strong>{local.name}</strong><br /><span className="device-gate__hint">{local.openedAt ? t.rich('device.local.owner_opened', {owner: quote(local.ownerName), opened: when(local.openedAt)}) : local.ownerName}</span></span>
         {confirmingDelete === local.id
-          ? <DeleteConfirmation name={local.name} lastBackupAt={lastBackupOf(local.id, status, locals)} busy={busy} onDelete={() => onDeleteLocal?.(local.id)} onKeep={onKeep} />
+          ? <DeleteConfirmation name={local.name} lastBackupAt={lastBackupOf(local.id, status, locals)} earlierKey={lastBackupEarlierKey(local.id, status, locals)} busy={busy} onDelete={() => onDeleteLocal?.(local.id)} onKeep={onKeep} />
           : <span className="device-gate__actions">
               <Button size="small" variant="secondary" disabled={busy || unavailable} aria-label={t.accessibleName('device.local.open_named', {name: local.name})} onClick={() => onOpenLocal?.(local.id)}>{t('common.open')}</Button>
               {locals.canDelete && <Button size="small" variant="quiet" disabled={busy || unavailable} aria-label={t.accessibleName('device.local.delete_named', {name: local.name})} onClick={() => onAskDelete?.(local.id)}>{t('device.local.delete_ellipsis')}</Button>}
@@ -250,12 +250,14 @@ function LocalFeatures({plugins, busy, featuresError, onShowFeatures, onSetPlugi
 }
 
 /** Asks before a delete, which the device then confirms with its owner check. Deleting leaves the backups where they are, but forgets their key. */
-function DeleteConfirmation({name, lastBackupAt, busy, onDelete, onKeep}: {name: string | null; lastBackupAt: string | null | undefined; busy?: boolean; onDelete: () => void; onKeep: () => void}) {
+function DeleteConfirmation({name, lastBackupAt, earlierKey, busy, onDelete, onKeep}: {name: string | null; lastBackupAt: string | null | undefined; earlierKey: boolean; busy?: boolean; onDelete: () => void; onKeep: () => void}) {
   const t = useT();
   // A workspace without a name has its own sentence: a critical message never takes a translated fragment (ADR 0042 §8).
   return <div className="device-bar__confirm" role="group" aria-label={name === null ? t('device.delete.confirm_label_unnamed') : t.accessibleName('device.delete.confirm_label', {name})}>
     <span>{lastBackupAt
-      ? name === null ? t('device.delete.confirm_backup_unnamed', {when: when(lastBackupAt)}) : t.rich('device.delete.confirm_backup', {name: quote(name), when: when(lastBackupAt)})
+      ? name === null
+        ? t(earlierKey ? 'device.delete.confirm_backup_earlier_key_unnamed' : 'device.delete.confirm_backup_unnamed', {when: when(lastBackupAt)})
+        : t.rich(earlierKey ? 'device.delete.confirm_backup_earlier_key' : 'device.delete.confirm_backup', {name: quote(name), when: when(lastBackupAt)})
       : name === null ? t('device.delete.confirm_unnamed') : t.rich('device.delete.confirm', {name: quote(name)})}</span>
     <Button size="small" variant="danger" loading={busy} onClick={onDelete}>{t('common.delete')}</Button>
     <Button size="small" variant="secondary" onClick={onKeep}>{t('common.keep')}</Button>
@@ -282,9 +284,10 @@ function leaseState({status, now = Date.now()}: DeviceViewProps): {locked: boole
   return {locked: Boolean(lease?.locked), warnAt: !lease?.locked && expires !== null && expires - now < LEASE_WARNING_MS ? expires : null};
 }
 
-/** What the reminder says: that there is no backup, or when the last one was made. */
+/** What the reminder says: that the app knows of no backup, that the last one needs an earlier recovery key, or when it was made. */
 function backupReminderWords({status, locals, backupActions}: DeviceViewProps, t: ReturnType<typeof useT>): {title: string; body: string} {
   const last = lastBackupOf(status.localId, status, locals);
+  if (last && lastBackupEarlierKey(status.localId, status, locals)) return {title: t('device.reminder.title_earlier_key'), body: t('device.reminder.body_earlier_key', {when: when(last)})};
   if (last) return {title: t('device.reminder.title_last', {when: when(last)}), body: t('device.reminder.body_last')};
   return {title: t('device.reminder.title'), body: locals?.canExport && backupActions ? t('device.reminder.body_backups') : t('device.reminder.body')};
 }
@@ -298,7 +301,9 @@ function deviceNotices(props: DeviceViewProps, t: ReturnType<typeof useT>): Devi
     if (problem) notices.push({key: `backup-problem:${problem}`, variant: 'danger', body: problem, dismissible: true});
     if (backupReminder) {
       const {title, body} = backupReminderWords(props, t);
-      notices.push({key: 'backup-reminder', variant: 'warning', title, body, dismissible: true, onDismiss: onDismissReminder});
+      // Hidden for its age, it still shows once a new recovery key makes it due again.
+      const about = lastBackupEarlierKey(status.localId, status, props.locals) ? ':earlier-key' : '';
+      notices.push({key: `backup-reminder${about}`, variant: 'warning', title, body, dismissible: true, onDismiss: onDismissReminder});
     }
     if (localError) notices.push({key: `local-error:${localError}`, variant: 'danger', body: localError, dismissible: true});
     return notices;
@@ -378,7 +383,7 @@ function LocalSection(props: DeviceViewProps) {
       {showingBackups && canBackUp && backupActions && <LocalBackups actions={backupActions} canAsk={locals?.canDelete ?? false} autoBackup={status.autoBackup}
         onAutoBackupChanged={onRefresh} keySharing={status.keySharing} onBackedUp={onRefresh} onKeySharingChanged={onRefresh} onDone={() => onShowBackups?.(false)} onKeyShown={onKeyShown} />}
       {id && confirming
-        ? <DeleteConfirmation name={status.workspace} lastBackupAt={lastBackupOf(id, status, locals)} busy={busy} onDelete={() => onDeleteLocal?.(id)} onKeep={onKeep} />
+        ? <DeleteConfirmation name={status.workspace} lastBackupAt={lastBackupOf(id, status, locals)} earlierKey={lastBackupEarlierKey(id, status, locals)} busy={busy} onDelete={() => onDeleteLocal?.(id)} onKeep={onKeep} />
         : id && locals?.canDelete
         ? <Button variant="danger" onClick={() => onAskDelete?.(id)} disabled={waiting}>{t('device.bar.delete_workspace')}</Button>
         : <span className="device-bar__note">{t('device.bar.owner_check_needed')}</span>}
@@ -608,6 +613,9 @@ export function DeviceGate({children, client: given, energy: givenEnergy}: {chil
 
   if (unavailable) return <main className="device-gate"><section className="device-gate__panel"><Alert variant="danger" title={t('device.start_failed.title')}>{t('device.start_failed')}</Alert></section></main>;
   if (!status) return <main className="device-gate" aria-busy="true"><section className="device-gate__panel"><progress aria-label={t('device.opening')} /></section></main>;
+  // Which reminder about backups the member hid: a new recovery key makes another.
+  const earlierKey = lastBackupEarlierKey(status.localId, status, locals);
+  const reminder = `${status.localId ?? ''}${earlierKey ? ':earlier-key' : ''}`;
   return <DeviceSessionView status={status ?? loadingStatus} address={address} error={error} busy={busy} confirmingSignOut={confirming}
     onAddressChange={setAddress}
     onSignIn={() => {
@@ -621,8 +629,8 @@ export function DeviceGate({children, client: given, energy: givenEnergy}: {chil
     onSignOut={() => void run(() => client.signOut())}
     locals={locals} localName={localName} localOwner={localOwner} localError={localError}
     creatingLocal={creatingLocal} confirmingDelete={confirmingDelete}
-    backupReminder={status.phase === 'local' && status.remindNoBackup && !status.autoBackup?.on && backupIsDue(lastBackupOf(status.localId, status, locals)) && reminded !== status.localId}
-    onDismissReminder={() => setReminded(status.localId)}
+    backupReminder={status.phase === 'local' && status.remindNoBackup && !status.autoBackup?.on && backupIsDue(lastBackupOf(status.localId, status, locals), Date.now(), earlierKey) && reminded !== reminder}
+    onDismissReminder={() => setReminded(reminder)}
     onLocalNameChange={setLocalName} onLocalOwnerChange={setLocalOwner}
     onStartCreating={() => { setLocalError(undefined); setCreatingLocal(true); }}
     onStopCreating={() => { setLocalError(undefined); setCreatingLocal(false); }}

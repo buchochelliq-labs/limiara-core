@@ -1,4 +1,4 @@
-import React, {useState, type FormEvent} from 'react';
+import React, {useEffect, useRef, useState, type FormEvent} from 'react';
 import {Alert, Button} from '../components/ui';
 import {DeviceSessionError, type AutoBackupStatus, type DeviceSessionClient, type DeviceStatus, type LocalWorkspaceList, type ExportOutcome, type RestoredWorkspace} from './session';
 import {activeText, useT} from '../i18n';
@@ -34,27 +34,50 @@ export function autoBackupProblem(status: AutoBackupStatus | null): string | und
   }
 }
 
+/** A stored date, or nothing: one still to come was kept while the device's clock was wrong, and is no backup's. */
+const past = (value: string | null | undefined, now: number): string | null => value && Date.parse(value) <= now ? value : null;
+
+type LastBackup = {at: string; earlierKey: boolean};
+
+function lastBackup(id: string | null, status: DeviceStatus, locals: LocalWorkspaceList | undefined, now: number): LastBackup | null | undefined {
+  const listed = locals?.workspaces.find(local => local.id === id);
+  const kept = past(listed?.lastBackupAt, now);
+  // The open workspace's own status is read more often than the list, and its
+  // automatic backups are made under the current key.
+  const automatic = status.localId === id ? past(status.autoBackup?.lastBackupAt, now) : null;
+  if (automatic && (!kept || Date.parse(automatic) > Date.parse(kept))) return {at: automatic, earlierKey: false};
+  if (kept) return {at: kept, earlierKey: listed?.lastBackupEarlierKey === true};
+  return listed ? null : undefined;
+}
+
 /**
  * When the last backup of a local workspace was made, by hand or on its own,
  * as far as the device knows: null when it knows of none, and undefined
  * while it has not said.
  */
-export function lastBackupOf(id: string | null, status: DeviceStatus, locals: LocalWorkspaceList | undefined): string | null | undefined {
-  const listed = locals?.workspaces.find(local => local.id === id);
-  // The open workspace's own status is read more often than the list.
-  const automatic = status.localId === id ? status.autoBackup?.lastBackupAt ?? null : null;
-  const manual = listed?.lastBackupAt ?? null;
-  if (automatic && manual) return Date.parse(automatic) > Date.parse(manual) ? automatic : manual;
-  return automatic ?? manual ?? (listed ? null : undefined);
+export function lastBackupOf(id: string | null, status: DeviceStatus, locals: LocalWorkspaceList | undefined, now = Date.now()): string | null | undefined {
+  const last = lastBackup(id, status, locals, now);
+  return last && last.at;
+}
+
+/** Whether that backup needs an earlier recovery key than the workspace's current one. */
+export function lastBackupEarlierKey(id: string | null, status: DeviceStatus, locals: LocalWorkspaceList | undefined, now = Date.now()): boolean {
+  return lastBackup(id, status, locals, now)?.earlierKey === true;
 }
 
 /** A backup this old no longer stands for the workspace: the reminder says when it was made. */
 const RECENT_BACKUP_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** Whether to remind the member about backups: there is none, or the last one is a week old. Nothing is claimed until the device has said. */
-export function backupIsDue(last: string | null | undefined, now = Date.now()): boolean {
+/**
+ * Whether to remind the member about backups: there is none, the last one is
+ * a week old or dated ahead of the clock, or it needs an earlier recovery
+ * key. Nothing is claimed until the device has said.
+ */
+export function backupIsDue(last: string | null | undefined, now = Date.now(), earlierKey = false): boolean {
   if (last === undefined) return false;
-  return last === null || now - Date.parse(last) >= RECENT_BACKUP_MS;
+  if (last === null || earlierKey) return true;
+  const age = now - Date.parse(last);
+  return age < 0 || age >= RECENT_BACKUP_MS;
 }
 
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1) + (text.endsWith('.') ? '' : '.');
@@ -119,7 +142,7 @@ export function LocalBackups({actions, canAsk, autoBackup, onAutoBackupChanged, 
   autoBackup?: AutoBackupStatus | null;
   /** Told after automatic backups were turned on, changed or off, so the bar reads them again. */
   onAutoBackupChanged?: () => void;
-  /** Told after a backup was exported, so the screen reads when the last one was made. */
+  /** Told after a backup was exported or the recovery key replaced, so the screen reads when the last one was made and which key it needs. */
   onBackedUp?: () => void;
   /** Whether the backup key is in iCloud Keychain; null or absent where the device cannot keep it there. */
   keySharing?: boolean | null;
@@ -210,6 +233,7 @@ export function LocalBackups({actions, canAsk, autoBackup, onAutoBackupChanged, 
     onKeyShown?.(true);
     try {
       setRecoveryKey(await actions.newRecoveryKey());
+      onBackedUp?.();
     } catch (reason) {
       onKeyShown?.(false);
       throw reason;
@@ -307,6 +331,10 @@ export function RestoreBackup({actions, disabled, onRestored}: {actions: BackupA
   const [error, setError] = useState<string>();
   const [message, setMessage] = useState<string>();
   const [featuresOff, setFeaturesOff] = useState<string[]>([]);
+  const outcome = useRef<HTMLDivElement>(null);
+  const [keyUsed, setKeyUsed] = useState(false);
+  // The form the member typed the key in is gone, so focus goes to what came of it.
+  useEffect(() => { if (message && keyUsed) outcome.current?.focus(); }, [message, keyUsed]);
 
   const restore = async (retry: boolean) => {
     setBusy(true);
@@ -319,6 +347,7 @@ export function RestoreBackup({actions, disabled, onRestored}: {actions: BackupA
       if (restored) {
         setMessage(t('device.restore.done', {name: restored.name}));
         setFeaturesOff(restored.featuresOff);
+        setKeyUsed(retry);
         onRestored(restored);
       }
     } catch (reason) {
@@ -344,7 +373,7 @@ export function RestoreBackup({actions, disabled, onRestored}: {actions: BackupA
   };
 
   return <div className="device-gate__restore">
-    {message && <div role="status"><p>{message}</p><p>{t('device.restore.own_choices')}</p>{featuresOff.length > 0 && <p>{t('device.restore.features_off', {count: featuresOff.length, features: t.intl.formatList(featuresOff, {type: 'conjunction'})})}</p>}</div>}
+    {message && <div role="status" ref={outcome} tabIndex={-1}><p>{message}</p><p>{t('device.restore.own_choices')}</p>{featuresOff.length > 0 && <p>{t('device.restore.features_off', {count: featuresOff.length, features: t.intl.formatList(featuresOff, {type: 'conjunction'})})}</p>}</div>}
     {!needsKey && <>
       {error && <p className="device-gate__error" role="alert">{error}</p>}
       <Button variant="secondary" loading={busy} disabled={disabled} onClick={() => void restore(false)}>{t('device.restore.start')}</Button>
