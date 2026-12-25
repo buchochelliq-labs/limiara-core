@@ -1,0 +1,152 @@
+# Field Service's names in European Portuguese (ADR 0042 §4), the base every
+# Portuguese falls back to. Terms follow apps/web/src/locales/glossary/pt.json.
+description = "Pedidos, trabalhos, visitas e as suas listas de verificação, cada um com as suas etapas"
+
+[objects.request]
+label = "Pedido"
+plural_label = "Pedidos"
+name_label = "Título"
+description = "O que um cliente pede, antes de passar a trabalho"
+
+[objects.request.fields]
+status = { label = "Estado", options = { new = "Novo", assessing = "Em avaliação", converted = "Convertido", declined = "Recusado" } }
+customer = { label = "Cliente" }
+client_name = { label = "Nome do cliente" }
+client_phone = { label = "Telefone do cliente" }
+description = { label = "Descrição" }
+address = { label = "Morada" }
+preferred_date = { label = "Data preferida" }
+preferred_time = { label = "Período preferido", options = { morning = "Manhã", afternoon = "Tarde", any_time = "A qualquer hora" } }
+source = { label = "Origem", options = { phone = "Telefone", email = "E-mail", web_form = "Formulário web", referral = "Recomendação", other = "Outra" } }
+converted_at = { label = "Convertido em" }
+converted_job = { label = "Trabalho criado" }
+
+[objects.job]
+label = "Trabalho"
+plural_label = "Trabalhos"
+name_label = "Título"
+description = "O trabalho combinado com um cliente, feito numa ou mais visitas"
+
+[objects.job.fields]
+status = { label = "Estado", options = { unscheduled = "Por agendar", scheduled = "Agendado", in_progress = "Em curso", done = "Concluído", cancelled = "Cancelado" } }
+customer = { label = "Cliente" }
+client_name = { label = "Nome do cliente" }
+client_phone = { label = "Telefone do cliente" }
+site_address = { label = "Morada do trabalho" }
+description = { label = "Descrição" }
+instructions = { label = "Instruções", description = "O que o técnico precisa de saber numa visita" }
+completed_at = { label = "Concluído em" }
+
+[objects.visit]
+label = "Visita"
+plural_label = "Visitas"
+name_label = "Título"
+description = "Uma ida ao cliente para um trabalho; o proprietário é o membro a quem está atribuída"
+
+[objects.visit.fields]
+job = { label = "Trabalho" }
+scheduled_start = { label = "Início agendado" }
+scheduled_end = { label = "Fim agendado" }
+status = { label = "Estado", options = { scheduled = "Agendada", on_the_way = "A caminho", in_progress = "Em curso", done = "Concluída", cancelled = "Cancelada" } }
+address = { label = "Morada" }
+started_at = { label = "Iniciada em" }
+finished_at = { label = "Terminada em" }
+completion_notes = { label = "Notas de conclusão" }
+
+[objects.visit.quick_actions]
+on_my_way = { label = "Estou a caminho" }
+start = { label = "Iniciar" }
+done = { label = "Concluir" }
+
+[objects.visit.validation_rules.scheduled_end_after_start]
+message = "O fim agendado tem de ser depois do início agendado."
+description = "Uma visita acaba depois de começar"
+[objects.visit.validation_rules.finished_after_started]
+message = "“Terminada em” tem de ser depois de “Iniciada em”."
+description = "Uma visita termina depois de ser iniciada"
+[objects.visit.validation_rules.done_stays_done]
+message = "Esta visita está concluída e não pode ser reaberta. Adicione uma nova visita para mais trabalho."
+description = "Uma visita concluída não é reaberta"
+[objects.visit.validation_rules.required_checklist_done]
+message = "Marque todos os itens obrigatórios da lista de verificação antes de concluir a visita."
+description = "Uma visita só fica concluída quando os itens obrigatórios da lista de verificação o estão"
+
+[objects.checklist_item]
+label = "Item da lista de verificação"
+plural_label = "Itens da lista de verificação"
+name_label = "Nome"
+description = "Um passo a dar numa visita"
+
+[objects.checklist_item.fields]
+visit = { label = "Visita" }
+position = { label = "Ordem" }
+done = { label = "Feito" }
+required = { label = "Obrigatório" }
+note = { label = "Nota" }
+
+[reports.visits_by_status_this_week]
+label = "Visitas desta semana por estado"
+description = "Quantas visitas agendadas para esta semana estão em cada estado"
+[reports.jobs_done_this_month]
+label = "Trabalhos concluídos este mês"
+description = "Quantos trabalhos foram concluídos este mês"
+[reports.requests_by_source]
+label = "Pedidos por origem"
+description = "Quantos pedidos vieram de cada origem"
+[reports.unscheduled_jobs]
+label = "Trabalhos por agendar"
+description = "Trabalhos ainda sem visita agendada, do mais antigo para o mais recente"
+
+[dashboard_cards.next_visit]
+label = "Próxima visita"
+description = "A sua próxima visita de hoje ainda por concluir"
+[dashboard_cards.done_today]
+label = "Concluídas hoje"
+description = "As suas visitas de hoje já concluídas"
+compare = { label = "ontem" }
+[dashboard_cards.todays_visits]
+label = "Visitas de hoje"
+description = "As suas visitas de hoje, por ordem"
+[dashboard_cards.requests_to_assess]
+label = "Pedidos por avaliar"
+description = "Pedidos novos e em avaliação"
+[dashboard_cards.unscheduled_jobs]
+label = "Trabalhos por agendar"
+description = "Trabalhos ainda sem visita agendada, do mais antigo para o mais recente"
+
+[apps.jobs]
+label = "Trabalhos"
+description = "Pedidos, trabalhos, visitas e a agenda"
+
+[guided_creates.new_request]
+label = "Novo pedido"
+[guided_creates.new_request.steps]
+customer = { title = "Quem é o cliente?" }
+property = { title = "Onde é o trabalho?" }
+work = { title = "O que é preciso fazer?" }
+review = { title = "Rever e criar" }
+[guided_creates.new_request.create_options]
+new_person = { label = "Nova pessoa" }
+new_organisation = { label = "Nova organização" }
+
+[guided_creates.new_job]
+label = "Novo trabalho"
+[guided_creates.new_job.steps]
+customer = { title = "Quem é o cliente?" }
+site = { title = "Onde é o trabalho?" }
+work = { title = "Qual é o trabalho?" }
+first_visit = { title = "Agendar a primeira visita?" }
+review = { title = "Rever e criar" }
+[guided_creates.new_job.create_options]
+new_person = { label = "Nova pessoa" }
+new_organisation = { label = "Nova organização" }
+
+[guided_creates.new_visit]
+label = "Nova visita"
+[guided_creates.new_visit.steps]
+job = { title = "Para que trabalho é?" }
+when = { title = "Quando é?" }
+visit = { title = "O quê e onde?" }
+review = { title = "Rever e criar" }
+[guided_creates.new_visit.create_options]
+new_job = { label = "Novo trabalho" }

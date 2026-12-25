@@ -1,0 +1,41 @@
+# Contacts' names in European Portuguese (ADR 0042 §4). Terms follow
+# apps/web/src/locales/glossary/pt.json.
+description = "Pessoas e organizações"
+
+[objects.person]
+label = "Pessoa"
+plural_label = "Pessoas"
+name_label = "Nome"
+description = "Uma pessoa com quem o espaço de trabalho mantém contacto"
+
+[objects.person.fields]
+first_name = { label = "Nome próprio" }
+last_name = { label = "Apelido" }
+email = { label = "E-mail" }
+telephone = { label = "Telefone" }
+organisation = { label = "Organização" }
+tags = { label = "Etiquetas" }
+
+[objects.organisation]
+label = "Organização"
+plural_label = "Organizações"
+name_label = "Nome"
+description = "Uma empresa ou outra organização com que o espaço de trabalho trabalha"
+
+[objects.organisation.fields]
+email = { label = "E-mail" }
+telephone = { label = "Telefone" }
+
+[ui.navigation]
+contacts = { label = "Pessoas" }
+contacts-organisations = { label = "Organizações" }
+
+[ui.field_zones."platform.contacts.person"]
+highlights = { label = "Destaques" }
+contact-information = { label = "Informações de contacto" }
+workspace-fields = { label = "Campos do espaço de trabalho" }
+record-metadata = { label = "Dados do registo" }
+form-contact = { label = "Formulário: dados de contacto" }
+form-workspace = { label = "Formulário: espaço de trabalho" }
+form-additional = { label = "Formulário: outros dados" }
+list-columns = { label = "Colunas da lista de pessoas" }

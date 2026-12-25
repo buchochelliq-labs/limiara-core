@@ -1,0 +1,35 @@
+# Activities' names in European Portuguese (ADR 0042 §4). Terms follow
+# apps/web/src/locales/glossary/pt.json.
+description = "Tarefas e eventos sobre qualquer registo, com uma ação rápida para registar chamadas e uma cronologia de atividade"
+
+[objects.task]
+label = "Tarefa"
+plural_label = "Tarefas"
+name_label = "Assunto"
+description = "Algo a fazer, ou uma chamada, um e-mail ou uma reunião que aconteceu, sobre um registo"
+
+[objects.task.fields]
+due_date = { label = "Data limite" }
+status = { label = "Estado", options = { open = "Por fazer", completed = "Concluída" } }
+priority = { label = "Prioridade", options = { high = "Alta", normal = "Normal", low = "Baixa" } }
+type = { label = "Tipo", options = { to_do = "A fazer", call = "Chamada", email = "E-mail", meeting = "Reunião", other = "Outro" } }
+description = { label = "Descrição" }
+related_to = { label = "Relacionada com" }
+who = { label = "Com quem" }
+
+[objects.task.related_actions.log_a_call]
+label = "Registar uma chamada"
+
+[objects.event]
+label = "Evento"
+plural_label = "Eventos"
+name_label = "Assunto"
+description = "Uma reunião ou um compromisso sobre um registo"
+
+[objects.event.fields]
+starts_at = { label = "Início" }
+ends_at = { label = "Fim" }
+location = { label = "Local" }
+description = { label = "Descrição" }
+related_to = { label = "Relacionado com" }
+who = { label = "Com quem" }

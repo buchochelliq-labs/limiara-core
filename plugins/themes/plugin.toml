@@ -1,7 +1,8 @@
 manifest_version = 1
 id = "platform.themes"
 name = "Themes"
-version = "0.1.0"
+version = "0.1.1"
+source_language = "en"
 description = "Tuga, Mãe, Avó, Hi-vis, Azulejo and Night shift: themes for how Limiara looks (ADR 0047)"
 # A manifest-only plugin: it declares themes and nothing else. A theme is
 # inert token data the host checks and draws (ADR 0047 §1), so the plugin
@@ -17,10 +18,10 @@ distribution = "core-oob"
 source_repository = "https://github.com/buchochelliq-labs/limiara-core"
 source_revision = "b756f9e3f90cb13e27188c9a49335b160ac12830"
 build_provenance = "https://github.com/buchochelliq-labs/limiara-core/attestations/platform.themes.intoto.jsonl"
-artifact_digest = "sha256:bd8abba6e21a16bd53edf831feb048efea2de75abb434694e43f633352b35ad5"
+artifact_digest = "sha256:4750e00d8812c49b5274ab456d3783ac7aee91ee7b5cac91c9959d23ba7253fc"
 artifact_path = "artifact/native.link"
-signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.themes-0.1.0/platform.themes.sig"
-sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.themes-0.1.0/platform.themes.spdx.json"
+signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.themes-0.1.1/platform.themes.sig"
+sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.themes-0.1.1/platform.themes.spdx.json"
 
 [storage]
 backends = ["postgres", "sqlite"]

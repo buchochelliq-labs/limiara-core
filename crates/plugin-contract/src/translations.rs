@@ -42,6 +42,7 @@ pub const DEFAULT_NAME_LABEL: &str = "Name";
 
 const LABEL: usize = 80;
 const DESCRIPTION: usize = 1000;
+const PLUGIN_DESCRIPTION: usize = 300;
 
 /// Why a package's translations were refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -298,6 +299,17 @@ impl Manifest {
             texts.maybe(&at, of, report.description.as_deref(), max);
         }
         let of = Owner(NameKind::Manifest, "", None);
+        // What a member reads where they turn the plugin on.
+        texts.list.push(TranslatableText {
+            path: "description".to_owned(),
+            kind: of.0,
+            owner: of.1,
+            item: of.2,
+            key: "description".to_owned(),
+            text: &self.description,
+            max: PLUGIN_DESCRIPTION,
+            choice: None,
+        });
         for card in &self.dashboard_cards {
             let at = format!("dashboard_cards.{}", card.name);
             texts.add(&at, of, "label", &card.label, crate::cards::MAX_CARD_LABEL);

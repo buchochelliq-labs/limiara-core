@@ -1,0 +1,63 @@
+# Sales' names in European Portuguese (ADR 0042 §4). Terms follow
+# apps/web/src/locales/glossary/pt.json.
+description = "Potenciais clientes e oportunidades, com fases num percurso e num quadro"
+
+[objects.lead]
+label = "Potencial cliente"
+plural_label = "Potenciais clientes"
+name_label = "Nome"
+description = "Alguém que pode vir a ser cliente, antes de ser qualificado"
+
+[objects.lead.fields]
+status = { label = "Estado", options = { new = "Novo", working = "Em curso", nurturing = "Em acompanhamento", qualified = "Qualificado", unqualified = "Não qualificado" } }
+company = { label = "Empresa" }
+title = { label = "Cargo" }
+email = { label = "E-mail" }
+phone = { label = "Telefone" }
+website = { label = "Site" }
+source = { label = "Origem", options = { web = "Web", referral = "Recomendação", event = "Evento", partner = "Parceiro", other = "Outra" } }
+rating = { label = "Classificação", options = { hot = "Quente", warm = "Morno", cold = "Frio" } }
+description = { label = "Descrição" }
+
+[objects.opportunity]
+label = "Oportunidade"
+plural_label = "Oportunidades"
+name_label = "Nome da oportunidade"
+description = "Um negócio em curso, que passa por várias fases até ser ganho ou perdido"
+
+[objects.opportunity.fields]
+stage = { label = "Fase", options = { prospecting = "Prospeção", qualification = "Qualificação", needs_analysis = "Análise de necessidades", proposal = "Proposta", negotiation = "Negociação", closed_won = "Ganha", closed_lost = "Perdida" } }
+amount = { label = "Valor" }
+close_date = { label = "Data de fecho" }
+probability = { label = "Probabilidade" }
+forecast_category = { label = "Categoria de previsão", options = { pipeline = "Em aberto", best_case = "Melhor cenário", commit = "Garantida", closed = "Fechada", omitted = "Excluída" } }
+next_step = { label = "Próximo passo" }
+lead_source = { label = "Origem", options = { web = "Web", referral = "Recomendação", event = "Evento", partner = "Parceiro", other = "Outra" } }
+loss_reason = { label = "Motivo da perda", options = { price = "Preço", competitor = "Perdida para um concorrente", no_decision = "Sem decisão", timing = "Altura errada", other = "Outro" } }
+description = { label = "Descrição" }
+
+[reports.open_pipeline_by_stage]
+label = "Oportunidades em aberto por fase"
+description = "O valor e o número de oportunidades em aberto em cada fase"
+[reports.open_pipeline_by_forecast_category]
+label = "Oportunidades em aberto por categoria de previsão"
+description = "O valor das oportunidades em aberto em cada categoria de previsão"
+[reports.won_this_year]
+label = "Ganhas este ano"
+description = "O valor das oportunidades ganhas com data de fecho este ano"
+[reports.leads_by_source]
+label = "Potenciais clientes por origem"
+description = "Quantos potenciais clientes vieram de cada origem"
+
+[dashboard_cards.my_open_opportunities]
+label = "As minhas oportunidades em aberto"
+description = "As suas oportunidades ainda em jogo, por data de fecho"
+[dashboard_cards.new_leads_this_week]
+label = "Novos potenciais clientes esta semana"
+compare = { label = "na semana passada" }
+[dashboard_cards.open_pipeline]
+label = "Oportunidades em aberto"
+
+[apps.sales]
+label = "Vendas"
+description = "Potenciais clientes, oportunidades e o que está em aberto"

@@ -10,21 +10,41 @@
 
 use platform_objects::{MutationContext, ObjectCaller, ObjectError, ObjectService, ObjectStore};
 use plugin_contract::Manifest;
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
+
+/// The package in `plugins/<directory>`, with its Portuguese.
+macro_rules! carried_package {
+    ($directory:literal) => {
+        Package {
+            manifest: include_str!(concat!("../../../plugins/", $directory, "/plugin.toml")),
+            locales: &[(
+                "pt",
+                include_str!(concat!("../../../plugins/", $directory, "/locales/pt.toml")),
+            )],
+        }
+    };
+}
 
 /// The plugins a local workspace can enable, in the order they are
 /// installed: those another plugin optionally uses come first, so its
 /// fields allow their objects as soon as both are in service.
-const BUNDLED: [&str; 5] = [
-    include_str!("../../../plugins/sales/plugin.toml"),
-    include_str!("../../../plugins/contacts/plugin.toml"),
-    include_str!("../../../plugins/field-service/plugin.toml"),
-    include_str!("../../../plugins/activities/plugin.toml"),
+const BUNDLED: [Package; 5] = [
+    carried_package!("sales"),
+    carried_package!("contacts"),
+    carried_package!("field-service"),
+    carried_package!("activities"),
     // Themes only (ADR 0047 §10): no objects, so enabled from the
     // workspace's own list rather than by objects in service.
-    include_str!("../../../plugins/themes/plugin.toml"),
+    carried_package!("themes"),
 ];
+
+/// A carried package: its `plugin.toml`, and its locale files by language.
+struct Package {
+    manifest: &'static str,
+    locales: &'static [(&'static str, &'static str)],
+}
 
 /// A plugin the app carries, and whether the open workspace has it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -32,16 +52,44 @@ pub struct LocalPlugin {
     pub id: String,
     pub name: String,
     pub description: String,
+    /// The description in each other language the plugin gives it in.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub descriptions: BTreeMap<String, String>,
     pub enabled: bool,
+}
+
+impl LocalPlugin {
+    fn of(manifest: Manifest, enabled: bool) -> Self {
+        Self {
+            descriptions: manifest
+                .translations
+                .languages()
+                .filter_map(|(language, texts)| {
+                    Some((language.to_owned(), texts.get("description")?.clone()))
+                })
+                .collect(),
+            id: manifest.id,
+            name: manifest.name,
+            description: manifest.description,
+            enabled,
+        }
+    }
 }
 
 /// The carried manifests, in installation order. They are part of the app,
 /// so one that does not parse is a build mistake, which a test catches.
 fn manifests() -> Vec<Manifest> {
-    BUNDLED
-        .iter()
-        .filter_map(|text| Manifest::parse_toml(text).ok())
-        .collect()
+    static MANIFESTS: OnceLock<Vec<Manifest>> = OnceLock::new();
+    MANIFESTS
+        .get_or_init(|| {
+            BUNDLED
+                .iter()
+                .filter_map(|package| {
+                    Manifest::parse_package(package.manifest, package.locales.iter().copied()).ok()
+                })
+                .collect()
+        })
+        .clone()
 }
 
 /// The carried manifests, for the apps they declare (ADR 0041 §6). The
@@ -65,12 +113,7 @@ fn with_objects(manifests: Vec<Manifest>) -> Vec<Manifest> {
 pub fn carried() -> Vec<LocalPlugin> {
     manifests()
         .into_iter()
-        .map(|manifest| LocalPlugin {
-            id: manifest.id,
-            name: manifest.name,
-            description: manifest.description,
-            enabled: false,
-        })
+        .map(|manifest| LocalPlugin::of(manifest, false))
         .collect()
 }
 
@@ -123,12 +166,7 @@ pub async fn list(
                 .plugin_objects_in_service(&manifest.id)
                 .await?
         };
-        plugins.push(LocalPlugin {
-            id: manifest.id,
-            name: manifest.name,
-            description: manifest.description,
-            enabled,
-        });
+        plugins.push(LocalPlugin::of(manifest, enabled));
     }
     Ok(plugins)
 }
@@ -275,6 +313,34 @@ mod tests {
                 "{} declares neither objects nor themes",
                 manifest.id
             );
+        }
+    }
+
+    /// No name of a first-party plugin is left in English for a Portuguese
+    /// member (ADR 0042 §4). A new label fails here until
+    /// `plugins/<plugin>/locales/pt.toml` has it.
+    #[test]
+    fn every_name_of_the_carried_plugins_is_given_in_portuguese() {
+        // Words Portuguese shares with English.
+        const SAME: [&str; 2] = ["Normal", "Web"];
+        for (package, manifest) in BUNDLED.iter().zip(manifests()) {
+            let read = Manifest::parse_package(package.manifest, package.locales.iter().copied());
+            assert!(read.is_ok(), "{}", read.expect_err("refused"));
+            let missing: Vec<String> = manifest
+                .translatable_texts()
+                .iter()
+                .filter(|text| {
+                    match manifest.translations.text(
+                        plugin_contract::languages::Language::exact("pt"),
+                        &text.path,
+                    ) {
+                        Some(portuguese) => portuguese == text.text && !SAME.contains(&portuguese),
+                        None => true,
+                    }
+                })
+                .map(|text| text.path.clone())
+                .collect();
+            assert_eq!(missing, Vec::<String>::new(), "{}", manifest.id);
         }
     }
 

@@ -2,6 +2,7 @@
 
 pub mod activation;
 
+use plugin_contract::translations::{self, MAX_TRANSLATIONS_BYTES};
 use plugin_contract::{Manifest, PluginDistribution};
 use regex::Regex;
 use semver::Version;
@@ -10,6 +11,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::Read,
     path::{Path, PathBuf},
 };
 use thiserror::Error;
@@ -172,8 +174,15 @@ fn discover_one(path: &Path, policy: &RegistryPolicy) -> Result<VerifiedPlugin, 
             format!("manifest cannot be read: {}", error.kind()),
         )
     })?;
-    let manifest = Manifest::parse_toml(&contents)
-        .map_err(|error| failure(path, None, "plugin.manifest", error.to_string()))?;
+    let locales =
+        read_locales(path).map_err(|(control, detail)| failure(path, None, control, detail))?;
+    let manifest = Manifest::parse_package(
+        &contents,
+        locales
+            .iter()
+            .map(|(language, texts)| (language.as_str(), texts.as_str())),
+    )
+    .map_err(|error| failure(path, None, error.code(), error.to_string()))?;
     let identity = Some((&manifest.id, manifest.version.to_string()));
     validate_policy(&manifest, policy)
         .map_err(|(control, detail)| failure(path, identity.clone(), control, detail))?;
@@ -187,6 +196,63 @@ fn discover_one(path: &Path, policy: &RegistryPolicy) -> Result<VerifiedPlugin, 
         artifact_path,
         verified_digest,
     })
+}
+
+/// The package's `locales/<language>.toml` files (ADR 0042 §4), by language.
+/// Which languages and keys they may have is the contract's to check; here
+/// they are files of the package, no larger together than it reads.
+fn read_locales(manifest_path: &Path) -> Result<Vec<(String, String)>, (&'static str, String)> {
+    let unreadable = |error: std::io::Error| {
+        (
+            "plugin.manifest_read",
+            format!("translations cannot be read: {}", error.kind()),
+        )
+    };
+    let directory = manifest_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("locales");
+    let entries = match fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(unreadable(error)),
+    };
+    let mut locales = Vec::new();
+    let mut left = MAX_TRANSLATIONS_BYTES as u64;
+    for entry in entries {
+        let entry = entry.map_err(unreadable)?;
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("toml") {
+            continue;
+        }
+        let Some(language) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            return Err((
+                translations::LANGUAGE_NOT_ALLOWED,
+                "a translation file is named for its language".into(),
+            ));
+        };
+        // The entry itself, so a link out of the package is not followed.
+        let details = entry.metadata().map_err(unreadable)?;
+        if !details.is_file() {
+            return Err((
+                translations::INVALID_FILE,
+                "a translation file must be a file within the plugin package".into(),
+            ));
+        }
+        let mut texts = String::new();
+        fs::File::open(&path)
+            .and_then(|file| file.take(left + 1).read_to_string(&mut texts))
+            .map_err(unreadable)?;
+        left = left.checked_sub(texts.len() as u64).ok_or_else(|| {
+            (
+                translations::TOO_LARGE,
+                "the package's translations are over 128 KiB together".to_owned(),
+            )
+        })?;
+        locales.push((language.to_owned(), texts));
+    }
+    locales.sort();
+    Ok(locales)
 }
 
 fn validate_policy(
@@ -490,6 +556,77 @@ sbom = "https://example.invalid/plugin.spdx.json"
             trusted_provenance_hosts: vec!["github.com".into()],
             storage_backend: plugin_contract::StorageBackend::Postgres,
         }
+    }
+
+    #[test]
+    fn a_packages_translations_are_read_beside_its_manifest_and_checked() {
+        let digest = format!("{:x}", Sha256::digest(b"linked\n"));
+        let discovered = |files: &[(&str, &str)]| {
+            let root = fixture();
+            fs::write(root.join("artifact/native.link"), "linked\n").expect("artifact");
+            fs::write(
+                root.join("plugin.toml"),
+                manifest("example.words", &digest, "third-party"),
+            )
+            .expect("manifest");
+            fs::create_dir_all(root.join("locales")).expect("locales");
+            for (name, text) in files {
+                fs::write(root.join("locales").join(name), text).expect("locale");
+            }
+            let report = discover(&[root.join("plugin.toml")], &policy());
+            fs::remove_dir_all(root).expect("clean");
+            report
+        };
+        let good = discovered(&[("pt.toml", "description = \"exemplo\""), ("notes.txt", "x")]);
+        assert!(good.failures.is_empty(), "{:?}", good.failures);
+        assert_eq!(
+            good.accepted[0]
+                .manifest
+                .translations
+                .languages()
+                .next()
+                .map(|(tag, _)| tag),
+            Some("pt")
+        );
+        let long = format!("# {}", "a".repeat(MAX_TRANSLATIONS_BYTES));
+        for (file, text, code) in [
+            ("fr.toml", "", "plugin.translation_language_not_allowed"),
+            (
+                "pt.toml",
+                "name = \"Outro\"",
+                "plugin.translation_unknown_key",
+            ),
+            (
+                "pt.toml",
+                "description = \"a\\u202Eb\"",
+                "plugin.translation_invalid_text",
+            ),
+            ("pt.toml", long.as_str(), "plugin.translation_too_large"),
+            ("pt.toml", "[", "plugin.translation_invalid_file"),
+        ] {
+            let refused = discovered(&[(file, text)]);
+            assert!(refused.accepted.is_empty(), "{code}");
+            assert_eq!(refused.failures[0].control, code);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_translation_that_is_a_link_out_of_the_package_is_refused() {
+        let root = fixture();
+        fs::write(
+            root.join("plugin.toml"),
+            manifest("example.words", "0", "third-party"),
+        )
+        .expect("manifest");
+        fs::create_dir_all(root.join("locales")).expect("locales");
+        std::os::unix::fs::symlink("/etc/hostname", root.join("locales/pt.toml")).expect("link");
+        let report = discover(&[root.join("plugin.toml")], &policy());
+        fs::remove_dir_all(root).expect("clean");
+        assert_eq!(
+            report.failures[0].control,
+            "plugin.translation_invalid_file"
+        );
     }
 
     fn graph_manifest(id: &str, version: &str) -> Manifest {

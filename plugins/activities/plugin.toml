@@ -1,7 +1,8 @@
 manifest_version = 1
 id = "platform.activities"
 name = "Activities"
-version = "0.1.0"
+version = "0.1.1"
+source_language = "en"
 description = "Tasks and events about any record, with a Log a call quick action and an Activity timeline"
 # A manifest-only plugin (ADR 0033 §3): it links no backend code. Its objects
 # are engine objects the kernel installs through the object engine, so every
@@ -35,10 +36,10 @@ distribution = "core-oob"
 source_repository = "https://github.com/buchochelliq-labs/limiara-core"
 source_revision = "a080eabfea64f7725a64bd8aa0c38895e6509af0"
 build_provenance = "https://github.com/buchochelliq-labs/limiara-core/attestations/platform.activities.intoto.jsonl"
-artifact_digest = "sha256:7a76675bb01d6766ba69c69af02ad37d64c54f20ea7f019cae657c29a5d2b9e1"
+artifact_digest = "sha256:682c1bf2d5ca23dab72876c4a42030632b9c5bb4eb7d85a5d2e795a6e6f37050"
 artifact_path = "artifact/native.link"
-signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.activities-0.1.0/platform.activities.sig"
-sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.activities-0.1.0/platform.activities.spdx.json"
+signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.activities-0.1.1/platform.activities.sig"
+sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.activities-0.1.1/platform.activities.spdx.json"
 
 # Its records live in the object engine, which both stores host.
 [storage]

@@ -1,7 +1,8 @@
 manifest_version = 1
 id = "platform.sales"
 name = "Sales"
-version = "0.1.0"
+version = "0.1.1"
+source_language = "en"
 description = "Leads and opportunities, with stages on a path and a board (ADR 0037)"
 # A manifest-only plugin, like Activities (ADR 0033 §3): it links no backend
 # code. Its objects are engine objects the kernel installs through the object
@@ -23,10 +24,10 @@ distribution = "core-oob"
 source_repository = "https://github.com/buchochelliq-labs/limiara-core"
 source_revision = "1813f80d406837204b55ee89bb30f50ec1fff3eb"
 build_provenance = "https://github.com/buchochelliq-labs/limiara-core/attestations/platform.sales.intoto.jsonl"
-artifact_digest = "sha256:8a2c7a490719431b746530bf4ae44a02ce2e835a84feff8071c59c0957497b13"
+artifact_digest = "sha256:982ca21be314ff2582a04f3b25715ec3eeb89cc1bc421d6c138e7122805e8560"
 artifact_path = "artifact/native.link"
-signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.sales-0.1.0/platform.sales.sig"
-sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.sales-0.1.0/platform.sales.spdx.json"
+signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.sales-0.1.1/platform.sales.sig"
+sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.sales-0.1.1/platform.sales.spdx.json"
 
 # Its records live in the object engine, which both stores host.
 [storage]

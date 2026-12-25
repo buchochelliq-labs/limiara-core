@@ -2,6 +2,7 @@ manifest_version = 1
 id = "platform.fieldservice"
 name = "Field Service"
 version = "0.1.15"
+source_language = "en"
 description = "Requests, jobs, visits and their checklists, each on a path (ADR 0041)"
 # A manifest-only plugin, like Sales and Activities (ADR 0033 §3): it links no
 # backend code. Its objects are engine objects the kernel installs through
