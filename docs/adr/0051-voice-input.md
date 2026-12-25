@@ -2,7 +2,8 @@
 
 ## Status
 
-Proposed (2026-12-22). A design decision only: nothing in it is built yet.
+Built for iPhone (proposed 2026-12-22): speech on the phone (#467), voice notes
+(#472) and spoken answers in guided create (#480).
 Builds on ADR 0046 (guided create), ADR 0041 (field service), ADR 0040
 (local capabilities), ADR 0034 (the assistant bridge), ADR 0049
 (entitlements) and ADR 0042 (languages).

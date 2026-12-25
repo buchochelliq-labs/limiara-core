@@ -1,4 +1,9 @@
-# 0003-postgresql-rls-tenancy: postgresql-rls-tenancy
+# 0003: PostgreSQL RLS tenancy
+
+## Status
+
+Built: forced row-level security on every table with a workspace's rows, checked in
+CI by `scripts/test-postgres-migrations.sh` and by `api preflight`.
 
 ## Context
 Phase 0/1 needs a secure vertical slice without premature distributed-system complexity.

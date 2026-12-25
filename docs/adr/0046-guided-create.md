@@ -2,7 +2,8 @@
 
 ## Status
 
-Proposed (2026-12-13). A design decision only: nothing in it is built yet.
+Built (proposed 2026-12-13): New request, New job and New visit step by step
+(#394, #457); steps that need the customer model of ADR 0045 wait for it.
 Builds on ADR 0045 (the customer model), ADR 0041 (field service: §2 the
 address field, §12 the map provider, §13 location privacy), ADR 0023
 (composite writes), ADR 0036 (record drafts), ADR 0038 (personal data

@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed by issue #65. Accept after the executable spike and security review pass.
+Built (proposed by issue #65): `crates/ui-metadata*`, the web renderer and published page layers use it. No separate security review is recorded here.
 
 ## Context
 

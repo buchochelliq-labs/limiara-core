@@ -1,4 +1,9 @@
-# 0006-entitlements-and-open-core-boundary: entitlements-and-open-core-boundary
+# 0006: Entitlements and open-core boundary
+
+## Status
+
+Boundary in force; entitlements are an interface only (`crates/platform-entitlements`).
+ADR 0049 has the rules, not built.
 
 ## Context
 Phase 0/1 needs a secure vertical slice without premature distributed-system complexity.

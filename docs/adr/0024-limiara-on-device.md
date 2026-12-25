@@ -687,7 +687,7 @@ Built: every workspace file on a device is encrypted with SQLCipher.
 
 ## Standalone workspaces (2026-12-04)
 
-Proposed (#300). This section settles how §2's standalone mode is built,
+Built (#300). This section settles how §2's standalone mode is built,
 and its first slice. A local workspace here means a workspace that lives
 only on the phone, with no server or account. It does not mean a server
 run locally that the phone syncs with: that needs no new design, only the
@@ -956,7 +956,7 @@ runs code on the device, only declares objects.
 
 ## Export to Files and backup to a folder (2026-12-06)
 
-Proposed. Until a local workspace has a backup, losing the phone loses
+Built, except where the text says otherwise. Until a local workspace has a backup, losing the phone loses
 the workspace. Two things are built on one encrypted backup file:
 
 - **Manual exports:**
