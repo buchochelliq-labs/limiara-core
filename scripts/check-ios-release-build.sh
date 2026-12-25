@@ -39,10 +39,13 @@ web_markers=(
   "Accessible, quiet, and made for work|apps/web/src/showcase/UiShowcase.tsx (the /__ui showcase)"
   "usr-hannah|apps/web/src/contacts/fixture-client.ts (the Contacts fixture client)"
   "form-state|apps/web/src/contacts/client.ts (the ?form-state= probe)"
+  "photo-viewer|apps/web/src/objects/files (the photo screens, ADR 0055: development builds only until slice 5)"
+  "signature-pad|apps/web/src/objects/files (the space to sign, ADR 0055: development builds only until slice 5)"
 )
 native_markers=(
   "simulate-push|apps/device-shell/src-tauri/push/ios/Sources/PushPlugin.swift (the simulated push watcher)"
   "delivering a simulated push|apps/device-shell/src-tauri/push/ios/Sources/PushPlugin.swift (the simulated push watcher)"
+  "SecretCamera|apps/device-shell/src-tauri/photos/ios/Sources/PhotosPlugin.swift (the simulator's made-up photo)"
   "keystore-probe-plaintext|apps/device-shell/src-tauri/src/keychain.rs (the Android Keystore probe)"
 )
 

@@ -1,5 +1,6 @@
 import {expect, it} from 'vitest';
-import {fieldTypes, type ObjectDescription} from './api';
+import {fieldTypes, formatValue, type ObjectField, type ObjectDescription} from './api';
+import {captureScreens, fileFieldTypes, holdsFiles} from './files/capture';
 import {editableFields} from './formValues';
 
 // The engine refuses these types until backups carry their files (ADR 0055,
@@ -16,4 +17,21 @@ it('shows no field that holds files in a form', () => {
   const fields = ['text', 'photos', 'signature'].map(type => ({apiName: `custom:${type}`, type, access: {read: true, edit: true}}));
   const object = {fields} as unknown as ObjectDescription;
   expect(editableFields(object).map(field => field.apiName)).toEqual(['custom:text']);
+});
+
+// Only a build that shows their screens offers them, and a release build shows none.
+it('offers them beside the others in a build that shows their screens', () => {
+  expect(captureScreens).toBe(true);
+  expect(fileFieldTypes.map(type => type.value)).toEqual(['photos', 'signature']);
+  expect(fileFieldTypes.every(type => holdsFiles(type.value))).toBe(true);
+  expect(fieldTypes.some(type => holdsFiles(type.value))).toBe(false);
+});
+
+it('says in a list or in history how many photos and who signed, never an id', () => {
+  const text = (type: 'photos' | 'signature', value: unknown) => formatValue({type} as ObjectField, value);
+  expect(text('photos', [{id: 'x'}])).toBe('1 photo');
+  expect(text('photos', [])).toBe('');
+  expect(text('photos', {added: [{id: 'x', sha256: 'y'}], removed: [{id: 'z', sha256: 'y'}, {id: 'w', sha256: 'y'}], captions: [{id: 'v'}]})).toBe('1 photo added, 2 photos removed, caption changed');
+  expect(text('signature', {id: 'x', signer: 'João Ferreira'})).toBe('João Ferreira');
+  expect(text('signature', 7)).toBe('');
 });

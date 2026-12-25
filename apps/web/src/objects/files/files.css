@@ -1,0 +1,79 @@
+/* A record's photos and signature (ADR 0055 §7), as on the approved screens. */
+.file-section > h2 { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 var(--space-4); overflow-wrap: anywhere; }
+.file-section__count { color: var(--text-muted); font-size: var(--text-md); font-weight: 400; }
+.file-section__said:empty { display: none; }
+.file-section__said p, .refused-images p { margin: 0; }
+.file-section .ui-alert__body, .refused-images .ui-alert__body, .photo-viewer .ui-alert__body { display: grid; gap: var(--space-2); justify-items: start; }
+.file-section .ui-alert__body p, .photo-viewer .ui-alert__body p, .sign-screen .ui-alert__body p { margin: 0; }
+.refused-images { display: grid; gap: var(--space-3); padding: var(--space-4) var(--space-4) 0; }
+.refused-images:empty { display: none; }
+
+/* Side by side while their words fit, one above the other with large text. */
+.file-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.file-actions > .ui-button { flex: 1 1 auto; min-height: var(--target-min); min-width: var(--target-min); max-inline-size: 100%; padding-block: var(--space-2); line-height: 1.2; white-space: normal; }
+
+/* A long press neither saves the picture elsewhere nor drags it. */
+.file-image { display: block; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.file-damaged { display: flex; align-items: center; justify-content: center; gap: var(--space-3); margin: 0; padding: var(--space-4); color: inherit; text-align: start; line-height: var(--leading-body); overflow-wrap: anywhere; }
+.file-damaged svg { flex: 0 0 auto; width: 1.75rem; height: 1.75rem; }
+
+.photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+.photo-grid__wide { grid-column: 1 / -1; }
+.photo-tile { display: block; width: 100%; min-height: 96px; padding: 0; overflow: hidden; border: 1px solid var(--border-subtle); border-radius: 0.75rem; color: var(--text-primary); background: var(--surface-muted); font: inherit; cursor: pointer; }
+.photo-tile .file-image { width: 100%; height: 96px; object-fit: cover; }
+.photo-tile:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 2px; }
+
+.removed-photos { display: grid; gap: var(--space-3); }
+.removed-photos__toggle { display: inline-flex; align-items: center; justify-self: start; gap: var(--space-2); min-height: var(--target-min); padding: 0; border: 0; color: var(--text-action); background: none; font: inherit; font-weight: 650; text-align: start; cursor: pointer; }
+.removed-photos__toggle svg { flex: 0 0 auto; transform: rotate(-90deg); }
+.removed-photos__toggle[aria-expanded="true"] svg { transform: none; }
+.removed-photos ul { display: grid; gap: var(--space-4); margin: 0; padding: 0; list-style: none; }
+.removed-photos ul[hidden] { display: none; }
+.removed-photos ul:not(.removed-photos__signatures) > li { display: grid; grid-template-columns: 5rem minmax(0, 1fr); gap: var(--space-2) var(--space-3); align-items: center; color: var(--text-secondary); font-size: var(--text-sm); }
+.removed-photos li > .file-image { width: 5rem; height: 5rem; border-radius: 0.75rem; object-fit: cover; background: var(--surface-muted); }
+.removed-photos li > .file-damaged, .removed-photos li > .file-actions { grid-column: 1 / -1; }
+.removed-photos__caption { color: var(--text-primary); overflow-wrap: anywhere; }
+
+.signature-card { display: grid; gap: var(--space-1); padding: var(--space-4); border: 1px solid var(--border-default); border-radius: 0.875rem; overflow-wrap: anywhere; }
+/* The strokes are black on nothing: the paper is white in every theme. */
+.signature-card__paper { margin-bottom: var(--space-2); border-radius: 0.5rem; color: var(--paper-text); background: var(--paper); }
+.signature-card__paper .file-image { width: 100%; height: 7rem; object-fit: contain; }
+.signature-card__when { color: var(--text-muted); font-size: var(--text-sm); }
+.signature-changes { overflow-wrap: anywhere; }
+
+.file-screen { box-sizing: border-box; width: 100%; max-width: none; height: 100dvh; max-height: none; margin: 0; padding: calc(var(--safe-top, 0px) + var(--space-2)) env(safe-area-inset-right, 0px) calc(env(safe-area-inset-bottom, 0px) + var(--space-4)) env(safe-area-inset-left, 0px); overflow-y: auto; overscroll-behavior: contain; border: 0; color: var(--text-primary); background: var(--surface-canvas); }
+.file-screen[open] { display: flex; flex-direction: column; }
+.file-screen::backdrop { background: var(--surface-canvas); }
+.file-screen__top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--space-4); padding-inline: var(--space-4); }
+.file-screen__back { display: inline-flex; align-items: center; gap: var(--space-1); min-width: var(--target-min); min-height: var(--target-min); padding: 0; border: 0; color: var(--text-action); background: none; font: inherit; font-weight: 650; text-align: start; overflow-wrap: anywhere; cursor: pointer; }
+.file-screen__back svg { flex: 0 0 auto; }
+.file-screen__position { margin: 0; }
+.file-screen__body { flex: 1; display: flex; flex-direction: column; }
+
+/* A photo is seen on the dark, whatever the theme. */
+.file-screen--dark {
+  --text-primary: var(--theme-on-hero); --text-action: var(--theme-on-hero); --text-muted: var(--theme-on-hero); --text-on-accent: var(--photo-surface);
+  --surface-raised: var(--photo-surface); --surface-canvas: var(--photo-surface); --surface-danger: var(--photo-surface); --action-secondary-hover: var(--photo-surface-raised);
+  --action-primary: var(--theme-on-hero); --action-primary-hover: var(--theme-on-hero); --action-primary-active: var(--theme-on-hero);
+  --border-default: var(--photo-line); --border-control: var(--photo-line); --border-strong: var(--photo-text); --border-selected: var(--photo-text); --focus-ring: var(--photo-text); --focus-offset: var(--photo-surface);
+  color-scheme: dark;
+}
+.photo-viewer { flex: 1; display: flex; flex-direction: column; gap: var(--space-5); padding-top: var(--space-3); }
+.photo-viewer__stage { position: relative; flex: 1 1 26rem; display: grid; min-height: 14rem; max-height: 65dvh; touch-action: pan-y pinch-zoom; }
+.photo-viewer__stage > .file-image { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.photo-viewer__stage > .file-damaged { padding-inline: 4rem; }
+.photo-viewer__step { position: absolute; inset-block-start: calc(50% - var(--target-min) / 2); inset-inline-start: var(--space-2); display: grid; place-items: center; width: var(--target-min); height: var(--target-min); padding: 0; border: 1px solid var(--photo-line); border-radius: 50%; color: var(--photo-text); background: var(--photo-veil); cursor: pointer; }
+.photo-viewer__step--next { inset-inline: auto var(--space-2); }
+.photo-viewer__step[aria-disabled="true"] { opacity: .4; cursor: default; }
+.photo-viewer__about { display: grid; gap: var(--space-5); padding-inline: var(--space-4); }
+.photo-viewer__caption { margin: 0; overflow-wrap: anywhere; }
+
+.sign-screen { flex: 1; display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-3) var(--space-4) 0; }
+.sign-screen h2, .sign-screen p { margin: 0; overflow-wrap: anywhere; }
+.sign-screen h2 { font-size: var(--text-xl); }
+.sign-screen__about, .sign-screen__next { color: var(--text-muted); }
+.signature-pad { position: relative; flex: 0 0 auto; height: min(18.75rem, 55dvh); overflow: hidden; border: 2px dashed var(--paper-line); border-radius: 1.125rem; color: var(--paper-text); background: var(--paper); }
+.signature-pad__canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; -webkit-user-select: none; user-select: none; }
+.signature-pad__line, .signature-pad__hint { position: absolute; inset-inline: 1.5rem; pointer-events: none; }
+.signature-pad__line { bottom: 3.75rem; border-bottom: 1px solid var(--paper-line); }
+.signature-pad__hint { bottom: 1.25rem; text-align: start; }

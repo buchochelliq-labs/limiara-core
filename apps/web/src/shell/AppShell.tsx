@@ -1,4 +1,4 @@
-import React, {useEffect, useId, useMemo, useRef, useState} from 'react';
+import React, {lazy, Suspense, useEffect, useId, useMemo, useRef, useState} from 'react';
 import {
   ArrowRight,
   Buildings,
@@ -65,7 +65,10 @@ import {energyReadPermission, resolveSharedEnergyClient, type SharedEnergyClient
 import {currentWorkspaceAddress, inDeviceShell} from '../device/session';
 import {UserRecordPage} from '../users/UserRecordPage';
 import {resolveObjectsClient, type ObjectsClient} from '../objects/api';
-import {NewRecordPage, ObjectHome, ObjectRecordPage} from '../objects/ObjectPages';
+import {captureScreens} from '../objects/files/capture';
+import {createFilesClient} from '../objects/files/client';
+import {FilesContext} from '../objects/files/context';
+import {NewRecordPage, ObjectHome, ObjectRecordPage, recordRoute} from '../objects/ObjectPages';
 import {ObjectManager, ObjectManagerDetail, objectManagerRoute} from '../objects/ObjectManager';
 import {MembersPage, membersRoute} from '../objects/MembersPage';
 import {QueryConsole, queryRoute} from '../objects/QueryConsole';
@@ -246,6 +249,9 @@ type TodaySources = {
   /** Making the member's own widgets on an app (ADR 0048 §4, §5). */
   widgets?: Omit<PersonalWidgetsManagement, 'appId'>;
 };
+
+/** Images that could not be saved in the background (ADR 0055): in a development build only (`captureScreens`; written out, so that a release build leaves the import out). */
+const RefusedImages = import.meta.env.MODE !== 'production' ? lazy(() => import('../objects/files/RefusedImages')) : null;
 
 const noCards: readonly AppCardContribution[] = [];
 
@@ -687,6 +693,8 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   const switcherProps = currentApp ? {apps, current: currentApp, memberDefault: memberDefaultApp(apps, choices)?.id, deviceChoice: choices.device, onChoose: chooseApp, onMakeDefault: makeDefault} : undefined;
   // The home of a workspace without apps stays as it was.
   const homeApp = offersApps ? currentApp : undefined;
+  // Only a workspace kept on this device holds photos and signatures (ADR 0055 §11).
+  const files = useMemo(() => captureScreens && activeWorkspace?.mode === 'local' ? createFilesClient(activeWorkspace.id) : null, [activeWorkspace?.id, activeWorkspace?.mode]);
   // The phone's tab bar (compact layout only): the current app's areas, or the workspace's navigation.
   const tabItems = useAppNavigation(currentApp, model.navigation);
   const tabs = useTabBar({workspaceId, app: currentApp, items: tabItems, navigation: model.navigation, homeLabel: homeApp ? t('shell.tabs.today') : t('shell.nav.home')});
@@ -770,9 +778,10 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
     {pagesOpen && <ReminderWatcher key={`reminders-${workspaceStateKey(model)}`} onOpen={openListOf} />}
     {pagesOpen && <ArrivalPromptWatcher key={`arrival-${workspaceStateKey(model)}`} run={(object, id, action, version, values) => searchClient.runQuickAction(object, id, action, version, values)} />}
 
-    <main ref={mainRef} id="main-content" className="shell-main">
+    <main ref={mainRef} id="main-content" className="shell-main"><FilesContext.Provider value={files}>
+      {pagesOpen && RefusedImages && <Suspense fallback={null}><RefusedImages routeOf={recordRoute} onNavigate={navigate} /></Suspense>}
       {pagesOpen && route === moreRoute ? <MoreTab key={workspaceStateKey(model)} tabs={tabs} recycleBin={offersBin} onNavigate={navigate} /> : pagesOpen ? moved === undefined ? <ConflictsProvider key={`conflicts-${workspaceStateKey(model)}`} client={resolvedConflicts}><PageContent key={workspaceStateKey(model)} stay={stay} route={route} search={search} model={model} homeApp={homeApp} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} deviceEnergyClient={deviceEnergyClient} objectsClient={objectsClient} dashboardCardsClient={dashboardCardsClient} workspaceCardsClient={workspaceCardsClient} personalWidgetsClient={personalWidgetsClient} tabs={shellFormFactor === 'compact' ? tabs : undefined} /></ConflictsProvider> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 tabIndex={-1}>{model.status === 'loading' ? t('shell.state.loading_workspace') : t('shell.state.workspace_features')}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
-    </main>
+    </FilesContext.Provider></main>
     {shellFormFactor === 'compact' && model.status === 'ready' && <TabBar layout={tabs.layout} app={currentApp} navigation={model.navigation} route={route} search={search} onNavigate={navigate} />}
   </div></AddressLookupContext.Provider></GuidedCreatesContext.Provider></DraftsContext.Provider></AppearanceProvider>;
 }

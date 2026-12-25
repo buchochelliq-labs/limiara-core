@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "tsc -b && tsc --noEmit -p tsconfig.node.json && vite build && node --disable-warning=ExperimentalWarning scripts/check-release-catalogues.mjs",
+    "build:development": "tsc -b && tsc --noEmit -p tsconfig.node.json && vite build --mode development",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
     "test": "vitest run --passWithNoTests",
     "lint": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",

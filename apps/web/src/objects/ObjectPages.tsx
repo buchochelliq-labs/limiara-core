@@ -1,5 +1,5 @@
 import {Phone} from '@phosphor-icons/react';
-import React, {useEffect, useMemo, useRef, useState, type RefObject} from 'react';
+import React, {lazy, Suspense, useEffect, useMemo, useRef, useState, type RefObject} from 'react';
 import {Alert, Badge, Button, EmptyState, Modal, Select, Skeleton, TagInput, TextField} from '../components/ui';
 import {formatRecordTimestamp} from '../plugin-ui/standard-fields/model';
 import {engineNamed, formatValue, holdsReference, isReference, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient, optionOutcome, type PicklistOption, type QuickAction, type RecordLink, type RecordListStatus, type RecordPage, type RelatedList, type ValidationIssue, type LookupRestore, RECYCLE_BIN_RETENTION_DAYS, canCompleteAction, offeredOn, runsAsAction, canEditField, canReadField, canSetField, isShown, readableFields} from './api';
@@ -27,6 +27,7 @@ import {GuidedCreateModal} from './GuidedCreate';
 import {useGuidedCreate} from './guidedContext';
 import {issueMessage} from './issues';
 import {PhoneInput} from './PhoneInput';
+import {holdsFiles} from './files/capture';
 import {RecordNotes} from './RecordNotes';
 import {RecordRows} from './RecordRows';
 import {recycleBinRoute} from './binRoute';
@@ -156,7 +157,7 @@ export function ObjectHome({client, apiName, onNavigate, headingRef, preferenceS
   useEffect(() => { if (object) document.title = `${object.pluralLabel} - Limiara`; }, [object]);
 
   // Fields the member cannot read are never listed (G5).
-  const columns = useMemo(() => object ? readableFields(object.fields).slice(0, 4) : [], [object]);
+  const columns = useMemo(() => object ? readableFields(object.fields).filter(field => !holdsFiles(field.type)).slice(0, 4) : [], [object]);
 
   if (!object) return <div className="content-canvas object-page"><PageHeader breadcrumb="Objects" title="Records" headingRef={headingRef} /><LoadState load={objectLoad} what="object" onRetry={retryObject} /></div>;
 
@@ -272,6 +273,9 @@ function FieldValue({field, value, related, relatedObjects = {}, onNavigate}: {f
 }
 
 /** One record of an engine object, with inline edit and delete. */
+/** A record's photos and signatures (ADR 0055): in a development build only (`captureScreens`; written out, so that a release build leaves the import out). */
+const RecordFiles = import.meta.env.MODE !== 'production' ? lazy(() => import('./files/RecordFiles')) : null;
+
 export function ObjectRecordPage({client, apiName, recordId, onNavigate, headingRef, draftId, memberName = ''}: {client: ObjectsClient; apiName: string; recordId: string; onNavigate: Navigate; headingRef?: RefObject<HTMLHeadingElement | null>; draftId?: string; memberName?: string}) {
   const [objectLoad, retryObject] = useObject(client, apiName);
   const [load, setLoad] = useState<Load<ObjectRecord>>({status: 'loading'});
@@ -535,9 +539,10 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
       <h2>Details</h2>
       <dl className="object-fields">
         <div><dt>{object.nameLabel}</dt><dd>{record.name}</dd></div>
-        {readableFields(object.fields).filter(field => isShown(object, field, apiName => record.values[apiName])).map(field => <div key={field.apiName}><dt>{field.label}</dt><dd><FieldValue field={field} value={record.values[field.apiName]} related={record.related} relatedObjects={record.relatedObjects} onNavigate={onNavigate} /></dd></div>)}
+        {readableFields(object.fields).filter(field => !holdsFiles(field.type) && isShown(object, field, apiName => record.values[apiName])).map(field => <div key={field.apiName}><dt>{field.label}</dt><dd><FieldValue field={field} value={record.values[field.apiName]} related={record.related} relatedObjects={record.relatedObjects} onNavigate={onNavigate} /></dd></div>)}
       </dl>
     </section>
+    {RecordFiles && <Suspense fallback={null}><RecordFiles client={client} object={object} record={record} canEdit={canEdit} onSaved={saved => setLoad({status: 'ready', value: {...saved, rights: saved.rights ?? record.rights}})} onChanged={refreshRecord} /></Suspense>}
     <RecordNotes client={client} object={object} record={record} canEdit={canEdit} memberName={memberName} onSaved={(saved, message) => { setLoad({status: 'ready', value: {...saved, rights: saved.rights ?? record.rights}}); setNotice(message); }} />
     <RelatedLists client={client} apiName={object.apiName} recordId={record.id} recordName={record.name} refresh={relatedRefresh} onNavigate={onNavigate} />
     {/* Its actions reuse the quick-action modal above; a save refreshes it with the related lists. */}
