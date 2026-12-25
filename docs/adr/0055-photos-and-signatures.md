@@ -702,13 +702,17 @@ open:
   ask for one later.
 - **The limit is the field's `max_length`,** 1 to 50, and 20 when it has none.
 - **What an ordinary save sends is read for its ids and captions only.** The
-  engine copies the rest of each reference from what the field holds.
+  engine copies the rest of each reference from what the field holds, and
+  refuses one that says otherwise.
 - **An image belongs to the app, not to the request.** From the moment it is
   accepted, the open workspace's keeper holds it, with the sweep's note,
   until it is saved or refused. A page that goes away, a lock and a close all
   leave it there. It is tried again as the workspace opens, at each unlock
   and each hour, in the order the images came, always through the open
-  workspace's own files. Deleting the workspace drops it. At most 20 wait.
+  workspace's own files. Deleting the workspace drops it. At most 20 of a
+  workspace wait, and 40 of all. A signature's image is made again within the
+  same task, one at a time, and has its place from the start: cut short, it is
+  made again from what came.
   They are in memory: ending the app loses them, as §7 accepts.
 - **The answer says when an image is kept,** with its id, so that the page
   does not send it a second time.
@@ -718,10 +722,25 @@ open:
 - **A signature keeps two versions:** the one it was saved as, and the one the
   record had when it was signed. "Changed after signing" starts at the
   second, so an edit made while the image waited is shown, and so is what
-  an automation changed in the very save that added it. The question also answers whether the object tracks history,
-  without which nothing can be shown.
+  an automation changed in the very save that added it. The page can say which
+  version was on the screen, and one the record never had is refused; when it
+  does not, it is the version at the time of the request.
+- **Changes that history did not record are said to be there.** History can be
+  turned off, for the object or a field, and on again. Each write therefore
+  keeps with its activity entry the names of the fields it changed that no
+  history entry tells of, and the answer says `unrecorded` when a later write
+  has one the member may read. It does not name them, and when only a field
+  the member may not read changed, it says nothing, as with that field's
+  history. A field that never keeps history counts too, and so does a
+  roll-up. The question also answers whether the object tracks history now.
+- **A signature's own history is always kept,** also while the object keeps
+  none, so that adding, replacing or removing one always leaves its entry.
 - **"Changed after signing" leaves out** the signature field itself, fields
-  deleted since and those the member may not read.
+  deleted since, notes that were turned off and those the member may not read.
+- **An assistant does nothing with files:** it is refused adding one, putting
+  one back and deleting one now.
+- **A form shows neither type,** so no save of a form sends a reference and no
+  draft keeps one, until slice 4 gives them their own place on the record.
 - **A removed file's row keeps the reference** the record held, caption or
   signer included, so that "Removed photos" can show it. It goes with the
   key.

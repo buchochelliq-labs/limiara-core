@@ -20,13 +20,14 @@ field's `max_length` of 1 to 50. A signature is one object, with `signer`,
 An ordinary save sends back the photos to keep, each with its `id`, in the
 order wanted. It can change a photo's `caption` (up to 255 characters, none
 of them a control character; `null` clears it) and drop photos, and a
-signature can only be kept or cleared with `null`. Whatever else a reference
-says is ignored.
+signature can only be kept, sent back exactly as it was read, or cleared
+with `null`. A photo may also be sent as it was read: anything it says besides
+that is refused with `records.file_invalid`, not ignored.
 
 | Code | When |
 | --- | --- |
 | `records.file_unknown` | It names a file the field does not hold |
-| `records.file_invalid` | It is not a list of photos, or a signature |
+| `records.file_invalid` | It is not a list of photos, or a signature, or says something else than what the field holds |
 | `records.file_text_invalid` | A caption or the signer's name is too long or holds a control character, or no signer is named |
 | `records.too_many_files` | The field holds as many photos as it may |
 
@@ -34,8 +35,8 @@ Neither type can be required, unique, indexed, searchable or given a
 default, filtered or sorted by, imported or set by an automation or a quick
 action. Formulas and validation rules may only ask `ISBLANK`, of the value or
 of its `PRIORVALUE`, and `ISCHANGED`. A signature field tracks history
-whenever its object does: turning that off answers
-`objects.signature_history_required`.
+always: turning that off answers `objects.signature_history_required`, and
+while the object keeps no history, that of its signatures is still kept.
 
 ## Routes
 
@@ -43,7 +44,7 @@ The routes, under `/objects/{api_name}/records/{id}/files/{field}`:
 
 | Route | Purpose |
 | --- | --- |
-| `POST` | Add a signature: `{"image", "signer", "replaces"}` |
+| `POST` | Add a signature: `{"image", "signer", "replaces", "shown_version"}` |
 | `GET .../{file}` | The image, or a photo's small one with `?size=preview` |
 | `GET .../changes` | What changed after the signature |
 | `GET .../removed` | Files the field held that wait to be erased: `{"file", "removed_at", "erased_from"}`, the last first |
@@ -67,18 +68,29 @@ The routes, under `/objects/{api_name}/records/{id}/files/{field}`:
   `409 records.signature_changed` and nothing is stored. A signature that
   was replaced or removed can be seen, but neither put back nor erased early:
   `409 files.signature_not_restored`.
+- **What was signed.** `shown_version` is the version of the record that was
+  on the screen when the person signed, and becomes the signature's
+  `signed_version`. One the record never had, newer than it or below 1,
+  answers `400` with `records.shown_version_invalid`. Left out, it is the
+  version the record has when the request arrives.
 - **Kept, not saved.** If the phone locks or storage fails half way, the
   answer has the problem's own code, such as `409 storage.workspace_locked`,
   and `kept`, the file's id. The app holds the image and saves it itself
-  after the unlock, so it must not be sent again. With too many waiting, a
+  after the unlock, so it must not be sent again. The same holds while the
+  image is still being made again; one that then turns out not to be an image
+  is dropped. With 20 of the workspace waiting, or 40 of all workspaces, a
   new one answers `409 files.too_many_waiting`.
 - **Showing.** The answer has `Content-Type` `image/jpeg` or `image/png`,
   `nosniff` and `Cache-Control: no-store`. A file that does not open answers
   `404 files.missing` or `404 files.damaged`; its record is not affected.
-- **Changes** answers `{"signature", "tracked", "fields"}`: the signature's id
-  or `null`, whether the object tracks history at all, and the API names of
-  the tracked fields changed since it was signed, the ones the caller may
-  read. It compares the versions of the record, never times.
+- **Changes** answers `{"signature", "tracked", "fields", "unrecorded"}`: the
+  signature's id or `null`, whether the object tracks history now, the API
+  names of the fields whose history says they changed since it was signed,
+  and whether other fields changed too without history recording it, because
+  the object or the field kept none at the time. An empty `fields` with
+  `unrecorded` true does not mean that nothing changed. A field the caller may
+  not read is in neither. It compares the versions of the record, never times.
+- **An assistant** adds, puts back and erases no file: `403`.
 - **History** keeps, for photos, what was `added` and `removed` (ids and
   hashes), the `captions` changed and the new `order`, and for a signature
   its old and new reference. Audit names the ids of the files added and
