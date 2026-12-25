@@ -7,11 +7,22 @@ same command used by CI:
 bash scripts/integration-stack.sh up
 ```
 
+The script names its Compose project `limiara-integration`. Set the same name
+once in your shell, or the plain `docker compose` commands on this page look at
+another, empty project:
+
+```bash
+export COMPOSE_PROJECT_NAME=limiara-integration
+```
+
 Compose starts PostgreSQL, NATS JetStream, and the local Keycloak fixture first.
 The one-shot migration service must then finish successfully before the API and
 worker are allowed to start. The web shell waits for the API health endpoint.
 PostgreSQL, NATS, and Keycloak use named volumes so recreating runtime containers
 does not remove durable local state.
+
+Open `http://localhost:3000/auth/oidc/login` to sign in, with an account from
+[Local identity](local-identity.md). The web app has no sign-in button yet.
 
 Inspect service health and one-shot job state with:
 
@@ -51,6 +62,15 @@ not require restarting the web container.
 Health responses contain component names and `healthy`/`unavailable` status
 only. Connection strings, credentials, tenant identifiers, and plugin data are
 never returned.
+
+Without Docker, `scripts/local-postgres.sh` starts a throwaway PostgreSQL 16 with
+the roles and migrations in place, enough for the database tests. It prints the
+variables they need:
+
+```bash
+eval "$(bash scripts/local-postgres.sh start)"
+bash scripts/local-postgres.sh stop
+```
 
 Restart stateless runtime processes without recreating infrastructure:
 
