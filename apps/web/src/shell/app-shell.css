@@ -404,7 +404,7 @@
 .activity-settings__item > div { display: grid; gap: var(--space-1); flex: 1 1 14rem; min-width: 0; }
 .activity-settings__item h2 { margin: 0; font-size: var(--text-md); overflow-wrap: anywhere; }
 .activity-settings__item p { margin: 0; }
-.activity-settings__item p:last-child, .activity-settings__note { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
+.activity-settings__item .activity-settings__state ~ p, .activity-settings__note { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
 .reminder-settings { display: grid; gap: var(--space-4); max-width: 36rem; margin-block-start: var(--space-6); }
 .reminder-settings__list { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
 .reminder-settings__item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-raised); }

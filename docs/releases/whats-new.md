@@ -21,6 +21,8 @@ notifications, the lock screen and the map among them.
 
 - **Field Service** brings requests, jobs, visits and checklists, and the
   **Jobs** app with a **Today** page.
+- With Field Service on, Limiara opens in Jobs, and your customers are in its
+  menu. Choose another app in **Settings → Open the app in**.
 - Make a new request, job or visit one step at a time, and book the first visit
   with the job.
 - Start a visit, tick off its checklist and finish it from Today, offline too.
@@ -35,8 +37,9 @@ notifications, the lock screen and the map among them.
 - Fill in a customer from your Contacts, and save one to them if your workspace
   allows it.
 - Find an address as you type, and see today's visits on a map.
-- Get a reminder before the next visit, a question when you arrive, and the visit
-  in progress on the lock screen. All three are off until you turn them on.
+- Get a reminder before the next visit, a question when you arrive, and, on the
+  lock screen, the visit you are on the way to or working on. All three are off
+  until you turn them on.
 - See what the app costs your battery.
 
 **For everyone**
