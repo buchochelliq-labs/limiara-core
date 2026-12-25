@@ -12,7 +12,7 @@ import {IMAGE_AGAIN_MS} from './FileImage';
 // Loaded here, so that no test waits for the page's lazy import of it.
 import './RecordFiles';
 import RefusedImages from './RefusedImages';
-import {WAITING_LOOK_MS} from './useOnTheirWay';
+import {filesChanged, WAITING_LOOK_MS} from './useOnTheirWay';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -130,7 +130,7 @@ describe('photos on a record', () => {
 
   it('says how many of those chosen were not added and why, once for each reason', async () => {
     const shown = world();
-    shown.files.add.mockResolvedValueOnce({cancelled: false, added: 0, kept: 0, problems: ['photos.not_fetched', 'photos.not_fetched', 'photos.too_large']});
+    shown.files.add.mockResolvedValueOnce({cancelled: false, added: 0, kept: 0, problems: [{code: 'photos.not_fetched', file: id(21)}, {code: 'photos.not_fetched', file: id(22)}, {code: 'photos.too_large', file: id(23)}]});
     await show(shown);
     await press('Choose photos');
     const alert = plain(document.querySelector('[role="alert"]')?.textContent);
@@ -221,9 +221,11 @@ describe('photos on a record', () => {
     const shown = world({'custom:photos': [photo(1), photo(2)]});
     await show(shown);
     await press('Photo 2 of 2');
+    clock += 1000;
     await press('Remove photo 2 of 2');
     expect(shown.client.updateRecord).toHaveBeenCalledWith('custom:visit', 'r1', 3, {'custom:photos': [{id: id(1)}]});
     expect(plain(document.querySelector('.file-screen__position')?.textContent)).toBe('1 of 1');
+    clock += 1000;
     await press('Remove photo 1 of 1');
     expect(document.querySelector('.file-screen')).toBeNull();
     expect(text()).toContain('You can put it back.');
@@ -237,10 +239,10 @@ describe('photos on a record', () => {
     await press('1 removed photo');
     expect(text()).toContain('Removed 24 December 2026');
     expect(text()).toContain('Erased from 8 January 2027');
+    clock += 1000;
     await press('Delete removed photo 1 now, removed 24 December 2026');
     expect(shown.files.erase).not.toHaveBeenCalled();
-    clock += 1000;
-    await press('Cancel');
+    await answerYes('Cancel');
     await press('Put back removed photo 1, removed 24 December 2026');
     expect(shown.files.putBack).toHaveBeenCalledOnce();
     expect(named('Photo 1 of 1')).toBeDefined();
@@ -404,8 +406,461 @@ describe('an image refused in the background', () => {
     expect(text()).toContain('No more photos fit here.');
     await act(async () => { document.querySelector<HTMLAnchorElement>('.refused-images a')?.click(); });
     expect(go).toHaveBeenCalledWith('/o/custom:visit/r1');
+    clock += 1000;
     await press('Hide this notice');
     expect(shown.files.seen).toHaveBeenCalledWith(id(1));
     expect(document.querySelector('[role="alert"]')).toBeNull();
+  });
+});
+
+/** The browser's history: one page before this one, and what is opened over it. */
+function historyOf() {
+  const entries: unknown[] = [null, null];
+  let at = 1;
+  Object.defineProperty(window.history, 'state', {configurable: true, get: () => entries[at]});
+  vi.spyOn(window.history, 'pushState').mockImplementation(state => { entries.splice(at + 1); entries.push(state); at += 1; });
+  vi.spyOn(window.history, 'replaceState').mockImplementation(state => { entries[at] = state; });
+  vi.spyOn(window.history, 'back').mockImplementation(() => { setTimeout(() => { at -= 1; window.dispatchEvent(new PopStateEvent('popstate')); }); });
+  return {
+    /** How many entries lie over the record's own: none once everything is closed. */
+    over: () => at - 1,
+    back: async () => { await act(async () => { window.history.back(); }); await settle(); await settle(); },
+  };
+}
+afterEach(() => { Reflect.deleteProperty(window.history, 'state'); });
+/** A promise to be settled by the test. */
+function later<T>() {
+  let give: (value: T) => void = () => undefined;
+  const promise = new Promise<T>(resolve => { give = resolve; });
+  return {promise, give: async (value: T) => { await act(async () => { give(value); }); await settle(); }};
+}
+const screen = () => document.querySelector<HTMLDialogElement>('.file-screen');
+const twice = async (name: string) => { await act(async () => { const one = button(name); one.click(); one.click(); }); await settle(); };
+const refusedPhoto = (n: number, code = 'photos.not_fetched') => ({file: id(n), object: 'custom:visit', record: 'r1', field: 'custom:photos', kind: 'photo' as const, at: '2026-12-24T11:42:00Z', code});
+const drawing = (name: string, x: number, pointerId = 1) => document.querySelector('canvas')?.dispatchEvent(new PointerEvent(name, {bubbles: true, pointerId, clientX: x, clientY: 20}));
+const mark = () => act(async () => { drawing('pointerdown', 10); drawing('pointermove', 60); drawing('pointerup', 60); });
+
+describe('adding photos', () => {
+  it('says so while it goes on, and takes no second tap', async () => {
+    const shown = world();
+    const answer = later<Awaited<ReturnType<FilesClient['add']>>>();
+    shown.files.add.mockReturnValue(answer.promise);
+    await show(shown);
+    const said = document.querySelector('.file-section [role="status"]');
+    expect(said?.textContent).toBe('');
+    await twice('Choose photos');
+    expect(shown.files.add).toHaveBeenCalledTimes(1);
+    expect(said?.textContent).toBe('Adding photos…');
+    for (const name of ['Take photo', 'Choose photos']) expect(button(name).getAttribute('aria-disabled')).toBe('true');
+    expect(button('Choose photos').getAttribute('aria-busy')).toBe('true');
+    expect(button('Take photo').getAttribute('aria-busy')).toBeNull();
+    await answer.give({cancelled: true, added: 0, kept: 0, problems: []});
+    expect(said?.textContent).toBe('');
+    expect(button('Take photo').getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('says that a rule keeps the camera off, not that the member did', async () => {
+    const shown = world();
+    shown.files.add.mockRejectedValueOnce(new FileProblem('photos.restricted'));
+    await show(shown);
+    await press('Take photo');
+    expect(document.querySelector('.file-section [role="alert"]')?.textContent).toContain('turned off on this phone by a restriction');
+    expect(text()).not.toContain('Allow it in');
+  });
+});
+
+describe('a photo that was lost', () => {
+  const both = (shown: World, open = true) => act(async () => { root.render(<LanguageProvider preferred={['en-GB']}><FilesLocked locked={false}><FilesContext.Provider value={shown.files}><RefusedImages routeOf={() => '/o'} onNavigate={() => undefined} />{open && <ObjectRecordPage client={shown.client} apiName="custom:visit" recordId="r1" onNavigate={() => undefined} />}</FilesContext.Provider></FilesLocked></LanguageProvider>); });
+  const notice = () => document.querySelector('.refused-images');
+
+  it('is told of where it was added, and not by the notice as well', async () => {
+    const shown = world();
+    const answer = later<Awaited<ReturnType<FilesClient['add']>>>();
+    shown.files.add.mockReturnValue(answer.promise);
+    // Not being able to say that it was seen tells nobody twice either.
+    shown.files.seen.mockRejectedValue(new FileProblem(''));
+    await both(shown);
+    await settle();
+    await press('Choose photos');
+    // The app has it before the answer is here.
+    shown.state.way = {waiting: [], refused: [refusedPhoto(24)]};
+    await act(async () => { filesChanged(); });
+    await settle();
+    expect(notice()).toBeNull();
+    await answer.give({cancelled: false, added: 0, kept: 0, problems: [{code: 'photos.not_fetched', file: id(24)}]});
+    expect(shown.files.seen).toHaveBeenCalledWith(id(24));
+    expect(text()).toContain('1 photo was not added.');
+    await act(async () => { filesChanged(); });
+    await settle();
+    expect(notice()).toBeNull();
+  });
+
+  it('is told of by the notice when the member has gone elsewhere', async () => {
+    const shown = world();
+    const answer = later<Awaited<ReturnType<FilesClient['add']>>>();
+    shown.files.add.mockReturnValue(answer.promise);
+    await both(shown);
+    await settle();
+    await press('Choose photos');
+    await both(shown, false);
+    shown.state.way = {waiting: [], refused: [refusedPhoto(2)]};
+    await answer.give({cancelled: false, added: 0, kept: 0, problems: [{code: 'photos.not_fetched', file: id(2)}]});
+    expect(shown.files.seen).not.toHaveBeenCalled();
+    expect(notice()?.textContent).toContain('A photo could not be saved');
+  });
+
+  it('hides one notice for each press, however quick the second', async () => {
+    const shown = world();
+    shown.state.way = {waiting: [], refused: [refusedPhoto(3), refusedPhoto(4)]};
+    await both(shown, false);
+    await settle();
+    clock += 1000;
+    await twice('Hide this notice');
+    await press('Hide this notice');
+    expect(shown.files.seen.mock.calls).toEqual([[id(3)]]);
+    clock += 1000;
+    await press('Hide this notice');
+    expect(shown.files.seen.mock.calls).toEqual([[id(3)], [id(4)]]);
+  });
+});
+
+describe('two taps for one', () => {
+  it('removes one photo, not the one that took its place', async () => {
+    const shown = world({'custom:photos': [photo(1), photo(2), photo(3)]});
+    await show(shown);
+    await press('Photo 1 of 3');
+    clock += 1000;
+    await twice('Remove photo 1 of 3');
+    await press('Remove photo 1 of 2');
+    expect(shown.client.updateRecord).toHaveBeenCalledTimes(1);
+    expect(shown.state.record.values['custom:photos']).toHaveLength(2);
+    clock += 1000;
+    await press('Remove photo 1 of 2');
+    expect(shown.state.record.values['custom:photos']).toHaveLength(1);
+  });
+
+  it('puts one photo back', async () => {
+    const shown = world();
+    const entry = (n: number) => ({file: photo(n), removedAt: '2026-12-24T10:00:00Z', erasedFrom: '2027-01-08T10:00:00Z'});
+    shown.state.removed = [entry(1), entry(2)];
+    shown.files.putBack.mockImplementation(async (_, file) => { shown.state.removed = shown.state.removed.filter(one => one.file.id !== file); });
+    await show(shown);
+    await press('2 removed photos');
+    clock += 1000;
+    await twice('Put back removed photo 1, removed 24 December 2026');
+    await press('Put back removed photo 1, removed 24 December 2026');
+    expect(shown.files.putBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends one signature', async () => {
+    const shown = world();
+    const answer = later<void>();
+    shown.files.sign.mockReturnValue(answer.promise);
+    await show(shown);
+    await press('Get signature');
+    await mark();
+    await type('João');
+    await twice('Save signature');
+    expect(shown.files.sign).toHaveBeenCalledTimes(1);
+    // Nor is it drawn on or cleared while it is on its way.
+    await press('Clear');
+    expect(document.querySelector('canvas')?.getAttribute('aria-label')).toBe('Signature area, signed');
+    await answer.give();
+  });
+
+  it('saves one caption', async () => {
+    const shown = world({'custom:photos': [photo(1), photo(2)]});
+    await show(shown);
+    await press('Photo 1 of 2');
+    await type('Mine');
+    await twice('Next photo');
+    expect(shown.client.updateRecord).toHaveBeenCalledTimes(1);
+    expect(plain(document.querySelector('.file-screen__position')?.textContent)).toBe('2 of 2');
+  });
+});
+
+describe('the whole screen', () => {
+  it('keeps what was typed when a removal is refused', async () => {
+    const shown = world({'custom:photos': [photo(1)]});
+    await show(shown);
+    await press('Photo 1 of 1');
+    await type('Not saved yet');
+    shown.client.updateRecord.mockRejectedValueOnce(new ObjectsApiError('unavailable', 'storage.workspace_locked'));
+    clock += 1000;
+    await press('Remove photo 1 of 1');
+    expect(document.querySelector('.file-screen [role="alert"]')?.textContent).toContain('files are locked');
+    expect(document.querySelector<HTMLInputElement>('.file-screen input')?.value).toBe('Not saved yet');
+  });
+
+  it('is left by Back and by Escape, each saving the caption', async () => {
+    const shown = world({'custom:photos': [photo(1)]});
+    const history = historyOf();
+    await show(shown);
+    await press('Photo 1 of 1');
+    expect(history.over()).toBe(1);
+    await type('One');
+    await history.back();
+    expect(screen()).toBeNull();
+    expect(history.over()).toBe(0);
+    await press('Photo 1 of 1, One');
+    await type('Two');
+    const escape = new Event('cancel', {cancelable: true});
+    await act(async () => { screen()?.dispatchEvent(escape); });
+    await settle();
+    expect(escape.defaultPrevented).toBe(true);
+    expect(screen()).toBeNull();
+    expect(history.over()).toBe(0);
+    expect(shown.client.updateRecord).toHaveBeenCalledTimes(2);
+  });
+
+  it('stays, and stays the first thing Back leaves, while it cannot be left', async () => {
+    const shown = world({'custom:photos': [photo(1)]});
+    const history = historyOf();
+    await show(shown);
+    await press('Photo 1 of 1');
+    await type('Bad');
+    shown.client.updateRecord.mockRejectedValue(new ObjectsApiError('unavailable', 'x'));
+    for (let time = 0; time < 2; time += 1) {
+      await history.back();
+      expect(screen()).not.toBeNull();
+      expect(history.over()).toBe(1);
+      expect(document.querySelector<HTMLInputElement>('.file-screen input')?.value).toBe('Bad');
+    }
+    await press('Leave without saving it');
+    expect(screen()).toBeNull();
+    expect(history.over()).toBe(0);
+  });
+
+  it('is not left while a signature is being saved', async () => {
+    const shown = world();
+    const history = historyOf();
+    const answer = later<void>();
+    shown.files.sign.mockReturnValue(answer.promise);
+    await show(shown);
+    await press('Get signature');
+    await mark();
+    await type('João');
+    await press('Save signature');
+    await history.back();
+    await history.back();
+    expect(screen()).not.toBeNull();
+    expect(history.over()).toBe(1);
+    await answer.give();
+    expect(screen()).toBeNull();
+    expect(history.over()).toBe(0);
+  });
+
+  const ways: [string, (history: ReturnType<typeof historyOf>) => Promise<unknown>][] = [
+    ['its way back', () => press('Visit')],
+    ['Back, and a swipe back', history => history.back()],
+    ['Escape', async () => { await act(async () => { screen()?.dispatchEvent(new Event('cancel', {cancelable: true})); }); await settle(); }],
+  ];
+  it.each(ways)('asks before a signature begun is left by %s', async (_, leave) => {
+    const shown = world();
+    const history = historyOf();
+    await show(shown);
+    await press('Get signature');
+    await mark();
+    await leave(history);
+    expect(text()).toContain('Leave without saving the signature?');
+    expect(document.activeElement).toBe(button('Keep signing'));
+    clock += 1000;
+    await press('Keep signing');
+    expect(named('Keep signing')).toBeUndefined();
+    expect(document.querySelector('canvas')?.getAttribute('aria-label')).toBe('Signature area, signed');
+    expect(history.over()).toBe(1);
+    await leave(history);
+    await answerYes('Leave without saving');
+    expect(screen()).toBeNull();
+    expect(history.over()).toBe(0);
+    expect(shown.files.sign).not.toHaveBeenCalled();
+  });
+
+  it('asks for a name alone and for a mark too small to save, and takes Back for no', async () => {
+    const history = historyOf();
+    await show(world());
+    await press('Get signature');
+    await type('João');
+    await history.back();
+    expect(named('Keep signing')).toBeDefined();
+    await history.back();
+    expect(named('Keep signing')).toBeUndefined();
+    expect(document.querySelector<HTMLInputElement>('.file-screen input')?.value).toBe('João');
+    expect(history.over()).toBe(1);
+    await type(' ');
+    await act(async () => { drawing('pointerdown', 10); });
+    await history.back();
+    expect(named('Keep signing')).toBeDefined();
+  });
+
+  it('asks nothing when nothing would be lost, nor under the cover of a locked phone', async () => {
+    const shown = world();
+    await show(shown);
+    await press('Get signature');
+    await mark();
+    await type('João');
+    await press('Clear');
+    await type('');
+    await press('Visit');
+    expect(screen()).toBeNull();
+    await press('Get signature');
+    await mark();
+    await show(shown, {locked: true});
+    await press('Visit');
+    expect(text()).not.toContain('Leave without saving the signature?');
+    expect(screen()).toBeNull();
+  });
+
+  it('leaves nothing in the history of the question before it', async () => {
+    const history = historyOf();
+    await show(world({'custom:signature': signed}));
+    await press('Replace the signature of João Ferreira');
+    expect(history.over()).toBe(1);
+    await answerYes('Get a new signature');
+    expect(document.querySelector('canvas')).not.toBeNull();
+    expect(history.over()).toBe(1);
+    await history.back();
+    expect(screen()).toBeNull();
+    expect(history.over()).toBe(0);
+  });
+
+  it('gives the focus back to what opened it', async () => {
+    await show(world({'custom:photos': [photo(1), photo(2)]}));
+    // A tap gives a button no focus on an iPhone.
+    await press('Photo 2 of 2');
+    button('Done').focus();
+    await press('Done');
+    expect(document.activeElement).toBe(button('Photo 2 of 2'));
+  });
+
+  it('gives the focus to the heading when what opened it has gone', async () => {
+    const shown = world({'custom:photos': [photo(1), photo(2)]});
+    await show(shown);
+    const headings = all('.file-section > h2');
+    button('Photo 2 of 2').focus();
+    await press('Photo 2 of 2');
+    clock += 1000;
+    await press('Remove photo 2 of 2');
+    button('Done').focus();
+    await press('Done');
+    expect(document.activeElement).toBe(headings[0]);
+    button('Get signature').focus();
+    await press('Get signature');
+    await mark();
+    await type('João');
+    button('Save signature').focus();
+    await press('Save signature');
+    expect(named('Get signature')).toBeUndefined();
+    expect(document.activeElement).toBe(headings[1]);
+  });
+
+  it('opens nothing over the cover of a locked phone', async () => {
+    const opened = vi.spyOn(HTMLDialogElement.prototype, 'showModal');
+    const screens = () => opened.mock.contexts.filter(one => (one as HTMLElement).classList.contains('file-screen')).length;
+    const shown = world({'custom:photos': [photo(1)]});
+    await show(shown);
+    await show(shown, {locked: true});
+    await press('Photo 1 of 1');
+    expect(screens()).toBe(0);
+    await show(shown);
+    expect(screens()).toBe(1);
+  });
+
+  it('names the photo once', async () => {
+    await show(world({'custom:photos': [photo(1, 'Before'), photo(2)]}));
+    await press('Photo 1 of 2, Before');
+    expect(plain(document.querySelector('.file-screen img')?.getAttribute('alt'))).toBe('Photo 1 of 2, Before');
+    expect(plain(screen()?.textContent)).not.toContain('Photo 1 of 2');
+    // Another photo is announced by its place among them.
+    expect(document.querySelector('.file-screen__position')?.getAttribute('aria-live')).toBe('polite');
+    await act(async () => { document.querySelector('.file-screen img')?.dispatchEvent(new Event('error')); });
+    await settle();
+    const damaged = [...document.querySelectorAll('.file-screen p, .file-screen span')].filter(one => one.children.length === 0 && !one.closest('[aria-hidden="true"]') && (one.textContent ?? '').includes('missing or damaged'));
+    expect(damaged).toHaveLength(1);
+    expect(damaged[0].closest('[aria-live]')).not.toBeNull();
+  });
+
+  it('takes a pinch for no swipe', async () => {
+    await show(world({'custom:photos': [photo(1), photo(2)]}));
+    await press('Photo 1 of 2');
+    const stage = document.querySelector('.photo-viewer__stage');
+    const send = (name: string, touches: number, clientX: number) => { const event = new Event(name, {bubbles: true}); Object.assign(event, {touches: Array.from({length: touches}, () => ({clientX, clientY: 200})), changedTouches: [{clientX, clientY: 200}]}); stage?.dispatchEvent(event); };
+    await act(async () => { send('touchstart', 1, 300); send('touchstart', 2, 300); send('touchend', 1, 100); send('touchend', 0, 100); });
+    await settle();
+    expect(plain(document.querySelector('.file-screen__position')?.textContent)).toBe('1 of 2');
+  });
+});
+
+describe('a locked phone', () => {
+  it('is asked for nothing about files', async () => {
+    const shown = world({'custom:photos': [photo(1)], 'custom:signature': signed});
+    await show(shown, {locked: true});
+    await act(async () => { filesChanged(); });
+    await settle();
+    const asked = () => [shown.files.offered, shown.files.removedPhotos, shown.files.removedSignatures, shown.files.onTheirWay, shown.files.changes].map(one => one.mock.calls.length > 0);
+    expect(asked()).toEqual([false, false, false, false, false]);
+    await show(shown);
+    expect(asked()).toEqual([true, true, true, true, true]);
+  });
+});
+
+describe('the space to sign', () => {
+  it('sends the version it was opened on, though the page has read the record again since', async () => {
+    const shown = world();
+    shown.state.way = {waiting: [{...refusedPhoto(1), code: undefined} as never], refused: []};
+    await show(shown);
+    await press('Get signature');
+    await mark();
+    await type('João');
+    shown.state.way = {waiting: [], refused: []};
+    shown.put({'custom:photos': [photo(1)]});
+    await act(async () => { filesChanged(); });
+    await settle();
+    expect(named('Photo 1 of 1')).toBeDefined();
+    await press('Save signature');
+    expect(shown.files.sign.mock.calls[0]?.[1]).toMatchObject({shownVersion: 3});
+  });
+
+  /** What was drawn last on the canvas, as points. */
+  const pen = () => {
+    let points: [number, number][] = [];
+    const context = new Proxy({}, {get: (_, name) => name === 'clearRect' ? () => { points = []; } : name === 'moveTo' || name === 'lineTo' ? (x: number, y: number) => { points.push([x, y]); } : () => undefined, set: () => true});
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as never);
+    return () => points;
+  };
+
+  it('is signed with one finger: a palm beside it draws nothing', async () => {
+    const points = pen();
+    await show(world());
+    await press('Get signature');
+    await act(async () => { drawing('pointerdown', 10); drawing('pointerdown', 200, 2); drawing('pointermove', 60); drawing('pointermove', 250, 2); drawing('pointerup', 250, 2); drawing('pointermove', 70); drawing('pointerup', 70); });
+    expect(points().map(([x]) => x)).toEqual([10, 60, 70]);
+  });
+
+  it('keeps the signature in its shape when the phone turns', async () => {
+    const points = pen();
+    let turned: () => void = () => undefined;
+    vi.stubGlobal('ResizeObserver', class { constructor(tell: () => void) { turned = tell; } observe() {} disconnect() {} });
+    const size = {width: 300, height: 200};
+    vi.spyOn(HTMLCanvasElement.prototype, 'clientWidth', 'get').mockImplementation(() => size.width);
+    vi.spyOn(HTMLCanvasElement.prototype, 'clientHeight', 'get').mockImplementation(() => size.height);
+    await show(world());
+    await press('Get signature');
+    await mark();
+    expect(points()).toEqual([[10, 20], [60, 20]]);
+    Object.assign(size, {width: 600, height: 100});
+    await act(async () => { turned(); });
+    expect(points()).toEqual([[5, 10], [30, 10]]);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('what changed since another signature', () => {
+  it('is not said of this one', async () => {
+    const shown = world({'custom:signature': signed});
+    shown.files.changes.mockResolvedValue({signature: id(8), fields: ['custom:notes'], unrecorded: true});
+    await show(shown);
+    expect(text()).not.toContain('Changed after signing');
+    expect(text()).not.toContain('No history was kept');
   });
 });

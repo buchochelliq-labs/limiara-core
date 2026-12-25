@@ -1,29 +1,36 @@
-import {useContext, useState} from 'react';
+import {useContext, useLayoutEffect, useRef, useState} from 'react';
 import {Alert, Button} from '../../components/ui';
 import {useT} from '../../i18n';
 import {FilesContext} from './context';
 import {momentText} from './names';
 import {problemText} from './problems';
-import {filesChanged, useOnTheirWay} from './useOnTheirWay';
+import {useSettled} from './taps';
+import {filesChanged, isToldHere, useOnTheirWay} from './useOnTheirWay';
 import './files.css';
 
 /**
- * On every page: an image the app held, to save once the phone was unlocked,
- * that turned out not to be possible to save. Nobody was there to hear it
- * then, so it stays until the member hides it.
+ * On every page: an image that was lost while nobody was there to hear it, as
+ * one the app held until the phone was unlocked, or a photo whose page had
+ * gone. It stays until the member hides it.
  */
 export default function RefusedImages({routeOf, onNavigate}: {routeOf: (object: string, record: string) => string; onNavigate: (route: string) => void}) {
   const t = useT();
   const files = useContext(FilesContext);
-  const {refused} = useOnTheirWay(files);
+  const refused = useOnTheirWay(files).refused.filter(one => !isToldHere(one));
   const [busy, setBusy] = useState(false);
+  const hiding = useRef(false);
+  // Hiding one moves the next under the finger: that one takes a press of its own.
+  const taps = useSettled();
+  const shown = refused.map(one => one.file).join();
+  useLayoutEffect(taps.restart, [taps, shown]);
   const [failed, setFailed] = useState(false);
   if (!files || refused.length === 0) return null;
   const hide = async (file: string) => {
-    if (busy) return;
+    if (hiding.current || !taps.settled()) return;
+    hiding.current = true;
     setBusy(true);
     setFailed(false);
-    try { await files.seen(file); } catch { setFailed(true); } finally { setBusy(false); }
+    try { await files.seen(file); } catch { setFailed(true); } finally { hiding.current = false; setBusy(false); }
     filesChanged();
   };
   return <div className="refused-images">

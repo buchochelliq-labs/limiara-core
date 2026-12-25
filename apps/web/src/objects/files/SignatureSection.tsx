@@ -12,6 +12,7 @@ import type {FileSectionProps} from './PhotosSection';
 import {isDamage, refusalText} from './problems';
 import {removeSignature} from './save';
 import {SignScreen} from './SignScreen';
+import {useFocusHome} from './taps';
 import {filesChanged, useOnTheirWay} from './useOnTheirWay';
 
 /** The signature a record's field holds: who signed and when, what changed since, and getting one (ADR 0055 §8). */
@@ -23,11 +24,13 @@ export function SignatureSection({files, client, object, record, field, canEdit,
 }) {
   const t = useT();
   const headingId = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const pressed = useFocusHome(heading);
   const covered = useContext(FilesLockedContext);
   const place: FilePlace = {object: object.apiName, record: record.id, field: field.apiName};
   const signature = signatureOf(record.values[field.apiName]);
   /** The record as it was on the screen when the space to sign was opened, and the signature it then had. */
-  const [signing, setSigning] = useState<{version: number; replaces: string | null; title: string; date?: string} | null>(null);
+  const [signing, setSigning] = useState<{version: number; replaces: string | null; title: string; date?: string; opener: Element | null} | null>(null);
   const [asking, setAsking] = useState<{act: 'replace' | 'remove'; signature: Signature; opener: Element | null} | null>(null);
   const [said, setSaid] = useState<MessageId | null>(null);
   const [refused, setRefused] = useState<MessageId | null>(null);
@@ -40,7 +43,7 @@ export function SignatureSection({files, client, object, record, field, canEdit,
     before.current = waiting;
   }, [waiting]);
 
-  const sign = (replaces: string | null) => { setSaid(null); setRefused(null); setSigning({version: record.version, replaces, title: record.name, date}); };
+  const sign = (replaces: string | null, opener: Element | null) => { pressed.current = opener; setSaid(null); setRefused(null); setSigning({version: record.version, replaces, title: record.name, date, opener}); };
   const save = async (image: string, signer: string): Promise<MessageId | null> => {
     if (!signing) return null;
     try {
@@ -69,7 +72,7 @@ export function SignatureSection({files, client, object, record, field, canEdit,
   const signer = signature?.signer ?? '';
 
   return <section className="object-section file-section" aria-labelledby={headingId}>
-    <h2 id={headingId}>{field.label}</h2>
+    <h2 ref={heading} id={headingId} tabIndex={-1}>{field.label}</h2>
     {signature
       ? <SignatureCard files={files} signature={signature} address={files.address(place, signature.id)} />
       : <p className="object-value--empty"><span aria-hidden="true">{t('files.signature.empty')}</span><span className="sr-only">{t.accessibleName('files.signature.empty_name', {field: field.label})}</span></p>}
@@ -85,14 +88,14 @@ export function SignatureSection({files, client, object, record, field, canEdit,
           <Button variant="secondary" size="small" aria-haspopup="dialog" aria-label={t.accessibleName('files.signature.replace_name', {signer})} onClick={event => setAsking({act: 'replace', signature, opener: event.currentTarget})}>{t('files.signature.replace')}</Button>
           <Button variant="quiet" size="small" aria-haspopup="dialog" aria-label={t.accessibleName('files.signature.remove_name', {signer})} onClick={event => setAsking({act: 'remove', signature, opener: event.currentTarget})}>{t('files.signature.remove')}</Button>
         </>
-        : <Button variant="secondary" aria-haspopup="dialog" onClick={() => sign(null)}>{t('files.signature.get')}</Button>}
+        : <Button key="get" variant="secondary" aria-haspopup="dialog" onClick={event => sign(null, event.currentTarget)}>{t('files.signature.get')}</Button>}
     </div>}
     {canEdit && <EarlierSignatures files={files} place={place} version={record.version} />}
     {asking && <Question title={t(asking.act === 'replace' ? 'files.signature.replace_title' : 'files.signature.remove_title')} confirm={t(asking.act === 'replace' ? 'files.signature.replace_confirm' : 'files.signature.remove_confirm')} opener={asking.opener} onCancel={() => setAsking(null)}
-      onConfirm={() => { setAsking(null); if (asking.act === 'replace') sign(asking.signature.id); else void remove(asking.signature.id); }}>
+      onConfirm={() => { setAsking(null); if (asking.act === 'replace') sign(asking.signature.id, asking.opener); else { pressed.current = asking.opener; void remove(asking.signature.id); } }}>
       <p>{t.rich(asking.act === 'replace' ? 'files.signature.replace_body' : 'files.signature.remove_body', {signer: quote(asking.signature.signer)})}</p>
     </Question>}
-    {signing && <SignScreen label={field.label} back={object.label} title={signing.title} date={signing.date} onSave={save} onClose={() => setSigning(null)} />}
+    {signing && <SignScreen opener={signing.opener} home={heading} label={field.label} back={object.label} title={signing.title} date={signing.date} onSave={save} onClose={() => setSigning(null)} />}
   </section>;
 }
 

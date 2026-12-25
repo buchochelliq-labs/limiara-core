@@ -1,11 +1,43 @@
 import {useContext, useEffect, useState} from 'react';
 import {FEATURES_CHANGED_EVENT} from '../../device/DeviceGate';
 import {FilesLockedContext} from '../../shell/FilesLocked';
-import type {FilesClient, FilesOnTheirWay} from './client';
+import type {FilePlace, FilesClient, FilesOnTheirWay} from './client';
 
 /** Sent on the window when an image was handed to the app, or a refusal was seen: who shows them asks again. */
 export const FILES_CHANGED_EVENT = 'limiara:files-changed';
 export const filesChanged = () => { window.dispatchEvent(new Event(FILES_CHANGED_EVENT)); };
+
+/** The fields whose photos are being added on a page that is still there: it tells what is lost itself. */
+const heard = new Map<string, number>();
+/** What a page has told of already, whether or not the app could be told so. */
+const told = new Set<string>();
+const keyOf = ({object, record, field}: FilePlace) => JSON.stringify([object, record, field]);
+
+/** Says that a page waits for photos being added to `place`; the answer ends that. */
+export function hear(place: FilePlace): () => void {
+  const key = keyOf(place);
+  heard.set(key, (heard.get(key) ?? 0) + 1);
+  let over = false;
+  return () => {
+    if (over) return;
+    over = true;
+    const left = (heard.get(key) ?? 1) - 1;
+    if (left > 0) heard.set(key, left); else heard.delete(key);
+  };
+}
+
+/** The page tells the member of these lost photos, so the notice does not. */
+export function toldHere(files: FilesClient, lost: readonly (string | null)[]): void {
+  for (const file of lost) {
+    if (!file) continue;
+    told.add(file);
+    // It would be told of again only by a page opened anew.
+    void files.seen(file).catch(() => undefined);
+  }
+}
+
+/** Whether a page tells the member of this lost image, so that the notice need not. */
+export const isToldHere = (one: FilesOnTheirWay['refused'][number]) => told.has(one.file) || (one.kind === 'photo' && heard.has(keyOf(one)));
 
 /** How often the page asks while an image is on its way, and otherwise. */
 export const WAITING_LOOK_MS = 3_000;

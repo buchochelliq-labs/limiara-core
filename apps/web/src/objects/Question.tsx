@@ -4,7 +4,7 @@ import {useT} from '../i18n';
 import {FilesLockedContext} from '../shell/FilesLocked';
 
 /** How long taps count for nothing after the question appears: the second of two may be on its way. */
-const SETTLE_MS = 600;
+export const SETTLE_MS = 600;
 
 /** The history entry of a question that has just gone, to be taken back unless it comes again at once. */
 let leaving: number | undefined;
@@ -17,10 +17,12 @@ let leaving: number | undefined;
  * While the phone's files are locked it does not open, and the answer is no;
  * one that was open waits under their cover.
  */
-export function Question({title, confirm, opener, onConfirm, onCancel, children}: {
+export function Question({title, confirm, cancel, opener, onConfirm, onCancel, children}: {
   title: ReactNode;
   /** The act and how much of it. */
   confirm: string;
+  /** What not doing it is called, when that says more than "Cancel". */
+  cancel?: string;
   opener: Element | null;
   onConfirm: () => void;
   onCancel: () => void;
@@ -92,7 +94,7 @@ export function Question({title, confirm, opener, onConfirm, onCancel, children}
       <div ref={body} id={bodyId} className="ui-question__body" tabIndex={scrolls ? 0 : undefined}>{children}</div>
       <div ref={answers} className="ui-question__answers">
         <Button type="button" variant="danger" onClick={() => { if (settled()) answer(onConfirm); }}>{confirm}</Button>
-        <Button type="button" variant="secondary" onClick={() => { if (settled()) answer(onCancel); }}>{t('common.cancel')}</Button>
+        <Button type="button" variant="secondary" onClick={() => { if (settled()) answer(onCancel); }}>{cancel ?? t('common.cancel')}</Button>
       </div>
     </div>
   </dialog>;

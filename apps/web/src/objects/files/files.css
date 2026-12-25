@@ -1,7 +1,9 @@
 /* A record's photos and signature (ADR 0055 §7), as on the approved screens. */
 .file-section > h2 { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 var(--space-4); overflow-wrap: anywhere; }
 .file-section__count { color: var(--text-muted); font-size: var(--text-md); font-weight: 400; }
-.file-section__said:empty { display: none; }
+/* Always there, so that what it says next is read out; empty, it takes no room. */
+.file-section__said:empty { position: absolute; }
+.file-section > h2:focus { outline: none; }
 .file-section__said p, .refused-images p { margin: 0; }
 .file-section .ui-alert__body, .refused-images .ui-alert__body, .photo-viewer .ui-alert__body { display: grid; gap: var(--space-2); justify-items: start; }
 .file-section .ui-alert__body p, .photo-viewer .ui-alert__body p, .sign-screen .ui-alert__body p { margin: 0; }
@@ -11,6 +13,8 @@
 /* Side by side while their words fit, one above the other with large text. */
 .file-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
 .file-actions > .ui-button { flex: 1 1 auto; min-height: var(--target-min); min-width: var(--target-min); max-inline-size: 100%; padding-block: var(--space-2); line-height: 1.2; white-space: normal; }
+
+.file-actions > .ui-button[aria-disabled="true"] { color: var(--text-disabled); border-color: var(--border-subtle); background: var(--surface-disabled); cursor: default; transform: none; opacity: .82; }
 
 /* A long press neither saves the picture elsewhere nor drags it. */
 .file-image { display: block; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }

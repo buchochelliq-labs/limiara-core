@@ -19,8 +19,8 @@ export type FileOnItsWay = FilePlace & {file: string; kind: 'photo' | 'signature
 export type RefusedFile = FileOnItsWay & {code: string};
 export type FilesOnTheirWay = {waiting: FileOnItsWay[]; refused: RefusedFile[]};
 export type Offered = {camera: boolean; library: boolean};
-/** What became of what was taken or chosen: `kept` is saved later, and `problems` has a code for each that is gone. */
-export type Added = {cancelled: boolean; added: number; kept: number; problems: string[]};
+/** What became of what was taken or chosen: `kept` is saved later, and `problems` has a code for each that is gone, and the id the app tells of it by. */
+export type Added = {cancelled: boolean; added: number; kept: number; problems: {code: string; file: string | null}[]};
 
 /** A refusal, by its stable code; `kept` when the app holds the image and saves it itself. */
 export class FileProblem extends Error {
@@ -145,7 +145,7 @@ export function createFilesClient(workspaceId: string, fetcher: typeof fetch = (
     },
     async add(place, from) {
       const answer = data(await request(photosPath, {method: 'POST', json: {...place, from}}));
-      return {cancelled: answer.cancelled === true, added: list(answer.added).length, kept: list(answer.kept).length, problems: list(answer.not_added).map(one => text(data(one).code) ?? '')};
+      return {cancelled: answer.cancelled === true, added: list(answer.added).length, kept: list(answer.kept).length, problems: list(answer.not_added).map(one => ({code: text(data(one).code) ?? '', file: id(data(one).file)}))};
     },
     async onTheirWay(signal) {
       const from = data(await request(filesPath, {signal}));

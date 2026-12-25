@@ -4,6 +4,7 @@ import {FileProblem} from './client';
 
 const messages: Record<string, MessageId> = {
   'photos.denied': 'files.problem.camera_denied',
+  'photos.restricted': 'files.problem.camera_restricted',
   'photos.unavailable': 'files.problem.no_camera',
   'photos.busy': 'files.problem.busy',
   'photos.not_fetched': 'files.problem.not_fetched',

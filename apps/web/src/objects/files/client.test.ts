@@ -55,8 +55,8 @@ it('tells a refusal by its most telling code, and whether the app kept the image
 });
 
 it('asks the shell for photos by place alone and counts what became of them', async () => {
-  const {files, fetcher} = client(answer({cancelled: false, added: [one], kept: [two], not_added: [{code: 'photos.too_large'}, {}]}));
-  expect(await files.add(place, 'camera')).toEqual({cancelled: false, added: 1, kept: 1, problems: ['photos.too_large', '']});
+  const {files, fetcher} = client(answer({cancelled: false, added: [one], kept: [two], not_added: [{code: 'photos.too_large', file: one}, {}]}));
+  expect(await files.add(place, 'camera')).toEqual({cancelled: false, added: 1, kept: 1, problems: [{code: 'photos.too_large', file: one}, {code: '', file: null}]});
   expect(sent(fetcher)).toMatchObject({url: '/api/device/photos', method: 'POST', body: {...place, from: 'camera'}});
 });
 
