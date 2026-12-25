@@ -84,8 +84,8 @@ xcodegen generate --spec apps/device-shell/ui-tests/project.yml --project "$root
 windows() { echo "WINDOWS $name $1"; ask scratch.cmd windows; }
 typed() { launch; shot "$1-0-signin"; windows "$1 at sign-in"; ask scratch.cmd typing; sleep 2; windows "$1 after typing"; shot "$1-1-typed"; open; windows "$1 workspace open"; shot "$1-2-open"; }
 if device now "$now" "$newest"; then
-  touch "$box/scratch-old"; ui theme-before
-  mv "$box/scratch-old" "$box/scratch-off"; ui theme-after
+  ui photos
+
 fi
 xcrun simctl shutdown "$sim"
 kill "$server"
