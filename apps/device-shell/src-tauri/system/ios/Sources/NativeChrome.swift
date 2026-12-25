@@ -16,7 +16,7 @@ class AppearanceArgs: Decodable {
     let dark: ChromeColours
 }
 
-/// The app's windows follow the member's theme: the light or dark style
+/// The app's own window follows the member's theme: the light or dark style
 /// (the status bar, the keyboard and system sheets), the background behind
 /// the page, so nothing flashes white before it paints, and the accent of
 /// system sheets. The page draws everything else.
@@ -49,8 +49,7 @@ enum NativeChrome {
         }
     }
 
-    /// Applies `args`: the style and the accent to every window, the canvas
-    /// only behind the page. Main thread only.
+    /// Applies `args` to the windows that hold the page. Main thread only.
     static func apply(_ args: AppearanceArgs) -> Bool {
         guard let style = style(args.mode),
             let lightCanvas = colour(args.light.canvas),
@@ -64,15 +63,15 @@ enum NativeChrome {
             .compactMap { $0 as? UIWindowScene }
             .flatMap { $0.windows }
         for window in windows {
-            window.overrideUserInterfaceStyle = style
-            window.tintColor = primary
-            // iOS puts windows of its own over the app's, clear and as large
-            // as the screen, as for the keyboard. Painted, one hides the whole
-            // app. The root view is asked, not the window: while a full-screen
-            // sheet is up, the page is in no window.
+            // The others are iOS's own, left alone: some are clear and lie
+            // over the whole app, and painted one hides all of it. The root
+            // view is asked, not the window: while a full-screen sheet is
+            // up, the page is in no window.
             guard let root = window.rootViewController?.viewIfLoaded else { continue }
             let pages = webViews(in: root)
             if pages.isEmpty { continue }
+            window.overrideUserInterfaceStyle = style
+            window.tintColor = primary
             window.backgroundColor = canvas
             for webView in pages {
                 // Transparent until the page paints, so the window's canvas
