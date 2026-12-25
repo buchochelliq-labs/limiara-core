@@ -98,9 +98,9 @@ pub struct Report {
     pub mutations_in_a: i64,
 }
 
-const ADMIN_PERMISSIONS: [&str; 2] = [OBJECTS_MANAGE_PERMISSION, RECORDS_MODIFY_ALL_PERMISSION];
+pub const ADMIN_PERMISSIONS: [&str; 2] = [OBJECTS_MANAGE_PERMISSION, RECORDS_MODIFY_ALL_PERMISSION];
 
-fn caller(tenant: Uuid, user: Uuid, permissions: &[&str], roles: &[Uuid]) -> ObjectCaller {
+pub fn caller(tenant: Uuid, user: Uuid, permissions: &[&str], roles: &[Uuid]) -> ObjectCaller {
     ObjectCaller::new(
         tenant,
         user,
@@ -138,11 +138,11 @@ where
     }
 }
 
-fn service(store: &Arc<dyn ObjectStore>, caller: ObjectCaller) -> ObjectService {
+pub fn service(store: &Arc<dyn ObjectStore>, caller: ObjectCaller) -> ObjectService {
     ObjectService::new(store.clone(), caller)
 }
 
-fn context() -> MutationContext {
+pub fn context() -> MutationContext {
     MutationContext::new(Uuid::now_v7())
 }
 
@@ -150,7 +150,7 @@ fn body(value: Value) -> Map<String, Value> {
     value.as_object().cloned().expect("object body")
 }
 
-fn object(name: &str, label: &str) -> CreateObject {
+pub fn object(name: &str, label: &str) -> CreateObject {
     CreateObject {
         name: name.into(),
         label: label.into(),
@@ -166,7 +166,7 @@ fn object(name: &str, label: &str) -> CreateObject {
     }
 }
 
-fn field(name: &str, kind: FieldType) -> CreateField {
+pub fn field(name: &str, kind: FieldType) -> CreateField {
     CreateField {
         name: name.into(),
         label: name.replace('_', " "),
@@ -211,7 +211,7 @@ fn option(value: &str, default: bool) -> PicklistOption {
     }
 }
 
-fn codes(error: &ObjectError) -> Vec<&'static str> {
+pub fn codes(error: &ObjectError) -> Vec<&'static str> {
     match error {
         ObjectError::Validation(issues) => issues.iter().map(|issue| issue.code).collect(),
         _ => Vec::new(),
@@ -1362,6 +1362,14 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant_a: Uuid, tenant_b: Uuid) ->
         .map(|(kind, field)| (*kind, field.clone()))
         .collect::<Vec<_>>(),
         "newest first; untracked fields are not kept"
+    );
+    assert_eq!(
+        page.entries
+            .iter()
+            .map(|entry| entry.version)
+            .collect::<Vec<_>>(),
+        [Some(5), Some(4), Some(3), Some(2), Some(2), Some(1)],
+        "each entry says which version of the record it made (ADR 0055 §8)"
     );
     let priority_change = &page.entries[3];
     assert_eq!(

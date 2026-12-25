@@ -128,6 +128,14 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         history.entries.is_empty(),
         "the object tracks no history; activity is kept all the same"
     );
+    // What changed that no history tells is kept beside the entry, by name
+    // (ADR 0055 §8), and never answered with it.
+    let mut tx = store.begin_read(tenant).await.expect("read");
+    for (after, fields) in [(1, vec!["custom:note".to_owned()]), (2, Vec::new())] {
+        let told = tx.unrecorded_after(created.id, after).await.expect("told");
+        assert_eq!(told, Some(fields.into_iter().collect()), "after {after}");
+    }
+    drop(tx);
 
     // --- Paging -------------------------------------------------------------
     let first = admin
@@ -225,6 +233,14 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .expect("account again");
     assert_eq!(recounted.values.get("custom:lines"), Some(&json!(1)));
     assert!(recounted.version > account.version, "the count moved it");
+    // No history tells of a roll-up (ADR 0055 §8).
+    let mut tx = store.begin_read(tenant).await.expect("read");
+    let told = tx.unrecorded_after(account.id, account.version).await;
+    assert_eq!(
+        told.expect("told"),
+        Some(["custom:lines".to_owned()].into())
+    );
+    drop(tx);
     let entries = activity(&admin, "custom:account", &account.public_id).await;
     assert_eq!(
         entries
@@ -307,6 +323,11 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert!(entries
         .iter()
         .all(|entry| { entry.source.map(|source| source.kind) == Some(SourceKind::System) }));
+    // Nobody knows what those left out of history.
+    let mut tx = store.begin_read(tenant).await.expect("read");
+    let told = tx.unrecorded_after(record.id, 0).await.expect("told");
+    assert_eq!(told, None);
+    drop(tx);
     // A version the record never had is refused.
     for version in [0, 4] {
         let refused = migrator

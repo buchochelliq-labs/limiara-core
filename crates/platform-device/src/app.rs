@@ -810,6 +810,8 @@ pub struct Controller {
     local_files: Arc<SqliteTenantDatabases>,
     /// Deletes the files the open local workspace no longer holds.
     file_sweep: crate::file_sweep::FileSweep,
+    /// Keeps the images on their way to its records.
+    file_saves: Arc<crate::file_saves::FileSaves>,
     /// Counts sign-in attempts, so a finished or cancelled one cannot
     /// reset what came after it.
     sign_in_attempt: AtomicU64,
@@ -1020,6 +1022,7 @@ impl Controller {
         // but not to be kept.
         let backup_scratch = backup_scratch(&directory);
         let _ = std::fs::remove_dir_all(&backup_scratch);
+        let changed_since_backup = Arc::new(std::sync::atomic::AtomicBool::default());
         let local_files = Arc::new(
             SqliteTenantDatabases::new(
                 directory.join(LOCAL_DIRECTORY),
@@ -1053,7 +1056,10 @@ impl Controller {
             file_sweep: Default::default(),
             sign_in_attempt: AtomicU64::new(0),
             marks: std::sync::OnceLock::new(),
-            changed_since_backup: Default::default(),
+            file_saves: Arc::new(crate::file_saves::FileSaves::new(
+                changed_since_backup.clone(),
+            )),
+            changed_since_backup,
             recent_local_missed: std::sync::atomic::AtomicBool::new(false),
             forward: tokio::sync::Mutex::new(()),
             local_objectless_plugins: Arc::default(),
@@ -1098,6 +1104,12 @@ impl Controller {
     /// it an iPhone keeps no files.
     pub fn set_file_protection(&self, protection: Arc<dyn crate::FileProtection>) {
         self.local_files.files().set_protection(protection);
+    }
+
+    /// What makes a signature sent by the page safe to store (ADR 0055 §6).
+    /// Set once; without it none is taken.
+    pub fn set_signature_images(&self, images: Arc<dyn crate::SignatureImages>) {
+        self.file_saves.set_signature_images(images);
     }
 
     /// The wall clock local workspaces read for the times of their changes
@@ -3224,6 +3236,8 @@ impl Controller {
         self.local.maps().ask();
         // The hours the phone slept did not count towards the next pass.
         self.removal_ask.notify_one();
+        // An image the lock kept from being saved is saved now.
+        self.file_saves.retry();
         // The lock may have left files that no key opens.
         self.file_sweep.ask();
     }
@@ -3385,14 +3399,16 @@ impl Controller {
         {
             tracing::warn!(error = %error, "carried plugins not upgraded");
         }
+        let record_files = platform_objects::record_files::RecordFiles::new(
+            store.clone(),
+            Arc::new(files.files().clone()),
+            workspace.id,
+        );
         self.file_sweep.start(
             workspace.id,
-            platform_objects::record_files::RecordFiles::new(
-                store.clone(),
-                Arc::new(files.files().clone()),
-                workspace.id,
-            ),
+            record_files.clone(),
             self.services.backup_keys.clone(),
+            self.file_saves.clone(),
         );
         let host = DeviceHost::standalone_with_clock(
             store,
@@ -3409,11 +3425,17 @@ impl Controller {
         );
         *open = Some((workspace.id, files));
         self.changed_since_backup.store(false, Ordering::SeqCst);
+        // After that, since an image that waited is a change.
+        self.file_saves.open(workspace.id, record_files.clone());
         if let Ok(mut enabled) = self.local_objectless_plugins.write() {
             enabled.clone_from(&workspace.enabled_plugins);
         }
         let host = host
             .with_objectless_plugins(self.local_objectless_plugins.clone())
+            .with_files(crate::file_saves::WorkspaceFiles {
+                saves: self.file_saves.clone(),
+                files: record_files,
+            })
             .with_closing(crate::Closing {
                 waiting: self.local_closing.clone(),
                 changed: self.changed_since_backup.clone(),
@@ -3581,6 +3603,7 @@ impl Controller {
         self.local.activity().drained().await;
         self.local.reminders().drained().await;
         self.local.maps().drained().await;
+        self.file_saves.close().await;
         self.file_sweep.stop().await;
         files.close_all().await;
         self.signed_out(None);
@@ -3617,6 +3640,7 @@ impl Controller {
             .wipe(id)
             .await
             .map_err(|error| LocalError::Storage(error.to_string()))?;
+        self.file_saves.forget(id);
         // Its backups then need their recovery key to be restored, on
         // this device and the member's others. Removing a key that was
         // never shared is not an error.

@@ -38,6 +38,8 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# Fields that hold files, which only tests may create (ADR 0055, slice 2).
+platform-objects = { workspace = true, features = ["file-fields"] }
 plugin-contract.workspace = true
 tempfile = "3"
 sqlx.workspace = true

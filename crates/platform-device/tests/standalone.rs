@@ -963,6 +963,41 @@ const ROUTES: &[(&str, &str, bool)] = &[
     ),
     (
         "POST",
+        "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/files/:field",
+        true,
+    ),
+    (
+        "GET",
+        "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/files/:field/changes",
+        true,
+    ),
+    (
+        "GET",
+        "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/files/:field/removed",
+        true,
+    ),
+    (
+        "GET",
+        "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/files/:field/removed/:file",
+        true,
+    ),
+    (
+        "DELETE",
+        "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/files/:field/removed/:file",
+        true,
+    ),
+    (
+        "POST",
+        "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/files/:field/removed/:file/restore",
+        true,
+    ),
+    (
+        "GET",
+        "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/files/:field/:file",
+        true,
+    ),
+    (
+        "POST",
         "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/undelete",
         true,
     ),
