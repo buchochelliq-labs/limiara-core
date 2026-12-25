@@ -11,9 +11,12 @@
 //!   readable export (a zip of spreadsheets) and hands it to the sheet.
 //! - `POST /api/device/local/recovery-key`: after the owner check, makes
 //!   the backup key, or a new one, and answers its recovery key, once.
+//!   With automatic backups on, one is made under the new key at once.
 //! - `POST /api/device/local/restore` with `{"recovery_key"?, "retry"?}`:
 //!   the system's file picker gives a copy of a backup, which is
-//!   restored. When the device has no key for it, the copy is kept until
+//!   restored; the answer names the features that are off after it, as
+//!   no backup holds them. When the device has no key for it, the copy is
+//!   kept until
 //!   a recovery key is sent with `"retry": true`, another file is picked,
 //!   or `DELETE` forgets it.
 //!
@@ -326,6 +329,8 @@ impl LocalRoutes<'_> {
         }
         match self.controller.new_recovery_key().await {
             Ok(recovery_key) => {
+                // The last automatic backup needs the earlier key now.
+                self.shell.back_up_after_change();
                 crate::json_response(StatusCode::OK, &json!({ "recovery_key": recovery_key }))
             }
             Err(error) => local_problem(&error),

@@ -99,6 +99,14 @@ pub struct AutoBackup {
     pub pending: bool,
 }
 
+impl AutoBackup {
+    /// When the last one was made, as of `now`. A date still to come, kept
+    /// while the device's clock was ahead, is none.
+    pub fn last_backup_by(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        self.last_backup_at.filter(|at| *at <= now)
+    }
+}
+
 /// An automatic backup that failed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackupFailure {
@@ -167,18 +175,18 @@ pub fn due(trigger: BackupTrigger, auto: &AutoBackup, changed: bool, now: DateTi
     }
     // Never backed up, or the last attempt failed: what it held is still
     // to be backed up, even after a restart forgot the change.
-    let changed =
-        changed || auto.pending || auto.last_backup_at.is_none() || auto.failure.is_some();
+    let last = auto.last_backup_by(now);
+    let changed = changed || auto.pending || last.is_none() || auto.failure.is_some();
     match trigger {
         BackupTrigger::Chosen => true,
         BackupTrigger::Closing | BackupTrigger::Background => changed,
         BackupTrigger::Changed => {
             changed
-                && auto.last_backup_at.is_none_or(|last| now - last >= DAILY)
+                && last.is_none_or(|last| now - last >= DAILY)
                 && auto
                     .failure
                     .as_ref()
-                    .is_none_or(|failure| now - failure.at >= RETRY_AFTER)
+                    .is_none_or(|failure| failure.at > now || now - failure.at >= RETRY_AFTER)
         }
     }
 }
@@ -268,7 +276,7 @@ impl From<&AutoBackup> for BackupStatus {
         Self {
             on: auto.folder.is_some(),
             folder_name: auto.folder.as_ref().map(|folder| folder.name.clone()),
-            last_backup_at: auto.last_backup_at,
+            last_backup_at: auto.last_backup_by(Utc::now()),
             failure: auto.failure.as_ref().map(|failure| StatusFailure {
                 at: failure.at,
                 code: failure.problem.code(),

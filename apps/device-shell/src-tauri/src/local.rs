@@ -238,6 +238,7 @@ impl LocalRoutes<'_> {
                     "created_at": local.created_at,
                     "opened_at": local.opened_at,
                     "last_backup_at": local.last_backup_at(),
+                    "last_backup_earlier_key": local.last_backup_needs_earlier_key(),
                 })
             })
             .collect();

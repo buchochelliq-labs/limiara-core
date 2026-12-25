@@ -227,17 +227,46 @@ pub struct LocalWorkspace {
     /// manifest, which says when it was made itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exported_at: Option<DateTime<Utc>>,
+    /// Whether its last backup was made under an earlier recovery key than
+    /// its current one, so only that earlier key restores it. A fact, and
+    /// nothing about either key. Not in a backup's manifest.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub last_backup_earlier_key: bool,
 }
 
 impl LocalWorkspace {
     /// When its last backup was made, automatic or by hand; `None` when
-    /// this device knows of none.
+    /// this device knows of none. A date still to come, kept while the
+    /// device's clock was ahead, is none: it would hide every later backup.
     pub fn last_backup_at(&self) -> Option<DateTime<Utc>> {
+        let now = Utc::now();
         let automatic = self
             .auto_backup
             .as_ref()
-            .and_then(|auto| auto.last_backup_at);
-        automatic.max(self.exported_at)
+            .and_then(|auto| auto.last_backup_by(now));
+        automatic.max(self.exported_at.filter(|at| *at <= now))
+    }
+
+    /// Whether the last backup this device knows of needs an earlier
+    /// recovery key than the workspace's current one.
+    pub fn last_backup_needs_earlier_key(&self) -> bool {
+        self.last_backup_earlier_key && self.last_backup_at().is_some()
+    }
+
+    /// Keeps which key the last backup needs, as a backup made at `made_at`
+    /// under the key `key_id` is kept. One older than the last one known
+    /// changes nothing, nor does a current key that could not be read.
+    fn note_backup_key(
+        &mut self,
+        made_at: DateTime<Utc>,
+        key_id: &str,
+        current: Option<&crate::backup::StoredBackupKey>,
+    ) {
+        if let Some(current) = current {
+            if self.last_backup_at().is_none_or(|last| last <= made_at) {
+                self.last_backup_earlier_key = current.key.id != key_id;
+            }
+        }
     }
 }
 
@@ -946,6 +975,18 @@ struct FolderCopy {
     path: PathBuf,
     name: String,
     set_id: String,
+    key_id: String,
+}
+
+/// Changes the entry's automatic backups, answering them as changed.
+fn change_auto(
+    entry: &mut LocalWorkspace,
+    change: impl FnOnce(&mut crate::auto_backup::AutoBackup),
+) -> crate::auto_backup::AutoBackup {
+    let mut auto = entry.auto_backup.take().unwrap_or_default();
+    change(&mut auto);
+    entry.auto_backup = (auto != crate::auto_backup::AutoBackup::default()).then(|| auto.clone());
+    auto
 }
 
 /// How often the open local workspace's clock is checked and its recycle
@@ -3063,6 +3104,7 @@ impl Controller {
             activity: None,
             reminders: None,
             exported_at: None,
+            last_backup_earlier_key: false,
         };
         // The key first: a workspace in the list always had one made.
         self.services
@@ -3706,8 +3748,9 @@ impl Controller {
 
     /// Makes a new recovery key for the open local workspace and returns
     /// it, to be shown once. Later backups use the new key; earlier ones
-    /// still need the old recovery key. The shell asks for the device's
-    /// owner check first.
+    /// still need the old recovery key, and the workspace's entry keeps
+    /// that the last one does. The shell asks for the device's owner check
+    /// first.
     ///
     /// When the workspace's key is in the store the member's other devices
     /// share, the new key replaces it there before it replaces the device's
@@ -3733,22 +3776,58 @@ impl Controller {
         let recovery = crate::backup::RecoveryKey::generate().map_err(storage)?;
         let stored = crate::backup::StoredBackupKey::new(recovery.backup_key().map_err(storage)?)
             .map_err(storage)?;
-        if let Some((shared, old)) = &shared {
+        // Before the key itself: a key replaced without it would leave the
+        // member thinking that their new key restores the last backup.
+        let noted = workspace.last_backup_at().is_some() && !workspace.last_backup_earlier_key;
+        if noted {
+            self.set_last_backup_earlier_key(workspace.id, true).await?;
+        }
+        let replaced = self
+            .replace_backup_key(workspace.id, &stored, shared.as_ref())
+            .await;
+        if let Err(error) = replaced {
+            if noted {
+                let _ = self.set_last_backup_earlier_key(workspace.id, false).await;
+            }
+            return Err(error);
+        }
+        Ok(recovery.display())
+    }
+
+    /// Puts `stored` in place of the workspace's backup key, in the shared
+    /// store first when the old key is there; on a failure both stores are
+    /// put back as they were, as far as they allow.
+    async fn replace_backup_key(
+        &self,
+        workspace: Uuid,
+        stored: &crate::backup::StoredBackupKey,
+        shared: Option<&(
+            Arc<dyn crate::backup::SharedBackupKeys>,
+            crate::backup::BackupKey,
+        )>,
+    ) -> Result<(), LocalError> {
+        let storage = |error: KeyError| LocalError::Storage(error.to_string());
+        if let Some((shared, old)) = shared {
             shared.put(&stored.key).await.map_err(storage)?;
             if let Err(error) = shared.remove(&old.id).await {
                 let _ = shared.remove(&stored.key.id).await;
                 return Err(storage(error));
             }
         }
-        if let Err(error) = self.services.backup_keys.put(workspace.id, &stored).await {
-            // Put back as it was, as far as the store allows.
-            if let Some((shared, old)) = &shared {
+        if let Err(error) = self.services.backup_keys.put(workspace, stored).await {
+            if let Some((shared, old)) = shared {
                 let _ = shared.put(old).await;
                 let _ = shared.remove(&stored.key.id).await;
             }
             return Err(storage(error));
         }
-        Ok(recovery.display())
+        Ok(())
+    }
+
+    async fn set_last_backup_earlier_key(&self, id: Uuid, earlier: bool) -> Result<(), LocalError> {
+        self.change_entry(id, |entry| entry.last_backup_earlier_key = earlier)
+            .await
+            .map(drop)
     }
 
     /// Whether the open local workspace's backup key is in the store the
@@ -3897,6 +3976,7 @@ impl Controller {
             recovery_key,
             workspace: workspace.id,
             made_at,
+            key_id: stored.key.id,
         })
     }
 
@@ -3905,13 +3985,30 @@ impl Controller {
     /// have been closed while the sheet was open.
     pub async fn backup_saved(&self, backup: &BackupExport) -> Result<(), LocalError> {
         let _open = self.local_open.lock().await;
-        let mut workspaces = self.read_local_list().await?;
-        let entry = workspaces
-            .iter_mut()
-            .find(|local| local.id == backup.workspace)
-            .ok_or(LocalError::NotFound)?;
-        entry.exported_at = entry.exported_at.max(Some(backup.made_at));
-        self.save_local_list(&workspaces).await
+        let current = self.current_backup_key(backup.workspace).await;
+        self.change_entry(backup.workspace, |entry| {
+            // A date still to come was kept while the clock was ahead, and
+            // would hide this backup and every later one.
+            let now = Utc::now();
+            let made_at = backup.made_at.min(now);
+            entry.exported_at = entry.exported_at.filter(|at| *at <= now);
+            if let Some(auto) = entry.auto_backup.as_mut() {
+                auto.last_backup_at = auto.last_backup_by(now);
+            }
+            entry.note_backup_key(made_at, &backup.key_id, current.as_ref());
+            entry.exported_at = entry.exported_at.max(Some(made_at));
+        })
+        .await
+        .map(drop)
+        .map_err(|error| match error {
+            LocalError::NotOpen => LocalError::NotFound,
+            other => other,
+        })
+    }
+
+    /// The workspace's backup key now, or nothing when it cannot be read.
+    async fn current_backup_key(&self, id: Uuid) -> Option<crate::backup::StoredBackupKey> {
+        self.services.backup_keys.get(id).await.ok().flatten()
     }
 
     /// Copies the workspace's file into `directory` as a backup under
@@ -3945,6 +4042,7 @@ impl Controller {
                 activity: None,
                 reminders: None,
                 exported_at: None,
+                last_backup_earlier_key: false,
                 ..workspace.clone()
             },
         };
@@ -4042,17 +4140,25 @@ impl Controller {
         id: Uuid,
         change: impl FnOnce(&mut crate::auto_backup::AutoBackup),
     ) -> Result<crate::auto_backup::AutoBackup, LocalError> {
+        self.change_entry(id, |entry| change_auto(entry, change))
+            .await
+    }
+
+    /// Changes the workspace's entry in the list and saves it, answering
+    /// what `change` did.
+    async fn change_entry<T>(
+        &self,
+        id: Uuid,
+        change: impl FnOnce(&mut LocalWorkspace) -> T,
+    ) -> Result<T, LocalError> {
         let mut workspaces = self.read_local_list().await?;
         let entry = workspaces
             .iter_mut()
             .find(|local| local.id == id)
             .ok_or(LocalError::NotOpen)?;
-        let mut auto = entry.auto_backup.take().unwrap_or_default();
-        change(&mut auto);
-        entry.auto_backup =
-            (auto != crate::auto_backup::AutoBackup::default()).then(|| auto.clone());
+        let answer = change(entry);
         self.save_local_list(&workspaces).await?;
-        Ok(auto)
+        Ok(answer)
     }
 
     /// Under `local_open`: decides whether a backup is due and, if it is,
@@ -4068,10 +4174,18 @@ impl Controller {
         let auto = workspace.auto_backup.clone().unwrap_or_default();
         let changed = self.changed_since_backup.swap(false, Ordering::SeqCst);
         let now = Utc::now();
+        // One under an earlier recovery key is none that the member's
+        // current key restores: due at once, not after a change or a day.
+        let known = crate::auto_backup::AutoBackup {
+            last_backup_at: auto
+                .last_backup_at
+                .filter(|_| !workspace.last_backup_needs_earlier_key()),
+            ..auto.clone()
+        };
         let Some(folder) = auto
             .folder
             .clone()
-            .filter(|_| crate::auto_backup::due(trigger, &auto, changed, now))
+            .filter(|_| crate::auto_backup::due(trigger, &known, changed, now))
         else {
             if changed {
                 self.changed_since_backup.store(true, Ordering::SeqCst);
@@ -4123,6 +4237,7 @@ impl Controller {
             path,
             name,
             set_id: stored.set_id,
+            key_id: stored.key.id,
         })
     }
 
@@ -4146,7 +4261,7 @@ impl Controller {
             Ok(copy) => {
                 let written = self.send_to_folder(&folder, &copy).await;
                 remove_scratch(&copy.scratch);
-                written
+                written.map(|refreshed| (refreshed, copy.key_id))
             }
             Err(problem) => Err(problem),
         };
@@ -4155,31 +4270,39 @@ impl Controller {
             // Still to be backed up.
             self.changed_since_backup.store(true, Ordering::SeqCst);
         }
+        let current = self.current_backup_key(workspace).await;
         let auto = self
-            .update_entry(workspace, |auto| {
-                // The member may have stopped backups, or chosen another
-                // folder, while this one was written.
-                let same = auto.folder.as_ref() == Some(&folder);
-                match written {
-                    Ok(refreshed) => {
-                        auto.last_backup_at = Some(now);
-                        auto.failure = None;
-                        auto.pending = false;
-                        if let (Some(bookmark), true) = (refreshed, same) {
-                            if let Some(folder) = auto.folder.as_mut() {
-                                folder.bookmark = bookmark;
-                            }
-                        }
-                    }
-                    Err(problem) => {
-                        if same {
-                            auto.failure = Some(BackupFailure { at: now, problem });
-                            if problem.stops() {
-                                auto.folder = None;
-                            }
-                        }
-                    }
+            .change_entry(workspace, |entry| {
+                // The member may have made a new recovery key while this one
+                // was written.
+                if let Ok((_, key_id)) = &written {
+                    entry.note_backup_key(now, key_id, current.as_ref());
                 }
+                change_auto(entry, |auto| {
+                    // The member may have stopped backups, or chosen another
+                    // folder, while this one was written.
+                    let same = auto.folder.as_ref() == Some(&folder);
+                    match written {
+                        Ok((refreshed, _)) => {
+                            auto.last_backup_at = Some(now);
+                            auto.failure = None;
+                            auto.pending = false;
+                            if let (Some(bookmark), true) = (refreshed, same) {
+                                if let Some(folder) = auto.folder.as_mut() {
+                                    folder.bookmark = bookmark;
+                                }
+                            }
+                        }
+                        Err(problem) => {
+                            if same {
+                                auto.failure = Some(BackupFailure { at: now, problem });
+                                if problem.stops() {
+                                    auto.folder = None;
+                                }
+                            }
+                        }
+                    }
+                })
             })
             .await?;
         drop(open);
@@ -4304,11 +4427,16 @@ impl Controller {
         workspace.name = local_name(&workspace.name).ok_or(LocalError::NotABackup)?;
         workspace.owner_name = local_name(&workspace.owner_name).ok_or(LocalError::NotABackup)?;
         workspace.opened_at = None;
-        // A folder is this device's own choice, never a backup's.
+        // What each device chooses for itself is never a backup's, whatever
+        // the backup says: it starts off.
         workspace.auto_backup = None;
+        workspace.arrival = None;
+        workspace.activity = None;
+        workspace.reminders = None;
         // The backup it comes from is one it has; a clock set ahead when
         // it was made does not make it newer than now.
         workspace.exported_at = Some(manifest.made_at.min(Utc::now()));
+        workspace.last_backup_earlier_key = false;
         let id = workspace.id;
         let mut workspaces = self.read_local_list().await?;
         let replica = self
@@ -4384,9 +4512,11 @@ pub struct BackupExport {
     /// The recovery key made with the workspace's first backup, to be shown
     /// once; `None` when the workspace already had one.
     pub recovery_key: Option<String>,
-    /// The workspace it is of, and when it was made.
+    /// The workspace it is of, when it was made, and the id of the key it
+    /// was made under.
     workspace: Uuid,
     made_at: DateTime<Utc>,
+    key_id: String,
 }
 
 impl fmt::Debug for BackupExport {
