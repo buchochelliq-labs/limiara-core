@@ -177,6 +177,16 @@ describe('the reminder about backups', () => {
     expect(words()).toContain('Your current recovery key does not open the last backup of this workspace');
   });
 
+  it('is read again before a delete is asked, as an automatic backup under the new key may have been made', async () => {
+    vi.setSystemTime(new Date('2026-12-25T12:00:00Z'));
+    const recent = listed('2026-12-24T12:00:00Z');
+    const earlier: LocalWorkspaceList = {...recent, workspaces: recent.workspaces.map(item => ({...item, lastBackupEarlierKey: true}))};
+    await show(client([earlier, recent]));
+    await press('Delete this workspace…');
+    expect(words()).toContain('its recovery key');
+    expect(words()).not.toContain('not your current one');
+  });
+
   it('is not held back by a date still to come', async () => {
     vi.setSystemTime(new Date('2026-12-25T12:00:00Z'));
     await show(client([listed('2031-01-01T12:00:00Z')]));

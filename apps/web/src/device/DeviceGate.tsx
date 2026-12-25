@@ -646,7 +646,7 @@ export function DeviceGate({children, client: given, energy: givenEnergy}: {chil
       });
     }}
     onOpenLocal={id => void runLocal('other', () => client.openLocal(id))}
-    onAskDelete={id => { setLocalError(undefined); setConfirmingDelete(id); }}
+    onAskDelete={id => { setLocalError(undefined); setConfirmingDelete(id); void readLocals(); }}
     onDeleteLocal={id => void runLocal('delete', () => client.deleteLocal(id))}
     plugins={plugins} showingFeatures={showingFeatures} featuresError={featuresError}
     chosenPlugins={plugins?.plugins.map(plugin => plugin.id).filter(id => !unchosen.includes(id))}
