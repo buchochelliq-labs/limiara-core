@@ -13,8 +13,9 @@ import {createRemovalClient, removalFromApi, type RemovalClient, type RemovalSta
 
 const boats = {object: 'custom:boat', pluralLabel: 'Boats', records: 9, restorable: true};
 const crews = {object: 'custom:crew', pluralLabel: 'Crews', records: 3, restorable: true};
-const untold: RemovalStatus = {set: false, removesFrom: '2027-01-15T09:00:00Z', notice: true, bins: [boats, crews]};
-const empty: RemovalStatus = {set: false, removesFrom: '2027-01-15T09:00:00Z', notice: false, bins: []};
+const untold: RemovalStatus = {set: false, removesFrom: '2027-01-15T09:00:00Z', notice: true, bins: [boats, crews], files: []};
+const boatFiles = {object: 'custom:boat', pluralLabel: 'Boats', files: 2};
+const empty: RemovalStatus = {set: false, removesFrom: '2027-01-15T09:00:00Z', notice: false, bins: [], files: []};
 
 let root: Root;
 let container: HTMLDivElement;
@@ -55,8 +56,8 @@ afterEach(() => {
 function client(...answers: RemovalStatus[]) {
   let last = answers[0] ?? empty;
   const status = vi.fn(async () => last);
-  const told = vi.fn(async (bins: string[], dismissed: boolean) => {
-    if (bins.length === last.bins.length) last = {...last, set: true, notice: last.bins.length > 0 && !dismissed};
+  const told = vi.fn(async (bins: string[], files: string[], dismissed: boolean) => {
+    if (bins.length === last.bins.length && files.length === last.files.length) last = {...last, set: true, notice: last.bins.length + last.files.length > 0 && !dismissed};
     return last;
   });
   return {status, told} satisfies RemovalClient;
@@ -88,7 +89,7 @@ describe('the notice that recycle bins are emptied (ADR 0055 §5)', () => {
     expect(removal.told).not.toHaveBeenCalled();
     await pass(2_000);
     expect(removal.told).toHaveBeenCalledTimes(1);
-    expect(removal.told).toHaveBeenCalledWith(['custom:boat', 'custom:crew'], false);
+    expect(removal.told).toHaveBeenCalledWith(['custom:boat', 'custom:crew'], [], false);
     // It stays until dismissed, and is reported once.
     expect(container.textContent).toContain('Boats');
     await pass(10_000);
@@ -156,6 +157,41 @@ describe('the notice that recycle bins are emptied (ADR 0055 §5)', () => {
     expect(link('Open the recycle bin')).toBeUndefined();
   });
 
+  it('names files that wait to be erased, and reports them once they too were on screen', async () => {
+    const removal = client({...untold, bins: [boats], files: [boatFiles, {object: 'custom:crew', pluralLabel: 'Crews', files: 1}]});
+    // The last type of files is below the fold.
+    fold = 290;
+    await show(removal);
+    const text = (container.textContent ?? '').replace(/[\u2066-\u2069]/g, '');
+    expect(text).toContain('Deleted records are now removed after a time');
+    expect(text).toContain('9 records in your recycle bin will be removed from January 15.');
+    expect(text).toContain('3 files no longer on a record will be erased from January 15.');
+    expect([...container.querySelectorAll('ul')].map(list => [list.getAttribute('aria-label'), [...list.querySelectorAll('li')].map(item => item.textContent?.replace(/[\u2066-\u2069]/g, ''))])).toEqual([
+      ['Records by type', ['Boats (9)']],
+      ['Files by type of record', ['Boats: 2 files', 'Crews: 1 file']],
+    ]);
+    await pass(60_000);
+    expect(removal.told).not.toHaveBeenCalled();
+    scrolled = 50;
+    await pass(2_000);
+    expect(removal.told).toHaveBeenCalledWith(['custom:boat'], ['custom:boat', 'custom:crew'], false);
+  });
+
+  it('is shown for files alone, with no bin to open', async () => {
+    const removal = client({...untold, bins: [], files: [boatFiles]});
+    await show(removal);
+    const text = (container.textContent ?? '').replace(/[\u2066-\u2069]/g, '');
+    expect(text).toContain('Files no longer on a record are now erased after a time');
+    expect(text).toContain('2 files no longer on a record will be erased from January 15.');
+    expect(text).not.toContain('recycle bin');
+    expect(text).not.toContain('Restore any');
+    await pass(2_000);
+    expect(removal.told).toHaveBeenCalledWith([], ['custom:boat'], false);
+    await act(async () => { button('Hide this notice')?.click(); });
+    expect(removal.told).toHaveBeenLastCalledWith([], ['custom:boat'], true);
+    expect(container.querySelector('[role="status"]')).toBeNull();
+  });
+
   it('does not count a glimpse', async () => {
     const removal = client(untold);
     await show(removal);
@@ -171,7 +207,7 @@ describe('the notice that recycle bins are emptied (ADR 0055 §5)', () => {
     const removal = client(untold);
     await show(removal);
     await act(async () => { button('Hide this notice')?.click(); });
-    expect(removal.told).toHaveBeenCalledWith(['custom:boat', 'custom:crew'], true);
+    expect(removal.told).toHaveBeenCalledWith(['custom:boat', 'custom:crew'], [], true);
     expect(container.textContent).not.toContain('Boats');
     expect(document.activeElement?.tagName).toBe('H1');
   });
@@ -193,7 +229,7 @@ describe('the notice that recycle bins are emptied (ADR 0055 §5)', () => {
     expect(removal.told).not.toHaveBeenCalled();
     await become('visible');
     await pass(2_000);
-    expect(removal.told).toHaveBeenCalledWith([], false);
+    expect(removal.told).toHaveBeenCalledWith([], [], false);
     expect(container.querySelector('[role="status"]')).toBeNull();
   });
 
@@ -206,7 +242,7 @@ describe('the notice that recycle bins are emptied (ADR 0055 §5)', () => {
     await pass(12_000);
     expect(container.textContent).toContain('Boats');
     await pass(2_000);
-    expect(removal.told).toHaveBeenLastCalledWith(['custom:boat', 'custom:crew'], false);
+    expect(removal.told).toHaveBeenLastCalledWith(['custom:boat', 'custom:crew'], [], false);
   });
 
   it('shows a label as text only', async () => {
@@ -230,17 +266,17 @@ describe('the delete question', () => {
 });
 
 describe('the client', () => {
-  const body = {set: true, removes_from: '2027-01-15T09:00:00Z', notice: true, bins: [{object: 'custom:boat', plural_label: 'Boats', records: 9, restorable: true}]};
+  const body = {set: true, removes_from: '2027-01-15T09:00:00Z', notice: true, bins: [{object: 'custom:boat', plural_label: 'Boats', records: 9, restorable: true}], files: [{object: 'custom:boat', plural_label: 'Boats', files: 2}]};
   it('reads and reports through the workspace’s routes', async () => {
     const fetcher = vi.fn(async (..._call: Parameters<typeof fetch>) => new Response(JSON.stringify(body)));
     const removal = createRemovalClient('w 1', fetcher as unknown as typeof fetch);
-    expect(await removal.status()).toEqual({set: true, removesFrom: '2027-01-15T09:00:00Z', notice: true, bins: [boats]});
-    await removal.told(['custom:boat'], true);
+    expect(await removal.status()).toEqual({set: true, removesFrom: '2027-01-15T09:00:00Z', notice: true, bins: [boats], files: [boatFiles]});
+    await removal.told(['custom:boat'], ['custom:crew'], true);
     expect(fetcher.mock.calls.map(call => call[0])).toEqual(['/api/v1/workspaces/w%201/recycle-bin', '/api/v1/workspaces/w%201/recycle-bin/told']);
-    expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body))).toEqual({bins: ['custom:boat'], dismissed: true});
+    expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body))).toEqual({bins: ['custom:boat'], files: ['custom:crew'], dismissed: true});
   });
   it('refuses an answer it cannot read, so nothing is reported on it', () => {
-    for (const wrong of [null, {}, {...body, bins: 'none'}, {...body, bins: [{object: 1}]}, {...body, bins: [{object: 'custom:boat', plural_label: 'Boats', records: 9}]}, {...body, removes_from: 'soon'}]) {
+    for (const wrong of [null, {}, {...body, bins: 'none'}, {...body, bins: [{object: 1}]}, {...body, bins: [{object: 'custom:boat', plural_label: 'Boats', records: 9}]}, {...body, removes_from: 'soon'}, {...body, files: undefined}, {...body, files: [{object: 'custom:boat', plural_label: 'Boats'}]}]) {
       expect(() => removalFromApi(wrong)).toThrow();
     }
   });
@@ -254,7 +290,7 @@ describe('in the shell', () => {
     await pass(50);
   };
   it('asks only in a workspace kept on this device', async () => {
-    const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({set: false, removes_from: untold.removesFrom, notice: true, bins: [{object: 'custom:boat', plural_label: 'Boats', records: 9, restorable: true}]})));
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({set: false, removes_from: untold.removesFrom, notice: true, bins: [{object: 'custom:boat', plural_label: 'Boats', records: 9, restorable: true}], files: []})));
     const asked = () => fetcher.mock.calls.filter(call => String(call[0]).endsWith('/recycle-bin')).length;
     await page('replica');
     await page(undefined);
