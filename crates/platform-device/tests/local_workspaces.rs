@@ -5196,9 +5196,11 @@ async fn a_backups_manifest_holds_no_other_backups_date() {
         .expect("key")
         .backup_key()
         .expect("derive");
-    let files =
-        platform_storage::sqlite::SqliteTenantDatabases::new(exports.path().join("read"), &[])
-            .with_keys(Arc::new(MemoryKeys::new()));
+    let files = platform_storage::sqlite::SqliteTenantDatabases::new(
+        exports.path().join("read"),
+        platform_objects::store::sqlite::SQLITE_MIGRATIONS,
+    )
+    .with_keys(Arc::new(MemoryKeys::new()));
     let manifest = files
         .read_copy_manifest(&second.path, &key.key)
         .await
