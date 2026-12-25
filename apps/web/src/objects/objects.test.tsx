@@ -303,6 +303,8 @@ describe('field history (ADR 0017)', () => {
     expect(describeSource({kind: 'assistant', detail: 'other'})).toBe('via assistant');
     expect(describeSource({kind: 'import', detail: 'j1'})).toBe('via import');
     expect(describeSource({kind: 'system', detail: null})).toBe('via system');
+    // A source this build does not know says nothing, rather than the wrong thing.
+    for (const kind of ['fax', 'siri', 'other', 'constructor']) expect(describeSource({kind, detail: 'x'} as unknown as Parameters<typeof describeSource>[0])).toBeFalsy();
   });
 
   it('carries sources in the fixture history', async () => {

@@ -26,7 +26,9 @@ export function describeSource(source: ChangeSource): string | null {
     case 'automation': return source.detail ? activeText('objects.history.via_automation', {name: source.detail}) : activeText('objects.history.via', {source: 'automation'});
     case 'quick_action': return source.detail ? activeText('objects.history.via_quick_action', {name: source.detail}) : activeText('objects.history.via', {source: 'quick_action'});
     case 'assistant': return activeText('objects.history.via', {source: source.detail && assistants.has(source.detail) ? source.detail : 'assistant'});
-    default: return activeText('objects.history.via', {source: source.kind});
+    case 'web': case 'api_client': case 'device': case 'import': case 'system': return activeText('objects.history.via', {source: source.kind});
+    // A source this build does not know: nothing, rather than the wrong thing.
+    default: return null;
   }
 }
 
