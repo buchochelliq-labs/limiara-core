@@ -29,9 +29,14 @@
 //!   let them be stored (§4.4), which the caller must respect.
 //! - Nothing is kept: no suggestion, query or result is written anywhere.
 //!   Only today's count is.
+//!
+//! The device's own lookups of the addresses on a map ([`Positions`], ADR
+//! 0046 §4.4) go through the same switch, rate, pause and cap. What they
+//! keep, and for how long, is `platform_device::positions`'s.
 
 use chrono::{Local, NaiveDate};
 use http::{Method, Request, Response, StatusCode};
+use platform_device::positions::{Found, NotLookedUp, PositionSource};
 use platform_objects::address::{is_country, LINE_MAX, LOCALITY_MAX, POSTCODE_MAX};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -418,6 +423,73 @@ impl Lookups {
     }
 }
 
+/// Looks up where addresses are for `platform_device::positions`, as one
+/// more reader of the same lookups: it is counted, paced and switched off
+/// with them.
+pub struct Positions {
+    lookups: Arc<Lookups>,
+    source: Arc<dyn AddressSource>,
+    platform: &'static str,
+}
+
+impl Positions {
+    /// `None` on a device that has no maps to ask.
+    pub fn over(lookups: &Arc<Lookups>, platform: &'static str) -> Option<Self> {
+        Some(Self {
+            source: lookups.source.clone()?,
+            lookups: lookups.clone(),
+            platform,
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl PositionSource for Positions {
+    fn platform(&self) -> &'static str {
+        self.platform
+    }
+
+    fn pause(&self) -> Duration {
+        Duration::from_millis(u64::from(self.lookups.limits.pause_ms))
+    }
+
+    async fn find(&self, text: &str) -> Result<Option<Found>, NotLookedUp> {
+        if self.lookups.switch.decision().await != Decision::On {
+            return Err(NotLookedUp::Off);
+        }
+        let Some(text) = sendable(text) else {
+            return Ok(None);
+        };
+        self.lookups
+            .admit(Local::now().date_naive(), Instant::now())
+            .map_err(|refusal| match refusal {
+                Refusal::TooFast => NotLookedUp::TooFast,
+                Refusal::DailyLimit => NotLookedUp::DailyLimit,
+            })?;
+        let source = self.source.clone();
+        match tokio::task::spawn_blocking(move || source.find(&text)).await {
+            Ok(Ok(place)) => Ok(place.and_then(position)),
+            // What failed names no address, but nothing of it is logged.
+            Ok(Err(_)) | Err(_) => Err(NotLookedUp::Failed),
+        }
+    }
+}
+
+/// A place's parts as untrusted data; `None` without coordinates.
+fn position(place: Place) -> Option<Found> {
+    let text = |value, most| part(value, most).unwrap_or_default();
+    Some(Found {
+        number: text(place.number, LINE_MAX),
+        street: text(place.street, LINE_MAX),
+        postcode: text(place.postcode, POSTCODE_MAX),
+        locality: text(place.locality, LOCALITY_MAX),
+        region: text(place.region, LOCALITY_MAX),
+        country: text(place.country, 2),
+        latitude: place.latitude?,
+        longitude: place.longitude?,
+    })
+}
+
 /// Writes `count` to `file` whole: into a file beside it, then renamed
 /// over it, so a restart reads either the old count or the new one and
 /// never a half-written one.
@@ -451,10 +523,16 @@ fn typed(request: &Request<Vec<u8>>) -> Option<String> {
     let query = request.uri().query()?;
     let text = url::form_urlencoded::parse(query.as_bytes())
         .find(|(key, _)| key == "text")
-        .map(|(_, value)| value.trim().to_owned())?;
+        .map(|(_, value)| value)?;
+    sendable(&text)
+}
+
+/// `text` trimmed, when it is one a lookup may send.
+fn sendable(text: &str) -> Option<String> {
+    let text = text.trim();
     let length = text.chars().count();
     ((MIN_CHARS..=MAX_CHARS).contains(&length) && !text.chars().any(char::is_control))
-        .then_some(text)
+        .then(|| text.to_owned())
 }
 
 /// `value` trimmed, without control characters, cut to `most` characters;
@@ -958,6 +1036,41 @@ mod tests {
         assert_eq!(
             Limits::from_config(Some(&json!({"pauseMs": 50}))).pause_ms,
             Limits::DEFAULT.pause_ms
+        );
+    }
+
+    #[tokio::test]
+    async fn positions_are_looked_up_under_the_same_switch_and_limits() {
+        assert!(Positions::over(&Arc::new(Lookups::none()), "ios").is_none());
+        let source = fake();
+        let limits = Limits {
+            daily_cap: 2,
+            ..Limits::DEFAULT
+        };
+        let off = lookups(source.clone(), Arc::new(Off), limits);
+        let positions = Positions::over(&off, "ios").expect("maps");
+        assert_eq!(
+            positions.find("Rua Garrett 45").await,
+            Err(NotLookedUp::Off)
+        );
+        assert!(source.asked.lock().expect("asked").is_empty());
+
+        let on = lookups(source.clone(), Arc::new(On), limits);
+        let positions = Positions::over(&on, "ios").expect("maps");
+        assert_eq!(positions.pause(), Duration::from_millis(300));
+        let found = positions.find(" Rua Garrett 45 ").await.expect("answered");
+        assert_eq!(found, source.place.clone().and_then(position));
+        assert!(found.is_some());
+        assert_eq!(*source.asked.lock().expect("asked"), ["Rua Garrett 45"]);
+        // Too little to send finds nothing and is not counted.
+        assert_eq!(positions.find("R").await, Ok(None));
+        assert_eq!(on.remaining(Local::now().date_naive()), 1);
+        // The member's own searches and these share the day's lookups.
+        let (status, _) = answer(&on, "/api/device/address-lookup/place?text=Rua+Garrett").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            positions.find("Rua Garrett 45").await,
+            Err(NotLookedUp::DailyLimit)
         );
     }
 }

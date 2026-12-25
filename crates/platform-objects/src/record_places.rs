@@ -9,12 +9,20 @@
 //!   not exist;
 //! - an object or an address field they cannot read answers `NotFound`;
 //! - coordinates are the ones saved with the address. An address without
-//!   them has no place: nothing is looked up or guessed from its text.
+//!   them has no place here: nothing is looked up or guessed from its text.
+//!
+//! A device that looks the text up itself, for its own member and in its
+//! own memory only (ADR 0046 §4.4), asks [`ObjectService::record_address`]
+//! for one record's address as that member reads it, and whether the record
+//! is one of the coming days' that is not finished.
 
-use crate::model::FieldType;
+use crate::model::{FieldType, ObjectDefinition};
 use crate::service::ObjectService;
-use crate::ObjectError;
+use crate::{Clock, ObjectError, Record};
+use chrono::{DateTime, Duration, Utc};
+use plugin_contract::Manifest;
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::fmt;
 
 /// A record the member can open, and where it is if they can read that.
@@ -47,6 +55,151 @@ pub(crate) fn coordinates(value: Option<&Value>) -> Option<(f64, f64)> {
         && (-90.0..=90.0).contains(&latitude)
         && (-180.0..=180.0).contains(&longitude))
     .then_some((latitude, longitude))
+}
+
+/// Which address of a record: a field of its own, or one of the record a
+/// lookup of it points at. By API names.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AddressPath {
+    pub through: Option<String>,
+    pub field: String,
+}
+
+impl AddressPath {
+    pub fn own(field: impl Into<String>) -> Self {
+        Self {
+            through: None,
+            field: field.into(),
+        }
+    }
+
+    /// One text for the path. No API name holds a `>`.
+    pub fn key(&self) -> String {
+        match &self.through {
+            Some(lookup) => format!("{lookup}>{}", self.field),
+            None => self.field.clone(),
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        match key.split_once('>') {
+            Some((lookup, field)) => Self {
+                through: Some(lookup.to_owned()),
+                field: field.to_owned(),
+            },
+            None => Self::own(key),
+        }
+    }
+}
+
+/// One record's address as its member reads it now.
+#[derive(Clone, PartialEq)]
+pub struct RecordAddress {
+    /// The stored address, coordinates included if it has them.
+    pub address: Value,
+    /// Whether the record is not finished and is of today, of the coming
+    /// days asked about, or still going on.
+    pub coming: bool,
+}
+
+impl RecordAddress {
+    /// The coordinates saved with the address.
+    pub fn at(&self) -> Option<(f64, f64)> {
+        coordinates(Some(&self.address))
+    }
+}
+
+/// Says not where, wherever it is logged.
+impl fmt::Debug for RecordAddress {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RecordAddress")
+            .field("coming", &self.coming)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The fields that say when a record of an object is and how far along it
+/// is, as a carried plugin's map or arrival prompt declares them.
+#[derive(Default)]
+struct Schedule {
+    starts: String,
+    ends: Option<String>,
+    status: Option<String>,
+}
+
+fn schedule(plugins: &[&Manifest], object: &str) -> Option<Schedule> {
+    let (plugin, short) = object.split_once(':')?;
+    let manifest = plugins.iter().find(|manifest| manifest.id == plugin)?;
+    let name = |field: &String| format!("{plugin}:{field}");
+    let mapped = manifest.dashboard_cards.iter().find_map(|card| {
+        let map = card.map.as_ref()?;
+        let query = crate::query::parse::parse(card.query.as_deref()?).ok()?;
+        (query.from.segments == [object]).then(|| Schedule {
+            starts: name(&map.starts),
+            ends: map.ends.as_ref().map(name),
+            status: Some(name(&map.status)),
+        })
+    });
+    mapped.or_else(|| {
+        let prompt = manifest
+            .arrival_prompts
+            .iter()
+            .find(|prompt| prompt.object == short)?;
+        Some(Schedule {
+            starts: name(&prompt.starts),
+            ends: prompt.ends.as_ref().map(name),
+            status: None,
+        })
+    })
+}
+
+fn instant(value: Option<&Value>) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(value?.as_str()?)
+        .ok()
+        .map(|at| at.with_timezone(&Utc))
+}
+
+/// Whether `record` is one of the `days` from today on, or still going on,
+/// and is not finished. A field the member may not read decides nothing for
+/// them: without the start or the status, it is not.
+fn is_coming(
+    schedule: &Schedule,
+    definition: &ObjectDefinition,
+    hidden: &BTreeSet<String>,
+    record: &Record,
+    clock: Clock,
+    days: i64,
+) -> bool {
+    let read = |key: &str| {
+        let field = definition.field(key).filter(|field| field.is_active())?;
+        (!hidden.contains(key)).then_some((field, record.values.get(key)))
+    };
+    let when = |key: &str| read(key).and_then(|(_, value)| instant(value));
+    if let Some(status) = &schedule.status {
+        let Some((field, value)) = read(status) else {
+            return false;
+        };
+        let closed = value.and_then(Value::as_str).is_some_and(|value| {
+            field
+                .options
+                .iter()
+                .any(|option| option.value == value && option.outcome.is_closed())
+        });
+        if closed {
+            return false;
+        }
+    }
+    let Some(starts) = when(&schedule.starts) else {
+        return false;
+    };
+    let ends = schedule.ends.as_deref().and_then(when);
+    let today = clock.today();
+    let last = today
+        .checked_add_signed(Duration::days(days))
+        .unwrap_or(today);
+    starts < clock.start_of(last)
+        && (starts >= clock.start_of(today) || ends.is_some_and(|ends| ends > clock.now))
 }
 
 /// Errors that mean the record is not the member's to see, not a fault.
@@ -99,5 +252,107 @@ impl ObjectService {
             }
         }
         Ok(places)
+    }
+
+    /// The address at `path` of the record `id`, as the member reads it at
+    /// `now`, and whether the record is one of the `days` from today on that
+    /// is not finished, by the schedule the object's plugin declares for its
+    /// map or its arrival prompt. `None` when the member cannot read the
+    /// record or the address, or there is none.
+    pub async fn record_address(
+        &self,
+        plugins: &[&Manifest],
+        object_name: &str,
+        id: &str,
+        path: &AddressPath,
+        now: DateTime<Utc>,
+        days: i64,
+    ) -> Result<Option<RecordAddress>, ObjectError> {
+        let (object, hidden, zone) = {
+            let mut tx = self.begin().await?;
+            let access = self.access(tx.as_mut()).await?;
+            let Some(object) = tx
+                .object_by_api_name(object_name)
+                .await?
+                .filter(|object| object.is_active() && access.for_object(object.id).read)
+            else {
+                return Ok(None);
+            };
+            let hidden = self.hidden_fields(tx.as_mut(), &access, &object).await?;
+            let zone = tx.workspace_settings().await?.unwrap_or_default().zone();
+            tx.commit().await?;
+            (object, hidden, zone)
+        };
+        let record = match self.get_record(object_name, id, false).await {
+            Ok(record) => record,
+            Err(error) if not_for_member(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let Some(address) = self.address_at(&object, &hidden, &record, path).await? else {
+            return Ok(None);
+        };
+        let coming = schedule(plugins, object_name).is_some_and(|schedule| {
+            let clock = Clock::new(now, zone);
+            is_coming(&schedule, &object, &hidden, &record, clock, days)
+        });
+        Ok(Some(RecordAddress { address, coming }))
+    }
+
+    /// The address `path` holds for `record`, as the member reads it: a
+    /// field of the record, or of the record its lookup points at.
+    pub(crate) async fn address_at(
+        &self,
+        object: &ObjectDefinition,
+        hidden: &BTreeSet<String>,
+        record: &Record,
+        path: &AddressPath,
+    ) -> Result<Option<Value>, ObjectError> {
+        let of = |object: &ObjectDefinition, hidden: &BTreeSet<String>, record: &Record| {
+            object
+                .field(&path.field)
+                .filter(|field| {
+                    field.is_active()
+                        && field.field_type == FieldType::Address
+                        && !hidden.contains(&path.field)
+                })
+                .and_then(|_| record.values.get(&path.field))
+                .filter(|value| value.is_object())
+                .cloned()
+        };
+        let Some(lookup) = &path.through else {
+            return Ok(of(object, hidden, record));
+        };
+        if hidden.contains(lookup) {
+            return Ok(None);
+        }
+        let Some(reference) = object
+            .field(lookup)
+            .filter(|field| field.is_active() && field.field_type == FieldType::Lookup)
+            .and_then(|field| field.reference_object_id)
+        else {
+            return Ok(None);
+        };
+        let Some(target_id) = record.values.get(lookup).and_then(Value::as_str) else {
+            return Ok(None);
+        };
+        let (target, hidden) = {
+            let mut tx = self.begin().await?;
+            let access = self.access(tx.as_mut()).await?;
+            let Some(target) = tx
+                .object_by_id(reference)
+                .await?
+                .filter(|target| target.is_active() && access.for_object(target.id).read)
+            else {
+                return Ok(None);
+            };
+            let hidden = self.hidden_fields(tx.as_mut(), &access, &target).await?;
+            tx.commit().await?;
+            (target, hidden)
+        };
+        match self.get_record(&target.api_name, target_id, false).await {
+            Ok(found) => Ok(of(&target, &hidden, &found)),
+            Err(error) if not_for_member(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 }

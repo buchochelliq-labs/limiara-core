@@ -1597,7 +1597,9 @@ theme `workspace.settings.manage`, address lookup
   default, from the platform's own maps: a platform left out keeps the
   default, `false` turns it off and `true` is on. A change such as
   `{"address_lookup": {"ios": false}}` sets the platforms it names and
-  keeps the others; `null` for a platform returns it to the default, and
+  keeps the others. A device looks saved addresses up for its map only
+  where its platform is `true`, not by default (§4.4 there). `null` for a
+  platform returns it to the default, and
   `"address_lookup": null` returns every platform to it.
   Another platform, a value other than `true`, `false` or `null`, or an
   empty object returns `400 validation.failed` with

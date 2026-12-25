@@ -57,6 +57,7 @@ mod file_sweep;
 pub mod maps;
 pub mod marks;
 pub mod plugins;
+pub mod positions;
 mod recycle_bin;
 pub mod reminders;
 pub mod route;
@@ -94,12 +95,12 @@ pub fn device_databases(
     Arc::new(
         platform_storage::sqlite::SqliteTenantDatabases::new(
             directory,
-            platform_objects::store::sqlite::SQLITE_MIGRATIONS,
+            &positions::store::file_migrations(),
         )
         .with_keys(keys)
-        .clearing_in_copies(platform_objects::store::sqlite::COPY_CLEARED_TABLES)
+        .clearing_in_copies(positions::store::COPY_CLEARED_TABLES)
         .with_file_keys_in(platform_objects::store::sqlite::FILE_KEYS_TABLE)
-        .clearing_in_restored(platform_objects::store::sqlite::RESTORE_CLEARED_TABLES),
+        .clearing_in_restored(positions::store::RESTORE_CLEARED_TABLES),
     )
 }
 

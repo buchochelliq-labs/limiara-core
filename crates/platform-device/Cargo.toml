@@ -28,6 +28,8 @@ plugin-contract.workspace = true
 ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The device's own table of looked-up positions (ADR 0046 §4.4).
+sqlx.workspace = true
 subtle = "2.6"
 thiserror.workspace = true
 tokio.workspace = true
@@ -40,4 +42,3 @@ uuid.workspace = true
 [dev-dependencies]
 plugin-contract.workspace = true
 tempfile = "3"
-sqlx.workspace = true

@@ -26,6 +26,9 @@ export type MapView = {frame: MapFrame; covered: boolean; /** The record whose p
 /** Why the shell does not know which records have a pin. */
 export type MapUnread = 'loading' | 'locked' | 'not_available' | 'failed';
 
+/** Why the phone has no position for an address without saved coordinates (ADR 0046 §4.4). */
+export type MapMissing = 'looking' | 'not_found' | 'waiting' | 'off' | 'undecided' | 'over';
+
 /** The map as the shell answers it. */
 export type MapAnswer = {
   map: number;
@@ -39,6 +42,10 @@ export type MapAnswer = {
   placed: string[];
   /** The records read and found without a position. One in neither is not read yet. */
   unplaced: string[];
+  /** Those of `placed` that are only near their address, such as on its street. */
+  approximate: string[];
+  /** Why those of `unplaced` have no position, by id, where the phone looks addresses up. */
+  missing: Record<string, MapMissing>;
   /** The phone could not load the picture under the pins. */
   pictureMissing: boolean;
   /** The record whose pin the member tapped. */
@@ -65,9 +72,11 @@ export type DeviceMapClient = {
   /**
    * Draws `pins`, or none, in their order. `page` is a word the page makes up
    * for its session with the phone's map: with it again, they take the place
-   * of those before.
+   * of those before. `approximate` is what VoiceOver says of a pin that is
+   * only near its address; with `retry`, addresses that could not be looked
+   * up are tried again now.
    */
-  show(page: string, object: string, address: string, pins: readonly MapPin[]): Promise<MapAnswer>;
+  show(page: string, object: string, address: string, pins: readonly MapPin[], lookup: {approximate: string; retry: boolean}): Promise<MapAnswer>;
   /** Of two that cross on the way, the one with the higher `turn` stays. */
   view(map: number, turn: number, view: MapView): Promise<void>;
   /** Waits a while for a change after `after`; `null` when there was none. */
@@ -85,6 +94,12 @@ const ids = (value: unknown): string[] => Array.isArray(value) ? value.filter((i
 
 const unreads: readonly MapUnread[] = ['loading', 'locked', 'not_available', 'failed'];
 
+const missings: readonly MapMissing[] = ['looking', 'not_found', 'waiting', 'off', 'undecided', 'over'];
+const missingFrom = (value: unknown): Record<string, MapMissing> => Object.fromEntries(Object.entries(record(value)).flatMap(([id, why]) => {
+  const known = missings.find(reason => reason === why);
+  return known ? [[id, known]] : [];
+}));
+
 function answerFrom(value: unknown): MapAnswer {
   const body = record(value);
   if (!count(body.map) || !count(body.change)) throw new DeviceMapError('failed');
@@ -95,6 +110,8 @@ function answerFrom(value: unknown): MapAnswer {
     unread: body.unread === undefined || body.unread === null ? null : unreads.find(reason => reason === body.unread) ?? 'failed',
     placed: ids(body.placed),
     unplaced: ids(body.unplaced),
+    approximate: ids(body.approximate),
+    missing: missingFrom(body.missing),
     pictureMissing: body.picture_missing === true,
     tapped: typeof body.tapped === 'string' ? body.tapped : null,
     position: body.position === 'off' || body.position === 'denied' ? body.position : null,
@@ -126,8 +143,8 @@ export function createDeviceMapClient(fetcher: typeof fetch = (...args) => fetch
         return false;
       }
     },
-    async show(page, object, address, pins) {
-      return answerFrom(await read(await send(mapPath, {method: 'POST'}, {page, object, address, pins: pins.slice(0, MAX_MAP_PINS)})));
+    async show(page, object, address, pins, {approximate, retry}) {
+      return answerFrom(await read(await send(mapPath, {method: 'POST'}, {page, object, address, pins: pins.slice(0, MAX_MAP_PINS), approximate, retry})));
     },
     async view(map, turn, {frame, covered, selected}) {
       await send(mapViewPath, {method: 'PUT'}, {map, turn, frame, covered, selected});

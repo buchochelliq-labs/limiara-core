@@ -90,7 +90,7 @@ describe('Settings → Address lookup', () => {
     expect(container.querySelector('input[type="radio"]')).toBeNull();
     expect(text(container.querySelector(`label[for="${CSS.escape(select.id)}"]`) as Element)).toBe('Suggestions on iPhone');
     const described = container.querySelector(`#${CSS.escape(select.getAttribute('aria-describedby') ?? '')}`);
-    expect(text(described as Element)).toBe('Only what is typed in the address box is sent to Apple. Names, phone numbers, notes and other fields are never sent.');
+    expect(text(described as Element)).toBe('Only what is typed in the address box, and an address to place on the phone’s map, is sent to Apple. Names, phone numbers, notes and other fields are never sent.');
     expect([...select.options].map(option => text(option))).toEqual(['Apple Maps (default)', 'Off']);
     // Nothing chosen yet is the default: on.
     expect(select.value).toBe('platform');
@@ -100,11 +100,11 @@ describe('Settings → Address lookup', () => {
     expect(client.setAddressLookup).toHaveBeenLastCalledWith({ios: false}, 3);
     expect(container.querySelector('[role="status"]')?.textContent).toBe('Address lookup is saved.');
 
-    // Back to Apple Maps is back to the default.
+    // Back to Apple Maps is an explicit yes.
     await choose(select, 'platform');
     await act(async () => { container.querySelector('form')?.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})); });
-    expect(client.setAddressLookup).toHaveBeenLastCalledWith({ios: null}, 4);
-    expect(state.settings.addressLookup).toEqual({});
+    expect(client.setAddressLookup).toHaveBeenLastCalledWith({ios: true}, 4);
+    expect(state.settings.addressLookup).toEqual({ios: true});
   });
 
   it('reads a workspace that turned it on as Apple Maps, and saves nothing unchanged', async () => {
@@ -113,6 +113,15 @@ describe('Settings → Address lookup', () => {
     expect((container.querySelector('select') as HTMLSelectElement).value).toBe('platform');
     await act(async () => { container.querySelector('form')?.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})); });
     expect(client.setAddressLookup).not.toHaveBeenCalled();
+  });
+
+  it('says that a workspace has not chosen yet, and saving the default is choosing it', async () => {
+    const {client} = workspace();
+    await act(async () => { root.render(<AddressLookupSettingsPage workspaceId={workspaceId} canManage client={client} />); });
+    expect(text(container)).toContain('Not chosen yet');
+    await act(async () => { container.querySelector('form')?.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})); });
+    expect(client.setAddressLookup).toHaveBeenLastCalledWith({ios: true}, 3);
+    expect(text(container)).not.toContain('Not chosen yet');
   });
 
   it('reads the settings again after a conflict', async () => {

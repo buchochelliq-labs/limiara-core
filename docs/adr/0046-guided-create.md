@@ -441,6 +441,62 @@ So, with no server:
 - **Google `place_id`** may be kept with an address to refresh it, where
   Google is the provider (later, with a server).
 
+Note (2026-12-25): **the map's positions, as built** (iPhone only; the
+answers of MapKit are not yet checked on an iPhone).
+
+- **What starts a lookup.** Two of the rules above pull against each
+  other: "geocodes when one of these needs it" and "only from a member
+  typing or tapping". For positions this note replaces the second. A
+  lookup starts from the member opening the map of a card, for the
+  records it lists, or from the arrival prompt they turned on, for their
+  own records of today, and from nothing else: no sync, timer, API,
+  automation, import or assistant. Nothing is looked up ahead of the day
+  the member looks at.
+- **Why it stays within the terms as read above.** Each lookup serves
+  what the member is using, on the provider's own map, and its answer is
+  kept only for as long as that use. Lookups run one at a time, only with
+  the app in front and the workspace open, for at most 20 waiting
+  addresses, through the same pause, rate and daily cap as the search.
+- **It needs an explicit yes.** The search is on by default (§4.3), since
+  there the member types what is sent. Here saved addresses are sent
+  without anyone typing them, so nothing is sent until a holder of
+  `maps.settings.manage` has turned lookup on for the platform. Undecided,
+  the map says so and, in a local workspace, offers **Turn on address
+  lookup**, naming what is sent and to whom. A synced device cannot change
+  the workspace's settings, so there it says that someone who manages them
+  can, in Settings → Address lookup in a browser. Saving the platform's
+  maps on that page is the yes, also where they were only the default, and
+  the page says so until then.
+- **What is sent** is the street (or the building's name), postcode,
+  town, region and country of an address the engine lets the member read:
+  never the unit, floor, second line, reference or a name. Coordinates
+  saved on the address always win and nothing is sent.
+- **What is kept** is a table of the device's own in the workspace's
+  encrypted file, not an engine migration: the record, a digest of the
+  text looked up, the position and when it was found. It is no record
+  data: it is in no sync, export, backup, history, log or API answer, and
+  the page is told only that a record has a pin.
+- **When it goes:** after 7 days, or a clock set back; when the record is
+  done, stopped, moved out of the coming 7 days, deleted or no longer
+  readable; when its address changes; when lookup is turned off; on
+  sign-out, a wipe, removing the workspace and closing a local one.
+  Quitting the app keeps it. A close does not wait for another write to
+  the file, so what it could not delete at once goes by its age. An app that does not run cannot delete: what
+  expired meanwhile is deleted when the workspace next opens, before it is
+  used.
+- **A poor match is refused.** The country must agree, with the postcode
+  or the town, and the street when the address has one. "Not found" is
+  remembered for 24 hours. A match on the house number, with no other
+  postcode, is precise. A street alone is shown and called approximate, in
+  the list and to VoiceOver.
+- **The arrival prompt watches precise positions only.** A street may be
+  longer than its circle, so an approximate one would ask at the wrong
+  place. An address without a house number gets the prompt once a number,
+  a pin or the phone's own position is saved.
+- **A failed lookup** waits 30 seconds, then 2, 10 and 30 minutes, and an
+  hour once the daily cap is reached. The member's **Try again** and the
+  phone coming back online try at once.
+
 #### 4.5. National address data, Portugal first
 
 Countries publish postcode and address data that is often better than a

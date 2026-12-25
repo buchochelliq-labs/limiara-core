@@ -731,7 +731,8 @@ en = "Not now"
 The declaration is inert: it grants nothing, and nothing is asked until a
 member turns the prompt on, on their own phone. The phone asks only about
 the member's own records of today on which the action is offered, at the
-first address path that holds coordinates they may read. Reading a
+first address path that holds coordinates they may read or, on iPhone, whose
+address was looked up to its door (ADR 0046 §4.4). Reading a
 manifest checks that the object, action and fields are the plugin's own,
 that the action asks for no fields, confirmation or message, that each
 text has an `en` entry of plain characters (120 for a question, 40 for an

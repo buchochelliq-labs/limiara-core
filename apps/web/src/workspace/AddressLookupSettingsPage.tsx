@@ -88,8 +88,10 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
     const change: AddressLookupChange = {};
     for (const platform of offeredAddressLookupPlatforms) {
       const choice = chosen[platform] ?? 'platform';
-      // Back to the platform's maps is back to the default, which is on.
-      if (choice !== choiceOf(settings.addressLookup[platform])) change[platform] = choice === 'off' ? false : null;
+      // Saving the platform's maps is a choice, also where they were only the
+      // default: the phone's map looks saved addresses up only after one.
+      const decision = choice !== 'off';
+      if (decision !== settings.addressLookup[platform]) change[platform] = decision;
     }
     if (Object.keys(change).length === 0) { setSaved(true); return; }
     setSaving(true);
@@ -116,6 +118,7 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
       {offeredAddressLookupPlatforms.map(platform => <Select key={platform} id={`${name}-${platform}`} label={t('address_lookup.settings.legend', {platform: legend(platform)})} description={sent(platform)} value={chosen[platform] ?? 'platform'} onChange={event => { const choice = event.target.value as Choice; setChosen(current => ({...current, [platform]: choice})); setSaved(false); }}>
         {choices.map(choice => <option key={choice} value={choice}>{choiceLabel(platform, choice)}</option>)}
       </Select>)}
+      {offeredAddressLookupPlatforms.some(platform => settings.addressLookup[platform] === undefined) && <p className="appearance__note-line">{t('address_lookup.settings.undecided')}</p>}
       {error && <Alert variant="danger" role="alert" title={error} />}
       <p className="appearance__saved" role="status">{saved ? t('address_lookup.settings.saved') : ''}</p>
       <div className="draft-actions"><Button type="submit" loading={saving}>{t('common.save')}</Button></div>

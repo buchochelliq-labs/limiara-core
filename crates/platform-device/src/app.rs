@@ -1023,13 +1023,13 @@ impl Controller {
         let local_files = Arc::new(
             SqliteTenantDatabases::new(
                 directory.join(LOCAL_DIRECTORY),
-                platform_objects::store::sqlite::SQLITE_MIGRATIONS,
+                &crate::positions::store::file_migrations(),
             )
             .with_keys(Arc::new(ExistingKeys(services.local_keys.clone())))
             .existing_only()
-            .clearing_in_copies(platform_objects::store::sqlite::COPY_CLEARED_TABLES)
+            .clearing_in_copies(crate::positions::store::COPY_CLEARED_TABLES)
             .with_file_keys_in(platform_objects::store::sqlite::FILE_KEYS_TABLE)
-            .clearing_in_restored(platform_objects::store::sqlite::RESTORE_CLEARED_TABLES),
+            .clearing_in_restored(crate::positions::store::RESTORE_CLEARED_TABLES),
         );
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
@@ -1174,6 +1174,10 @@ impl Controller {
                 self.local
                     .reminders()
                     .opened(bridge.host().engine().clone());
+                // Before those that ask it where an address is.
+                self.local
+                    .positions()
+                    .opened(bridge.host().engine().clone());
                 // And so does the map (ADR 0041 §10).
                 self.local.maps().opened(bridge.host().engine().clone());
             }
@@ -1184,6 +1188,7 @@ impl Controller {
                 self.local.reminders().detached();
                 // The map is part of the page: with no workspace, none.
                 self.local.maps().closed();
+                self.local.positions().closed();
             }
         }
         if let Ok(mut slot) = self.bridge.write() {
@@ -1636,6 +1641,9 @@ impl Controller {
         self.local.reminders().ask();
         // One deleted or given another address moves on the map.
         self.local.maps().ask();
+        // One finished or moved, or lookup turned off, leaves nothing that
+        // was looked up for it.
+        self.local.positions().ask_sweep();
         if let Some(sync) = self.sync.read().ok().and_then(|sync| sync.clone()) {
             sync.local_change();
         }
@@ -1863,6 +1871,7 @@ impl Controller {
             .reminders()
             .set_settings(stored.reminders.clone());
         self.energy_reset(stored.energy.on || stored.energy.deletion_pending);
+        self.local.positions().kept_in(workspace, files.clone());
         let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(files.clone()));
         // Reports nothing until the workspace opens below.
         let tap = self.local.feed().tap(workspace);
@@ -2104,6 +2113,7 @@ impl Controller {
         self.local.reminders().ask();
         // A record may have left the member's sight, or moved.
         self.local.maps().ask();
+        self.local.positions().ask_sweep();
         let mut open = false;
         self.update(|status| {
             status.last_synced_at = Some(Utc::now());
@@ -2787,6 +2797,7 @@ impl Controller {
         self.local.activity().closed();
         self.local.reminders().closed();
         self.local.maps().closed();
+        self.local.positions().closed();
         // Plugins hear it before the replica goes, so they can clear what
         // they derived from it; nothing the workspace reports after it is
         // published.
@@ -2797,6 +2808,7 @@ impl Controller {
         self.local.activity().drained().await;
         self.local.reminders().drained().await;
         self.local.maps().drained().await;
+        self.local.positions().drained().await;
         stop_worker(&mut active).await;
         self.forget(&active).await;
         // Only now can another sign-in start: nothing of this workspace is
@@ -2851,12 +2863,14 @@ impl Controller {
         self.local.activity().closed();
         self.local.reminders().closed();
         self.local.maps().closed();
+        self.local.positions().closed();
         self.local.feed().clear(&active.tap, ClearReason::SignedOut);
         self.local.assistant().drained().await;
         self.local.arrival().drained().await;
         self.local.activity().drained().await;
         self.local.reminders().drained().await;
         self.local.maps().drained().await;
+        self.local.positions().drained().await;
         stop_worker(&mut active).await;
         let shared = {
             let stored = active.sink.stored.lock().await;
@@ -3127,6 +3141,7 @@ impl Controller {
         self.local.reminders().ask();
         // Nor may a map still show its records.
         self.local.maps().plugins_changed();
+        self.local.positions().ask_sweep();
         Ok(())
     }
 
@@ -3222,6 +3237,7 @@ impl Controller {
         let _mark = self.mark(crate::marks::Action::Unlock);
         self.local_files.resume().await;
         self.local.maps().ask();
+        self.local.positions().ask_sweep();
         // The hours the phone slept did not count towards the next pass.
         self.removal_ask.notify_one();
         // The lock may have left files that no key opens.
@@ -3407,6 +3423,7 @@ impl Controller {
             },
             self.wall_clock(),
         );
+        self.local.positions().kept_in(workspace.id, files.clone());
         *open = Some((workspace.id, files));
         self.changed_since_backup.store(false, Ordering::SeqCst);
         if let Ok(mut enabled) = self.local_objectless_plugins.write() {
@@ -3509,9 +3526,11 @@ impl Controller {
             // The reminders already written are shown with the app closed.
             self.local.reminders().detached();
             self.local.maps().closed();
+            self.local.positions().closed();
             self.local.activity().drained().await;
             self.local.reminders().drained().await;
             self.local.maps().drained().await;
+            self.local.positions().drained().await;
             self.local.assistant().drained().await;
             stop_worker(&mut active).await;
             // Suspended, not just closed: a request still holding the old
@@ -3565,6 +3584,11 @@ impl Controller {
             return;
         };
         self.stop_emptying_recycle_bins();
+        if closing == Closing::ByMember {
+            // The file stays, and nobody may open it again to delete what is
+            // out of date (ADR 0046 §4.4).
+            self.local.positions().forget().await;
+        }
         // Leaves the arrival prompt's watch list as it is.
         self.set_bridge(None);
         if closing == Closing::ByMember {
@@ -3581,6 +3605,7 @@ impl Controller {
         self.local.activity().drained().await;
         self.local.reminders().drained().await;
         self.local.maps().drained().await;
+        self.local.positions().drained().await;
         self.file_sweep.stop().await;
         files.close_all().await;
         self.signed_out(None);

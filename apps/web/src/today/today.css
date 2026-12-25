@@ -260,6 +260,10 @@
 .today-map__message { display: grid; justify-items: center; gap: var(--space-3); max-width: 22rem; text-align: center; }
 .today-map__message p { margin: 0; }
 .today-map__message > svg { width: 1.75rem; height: 1.75rem; }
+.today-map__lookup { display: grid; justify-items: start; gap: var(--space-2); }
+.today-map__sheet > .today-map__lookup { margin-bottom: var(--space-3); padding-bottom: var(--space-3); border-bottom: 1px solid var(--border-subtle); }
+.today-map__message > .today-map__lookup { justify-items: center; gap: var(--space-3); }
+.today-map__lookup p { margin: 0; }
 .today-map__sheet { grid-row: 4; max-height: 52dvh; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-4) var(--space-4) calc(var(--space-4) + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--border-subtle); background: var(--surface-raised); }
 .today-map__count { margin: 0 0 var(--space-2); font-weight: 700; }
 .today-map__empty { margin: 0; color: var(--text-muted); }
