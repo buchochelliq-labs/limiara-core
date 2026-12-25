@@ -23,10 +23,10 @@ pub use reminders::ReminderDecl;
 pub use reports::{ReportChartDecl, ReportDecl};
 
 pub use objects::{
-    DevicePinChildDecl, DevicePinDecl, ObjectDecl, ObjectDeleteBehaviour, ObjectFieldDecl,
-    ObjectFieldOption, ObjectFieldType, ObjectSharingDecl, ObjectShownForDecl, OfferedWhenDecl,
-    QuickActionDecl, RelatedActionDecl, TimelineDecl, TimelineOpenDecl, TimelineOpenKeyword,
-    ValidationRuleDecl,
+    DevicePinChildDecl, DevicePinDecl, JourneyDecl, ObjectDecl, ObjectDeleteBehaviour,
+    ObjectFieldDecl, ObjectFieldOption, ObjectFieldType, ObjectSharingDecl, ObjectShownForDecl,
+    OfferedWhenDecl, QuickActionDecl, RelatedActionDecl, TimelineDecl, TimelineOpenDecl,
+    TimelineOpenKeyword, ValidationRuleDecl,
 };
 
 use regex::Regex;
@@ -3647,6 +3647,72 @@ through = { lookup = "site", fields = ["address", "access"] }
         ))
         .expect("an action that confirms");
         assert!(confirming.objects[0].quick_actions[1].confirm);
+    }
+
+    /// A quick action may say that the member travels to the record's
+    /// address once it has run (ADR 0041 §10, "On the way").
+    #[test]
+    fn a_quick_actions_journey_is_validated_when_the_manifest_is_read() {
+        const GOING: &str = r#"
+[[objects.fields]]
+name = "place"
+label = "Place"
+field_type = "address"
+
+[[objects.quick_actions]]
+name = "go"
+label = "Go"
+presets = { status = "going" }
+offered_when = { field = "status", values = ["planned"] }
+journey = { address = "place", undo = "stay" }
+
+[[objects.quick_actions]]
+name = "stay"
+label = "Stay"
+presets = { status = "planned" }
+offered_when = { field = "status", values = ["going"] }
+confirm = true
+"#;
+        let manifest =
+            |extra: &str| objects_manifest("example.work", &format!("{VISIT_WORK}{extra}"));
+        let parsed = manifest(GOING).expect("a journey");
+        let actions = &parsed.objects[0].quick_actions;
+        let journey = actions[0].journey.as_ref().expect("declared");
+        assert_eq!(journey.address, "place");
+        assert_eq!(journey.undo.as_deref(), Some("stay"));
+        assert!(actions[1].journey.is_none());
+        // An action without one is stored as it always was.
+        let json = serde_json::to_value(&parsed).expect("json");
+        assert!(json["objects"][0]["quick_actions"][1]
+            .get("journey")
+            .is_none());
+        // Taking it back is optional.
+        assert!(manifest(&GOING.replacen(", undo = \"stay\"", "", 1)).is_ok());
+
+        let refused = |from: &str, to: &str| {
+            assert!(GOING.contains(from), "{from}");
+            object_reason(manifest(&GOING.replacen(from, to, 1)))
+        };
+        for other in ["notes", "nowhere"] {
+            assert!(
+                refused("address = \"place\"", &format!("address = \"{other}\""))
+                    .contains("address fields"),
+                "{other}"
+            );
+        }
+        // Another of the object's actions, and never the action itself.
+        for other in ["fly", "go"] {
+            assert!(
+                refused("undo = \"stay\"", &format!("undo = \"{other}\""))
+                    .contains("another of the object's quick actions"),
+                "{other}"
+            );
+        }
+        // What the action set is what says that the member is on the way.
+        assert!(
+            refused("presets = { status = \"going\" }", "fields = [\"notes\"]")
+                .contains("sets a value")
+        );
     }
 
     #[test]

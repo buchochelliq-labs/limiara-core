@@ -493,6 +493,12 @@ answers of MapKit are not yet checked on an iPhone).
   longer than its circle, so an approximate one would ask at the wrong
   place. An address without a house number gets the prompt once a number,
   a pin or the phone's own position is saved.
+- **The same yes covers the route to an address** (ADR 0041 §10, "On the
+  way"; decided by the product owner on 2026-12-25). It sends Apple where
+  the phone is as well, so the setting and the map say so, and each member
+  is asked once on their own phone before the first route. A workspace that
+  turned lookup on before is covered by that question. With lookup off, no
+  route is asked for.
 - **A failed lookup** waits 30 seconds, then 2, 10 and 30 minutes, and an
   hour once the daily cap is reached. The member's **Try again** and the
   phone coming back online try at once.

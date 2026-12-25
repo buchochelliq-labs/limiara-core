@@ -443,6 +443,16 @@ impl PositionService {
             .await
     }
 
+    /// Whether somebody decided that saved addresses may be looked up for
+    /// `engine`'s workspace on this device: a yes, not only the default.
+    pub(crate) async fn allowed(&self, engine: &ObjectService) -> bool {
+        let Some(source) = self.source() else {
+            return false;
+        };
+        let _reading = self.0.gate.read().await;
+        matches!(setting(engine, source.platform()).await, Ok(Some(true)))
+    }
+
     /// Where each of `wanted` is, or why that is not known; `None` for one
     /// with coordinates of its own, without an address, or on a device that
     /// looks nothing up. What is missing is looked up, if it may be, and the

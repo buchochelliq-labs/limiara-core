@@ -79,6 +79,18 @@ describe('the cards an app offers (ADR 0041 §5)', () => {
 });
 
 describe('a card\'s answer (ADR 0041 §5)', () => {
+  it('reads the way to a next record, and leaves out one that names no action or field', () => {
+    const read = (journey: unknown) => {
+      const body = cardBodyFromApi({presentation: 'next', record: record('vis1', {version: 3}), journey}, 'next');
+      return body.presentation === 'next' ? body.journey : undefined;
+    };
+    const undo = {name: 'not_going', label: 'Not going', fields: [], confirm: true};
+    expect(read({object: 'o', action: 'on_my_way', address: 'address', to: {line1: 'Rua 1'}, message: true, undo})).toEqual({object: 'o', action: 'on_my_way', address: 'address', to: {line1: 'Rua 1'}, message: true, undo});
+    expect(read({object: 'o', action: 'on_my_way', address: 'address'})).toEqual({object: 'o', action: 'on_my_way', address: 'address', message: false});
+    expect(read({object: 'o', action: 'on_my_way'})).toBeUndefined();
+    expect(read(undefined)).toBeUndefined();
+  });
+
   it('reads each presentation', () => {
     expect(cardBodyFromApi({presentation: 'count', count: 3}, 'count')).toEqual({presentation: 'count', count: 3});
     expect(cardBodyFromApi({presentation: 'next', record: null}, 'next')).toEqual({presentation: 'next', record: null});

@@ -35,6 +35,25 @@ describe('the phone\'s map client', () => {
     expect(await createDeviceMapClient((async () => json({available: true})) as unknown as typeof fetch).available()).toBe(true);
   });
 
+  it('asks for the way to a record by its id alone, and reads how long and how far', async () => {
+    const fetcher = vi.fn(async () => json({outcome: 'found', seconds: 840, metres: 5230, latitude: 38.7}));
+    const client = createDeviceMapClient(fetcher as unknown as typeof fetch);
+    expect(await client.route(3, 'a')).toEqual({outcome: 'found', seconds: 840, metres: 5230});
+    const [path, init] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
+    expect([path, init.method, JSON.parse(String(init.body))]).toEqual(['/api/device/map/route', 'POST', {map: 3, record: 'a'}]);
+  });
+
+  it('says why there is no way, and takes no number for one that is none', async () => {
+    const route = (body: unknown, status = 200) => createDeviceMapClient((async () => json(body, status)) as unknown as typeof fetch).route(1, 'a');
+    for (const outcome of ['denied', 'off', 'imprecise', 'not_found', 'failed', 'later']) expect(await route({outcome, seconds: null, metres: null})).toEqual({outcome});
+    expect(await route({outcome: 'found', seconds: -1, metres: 3})).toEqual({outcome: 'failed'});
+    expect(await route({outcome: 'teleported'})).toEqual({outcome: 'failed'});
+    expect(await route({code: 'device.map_lookup_off'}, 409)).toEqual({outcome: 'lookup_off'});
+    expect(await route({code: 'device.map_no_pin'}, 409)).toEqual({outcome: 'no_pin'});
+    expect(await route({code: 'device.map_too_many_routes'}, 429)).toEqual({outcome: 'failed'});
+    await expect(route({code: 'device.map_gone'}, 410)).rejects.toMatchObject({reason: 'gone'});
+  });
+
   it('tells why a request came to nothing, and nothing new from a failure', async () => {
     const refusing = (code: string, status: number) => createDeviceMapClient((async () => json({code}, status)) as unknown as typeof fetch);
     await expect(refusing('device.map_gone', 410).next(1, 1)).rejects.toMatchObject({reason: 'gone'});

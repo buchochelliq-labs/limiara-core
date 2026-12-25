@@ -104,6 +104,9 @@ final class MapCanvas: NSObject {
     private var fitted = false
     /// The part of the world it showed then, and how wide that was drawn.
     private var fittedTo: (rect: MKMapRect, width: Double)?
+    /// The way to one of its pins: a line, and a wider pale one under it
+    /// so it reads on any street, in sunlight and on a dark map.
+    private var way: (map: Int, to: CLLocationCoordinate2D, line: MKPolyline, edge: MKPolyline)?
     /// Whether the member may be shown on it, while it is on screen.
     private var showsPosition = false
 
@@ -127,7 +130,33 @@ final class MapCanvas: NSObject {
         }
     }
 
+    /// Draws the way `line` to the place `to` of the map `map`, and shows
+    /// all of it; false when that map or place is no longer drawn.
+    func showWay(_ line: MKPolyline, to: CLLocationCoordinate2D, on wanted: Int) -> Bool {
+        guard let map = surface, let drawing = drawn, drawing.map == wanted,
+            MapCanvas.leads(to, drawing.pins)
+        else { return false }
+        removeWay()
+        let edge = MKPolyline(points: line.points(), count: line.pointCount)
+        way = (map: wanted, to: to, line: line, edge: edge)
+        map.addOverlays([edge, line], level: .aboveRoads)
+        fit(map, drawing.pins)
+        fittedTo = (map.visibleMapRect, Double(map.bounds.width))
+        return true
+    }
+
+    private static func leads(_ to: CLLocationCoordinate2D, _ pins: [PinArgs]) -> Bool {
+        return pins.contains { $0.latitude == to.latitude && $0.longitude == to.longitude }
+    }
+
+    private func removeWay() {
+        guard let old = way else { return }
+        way = nil
+        surface?.removeOverlays([old.line, old.edge])
+    }
+
     func clear() {
+        removeWay()
         drawn = nil
         fitted = false
         fittedTo = nil
@@ -163,6 +192,10 @@ final class MapCanvas: NSObject {
             fitted = false
             fittedTo = nil
             showsPosition = false
+        }
+        // A way to a place that is no longer drawn leads nowhere.
+        if let old = way, old.map != drawing.map || !MapCanvas.leads(old.to, drawing.pins) {
+            removeWay()
         }
         // An address looked up since the map was drawn: its pin is brought
         // into view, unless the member already moved the map.
@@ -230,6 +263,9 @@ final class MapCanvas: NSObject {
                     x: middle.x - reach, y: middle.y - reach,
                     width: reach * 2, height: reach * 2))
         }
+        if let way = way {
+            all = all.union(way.line.boundingMapRect)
+        }
         guard !all.isNull else { return }
         map.setVisibleMapRect(all, edgePadding: margins(map), animated: false)
     }
@@ -287,6 +323,17 @@ extension MapCanvas: MKMapViewDelegate {
         view.annotation = pin
         dress(view, as: pin)
         return view
+    }
+
+    func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+        guard let line = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
+        let drawing = MKPolylineRenderer(polyline: line)
+        let under = line === way?.edge
+        drawing.strokeColor = under ? .white : PinPicture.green
+        drawing.lineWidth = under ? 10 : 6
+        drawing.lineCap = .round
+        drawing.lineJoin = .round
+        return drawing
     }
 
     func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {

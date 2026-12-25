@@ -14,6 +14,10 @@
 //!   hides it. The first time, the OS asks them. The answer says only
 //!   whether it is shown: the position itself stays inside the map view
 //!   and is never handed to the app.
+//! - [`Maps::route`] has the OS's maps work out the way from where the
+//!   phone is to a pin, by car, and draws it. The answer is how long and how
+//!   far, or why there is none; where the phone is stays inside MapKit, and
+//!   neither this plugin nor its Swift half reads it.
 //! - [`Maps::next`] waits for a pin to be tapped, or for the picture to
 //!   fail or load.
 //!
@@ -155,6 +159,83 @@ pub struct Position {
     pub position: Shown,
 }
 
+/// Where the way leads, on which map.
+#[derive(Clone, Copy, PartialEq, Serialize)]
+pub struct RouteTo {
+    pub map: u64,
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
+/// The place stays out of every log.
+impl std::fmt::Debug for RouteTo {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("RouteTo")
+    }
+}
+
+/// What became of a request for the way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteOutcome {
+    /// It is drawn on the map.
+    Found,
+    /// The member said no to the phone's position, or the phone does not
+    /// allow it.
+    Denied,
+    /// The member gave no answer.
+    Off,
+    /// The phone may only say roughly where it is: no honest way from there.
+    Imprecise,
+    /// There is no way by car.
+    NotFound,
+    /// The maps did not answer, such as without a connection.
+    Failed,
+    /// The app left the front, or the map changed meanwhile.
+    Later,
+}
+
+/// The answer to [`Maps::route`]: never where the way starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Route {
+    pub outcome: RouteOutcome,
+    /// How long it takes by car, as the maps expect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<u32>,
+    /// How far it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metres: Option<u32>,
+}
+
+impl Route {
+    /// No way, and why.
+    pub fn none(outcome: RouteOutcome) -> Self {
+        Self {
+            outcome,
+            seconds: None,
+            metres: None,
+        }
+    }
+
+    /// What is told of it: a way found has both its numbers, and no other
+    /// answer has any.
+    #[must_use]
+    pub fn checked(self) -> Self {
+        match self {
+            Self {
+                outcome: RouteOutcome::Found,
+                seconds: Some(_),
+                metres: Some(_),
+            } => self,
+            Self {
+                outcome: RouteOutcome::Found,
+                ..
+            } => Self::none(RouteOutcome::Failed),
+            Self { outcome, .. } => Self::none(outcome),
+        }
+    }
+}
+
 /// Whether this device draws maps: only a phone does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct State {
@@ -163,7 +244,7 @@ pub struct State {
 
 #[cfg(target_os = "ios")]
 mod ios {
-    use super::{Draw, Event, MapsError, Position, State};
+    use super::{Draw, Event, MapsError, Position, Route, RouteTo, State};
     use tauri::Runtime;
 
     /// The plugin's handle. Calls block until the platform answers, so the
@@ -221,6 +302,16 @@ mod ios {
         pub fn position(&self, map: u64, shown: bool) -> Result<Position, MapsError> {
             self.0
                 .run_mobile_plugin::<Position>("position", Ask { map, shown })
+                .map_err(failed)
+        }
+
+        /// Draws the way from where the phone is to `to`, by car. The first
+        /// time it waits for the member to answer the OS; another request
+        /// ends the one before it.
+        pub fn route(&self, to: RouteTo) -> Result<Route, MapsError> {
+            self.0
+                .run_mobile_plugin::<Route>("route", to)
+                .map(Route::checked)
                 .map_err(failed)
         }
     }
@@ -352,6 +443,49 @@ mod tests {
         }
         let state: State = serde_json::from_str(r#"{"available":true}"#).expect("state");
         assert!(state.available);
+    }
+
+    #[test]
+    fn a_way_is_asked_with_a_place_and_answered_with_two_numbers() {
+        let to = RouteTo {
+            map: 7,
+            latitude: 38.7,
+            longitude: -9.1,
+        };
+        assert_eq!(
+            serde_json::to_value(to).expect("json"),
+            serde_json::json!({"map": 7, "latitude": 38.7, "longitude": -9.1})
+        );
+        assert!(!format!("{to:?}").contains("38.7"));
+        let read = |text: &str| {
+            serde_json::from_str::<Route>(text)
+                .expect("route")
+                .checked()
+        };
+        let found = read(r#"{"outcome":"found","seconds":1080,"metres":12000}"#);
+        assert_eq!(
+            serde_json::to_value(found).expect("json"),
+            serde_json::json!({"outcome": "found", "seconds": 1080, "metres": 12000})
+        );
+        // A way without its numbers is none, and no other answer has any.
+        assert_eq!(
+            read(r#"{"outcome":"found","seconds":1080}"#),
+            Route::none(RouteOutcome::Failed)
+        );
+        assert_eq!(
+            read(r#"{"outcome":"denied","seconds":1,"metres":1}"#),
+            Route::none(RouteOutcome::Denied)
+        );
+        for (written, outcome) in [
+            ("off", RouteOutcome::Off),
+            ("imprecise", RouteOutcome::Imprecise),
+            ("not_found", RouteOutcome::NotFound),
+            ("failed", RouteOutcome::Failed),
+            ("later", RouteOutcome::Later),
+        ] {
+            let answer = read(&format!(r#"{{"outcome":"{written}"}}"#));
+            assert_eq!(answer, Route::none(outcome));
+        }
     }
 
     /// The platform's message may quote what it was handed.

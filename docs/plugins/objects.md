@@ -468,6 +468,31 @@ What the engine does with them:
 - **On cards.** A `next` card offers the quick actions of its record that
   the member may run there and then (see [Dashboard cards](#dashboard-cards)).
 
+### Journeys
+
+A quick action may say that the member travels to the record once it has
+run. On an iPhone, a `next` card that offers the action then opens the way
+there, with the route on the phone's own map
+([ADR 0041 §10](../adr/0041-field-service.md)):
+
+```toml
+[[objects.quick_actions]]
+name = "on_my_way"
+label = "On my way"
+presets = { status = "on_the_way" }
+journey = { address = "address", undo = "not_going" }
+```
+
+| Setting | Rule |
+| --- | --- |
+| `address` | One of the object's own address fields: where the member travels to. |
+| `undo` | Optional: another of the object's quick actions, which takes the journey back. It is offered only while the member may run it, and asked once. |
+
+The member is on the way for as long as the record holds every value the
+action set, so the action sets at least one. A member who cannot read the
+address field gets no journey. The plugin gets nothing back: no position, no
+route and no arrival time.
+
 ### Messages
 
 A quick action may prepare a text for the member to send from their own

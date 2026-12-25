@@ -19,7 +19,7 @@ export type RowAction =
   /** A `tel:` link to the record's first phone number the member can read. */
   | {kind: 'call'; side: 'leading'; href: string; field: ObjectField}
   /** Directions in Maps to the record's first address the member can read; only opening the link sends it. */
-  | {kind: 'navigate'; side: 'leading'; href: string; field: ObjectField}
+  | {kind: 'navigate'; side: 'leading'; href: string; /** The address the link leads to. */ address: unknown; field: ObjectField}
   /** Sets the path field to its one positive closing value (ADR 0037 §2). */
   | {kind: 'done'; side: 'leading'; field: ObjectField; option: PicklistOption}
   /** Changes the object's declared schedule field (`calendar_start`, ADR 0041 §4). */
@@ -76,7 +76,7 @@ export function rowActionsFor(object: ObjectDescription, record: ObjectRecord): 
   for (const field of object.fields) {
     if (field.type !== 'address' || !canReadField(field)) continue;
     const href = mapsDirectionsUrl(record.values[field.apiName]);
-    if (href) { actions.push({kind: 'navigate', side: 'leading', href, field}); break; }
+    if (href) { actions.push({kind: 'navigate', side: 'leading', href, address: record.values[field.apiName], field}); break; }
   }
 
   const path = pathFieldOf(object);

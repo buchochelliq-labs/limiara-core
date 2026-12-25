@@ -327,6 +327,23 @@ only; plugins cannot reach it.
   `CNMutableContact` and `CNMutablePostalAddress` need iOS 9, older than
   the app's deployment target (iOS 14), so nothing is guarded.
 
+## Directions on a device
+
+Directions open in the member's own maps app
+([ADR 0041 §3](../adr/0041-field-service.md)). This too is the app shell's,
+served to its own web view only; only the iPhone app has it, and it has not
+yet been checked on an iPhone.
+
+- `GET /api/device/navigation` answers `{"available", "apps"}`: which of
+  `apple`, `google` and `waze` the phone has. The Android and desktop
+  shells answer `false` and none.
+- `POST /api/device/navigation` with `{"app", "to"}` opens directions by car
+  in that app and answers `{"opened": bool}`. `to` is `{"latitude",
+  "longitude"}` or `{"address"}`, one line of at most 200 characters; any
+  other member is `400 navigation.invalid`. The shell builds the link, one
+  documented by each app, and checks it again before the phone opens it.
+  `503 navigation.unavailable` says that this device opens none.
+
 ## Opening Messages on a device
 
 A quick action's message
@@ -524,6 +541,17 @@ position.
 - `POST /api/device/map/position` with `{"map", "shown"}` shows the member
   where they are, or hides it. The first time, the phone asks them. It
   answers `position`: `shown`, `off` or `denied`.
+- `POST /api/device/map/route` with `{"map", "record"}` asks the phone once
+  for the way by car from where it is to that record's pin, and draws it
+  ([ADR 0041 §10](../adr/0041-field-service.md)). The first time, the phone
+  asks the member for their position. It answers `{"outcome", "seconds",
+  "metres"}`. `outcome` is `found`, or why there is none, with the other two
+  null: `denied`, `off` (Location Services), `imprecise` (only a rough
+  position is allowed), `not_found`, `failed` or `later` (the app went
+  behind). Where the way starts is never answered. `409
+  device.map_lookup_off` says that nobody allowed saved addresses to be
+  looked up, `409 device.map_no_pin` that the record is not on the map, and
+  `429 device.map_too_many_routes` that six were asked for on this map.
 - `DELETE /api/device/map?page=` ends the session with that word. It waits
   for no read, and the word opens nothing again.
 

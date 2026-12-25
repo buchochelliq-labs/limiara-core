@@ -460,6 +460,172 @@ pub fn energy_reports_from(answer: &serde_json::Value) -> Vec<EnergyReport> {
         .unwrap_or_default()
 }
 
+/// Whether `text` is only unreserved characters and whole
+/// percent-escapes, so nothing in it can add to a link.
+fn encoded_in_full(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'%' => {
+                let whole = bytes
+                    .get(at + 1..at + 3)
+                    .is_some_and(|escape| escape.iter().all(u8::is_ascii_hexdigit));
+                if !whole {
+                    return false;
+                }
+                at += 3;
+            }
+            byte if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') => {
+                at += 1;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// `text` percent-encoded in full.
+fn encode(text: &str) -> String {
+    let mut encoded = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+/// An app that leads the member to a place, turn by turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectionsApp {
+    /// Apple Maps, which iOS comes with.
+    Apple,
+    /// Google Maps.
+    Google,
+    /// Waze.
+    Waze,
+}
+
+/// Where to: a place on the map, or an address in words. Nothing else of a
+/// record can be given.
+#[derive(Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum Destination {
+    Place(Place),
+    Address(Address),
+}
+
+/// Coordinates.
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Place {
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
+/// An address on one line.
+#[derive(Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Address {
+    pub address: String,
+}
+
+/// The place stays out of every log.
+impl std::fmt::Debug for Destination {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Destination")
+    }
+}
+
+/// The most characters of an address in a link.
+pub const ADDRESS_MAX: usize = 200;
+/// The most bytes of a directions link: what Google Maps documents.
+pub const DIRECTIONS_LINK_MAX: usize = 2_048;
+
+/// The links each app documents for driving directions to one place from
+/// where the member is, as what stands before and after the place.
+const DIRECTIONS_LINKS: [(&str, &str); 4] = [
+    ("https://maps.apple.com/?daddr=", "&dirflg=d"),
+    (
+        "https://www.google.com/maps/dir/?api=1&destination=",
+        "&travelmode=driving&dir_action=navigate",
+    ),
+    ("https://waze.com/ul?ll=", "&navigate=yes"),
+    ("https://waze.com/ul?q=", "&navigate=yes"),
+];
+
+/// A link that opens directions in one of the [`DirectionsApp`]s, built
+/// here from where to and nothing else. It is the only thing
+/// [`System::open_directions`] takes, and the phone checks the same shapes
+/// again.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DirectionsLink(String);
+
+/// The place stays out of every log.
+impl std::fmt::Debug for DirectionsLink {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("DirectionsLink")
+    }
+}
+
+/// Where to is neither coordinates on the map nor a short plain address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DestinationError;
+
+impl DirectionsLink {
+    /// The link that leads to `to` in `app`.
+    pub fn new(app: DirectionsApp, to: &Destination) -> Result<Self, DestinationError> {
+        let (text, placed) = match to {
+            Destination::Place(Place {
+                latitude,
+                longitude,
+            }) => {
+                let on_the_map = latitude.abs() <= 90.0 && longitude.abs() <= 180.0;
+                if !on_the_map {
+                    return Err(DestinationError);
+                }
+                (format!("{latitude:.6},{longitude:.6}"), true)
+            }
+            Destination::Address(Address { address }) => {
+                let text = address.trim();
+                if text.is_empty()
+                    || text.chars().count() > ADDRESS_MAX
+                    || text.chars().any(char::is_control)
+                {
+                    return Err(DestinationError);
+                }
+                (text.to_owned(), false)
+            }
+        };
+        let (before, after) = match (app, placed) {
+            (DirectionsApp::Apple, _) => DIRECTIONS_LINKS[0],
+            (DirectionsApp::Google, _) => DIRECTIONS_LINKS[1],
+            (DirectionsApp::Waze, true) => DIRECTIONS_LINKS[2],
+            (DirectionsApp::Waze, false) => DIRECTIONS_LINKS[3],
+        };
+        Self::checked(&format!("{before}{}{after}", encode(&text)))
+    }
+
+    /// `link`, when it is one of the documented links and nothing else.
+    pub fn checked(link: &str) -> Result<Self, DestinationError> {
+        let good = link.len() <= DIRECTIONS_LINK_MAX
+            && DIRECTIONS_LINKS.iter().any(|(before, after)| {
+                link.strip_prefix(before)
+                    .and_then(|rest| rest.strip_suffix(after))
+                    .is_some_and(|to| !to.is_empty() && encoded_in_full(to))
+            });
+        good.then(|| Self(link.to_owned())).ok_or(DestinationError)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// The most bytes of a message link: a number and 300 characters, each of
 /// at most four bytes, percent-encoded.
 pub const MESSAGE_LINK_MAX: usize = 4 * 1024;
@@ -495,24 +661,8 @@ impl MessageLink {
         if body.is_empty() || link.len() > MESSAGE_LINK_MAX {
             return Err(MessageLinkError::Body);
         }
-        let bytes = body.as_bytes();
-        let mut at = 0;
-        while at < bytes.len() {
-            match bytes[at] {
-                b'%' => {
-                    let escape = bytes.get(at + 1..at + 3).ok_or(MessageLinkError::Body)?;
-                    if !escape.iter().all(u8::is_ascii_hexdigit) {
-                        return Err(MessageLinkError::Body);
-                    }
-                    at += 3;
-                }
-                byte if byte.is_ascii_alphanumeric()
-                    || matches!(byte, b'-' | b'.' | b'_' | b'~') =>
-                {
-                    at += 1;
-                }
-                _ => return Err(MessageLinkError::Body),
-            }
+        if !encoded_in_full(body) {
+            return Err(MessageLinkError::Body);
         }
         Ok(Self(link.to_owned()))
     }
@@ -555,6 +705,11 @@ mod ios {
     #[derive(Serialize)]
     struct Link<'a> {
         link: &'a str,
+    }
+
+    #[derive(Deserialize)]
+    struct DirectionsApps {
+        apps: Vec<super::DirectionsApp>,
     }
 
     #[derive(Deserialize)]
@@ -619,6 +774,28 @@ mod ios {
             self.0
                 .run_mobile_plugin::<Opened>(
                     "openMessage",
+                    Link {
+                        link: link.as_str(),
+                    },
+                )
+                .map(|answer| answer.opened)
+                .map_err(failed)
+        }
+
+        /// The directions apps on this phone, Apple Maps first.
+        pub fn directions_apps(&self) -> Result<Vec<super::DirectionsApp>, SystemError> {
+            self.0
+                .run_mobile_plugin::<DirectionsApps>("directionsApps", ())
+                .map(|answer| answer.apps)
+                .map_err(failed)
+        }
+
+        /// Opens directions with `link`: whether the phone took it. Only a
+        /// checked directions link can be given.
+        pub fn open_directions(&self, link: &super::DirectionsLink) -> Result<bool, SystemError> {
+            self.0
+                .run_mobile_plugin::<Opened>(
+                    "openDirections",
                     Link {
                         link: link.as_str(),
                     },
@@ -872,6 +1049,91 @@ mod tests {
         }
         let long = format!("sms:912345678&body={}", "a".repeat(MESSAGE_LINK_MAX));
         assert_eq!(MessageLink::checked(&long), Err(MessageLinkError::Body));
+    }
+
+    fn to(text: &str) -> Result<Destination, serde_json::Error> {
+        serde_json::from_str(text)
+    }
+
+    #[test]
+    fn directions_open_in_each_app_through_its_documented_link() {
+        let place = to(r#"{"latitude":38.7106,"longitude":-9.14234567}"#).expect("a place");
+        let address = to(r#"{"address":"Rua São João 5, Lisboa & Co"}"#).expect("an address");
+        for (app, by_place, by_address) in [
+            (
+                DirectionsApp::Apple,
+                "https://maps.apple.com/?daddr=38.710600%2C-9.142346&dirflg=d",
+                "https://maps.apple.com/?daddr=Rua%20S%C3%A3o%20Jo%C3%A3o%205%2C%20Lisboa%20%26%20Co&dirflg=d",
+            ),
+            (
+                DirectionsApp::Google,
+                "https://www.google.com/maps/dir/?api=1&destination=38.710600%2C-9.142346&travelmode=driving&dir_action=navigate",
+                "https://www.google.com/maps/dir/?api=1&destination=Rua%20S%C3%A3o%20Jo%C3%A3o%205%2C%20Lisboa%20%26%20Co&travelmode=driving&dir_action=navigate",
+            ),
+            (
+                DirectionsApp::Waze,
+                "https://waze.com/ul?ll=38.710600%2C-9.142346&navigate=yes",
+                "https://waze.com/ul?q=Rua%20S%C3%A3o%20Jo%C3%A3o%205%2C%20Lisboa%20%26%20Co&navigate=yes",
+            ),
+        ] {
+            for (destination, link) in [(&place, by_place), (&address, by_address)] {
+                let built = DirectionsLink::new(app, destination).expect("a link");
+                assert_eq!(built.as_str(), link);
+                assert_eq!(DirectionsLink::checked(link), Ok(built.clone()));
+                assert!(!format!("{built:?} {destination:?}").contains("38"));
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_place_or_a_short_address_makes_directions() {
+        // Nothing else of a record can be handed over with either.
+        for text in [
+            r#"{"address":"Rua 1","name":"Maria"}"#,
+            r#"{"latitude":1,"longitude":2,"label":"Maria"}"#,
+            r#"{"latitude":1}"#,
+            r#"{"link":"https://example.test"}"#,
+        ] {
+            assert!(to(text).is_err(), "{text}");
+        }
+        let long = "a".repeat(ADDRESS_MAX + 1);
+        for destination in [
+            Destination::Place(Place {
+                latitude: 91.0,
+                longitude: 0.0,
+            }),
+            Destination::Place(Place {
+                latitude: f64::NAN,
+                longitude: 0.0,
+            }),
+            Destination::Address(Address {
+                address: "  ".into(),
+            }),
+            Destination::Address(Address {
+                address: "Rua\n1".into(),
+            }),
+            Destination::Address(Address { address: long }),
+        ] {
+            let refused = DirectionsLink::new(DirectionsApp::Apple, &destination);
+            assert_eq!(refused, Err(DestinationError));
+        }
+        for link in [
+            "https://maps.apple.com/?daddr=&dirflg=d",
+            "https://maps.apple.com/?daddr=a",
+            "https://maps.apple.com/?daddr=a&q=Maria&dirflg=d",
+            "https://maps.apple.com.example.test/?daddr=a&dirflg=d",
+            "http://maps.apple.com/?daddr=a&dirflg=d",
+            "https://waze.com/ul?ll=1,2&navigate=yes",
+            "https://waze.com/ul?q=a%2&navigate=yes",
+            "waze://?q=a&navigate=yes",
+            "sms:912345678&body=x",
+        ] {
+            assert_eq!(
+                DirectionsLink::checked(link),
+                Err(DestinationError),
+                "{link}"
+            );
+        }
     }
 
     /// The native half answers a call that returns nothing with `null`

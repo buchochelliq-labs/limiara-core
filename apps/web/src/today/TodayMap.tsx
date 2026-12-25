@@ -1,16 +1,18 @@
 import React, {useContext, useEffect, useId, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
-import {CaretLeft, Check, MapTrifold, Minus, NavigationArrow} from '@phosphor-icons/react';
+import {CaretLeft, Check, MapTrifold, Minus} from '@phosphor-icons/react';
 import {Button} from '../components/ui';
 import {MAX_PIN_DETAIL, type DeviceMapClient, type MapMissing, type MapPin, type MapUnread, type PinLook} from '../device/map';
 import {useT, type MessageId} from '../i18n';
-import {addressLines, isMaskedValue, mapsDirectionsUrl, readAddress} from '../objects/address';
+import {addressLines, isMaskedValue, readAddress} from '../objects/address';
+import {DirectionsLink} from '../objects/Directions';
 import {optionOutcome, type ObjectDescription} from '../objects/api';
 import {AddressLookupContext} from '../workspace/AddressFinder';
 import {addressLookupProviders} from '../workspace/addressLookup';
 import type {CardMap} from './api';
 import {formatCardValue, type ShownRecord} from './format';
 import {useDeviceMap} from './useDeviceMap';
+import {useMapLayer} from './useMapLayer';
 
 /** One record as the list and its pin show it. */
 export type Stop = {
@@ -53,7 +55,7 @@ export function insideSentence(label: string): string {
 
 const clip = (text: string, most: number) => [...text].slice(0, most).join('');
 
-const failures = {
+export const mapFailures = {
   locked: 'today.map.locked',
   not_available: 'today.map.unavailable',
   failed: 'today.map.failed',
@@ -69,9 +71,7 @@ const missingMessages = {
   over: 'today.map.over',
 } as const satisfies Record<MapMissing, MessageId>;
 
-const focusable = 'a[href], button:not([disabled])';
-
-function useOnline(): boolean {
+export function useOnline(): boolean {
   const [online, setOnline] = useState(() => navigator.onLine !== false);
   useEffect(() => {
     const read = () => setOnline(navigator.onLine !== false);
@@ -149,39 +149,8 @@ export function TodayMap({client, map, records, locked, describe, onNavigate, on
     setReturnTo(null);
   }, [stopId, returnTo]);
 
-  const latest = useRef({onClose, onChanged, back: () => undefined as void});
-  latest.current = {onClose, onChanged, back: () => { if (stop) setChosen(null); else onClose(); }};
-  useEffect(() => {
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const layer = layerRef.current;
-    layer?.focus();
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    const onKey = (event: KeyboardEvent) => {
-      const at = document.activeElement;
-      // A dialog over the map has the keys.
-      if (!layer || (at !== document.body && at !== null && !layer.contains(at))) return;
-      if (event.key === 'Escape') { event.preventDefault(); latest.current.back(); return; }
-      if (event.key !== 'Tab') return;
-      const items = Array.from(layer.querySelectorAll<HTMLElement>(focusable));
-      const head = items[0];
-      const tail = items[items.length - 1];
-      if (!head || !tail) { event.preventDefault(); return; }
-      if (!layer.contains(at)) { event.preventDefault(); (event.shiftKey ? tail : head).focus(); }
-      else if (event.shiftKey && (at === head || at === layer)) { event.preventDefault(); tail.focus(); }
-      else if (!event.shiftKey && at === tail) { event.preventDefault(); head.focus(); }
-    };
-    // Back after a while, perhaps on another day: the card is read again.
-    const onShown = () => { if (document.visibilityState === 'visible') latest.current.onChanged(); };
-    document.addEventListener('keydown', onKey);
-    document.addEventListener('visibilitychange', onShown);
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      document.removeEventListener('visibilitychange', onShown);
-      document.body.style.overflow = previousOverflow;
-      if (opener?.isConnected) opener.focus();
-    };
-  }, []);
+  // Back after a while, perhaps on another day: the card is read again.
+  useMapLayer(layerRef, () => { if (stop) setChosen(null); else onClose(); }, onChanged);
 
   const ready = state.status === 'ready' ? state : undefined;
   const placed = ready ? stops.filter(({record}) => ready.placed.has(record.id)).length : 0;
@@ -245,7 +214,7 @@ export function TodayMap({client, map, records, locked, describe, onNavigate, on
       </div>}
       {!locked && state.status === 'loading' && <div className="today-map__message" role="status"><p>{t('today.map.loading')}</p></div>}
       {!locked && state.status === 'error' && <div className="today-map__message">
-        <p role="alert">{t(hidden && state.reason === 'failed' ? 'today.card.failed' : failures[state.reason])}</p>
+        <p role="alert">{t(hidden && state.reason === 'failed' ? 'today.card.failed' : mapFailures[state.reason])}</p>
         <Button size="small" variant="secondary" onClick={retry}>{t('common.try_again')}</Button>
       </div>}
       {!locked && counted && placed === 0 && stops.length > 0 && <div className="today-map__message"><MapTrifold aria-hidden="true" />{why.has('looking') ? <p role="status">{t('today.map.looking_all')}</p> : lookup ?? <p>{t('today.map.none_placed')}</p>}</div>}
@@ -275,7 +244,7 @@ export function TodayMap({client, map, records, locked, describe, onNavigate, on
 }
 
 /** Address lookup has no yes for this workspace: what turning it on sends and to whom, or who can. */
-function LookupOff({onTurnedOn}: {onTurnedOn: () => void}) {
+export function LookupOff({onTurnedOn}: {onTurnedOn: () => void}) {
   const t = useT();
   const context = useContext(AddressLookupContext);
   const [state, setState] = useState<'idle' | 'saving' | 'failed'>('idle');
@@ -302,11 +271,9 @@ function StopDetails({stop, heading, line, note, object, onBack, onNavigate}: {
   onNavigate: (route: string) => void;
 }) {
   const t = useT();
-  const newTabId = useId();
   const {record} = stop;
   const {route} = record;
   const address = readAddress(record.address);
-  const directions = address ? mapsDirectionsUrl(address) : null;
   return <div className="today-map__details">
     <Button size="small" variant="quiet" className="today-map__all" onClick={onBack}><CaretLeft aria-hidden="true" />{t('today.map.all')}</Button>
     <p className="today-map__line">{line}</p>
@@ -315,8 +282,7 @@ function StopDetails({stop, heading, line, note, object, onBack, onNavigate}: {
     {address && <address className="today-map__address" aria-label={t('today.card.address')}>{addressLines(address).join(', ')}</address>}
     {(note.missing || note.note) && <p className="today-map__where">{note.missing ? note.text : note.note}</p>}
     <div className="today-map__actions">
-      {directions && <a className="ui-button ui-button--primary ui-button--medium" href={directions} target="_blank" rel="noopener noreferrer" aria-describedby={newTabId}><span><NavigationArrow aria-hidden="true" weight="fill" />{t('today.card.directions')}</span></a>}
-      {directions && <span id={newTabId} hidden>{t('today.card.new_tab')}</span>}
+      <DirectionsLink address={record.address} label={t('today.card.directions')} className="ui-button ui-button--primary ui-button--medium" />
       {route && <a className="ui-button ui-button--secondary ui-button--medium" href={route} onClick={event => {
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
         event.preventDefault();

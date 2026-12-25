@@ -4,6 +4,7 @@ import {Alert, Badge, Button, Modal, TextField} from '../components/ui';
 import {quote, useT} from '../i18n';
 import {isMaskedValue} from './address';
 import {RECYCLE_BIN_RETENTION_DAYS, formatValue, ObjectsApiError, optionOutcome, readableFields, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient} from './api';
+import {useDirections} from './Directions';
 import {inputValue, parseDayKey, parseInstant, valueFromInput} from './calendarRange';
 import {pathFieldOf} from './RecordPath';
 import {movedEnd} from './calendarRange';
@@ -219,6 +220,7 @@ function linkProps(action: RowAction): React.AnchorHTMLAttributes<HTMLAnchorElem
 
 function SwipeRow({record, actions, open, menuOpen, busy, href, summary, badge, children, onOpenRecord, onOpenChange, onMenuChange, onRun}: SwipeRowProps) {
   const t = useT();
+  const directions = useDirections();
   const leading = actions.filter(action => action.side === 'leading');
   const trailing = actions.filter(action => action.side === 'trailing');
   const contentRef = useRef<HTMLDivElement>(null);
@@ -301,7 +303,7 @@ function SwipeRow({record, actions, open, menuOpen, busy, href, summary, badge, 
         const className = `record-row__action record-row__action--${action.kind}`;
         const content = <>{actionIcon(action)}<span>{actionLabel(t, action)}</span></>;
         return link
-          ? <a key={action.kind} ref={side === 'leading' && index === 0 ? firstLeadingRef : undefined} className={className} tabIndex={-1} {...link} onClick={() => onOpenChange(null)}>{content}</a>
+          ? <a key={action.kind} ref={side === 'leading' && index === 0 ? firstLeadingRef : undefined} className={className} tabIndex={-1} {...link} onClick={event => { if (action.kind === 'navigate') directions.follow(event, action.address); onOpenChange(null); }}>{content}</a>
           : <button key={action.kind} type="button" className={className} tabIndex={-1} disabled={busy} onClick={() => onRun(action)}>{content}</button>;
       })}
     </div>;
@@ -337,6 +339,7 @@ function SwipeRow({record, actions, open, menuOpen, busy, href, summary, badge, 
 /** The row's ••• menu, while open: every swipe action, as menu items. Arrow keys, Home and End move; Escape and Tab close. */
 function RowMenu({id, record, actions, busy, buttonRef, onOpenChange, onRun}: {id: string; record: ObjectRecord; actions: RowAction[]; busy: boolean; buttonRef: React.RefObject<HTMLButtonElement | null>; onOpenChange: (open: boolean) => void; onRun: (action: RowAction) => void}) {
   const t = useT();
+  const directions = useDirections();
   const menuRef = useRef<HTMLDivElement>(null);
   const items = () => Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
   const close = (focusButton = true) => {
@@ -371,9 +374,9 @@ function RowMenu({id, record, actions, busy, buttonRef, onOpenChange, onRun}: {i
   return <div ref={menuRef} id={id} className="record-row__menu" role="menu" aria-label={t('objects.rows.actions_for', {name: record.name})} onKeyDown={onKey}>
       {actions.map(action => {
         const link = linkProps(action);
-        const content = <>{actionIcon(action)}<span>{menuLabel(t, action)}</span>{action.kind === 'navigate' && <span className="sr-only">{t('objects.rows.new_tab')}</span>}</>;
+        const content = <>{actionIcon(action)}<span>{menuLabel(t, action)}</span>{action.kind === 'navigate' && !directions.here && <span className="sr-only">{t('objects.rows.new_tab')}</span>}</>;
         return link
-          ? <a key={action.kind} role="menuitem" tabIndex={-1} className="record-row__menu-item" {...link} onClick={() => onOpenChange(false)}>{content}</a>
+          ? <a key={action.kind} role="menuitem" tabIndex={-1} className="record-row__menu-item" {...link} onClick={event => { if (action.kind === 'navigate') directions.follow(event, action.address); onOpenChange(false); }}>{content}</a>
           : <button key={action.kind} type="button" role="menuitem" tabIndex={-1} className={`record-row__menu-item${action.kind === 'delete' ? ' record-row__menu-item--danger' : ''}`} disabled={busy} onClick={() => onRun(action)}>{content}</button>;
       })}
   </div>;

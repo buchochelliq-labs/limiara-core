@@ -208,6 +208,23 @@ pub struct QuickActionDecl {
     /// own phone once it has run (ADR 0041 §9).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<crate::messages::ActionMessageDecl>,
+    /// Running the action starts a journey: the member travels to the
+    /// record, for as long as it holds what the action set. A phone may
+    /// then show the way there (ADR 0041 §10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journey: Option<JourneyDecl>,
+}
+
+/// Where a quick action's journey leads, and what takes it back.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct JourneyDecl {
+    /// Short name of the object's address field the member travels to.
+    pub address: String,
+    /// The object's quick action that takes the journey back, offered beside
+    /// the way while the member may run it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<String>,
 }
 
 /// While one of the object's single-value picklists holds one of `values`.
@@ -1224,6 +1241,21 @@ fn validate_quick_action(
     }
     if let Some(message) = &action.message {
         crate::messages::validate_action_message(message)?;
+    }
+    if let Some(journey) = &action.journey {
+        if !object.fields.iter().any(|field| {
+            field.name == journey.address && field.field_type == ObjectFieldType::Address
+        }) {
+            return Err("a journey leads to one of the object's address fields");
+        }
+        if action.presets.is_empty() {
+            return Err("a quick action with a journey sets a value, which says that it is on");
+        }
+        if journey.undo.as_ref().is_some_and(|undo| {
+            undo == &action.name || !object.quick_actions.iter().any(|other| &other.name == undo)
+        }) {
+            return Err("a journey is taken back by another of the object's quick actions");
+        }
     }
     Ok(())
 }

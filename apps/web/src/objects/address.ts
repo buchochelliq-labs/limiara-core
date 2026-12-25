@@ -364,6 +364,23 @@ export function mapsDirectionsUrl(value: unknown): string | null {
   return `${MAPS_WEB_ORIGIN}?daddr=${parts.map(encodeURIComponent).join(',%20')}`;
 }
 
+/** The most characters of an address the shell opens directions with. */
+const DIRECTIONS_MAX = 200;
+
+/**
+ * Where directions to the address lead, for a phone that opens them itself:
+ * its coordinates, or its parts on one line, cleaned as a link's are; `null`
+ * when there is nothing to look up. Never anything else of a record.
+ */
+export function directionsTarget(value: unknown): {latitude: number; longitude: number} | {address: string} | null {
+  const address = readAddress(value);
+  if (!address) return null;
+  const {latitude, longitude} = address;
+  if (latitude !== undefined && longitude !== undefined) return {latitude, longitude};
+  const line = [...linkParts(address).join(', ')].slice(0, DIRECTIONS_MAX).join('').trim();
+  return line ? {address: line} : null;
+}
+
 /**
  * What an address form holds while it is edited: each part's text in a
  * fixed order, so a draft stays a list of strings (ADR 0036). New parts

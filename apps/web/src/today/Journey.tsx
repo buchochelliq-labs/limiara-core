@@ -1,0 +1,272 @@
+import React, {useCallback, useContext, useEffect, useId, useMemo, useRef, useState} from 'react';
+import {createPortal} from 'react-dom';
+import {CaretLeft} from '@phosphor-icons/react';
+import {Button, Modal} from '../components/ui';
+import type {DeviceMapClient, MapPin, MapRoute, MapRouteMissing} from '../device/map';
+import {useT, type MessageId} from '../i18n';
+import {addressLines, isMaskedValue, readAddress} from '../objects/address';
+import {DirectionsLink} from '../objects/Directions';
+import {AddressLookupContext} from '../workspace/AddressFinder';
+import {addressLookupProviders} from '../workspace/addressLookup';
+import type {CardAction, CardJourney} from './api';
+import type {ShownRecord} from './format';
+import {LookupOff, mapFailures, useOnline} from './TodayMap';
+import {useDeviceMap} from './useDeviceMap';
+import {useMapLayer} from './useMapLayer';
+import {arrives, setOff, wayTo, type Way, type Ways} from './ways';
+
+/** How long the page waits for the message to come to the front before it takes it that it did not. */
+const MESSAGE_MS = 2_500;
+/** How often a route is asked for again by itself, after the phone gave one up. */
+const MOST_AGAIN = 1;
+const TICK_MS = 15_000;
+
+/** Who agreed on this phone that it sends where it is, once a route: `workspace:member`. */
+const AGREED_KEY = 'limiara.way.agreed.v1';
+function readAgreed(): string[] {
+  try {
+    const kept: unknown = JSON.parse(window.localStorage.getItem(AGREED_KEY) ?? '[]');
+    return Array.isArray(kept) ? kept.filter((item): item is string => typeof item === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+function keepAgreed(scope: string): void {
+  try {
+    window.localStorage.setItem(AGREED_KEY, JSON.stringify([...new Set([...readAgreed(), scope])].slice(-20)));
+  } catch { /* It is asked again the next time. */ }
+}
+
+/** The time, read again every so often and whenever the app is back in front. */
+function useNow(): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const read = () => setNow(Date.now());
+    const timer = setInterval(read, TICK_MS);
+    document.addEventListener('visibilitychange', read);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', read); };
+  }, []);
+  return now;
+}
+
+/** Whether the member is in the app: not until they are back from the message, when one was just opened. */
+function useBack(opened: boolean): boolean {
+  const [back, setBack] = useState(!opened);
+  useEffect(() => {
+    if (back) return;
+    let left = document.visibilityState === 'hidden';
+    const timer = setTimeout(() => { if (!left) setBack(true); }, MESSAGE_MS);
+    const onChange = () => {
+      if (document.visibilityState === 'hidden') left = true;
+      else if (left) setBack(true);
+    };
+    document.addEventListener('visibilitychange', onChange);
+    return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', onChange); };
+  }, [back]);
+  return back;
+}
+
+type T = ReturnType<typeof useT>;
+const clock = (t: T, at: number) => t.intl.formatTime(new Date(at), {hour: '2-digit', minute: '2-digit'});
+function duration(t: T, seconds: number): string {
+  const minutes = Math.max(1, Math.round(seconds / 60));
+  return minutes < 60 ? t('today.way.minutes', {minutes}) : t('today.way.hours', {hours: Math.floor(minutes / 60), minutes: minutes % 60});
+}
+function distance(t: T, metres: number): string {
+  const near = Math.round(metres / 10) * 10;
+  return near < 1000 ? t('today.way.metres', {count: t.intl.formatNumber(near)})
+    : t('today.way.kilometres', {count: t.intl.formatNumber(metres / 1000, {maximumFractionDigits: metres < 100_000 ? 1 : 0})});
+}
+
+/** About when the member arrives, until that has passed. */
+export function aboutArrival(t: T, way: Way | undefined, now: number): string | null {
+  return way?.arrivesAt !== undefined && way.arrivesAt > now ? t('today.way.about', {time: clock(t, way.arrivesAt)}) : null;
+}
+
+/** On the next card, while the member is on the way: opens the route again, with about when they arrive. */
+export function JourneyOpener({journey, record, ways, onOpen}: {journey: CardJourney; record: string; ways: Ways; onOpen: () => void}) {
+  const t = useT();
+  const arrival = aboutArrival(t, wayTo(ways, record, journey), useNow());
+  return <div className="today-next__way">
+    <Button variant="secondary" size="medium" className="today-action" aria-haspopup="dialog" onClick={onOpen}>{t('today.way.open')}</Button>
+    {arrival && <p>{arrival}</p>}
+  </div>;
+}
+
+const whyNot = {
+  denied: 'today.way.denied', off: 'today.way.location_off', imprecise: 'today.way.imprecise', not_found: 'today.way.not_found',
+  failed: 'today.way.failed', later: 'today.way.failed', no_pin: 'today.way.no_position',
+} as const satisfies Record<Exclude<MapRouteMissing, 'lookup_off'>, MessageId>;
+
+type Asked = {status: 'asking'} | {status: 'none'; why: MapRouteMissing} | {status: 'found'; seconds: number; metres: number; at: number; map: number};
+
+/**
+ * The way to a record the member is travelling to (ADR 0041 §10), over the
+ * whole screen: the phone's map with the route on it, about when they
+ * arrive, and what to do on the way. The route is asked for once each time
+ * the screen opens, or when the member asks again; the phone alone knows
+ * where it starts. Without one, navigation still opens from the address.
+ */
+export function Journey({client, journey, record, period, ways, scope, left, message, start, busy, failure, onStart, onUndo, onMessage, onChanged, onClose}: {
+  client: DeviceMapClient;
+  journey: CardJourney;
+  record: ShownRecord;
+  period: string;
+  ways: Ways;
+  /** Who is asked, once on this phone, whether it may send where it is. */
+  scope: string;
+  /** When the member set off, when they did just now. */
+  left: number | undefined;
+  /** A message was just opened: the member is not back yet. */
+  message: boolean;
+  /** What comes after the way, when it takes one press. */
+  start: CardAction | undefined;
+  busy: string | null;
+  /** Why the last action was not saved. */
+  failure: React.ReactNode;
+  onStart: (action: CardAction) => void;
+  onUndo: (action: CardAction) => void;
+  onMessage: () => void;
+  onChanged: () => void;
+  onClose: () => void;
+}) {
+  const t = useT();
+  const online = useOnline();
+  const back = useBack(message);
+  const now = useNow();
+  const titleId = useId();
+  const layerRef = useRef<HTMLDivElement>(null);
+  const slotRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const [asked, setAsked] = useState<Asked | null>(null);
+  const [agreed, setAgreed] = useState(() => readAgreed().includes(scope));
+  const [undoing, setUndoing] = useState(false);
+  useState(() => { if (left !== undefined) setOff(ways, record.id, journey, left); });
+  const name = record.name || t('today.card.unnamed');
+  const address = readAddress(record.address);
+  const masked = isMaskedValue(record.address);
+
+  const focusTitle = useCallback(() => {
+    const at = document.activeElement;
+    if (at === document.body || at === null || layerRef.current?.contains(at)) titleRef.current?.focus({preventScroll: true});
+  }, []);
+  useMapLayer(layerRef, onClose, focusTitle);
+  useEffect(focusTitle, [back, focusTitle]);
+
+  const pins = useMemo<MapPin[]>(() => [{record: record.id, look: 'next', detail: ''}], [record.id]);
+  const approximate = t('today.map.approximate');
+  const {map, state, retry, lookAgain} = useDeviceMap(client, {
+    object: journey.object, address: journey.address, pins, approximate, selected: record.id, hidden: false, slot: slotRef, onTapped: () => undefined, onChanged,
+  });
+  const ready = state.status === 'ready' ? state : undefined;
+  const placed = ready?.placed.has(record.id) === true;
+
+  const alive = useRef(false);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const wanted = useRef({again: 0, wants: true});
+  const latest = useRef({ways, journey});
+  latest.current = {ways, journey};
+  /** Asked for when all is there, once; `true` again when the phone gave it up or the member asks. */
+  const [wants, setWants] = useState(true);
+  const visible = document.visibilityState !== 'hidden';
+  useEffect(() => {
+    if (!wants || !wanted.current.wants || !agreed || !back || !online || !visible || !placed || map === undefined) return;
+    wanted.current.wants = false;
+    setWants(false);
+    setAsked({status: 'asking'});
+    void (async () => {
+      let found: MapRoute;
+      try {
+        found = await client.route(map, record.id);
+      } catch {
+        found = {outcome: 'failed'};
+      }
+      if (!alive.current) return;
+      if (found.outcome === 'later' && wanted.current.again < MOST_AGAIN) {
+        wanted.current = {again: wanted.current.again + 1, wants: true};
+        setWants(true);
+      } else if (found.outcome === 'found') {
+        const at = Date.now();
+        arrives(latest.current.ways, record.id, latest.current.journey, at + found.seconds * 1000);
+        setAsked({status: 'found', seconds: found.seconds, metres: found.metres, at, map});
+      } else {
+        setAsked({status: 'none', why: found.outcome});
+      }
+    })();
+  }, [wants, agreed, back, online, visible, placed, map, client, record.id, now]);
+  const ask = () => { wanted.current = {again: 0, wants: true}; setWants(true); };
+
+  const way = wayTo(ways, record.id, journey);
+  const arrival = aboutArrival(t, way, now);
+  const found = asked?.status === 'found' && arrival ? asked : undefined;
+  const missing = ready?.unplaced.has(record.id) ? ready.missing.get(record.id) ?? 'none' : undefined;
+  const lookup = missing === 'off' || missing === 'undecided' || (asked?.status === 'none' && asked.why === 'lookup_off');
+  const again = <Button size="small" variant="secondary" onClick={ask}>{t('common.try_again')}</Button>;
+  const notice = ((): {text: string; action?: React.ReactNode} | null => {
+    if (masked) return {text: t('today.map.hidden_address')};
+    if (!address) return {text: t('today.map.no_address')};
+    if (!online && !found) return {text: t('today.way.no_signal')};
+    if (lookup) return null;
+    if (missing === 'looking') return {text: t('today.map.looking')};
+    if (missing === 'waiting') return {text: t('today.way.failed'), action: <Button size="small" variant="secondary" onClick={lookAgain}>{t('common.try_again')}</Button>};
+    if (missing === 'not_found') return {text: t('today.way.not_on_map')};
+    if (missing) return {text: t('today.way.no_position')};
+    if (asked?.status === 'none' && asked.why !== 'lookup_off') return {text: t(whyNot[asked.why]), ...(asked.why === 'not_found' || asked.why === 'no_pin' ? {} : {action: again})};
+    return null;
+  })();
+  const consent = !agreed && placed && !notice && !lookup;
+  const company = addressLookupProviders[useContext(AddressLookupContext)?.platform ?? 'ios']?.company ?? '';
+  const street = found && ready?.approximate.has(record.id) === true;
+  const far = found && distance(t, found.metres);
+  /** The map was opened again since, without the line. */
+  const gone = found !== undefined && map !== undefined && found.map !== map;
+  const press = (work: () => void) => () => { if (busy === null) work(); };
+
+  return createPortal(<div ref={layerRef} className="today-map today-way" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}
+    onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()} onContextMenu={event => event.stopPropagation()}>
+    <header className="today-map__header today-way__header">
+      <Button size="medium" variant="secondary" onClick={onClose}><CaretLeft aria-hidden="true" />{t('today.way.back')}</Button>
+      <h2 ref={titleRef} id={titleId} tabIndex={-1} className="today-map__title today-map__heading">{t('today.way.title')}</h2>
+      {journey.undo && journey.undo.fields.length === 0 && <Button size="medium" variant="secondary" aria-haspopup="dialog" aria-disabled={busy !== null || undefined} onClick={press(() => setUndoing(true))}>{journey.undo.label}</Button>}
+    </header>
+    <div className="today-map__notices" role="status">
+      {notice && <div className="today-map__notice today-way__notice"><p>{notice.text}</p>{notice.action}</div>}
+    </div>
+    <div ref={slotRef} className="today-map__slot">
+      {state.status === 'loading' && <div className="today-map__message"><p>{t('today.map.loading')}</p></div>}
+      {state.status === 'error' && <div className="today-map__message">
+        <p role="alert">{t(mapFailures[state.reason])}</p>
+        <Button size="small" variant="secondary" onClick={retry}>{t('common.try_again')}</Button>
+      </div>}
+    </div>
+    <div className="today-map__sheet today-way__sheet">
+      <p className="today-map__line">{[period, t('today.map.next')].filter(Boolean).join(' \u00b7 ')}</p>
+      <h3 className="today-map__heading">{name}</h3>
+      {address && <address className="today-map__address">{addressLines(address).join(', ')}</address>}
+      {arrival ? <dl className="today-way__facts">
+        <div><dt>{t('today.way.arrive')}</dt><dd>{arrival}</dd></div>
+        {found && <div><dt>{now - found.at < 60_000 ? t('today.way.by_car', {distance: far ?? ''}) : t('today.way.by_car_at', {distance: far ?? '', time: clock(t, found.at)})}</dt><dd>{duration(t, found.seconds)}</dd></div>}
+      </dl> : way?.leftAt !== undefined ? <p className="today-map__where">{t('today.way.since', {time: clock(t, way.leftAt)})}</p> : null}
+      {asked?.status === 'asking' && <p className="today-map__where">{t('today.way.asking')}</p>}
+      {street && <p className="today-map__where">{t('today.way.to_street')}</p>}
+      <p className="sr-only" role="status">{found && `${t('today.way.found', {time: clock(t, way?.arrivesAt ?? found.at), duration: duration(t, found.seconds), distance: far ?? ''})}${street ? ` ${t('today.way.to_street')}` : ''}`}</p>
+      {lookup && <LookupOff onTurnedOn={() => { lookAgain(); ask(); }} />}
+      {consent && <div className="today-map__lookup"><p>{t('today.way.consent', {company})}</p>
+        <Button size="medium" variant="secondary" onClick={() => { keepAgreed(scope); setAgreed(true); }}>{t('today.way.open')}</Button></div>}
+      {gone && <Button size="medium" variant="secondary" onClick={ask}>{t('today.way.open')}</Button>}
+      {failure}
+      <div className="today-way__actions">
+        <DirectionsLink address={record.address} label={t('today.way.navigate')} className="ui-button ui-button--primary ui-button--medium today-way__navigate" />
+        {journey.message && <Button size="medium" variant="secondary" aria-disabled={busy !== null || undefined} onClick={press(onMessage)}>{t('today.way.send_again')}</Button>}
+        {start && <Button size="medium" variant="secondary" aria-disabled={busy !== null || undefined} aria-busy={busy === start.name || undefined} onClick={press(() => onStart(start))}>{start.label}</Button>}
+      </div>
+    </div>
+    {undoing && journey.undo && createPortal(<Modal title={journey.undo.label} onClose={() => setUndoing(false)}>
+      <div className="today-way__undo">
+        <p>{t('today.way.undo', {record: name})}</p>
+        <Button onClick={() => { setUndoing(false); if (journey.undo) onUndo(journey.undo); }}>{journey.undo.label}</Button>
+        <Button variant="quiet" onClick={() => setUndoing(false)}>{t('common.cancel')}</Button>
+      </div>
+    </Modal>, document.body)}
+  </div>, document.body);
+}

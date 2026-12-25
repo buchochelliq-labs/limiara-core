@@ -12,7 +12,9 @@ use platform_device::app::{
     SessionVault, StoredSession,
 };
 use platform_device::capabilities::PluginDeclaration;
-use platform_device::maps::{Answer, AskedPin, MapHandle, MapRequest, MapService, PinLook, Unread};
+use platform_device::maps::{
+    Answer, AskedPin, MapError, MapHandle, MapRequest, MapService, PinLook, Unread, MAX_ROUTES,
+};
 use platform_device::positions::{Found, Missing, NotLookedUp, PositionSource, Timing};
 use platform_device::{device_databases, MemoryKeys};
 use platform_objects::store::sqlite::SqliteObjectStore;
@@ -614,6 +616,52 @@ async fn saved_coordinates_win_and_are_never_looked_up() {
     pinned(&shown, &[id(&looked)]).await;
     assert_eq!(shown.drawing().expect("drawn").pins[0].latitude, 38.9);
     assert_eq!(maps.count(), 1);
+    controller.shut_down().await;
+}
+
+/// The way there is asked of the phone's maps only with a yes to looking
+/// saved addresses up, also for a record with coordinates of its own, and
+/// what is handed over is one place (ADR 0041 §10, "On the way").
+#[tokio::test]
+async fn the_way_to_a_record_needs_a_yes_to_address_lookup() {
+    let phone = Phone::new();
+    let maps = knowing();
+    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    let workspace = local(&controller).await;
+    let mut by_hand = door();
+    by_hand["latitude"] = json!(38.9);
+    by_hand["longitude"] = json!(-9.1);
+    let saved = visit(&controller, workspace, "Saved", by_hand).await;
+    let other = visit(&controller, workspace, "Other", street()).await;
+    let shown = service(&controller);
+    let map = pinned(&shown, &[id(&saved)]).await.map;
+
+    let to = shown.route(map, id(&saved)).await.expect("allowed");
+    assert_eq!((to.map, to.latitude, to.longitude), (map, 38.9, -9.1));
+    assert!(!format!("{to:?}").contains("38"), "{to:?}");
+    // Only a record on the map the page has open.
+    assert_eq!(shown.route(map, id(&other)).await, Err(MapError::NoPin));
+    assert_eq!(shown.route(map + 1, id(&saved)).await, Err(MapError::Gone));
+
+    // Neither the default nor a no is a yes, and it is read each time.
+    for decision in [None, Some(false)] {
+        lookup(&controller, workspace, decision).await;
+        let refused = shown.route(map, id(&saved)).await;
+        assert_eq!(refused, Err(MapError::LookupOff), "{decision:?}");
+    }
+    lookup(&controller, workspace, Some(true)).await;
+    pinned(&shown, &[id(&saved)]).await;
+    assert_eq!(shown.route(map, id(&saved)).await, Err(MapError::Gone));
+
+    // One showing asks the phone only so often.
+    let map = pinned(&shown, &[id(&saved)]).await.map;
+    for _ in 0..MAX_ROUTES {
+        shown.route(map, id(&saved)).await.expect("allowed");
+    }
+    let refused = shown.route(map, id(&saved)).await;
+    assert_eq!(refused, Err(MapError::TooManyRoutes));
+    shown.page_loaded();
+    assert_eq!(shown.route(map, id(&saved)).await, Err(MapError::Gone));
     controller.shut_down().await;
 }
 

@@ -22,6 +22,13 @@
 //!   member where they are, or hides it, and answers `shown`, `off` or
 //!   `denied`. The position itself is never answered: it does not leave
 //!   the phone's map.
+//! - `POST /api/device/map/route` with `{"map", "record"}` draws the way by
+//!   car from where the phone is to that record's pin, once, and answers
+//!   `{"outcome", "seconds", "metres"}`: how long and how far, or why there
+//!   is none. It is asked of the phone's maps only when somebody allowed
+//!   saved addresses to be looked up (`409 device.map_lookup_off`
+//!   otherwise), and the first time the phone asks the member for their
+//!   position. Where the way starts is never answered.
 //! - `DELETE /api/device/map?page=` ends it, also before its number is
 //!   known, and voids a request to draw it that is still being read.
 //!
@@ -33,7 +40,7 @@
 //! ([`platform_device::maps`]); the page never sends or receives one, and
 //! the phone is handed only what it draws ([`handed`]).
 
-use device_maps::{Draw, MapsError, Position, Shown, State};
+use device_maps::{Draw, MapsError, Position, Route, RouteOutcome, RouteTo, Shown, State};
 use http::{Method, Request, Response, StatusCode};
 use platform_device::app::Controller;
 use platform_device::capabilities::{CapabilityError, PluginDeclaration};
@@ -53,9 +60,14 @@ pub const MAP_VIEW_PATH: &str = "/api/device/map/view";
 pub const MAP_NEXT_PATH: &str = "/api/device/map/next";
 /// The member's own position on it.
 pub const MAP_POSITION_PATH: &str = "/api/device/map/position";
+/// The way to a record on it.
+pub const MAP_ROUTE_PATH: &str = "/api/device/map/route";
 
 /// How long a request for the next change waits.
 const NEXT_WAIT: Duration = Duration::from_secs(25);
+/// The longest a way to a record is waited for: the phone's own question
+/// may stay on screen for two minutes, and its maps have twenty seconds.
+const ROUTE_WAIT: Duration = Duration::from_secs(150);
 /// How long before a drawing the phone refused is handed to it again: a
 /// map to clear is on screen meanwhile.
 const RETRY_AFTER: Duration = Duration::from_secs(1);
@@ -73,6 +85,8 @@ pub trait Surface: Send + Sync {
     fn draw(&self, draw: &Draw) -> Result<(), MapsError>;
     /// Asks the member, if the phone never did, and waits for them.
     fn position(&self, map: u64, shown: bool) -> Result<Position, MapsError>;
+    /// Draws the way from where the phone is to `to`, and waits for it.
+    fn route(&self, to: RouteTo) -> Result<Route, MapsError>;
 }
 
 /// Passes what the phone reported on to the map's service.
@@ -177,6 +191,13 @@ struct PositionAsked {
     shown: bool,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RouteAsked {
+    map: u64,
+    record: String,
+}
+
 /// The shell's map routes, and the phone's half when the device has it.
 #[derive(Default)]
 pub struct Maps {
@@ -185,7 +206,8 @@ pub struct Maps {
 
 fn refused(error: MapError) -> Response<Vec<u8>> {
     let status = match error {
-        MapError::NoWorkspace => StatusCode::CONFLICT,
+        MapError::NoWorkspace | MapError::LookupOff | MapError::NoPin => StatusCode::CONFLICT,
+        MapError::TooManyRoutes => StatusCode::TOO_MANY_REQUESTS,
         MapError::Invalid => StatusCode::BAD_REQUEST,
         MapError::Gone => StatusCode::GONE,
     };
@@ -225,7 +247,7 @@ impl Maps {
     pub fn answers(path: &str) -> bool {
         matches!(
             path,
-            MAP_PATH | MAP_VIEW_PATH | MAP_NEXT_PATH | MAP_POSITION_PATH
+            MAP_PATH | MAP_VIEW_PATH | MAP_NEXT_PATH | MAP_POSITION_PATH | MAP_ROUTE_PATH
         )
     }
 
@@ -314,6 +336,37 @@ impl Maps {
                     Err(_) => return unavailable(),
                 };
                 crate::json_response(StatusCode::OK, &json!({"position": position}))
+            }
+            (&Method::POST, MAP_ROUTE_PATH) => {
+                let Ok(RouteAsked { map, record }) = serde_json::from_slice(body) else {
+                    return refused(MapError::Invalid);
+                };
+                let to = match maps.route(map, &record).await {
+                    Ok(to) => RouteTo {
+                        map: to.map,
+                        latitude: to.latitude,
+                        longitude: to.longitude,
+                    },
+                    Err(error) => return refused(error),
+                };
+                let native = surface.clone();
+                let answered = tokio::time::timeout(
+                    ROUTE_WAIT,
+                    tokio::task::spawn_blocking(move || native.route(to)),
+                )
+                .await;
+                if !maps.is_shown(map) {
+                    return refused(MapError::Gone);
+                }
+                let route = match answered {
+                    Ok(Ok(Ok(route))) => route.checked(),
+                    Ok(Ok(Err(error))) => {
+                        eprintln!("the way could not be drawn: {error}");
+                        Route::none(RouteOutcome::Failed)
+                    }
+                    Ok(Err(_)) | Err(_) => Route::none(RouteOutcome::Failed),
+                };
+                crate::json_response(StatusCode::OK, &json!(route))
             }
             _ => crate::plain(StatusCode::METHOD_NOT_ALLOWED),
         }

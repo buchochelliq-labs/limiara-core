@@ -317,5 +317,5 @@ export function useDeviceMap(client: DeviceMapClient, {object, address, pins, ap
   const retry = useCallback(() => { reopened.current = false; setState({status: 'loading'}); setAttempt(value => value + 1); }, []);
   /** Looks up again what could not be, with the map as it is meanwhile. */
   const lookAgain = useCallback(() => { again.current = true; setAttempt(value => value + 1); }, []);
-  return {state: {...state, locked}, position, showPosition, retry, lookAgain};
+  return {map, state: {...state, locked}, position, showPosition, retry, lookAgain};
 }

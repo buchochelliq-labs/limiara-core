@@ -121,6 +121,7 @@ async fn next_card(
         record,
         actions,
         checklist,
+        ..
     } = answer.body
     else {
         panic!("a next card: {answer:?}")
@@ -164,6 +165,18 @@ async fn next_card_flags(
         .into_iter()
         .map(|action| (action.name, action.confirm, action.message))
         .collect()
+}
+
+/// The way to the Next visit card's visit, as a device's page is told of it.
+async fn next_card_journey(member: &ObjectService, plugins: &[&Manifest]) -> Option<CardJourney> {
+    let answer = member
+        .answer_dashboard_card_with_map(plugins, "platform.fieldservice:next_visit", true)
+        .await
+        .expect("the next visit card");
+    let CardBody::Next { journey, .. } = answer.body else {
+        panic!("a next card: {answer:?}")
+    };
+    journey.map(|journey| *journey)
 }
 
 async fn next_card_detail(
@@ -322,6 +335,12 @@ async fn my_day(
                 Some(PLUGIN),
                 when(&["in_progress"])
             ),
+            (
+                "not_going",
+                QuickActionKind::Update,
+                Some(PLUGIN),
+                when(&["on_the_way"])
+            ),
         ]
     );
     // On my way and Start ask for nothing: one press sets the status.
@@ -329,15 +348,17 @@ async fn my_day(
     assert!(actions[1].fields.is_empty(), "{:?}", actions[1].fields);
     assert_eq!(actions[2].fields, [field("completion_notes")]);
     assert_eq!(actions[2].presets.get(STATUS), Some(&json!("done")));
-    // Done always asks for a second press, whatever it asks for; the
-    // others are one press.
+    // Done always asks for a second press, whatever it asks for, and so does
+    // Not going, which takes On my way back; the others are one press.
     assert_eq!(
         actions
             .iter()
             .map(|action| action.confirm)
             .collect::<Vec<_>>(),
-        [false, false, true]
+        [false, false, true, true]
     );
+    assert!(actions[3].fields.is_empty() && actions[3].message.is_none());
+    assert_eq!(actions[3].presets.get(STATUS), Some(&json!("scheduled")));
     // On my way asks for nothing and still prepares its message (ADR 0041
     // §9): a presets-only action may carry one. Done confirms and has none.
     assert!(actions[0].message.is_some(), "On my way prepares a message");
@@ -750,7 +771,8 @@ async fn my_day(
         [
             ("on_my_way", Some(PLUGIN)),
             ("start", Some(PLUGIN)),
-            ("done", Some(PLUGIN))
+            ("done", Some(PLUGIN)),
+            ("not_going", Some(PLUGIN))
         ]
     );
 
@@ -1195,6 +1217,86 @@ async fn my_day(
     ));
     let (_, offered, _) = next_card(ana, plugins).await;
     assert_eq!(offered, ["start"]);
+
+    // --- The way there: only a device's page is told of it ------------------
+    let journey = next_card_journey(ana, plugins).await.expect("on the way");
+    assert_eq!(
+        (journey.object.as_str(), journey.action.as_str()),
+        (VISIT, "on_my_way")
+    );
+    assert_eq!(journey.address, field("address"));
+    assert_eq!(journey.to, None, "the visit has no address yet");
+    assert!(journey.message, "the message may be sent again");
+    let undo = journey.undo.expect("Ana may take it back");
+    assert_eq!(undo.name, "not_going");
+    assert!(undo.confirm, "asked once");
+    let browser = ana
+        .answer_dashboard_card(plugins, "platform.fieldservice:next_visit", true)
+        .await
+        .expect("the card in a browser");
+    assert!(matches!(browser.body, CardBody::Next { journey: None, .. }));
+    // Not going puts the visit back to scheduled, and the way there is over.
+    let back = run_action(ana, &on_the_way, "not_going", json!({}))
+        .await
+        .expect("not going");
+    assert_eq!(value(&back, "status"), Some(&json!("scheduled")));
+    assert_eq!(next_card_journey(ana, plugins).await, None);
+    assert!(matches!(
+        run_action(ana, &back, "not_going", json!({})).await,
+        Err(ObjectError::Conflict("quick_actions.not_offered"))
+    ));
+    let place = json!({"line1": "Rua Augusta 100", "locality": "Lisboa", "country": "PT"});
+    let placed = ana
+        .update_record(
+            VISIT,
+            &back.public_id,
+            back.version,
+            &body(json!({field("address"): place})),
+            context(),
+        )
+        .await
+        .expect("an address");
+    let on_the_way = run_action(ana, &placed, "on_my_way", json!({}))
+        .await
+        .expect("on my way again");
+    let to = next_card_journey(ana, plugins)
+        .await
+        .and_then(|journey| journey.to)
+        .expect("where to");
+    assert_eq!(to["line1"], json!("Rua Augusta 100"));
+    // A member who may not read the address is told of no journey, and one
+    // who may not set the status is not offered to take it back.
+    for (guard, shown) in [("read", false), ("write", true)] {
+        let mut guarded = field_service();
+        let permission = format!("platform.fieldservice.visit_guard.{guard}");
+        guarded.permissions.push(plugin_contract::PermissionDecl {
+            id: permission.clone(),
+            description: "Guarded".into(),
+        });
+        let named = if guard == "read" { "address" } else { "status" };
+        let guarded_field = guarded
+            .objects
+            .iter_mut()
+            .find(|object| object.name == "visit")
+            .and_then(|object| object.fields.iter_mut().find(|field| field.name == named))
+            .expect("field");
+        if guard == "read" {
+            guarded_field.read_permission = Some(permission);
+        } else {
+            guarded_field.write_permission = Some(permission);
+        }
+        installer
+            .install_plugin_objects(&guarded, context())
+            .await
+            .expect("guarded");
+        let journey = next_card_journey(ana, plugins).await;
+        assert_eq!(journey.is_some(), shown, "{guard}");
+        assert!(journey.is_none_or(|journey| journey.undo.is_none()));
+    }
+    installer
+        .install_plugin_objects(&field_service(), context())
+        .await
+        .expect("as shipped");
     assert!(matches!(
         run_action(ana, &on_the_way, "on_my_way", json!({})).await,
         Err(ObjectError::Conflict("quick_actions.not_offered"))

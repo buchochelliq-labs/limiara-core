@@ -8,6 +8,7 @@ export const mapPath = '/api/device/map';
 export const mapViewPath = '/api/device/map/view';
 export const mapNextPath = '/api/device/map/next';
 export const mapPositionPath = '/api/device/map/position';
+export const mapRoutePath = '/api/device/map/route';
 
 /** The most records one map draws, as the shell bounds it. */
 export const MAX_MAP_PINS = 50;
@@ -57,11 +58,19 @@ export type MapAnswer = {
 /** Whether the phone shows the member where they are. Where that is, is never said. */
 export type MapPosition = 'shown' | 'off' | 'denied';
 
+/**
+ * The way by car to a record, once it was asked for: how long and how far,
+ * or why there is none. Where it starts is never said. `later` is one the
+ * phone gave up because the app was not in front.
+ */
+export type MapRouteMissing = 'denied' | 'off' | 'imprecise' | 'not_found' | 'failed' | 'later' | 'lookup_off' | 'no_pin';
+export type MapRoute = {outcome: 'found'; seconds: number; metres: number} | {outcome: MapRouteMissing};
+
 /** Why a request came to nothing: the phone ended the map, or did not do as asked. */
 export type MapFailure = 'gone' | 'failed';
 
 export class DeviceMapError extends Error {
-  constructor(readonly reason: MapFailure) {
+  constructor(readonly reason: MapFailure, readonly code?: unknown) {
     super(reason);
   }
 }
@@ -83,6 +92,8 @@ export type DeviceMapClient = {
   next(map: number, after: number, signal?: AbortSignal): Promise<MapAnswer | null>;
   /** Shows the member where they are, or hides it. The phone asks them first, once. */
   position(map: number, shown: boolean): Promise<MapPosition>;
+  /** Draws the way from where the phone is to `record`'s pin, once. The phone asks the member for their position first, if it has not. */
+  route(map: number, record: string): Promise<MapRoute>;
   /** Ends the map shown with the word `page`, also one still being drawn. */
   hide(page: string): Promise<void>;
 };
@@ -95,6 +106,7 @@ const ids = (value: unknown): string[] => Array.isArray(value) ? value.filter((i
 const unreads: readonly MapUnread[] = ['loading', 'locked', 'not_available', 'failed'];
 
 const missings: readonly MapMissing[] = ['looking', 'not_found', 'waiting', 'off', 'undecided', 'over'];
+const routeMissings: readonly MapRouteMissing[] = ['denied', 'off', 'imprecise', 'not_found', 'later'];
 const missingFrom = (value: unknown): Record<string, MapMissing> => Object.fromEntries(Object.entries(record(value)).flatMap(([id, why]) => {
   const known = missings.find(reason => reason === why);
   return known ? [[id, known]] : [];
@@ -132,7 +144,7 @@ export function createDeviceMapClient(fetcher: typeof fetch = (...args) => fetch
     }
     if (response.ok) return response;
     const code = record(await response.json().catch(() => ({}))).code;
-    throw new DeviceMapError(code === 'device.map_gone' ? 'gone' : 'failed');
+    throw new DeviceMapError(code === 'device.map_gone' ? 'gone' : 'failed', code);
   }
   const read = (response: Response): Promise<unknown> => response.json().catch(() => { throw new DeviceMapError('failed'); });
   return {
@@ -157,6 +169,21 @@ export function createDeviceMapClient(fetcher: typeof fetch = (...args) => fetch
       const {position} = record(await read(await send(mapPositionPath, {method: 'POST'}, {map, shown})));
       if (position !== 'shown' && position !== 'off' && position !== 'denied') throw new DeviceMapError('failed');
       return position;
+    },
+    async route(map, pin) {
+      let body: Record<string, unknown>;
+      try {
+        body = record(await read(await send(mapRoutePath, {method: 'POST'}, {map, record: pin})));
+      } catch (error) {
+        const code = error instanceof DeviceMapError ? error.code : undefined;
+        if (code === 'device.map_lookup_off') return {outcome: 'lookup_off'};
+        if (code === 'device.map_no_pin') return {outcome: 'no_pin'};
+        if (code === 'device.map_too_many_routes') return {outcome: 'failed'};
+        throw error;
+      }
+      const {outcome, seconds, metres} = body;
+      if (outcome === 'found' && count(seconds) && count(metres)) return {outcome, seconds, metres};
+      return {outcome: routeMissings.find(reason => reason === outcome) ?? 'failed'};
     },
     async hide(page) {
       await send(`${mapPath}?page=${encodeURIComponent(page)}`, {method: 'DELETE'});

@@ -90,7 +90,7 @@ describe('Settings → Address lookup', () => {
     expect(container.querySelector('input[type="radio"]')).toBeNull();
     expect(text(container.querySelector(`label[for="${CSS.escape(select.id)}"]`) as Element)).toBe('Suggestions on iPhone');
     const described = container.querySelector(`#${CSS.escape(select.getAttribute('aria-describedby') ?? '')}`);
-    expect(text(described as Element)).toBe('Only what is typed in the address box, and an address to place on the phone’s map, is sent to Apple. Names, phone numbers, notes and other fields are never sent.');
+    expect(text(described as Element)).toBe('Only what is typed in the address box, and an address to place on the phone’s map, is sent to Apple. When a member asks for the route to an address, their phone also sends where it is; Limiara never receives or stores it. Names, phone numbers, notes and other fields are never sent.');
     expect([...select.options].map(option => text(option))).toEqual(['Apple Maps (default)', 'Off']);
     // Nothing chosen yet is the default: on.
     expect(select.value).toBe('platform');

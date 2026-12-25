@@ -27,6 +27,10 @@
 //!   draws nothing. A read that began before a close publishes nothing.
 //! - **The member's own position is not here.** The native map shows it,
 //!   and neither this service nor the page is ever told it.
+//! - **The way to a record** ([`MapService::route`]) is worked out by the
+//!   phone's maps, from where the phone is to one pin. This service only
+//!   says whether it may be asked for, which is when somebody allowed saved
+//!   addresses to be looked up, and where the pin is.
 //!
 //! The page hears back by asking ([`MapService::next`]): which records are
 //! on the map, that a pin was tapped, and that the picture is missing.
@@ -65,6 +69,9 @@ pub const SILENT_TICKS: u32 = 15;
 /// How long one such tick is. Ticks are counted, not time, so a page does
 /// not lose its map because iOS stopped the whole app for a while.
 const TICK: Duration = Duration::from_secs(1);
+/// How many ways to a record one showing of a map asks the phone for: one
+/// when the page opens, and what the member or a phone back online asks for.
+pub const MAX_ROUTES: u32 = 6;
 /// How many of the last pages that left are remembered, so a request of
 /// theirs that arrives late draws nothing.
 const LEFT: usize = 32;
@@ -157,6 +164,15 @@ pub enum MapError {
     /// this one.
     #[error("the map is no longer shown")]
     Gone,
+    /// Nobody allowed saved addresses to be looked up, or somebody turned
+    /// it off: nothing of a record is sent to the maps.
+    #[error("address lookup is not allowed")]
+    LookupOff,
+    /// The record has no pin to go to.
+    #[error("the record is not on the map")]
+    NoPin,
+    #[error("too many ways were asked for")]
+    TooManyRoutes,
 }
 
 impl MapError {
@@ -166,6 +182,9 @@ impl MapError {
             Self::NoWorkspace => "device.map_no_workspace",
             Self::Invalid => "device.map_invalid",
             Self::Gone => "device.map_gone",
+            Self::LookupOff => "device.map_lookup_off",
+            Self::NoPin => "device.map_no_pin",
+            Self::TooManyRoutes => "device.map_too_many_routes",
         }
     }
 }
@@ -209,6 +228,25 @@ pub struct Drawing {
     pub covered: bool,
     /// The number of the pin drawn larger.
     pub selected: Option<u32>,
+}
+
+/// Where the phone is asked the way to. Where it starts is not here: only
+/// the phone's maps know that.
+#[derive(Clone, Copy, PartialEq)]
+pub struct RouteTo {
+    pub map: u64,
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
+/// Says not where, wherever it is logged.
+impl fmt::Debug for RouteTo {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RouteTo")
+            .field("map", &self.map)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Why it is not known which records have a pin.
@@ -299,6 +337,8 @@ struct Open {
     /// ticks in a row there was none.
     waiting: u32,
     silent: u32,
+    /// How many ways to a record were asked for.
+    routes: u32,
     picture_missing: bool,
     tapped: Option<String>,
     position: Option<PositionEnd>,
@@ -321,6 +361,7 @@ impl Open {
             told: asks,
             waiting: 0,
             silent: 0,
+            routes: 0,
             picture_missing: false,
             tapped: None,
             position: None,
@@ -923,6 +964,53 @@ impl MapService {
             self.publish(&state);
         }
         self.0.changes.notify_waiters();
+    }
+
+    /// Where the way to `record`, one of those on the map `map`, leads, when
+    /// the phone may ask its maps for it: somebody allowed saved addresses
+    /// to be looked up for this workspace on this device. That is asked each
+    /// time, also for a record that holds its own coordinates.
+    pub async fn route(&self, map: u64, record: &str) -> Result<RouteTo, MapError> {
+        let engine = {
+            let state = locked(&self.0.state);
+            let shown = state.open.as_ref().is_some_and(|open| open.id == map);
+            let engine = state.engine.clone().filter(|_| shown);
+            engine.ok_or(MapError::Gone)?
+        };
+        let allowed = {
+            let _reading = self.0.gate.read().await;
+            match self.0.positions.get() {
+                Some(positions) => positions.allowed(&engine).await,
+                None => false,
+            }
+        };
+        // What the map shows by now, after the setting was read.
+        let mut state = locked(&self.0.state);
+        let open = state
+            .open
+            .as_mut()
+            .filter(|open| open.id == map)
+            .ok_or(MapError::Gone)?;
+        if !allowed {
+            return Err(MapError::LookupOff);
+        }
+        let known = open.unread.is_none();
+        let to = open
+            .shown
+            .pins
+            .iter()
+            .find(|(placed, _)| known && placed == record)
+            .map(|(_, pin)| RouteTo {
+                map,
+                latitude: pin.latitude,
+                longitude: pin.longitude,
+            })
+            .ok_or(MapError::NoPin)?;
+        if open.routes >= MAX_ROUTES {
+            return Err(MapError::TooManyRoutes);
+        }
+        open.routes += 1;
+        Ok(to)
     }
 
     /// Whether `map` is the one the page has open.

@@ -216,6 +216,20 @@ and the action is offered after that.
   opens only the links the shell builds: the three maps providers,
   `tel:` and `sms:` (§9). It is not a capability a plugin holds.
 
+Note (2026-12-25): **directions on the iPhone, as built** (decided by the
+product owner; not yet tried on an iPhone). Navigate, Directions and Start
+navigation (§10) open turn-by-turn directions by car in the member's app.
+The page passes the shell the coordinates, or else the address on one line
+of at most 200 characters, and an app's name, never a link: the shell
+builds and checks one of three links, `maps.apple.com/?daddr=`,
+`google.com/maps/dir/?api=1` and `waze.com/ul`, with nothing else in it
+(`/api/device/navigation`). The app is asked for the first time only,
+among those installed (`LSApplicationQueriesSchemes` names Google Maps and
+Waze; Apple Maps comes with iOS), kept on the phone and changed in
+Settings → Navigation app. It is asked again when the kept app is gone,
+and never when there is only one. Open in Maps, and every link in a
+browser or on Android and desktop, stay as they were.
+
 ### 4. The calendar view
 
 An object home can show its records as a **calendar**, for any object with
@@ -1020,6 +1034,39 @@ Android are not offered.
   map screen shows numbered pins, and the list as any page of the app does.
 - **A workspace on the phone only** has the same map: its grant includes
   `device.map` (ADR 0054 §2).
+- **On the way** (note of 2026-12-25, decided by the product owner). After
+  On my way, and after Messages (§9), the visit's own screen opens with
+  the route on the map, about when the member arrives, the minutes and the
+  distance by car, and Start navigation, Send message again, Start and Not
+  going. The Next visit card opens it again while the visit is on the way.
+  - *Which record* is the plugin's to say: a quick action declares a
+    `journey`, the address it leads to and the action that takes it back.
+    The shell, the kernel and the Swift know only of a record and its pin.
+  - *One route* is asked for when the screen opens, or when the member
+    asks again: at most six for one showing of the map, twenty seconds
+    each. There is no tracking on the way and no background location. A
+    route that is given up because the app went behind is asked for once
+    more when it is back.
+  - *What leaves.* MapKit sends where the phone is and where the visit is
+    to Apple. So a route needs the workspace's yes to address lookup
+    (ADR 0046 §4.4), also when the address has coordinates, the member's
+    own yes on this phone, asked on this screen before the first route,
+    and the location permission, asked by iOS at that moment. The rule
+    above, that the map never moves or widens to the member, does not
+    hold on this screen: the map shows the whole route.
+  - *What stays.* The position is MapKit's own: the Swift asks for a route
+    from "the current location" and never reads where that is. It draws
+    the line, and answers seconds and metres, or why there is none. The
+    page, the engine, the server, the record and the logs get no position.
+  - *The arrival time* is worked out once, on leaving, and always said with
+    "about". It is kept in memory only, never on the record, and is gone
+    once it has passed, the address changes or the visit is no longer on
+    the way.
+  - *Without a route* (no signal, no permission, lookup off, no position)
+    one sentence says why, and Start navigation still opens from the
+    address. A position on the street only is said to lead to the street.
+  - *Not going* puts the visit back to Scheduled, after one question. The
+    engine's rules allow it; it sends no message.
 - **Limits.** The map shows what the card lists, at most ten records. Only
   the visit's own address is used; the arrival prompt also falls back to
   the job's site address, the map does not. The Swift is compiled by CI

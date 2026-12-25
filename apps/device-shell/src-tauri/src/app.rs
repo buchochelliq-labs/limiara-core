@@ -594,6 +594,31 @@ fn phone_message_open(
     }))
 }
 
+/// Directions on the phone, through the system plugin.
+#[cfg(target_os = "ios")]
+struct PhoneDirections(device_system::System<tauri::Wry>);
+
+#[cfg(target_os = "ios")]
+impl crate::navigation::Navigator for PhoneDirections {
+    fn apps(&self) -> Result<Vec<device_system::DirectionsApp>, String> {
+        self.0.directions_apps().map_err(|error| error.0)
+    }
+
+    fn open(&self, link: &device_system::DirectionsLink) -> Result<bool, String> {
+        self.0.open_directions(link).map_err(|error| error.0)
+    }
+}
+
+/// Opening directions on the phone: only the iPhone app has it.
+#[cfg(target_os = "ios")]
+fn phone_navigation(
+    system: Option<&device_system::System<tauri::Wry>>,
+) -> crate::navigation::Navigation {
+    crate::navigation::Navigation::new(system.map(|system| {
+        Arc::new(PhoneDirections(system.clone())) as Arc<dyn crate::navigation::Navigator>
+    }))
+}
+
 /// The phone's recogniser, through the speech plugin.
 #[cfg(target_os = "ios")]
 struct PhoneSpeech(device_speech::Speech<tauri::Wry>);
@@ -841,6 +866,13 @@ impl crate::maps::Surface for PhoneMap {
         shown: bool,
     ) -> Result<device_maps::Position, device_maps::MapsError> {
         self.0.position(map, shown)
+    }
+
+    fn route(
+        &self,
+        to: device_maps::RouteTo,
+    ) -> Result<device_maps::Route, device_maps::MapsError> {
+        self.0.route(to)
     }
 }
 
@@ -1372,6 +1404,7 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                     .with_contact_add(phone_contact_add(app, controller))
                     .with_contact_pick(phone_contact_pick(app))
                     .with_message_open(phone_message_open(system.as_ref()))
+                    .with_navigation(phone_navigation(system.as_ref()))
                     .with_speech(phone_speech(app))
                     .with_arrival(arrival)
                     .with_activity(activity)

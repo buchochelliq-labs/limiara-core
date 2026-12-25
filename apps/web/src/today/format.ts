@@ -8,7 +8,7 @@
 import {formatValue, type FieldType, type ObjectDescription, type ObjectField} from '../objects/api';
 import {addressText, isMaskedValue} from '../objects/address';
 import {routeObject} from '../shell/apps';
-import type {CardAction, CardBody, CardChecklist, CardCompare, CardMap, CardRecord} from './api';
+import type {CardAction, CardBody, CardChecklist, CardCompare, CardJourney, CardMap, CardRecord} from './api';
 
 /** Standard fields that hold a member's user id. */
 const USER_FIELDS = new Set(['owner', 'created_by', 'updated_by']);
@@ -43,7 +43,7 @@ export type ShownThrough = {key: string; label: string; text: string; long: bool
 export type ShownCard =
   | {presentation: 'list'; records: ShownRecord[]; map?: CardMap}
   | {presentation: 'count'; count: number; compare?: CardCompare}
-  | {presentation: 'next'; record: ShownRecord | null; actions: CardAction[]; checklist?: CardChecklist}
+  | {presentation: 'next'; record: ShownRecord | null; actions: CardAction[]; checklist?: CardChecklist; journey?: CardJourney}
   | Extract<CardBody, {presentation: 'report'}>;
 
 /** Where formatting reads object describes and member names; both may fail, and the value is then written from its shape. */
@@ -133,7 +133,7 @@ export async function prepareCard(body: CardBody, lookups: CardLookups): Promise
   };
   if (body.presentation === 'list') return {presentation: 'list', records: body.records.map(show), ...(body.map ? {map: body.map} : {})};
   const next = body.record ? withPeriod(body.record, show) : null;
-  return {presentation: 'next', record: next, actions: next ? body.actions ?? [] : [], ...(next && body.checklist ? {checklist: body.checklist} : {})};
+  return {presentation: 'next', record: next, actions: next ? body.actions ?? [] : [], ...(next && body.checklist ? {checklist: body.checklist} : {}), ...(next && body.journey ? {journey: body.journey} : {})};
 }
 
 /** A `next` record whose first two fields hold date-times, the second not before the first: they are its period. */

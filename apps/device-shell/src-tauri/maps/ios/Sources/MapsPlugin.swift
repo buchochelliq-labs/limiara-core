@@ -1,4 +1,5 @@
 import CoreLocation
+import MapKit
 import Tauri
 import UIKit
 import WebKit
@@ -37,6 +38,21 @@ class PositionArgs: Decodable {
     let shown: Bool
 }
 
+class RouteArgs: Decodable {
+    let map: Int
+    let latitude: Double
+    let longitude: Double
+}
+
+/// The one request for a way there is at a time.
+private struct RouteWait {
+    let round: Int
+    let args: RouteArgs
+    let invoke: Invoke
+    /// Set once the maps were asked; before, iOS asks the member.
+    var directions: MKDirections?
+}
+
 /// The shell's way to the map (`MapCanvas`), and to iOS's own question
 /// before the member sees where they are on it. The answer to the shell
 /// is whether they are shown, never where.
@@ -58,6 +74,10 @@ class MapsPlugin: Plugin, CLLocationManagerDelegate {
     /// Counts the times iOS was asked for permission, so a request's
     /// give-up timer ends only its own wait.
     private var askRound = 0
+    /// The way being asked for, and a count of them, so a timer or an
+    /// answer that comes late ends only its own.
+    private var way: RouteWait?
+    private var wayRound = 0
     private var observers: [NSObjectProtocol] = []
 
     override init() {
@@ -69,6 +89,9 @@ class MapsPlugin: Plugin, CLLocationManagerDelegate {
             ) { [weak self] _ in
                 // Nobody looks at the map: iOS stops finding the phone.
                 self?.canvas?.showPosition(false)
+                if self?.way?.directions != nil {
+                    self?.endRoute("later")
+                }
                 self?.emit(["kind": "active", "active": false])
             })
         observers.append(
@@ -150,6 +173,7 @@ class MapsPlugin: Plugin, CLLocationManagerDelegate {
                 UIDevice.current.userInterfaceIdiom == .phone
             else {
                 self.canvas?.clear()
+                self.endRoute("later")
                 invoke.resolve()
                 return
             }
@@ -228,11 +252,7 @@ class MapsPlugin: Plugin, CLLocationManagerDelegate {
             }
             // The shell asks for a map its page has open. That map may not
             // be drawn at this moment: the member is on it once it is.
-            let asked = self.locations ?? CLLocationManager()
-            if self.locations == nil {
-                self.locations = asked
-                asked.delegate = self
-            }
+            let asked = self.locationManager()
             self.asking.append((map: args.map, invoke: invoke))
             guard self.permission(asked) == .notAsked else {
                 self.answered()
@@ -248,6 +268,14 @@ class MapsPlugin: Plugin, CLLocationManagerDelegate {
                 self.answered(givingUp: true)
             }
         }
+    }
+
+    private func locationManager() -> CLLocationManager {
+        if let made = locations { return made }
+        let made = CLLocationManager()
+        locations = made
+        made.delegate = self
+        return made
     }
 
     private func answer(_ invoke: Invoke, _ position: String) {
@@ -278,6 +306,9 @@ class MapsPlugin: Plugin, CLLocationManagerDelegate {
 
     private func authorizationChanged() {
         answered()
+        if let wait = way, wait.directions == nil, permission(locationManager()) != .notAsked {
+            startRoute()
+        }
         if let on = positionOn, let asked = locations, permission(asked) != .allowed {
             // Taken away in Settings, or it was for once only.
             positionOn = nil
@@ -285,6 +316,121 @@ class MapsPlugin: Plugin, CLLocationManagerDelegate {
             emit(["kind": "position", "map": on, "position": why])
         }
         applyPosition()
+    }
+
+    // MARK: - The way to a pin
+
+    /// Draws the way by car from where the phone is to a place, once. The
+    /// first time iOS asks the member, while the app is in use only. The
+    /// answer is how long and how far, or why there is none.
+    @objc public func route(_ invoke: Invoke) throws {
+        let args = try invoke.parseArgs(RouteArgs.self)
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else {
+                invoke.reject("the plugin is gone")
+                return
+            }
+            self.endRoute("later")
+            self.wayRound += 1
+            let round = self.wayRound
+            self.way = RouteWait(round: round, args: args, invoke: invoke, directions: nil)
+            let asked = self.locationManager()
+            guard self.permission(asked) == .notAsked else {
+                self.startRoute()
+                return
+            }
+            asked.requestWhenInUseAuthorization()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 120) { [weak self] in
+                guard let self = self, let wait = self.way, wait.round == round,
+                    wait.directions == nil
+                else { return }
+                self.endRoute("off")
+            }
+        }
+    }
+
+    /// Asks Apple's maps, with the permission given. MapKit itself finds
+    /// where the phone is: the source holds no place, and none is read here.
+    private func startRoute() {
+        guard var wait = way, wait.directions == nil else { return }
+        let asked = locationManager()
+        guard permission(asked) == .allowed else {
+            endRoute("denied")
+            return
+        }
+        if #available(iOS 14.0, *), asked.accuracyAuthorization == .reducedAccuracy {
+            endRoute("imprecise")
+            return
+        }
+        guard UIApplication.shared.applicationState != .background else {
+            endRoute("later")
+            return
+        }
+        let request = MKDirections.Request()
+        request.source = MKMapItem.forCurrentLocation()
+        request.destination = MKMapItem(
+            placemark: MKPlacemark(
+                coordinate: CLLocationCoordinate2D(
+                    latitude: wait.args.latitude, longitude: wait.args.longitude)))
+        request.transportType = .automobile
+        request.requestsAlternateRoutes = false
+        let directions = MKDirections(request: request)
+        wait.directions = directions
+        way = wait
+        let round = wait.round
+        directions.calculate { [weak self] response, error in
+            DispatchQueue.main.async {
+                self?.routeAnswered(round, response?.routes.first, error)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            guard let self = self, self.way?.round == round else { return }
+            self.endRoute("failed")
+        }
+    }
+
+    private func routeAnswered(_ round: Int, _ route: MKRoute?, _ error: Error?) {
+        guard let wait = way, wait.round == round else { return }
+        guard let route = route else {
+            let code = (error as? MKError)?.code
+            let none = code == .directionsNotFound || code == .placemarkNotFound
+            endRoute(none ? "not_found" : "failed")
+            return
+        }
+        let seconds = route.expectedTravelTime.rounded()
+        let metres = route.distance.rounded()
+        let most = Double(Int32.max)
+        guard seconds.isFinite, metres.isFinite, (0..<most).contains(seconds),
+            (0..<most).contains(metres)
+        else {
+            endRoute("failed")
+            return
+        }
+        let to = CLLocationCoordinate2D(
+            latitude: wait.args.latitude, longitude: wait.args.longitude)
+        guard let canvas = canvas,
+            canvas.showWay(route.polyline, to: to, on: wait.args.map)
+        else {
+            endRoute("later")
+            return
+        }
+        // The way starts where the member is: the map shows them too.
+        positionOn = wait.args.map
+        applyPosition()
+        way = nil
+        let answer: JsonObject = [
+            "outcome": "found", "seconds": Int(seconds), "metres": Int(metres),
+        ]
+        wait.invoke.resolve(answer)
+    }
+
+    /// Ends the request there is, if any, and says why there is no way.
+    private func endRoute(_ outcome: String) {
+        guard let wait = way else { return }
+        way = nil
+        wait.directions?.cancel()
+        let answer: JsonObject = ["outcome": outcome]
+        wait.invoke.resolve(answer)
     }
 
     @available(iOS 14.0, *)

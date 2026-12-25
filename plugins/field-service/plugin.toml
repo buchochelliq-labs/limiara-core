@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "platform.fieldservice"
 name = "Field Service"
-version = "0.1.14"
+version = "0.1.15"
 description = "Requests, jobs, visits and their checklists, each on a path (ADR 0041)"
 # A manifest-only plugin, like Sales and Activities (ADR 0033 §3): it links no
 # backend code. Its objects are engine objects the kernel installs through
@@ -40,10 +40,10 @@ distribution = "core-oob"
 source_repository = "https://github.com/buchochelliq-labs/limiara-core"
 source_revision = "f503016005d488a5ead676f7aea899b5156703d9"
 build_provenance = "https://github.com/buchochelliq-labs/limiara-core/attestations/platform.fieldservice.intoto.jsonl"
-artifact_digest = "sha256:f8423832f5c34f9ad57eeef1cce89655d0a143b0be21910bc836df12b878316d"
+artifact_digest = "sha256:c3bb3f81ebbc6823a459a827218137096f4ab1c5dd0d04687f397eab05258788"
 artifact_path = "artifact/native.link"
-signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.14/platform.fieldservice.sig"
-sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.14/platform.fieldservice.spdx.json"
+signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.15/platform.fieldservice.sig"
+sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.15/platform.fieldservice.spdx.json"
 
 # Its records live in the object engine, which both stores host.
 [storage]
@@ -400,6 +400,9 @@ name = "on_my_way"
 label = "On my way"
 presets = { status = "on_the_way" }
 offered_when = { field = "status", values = ["scheduled"] }
+# The member then travels to the visit's address: a phone that has maps can
+# show them the way, and Not going takes it back (ADR 0041 §10).
+journey = { address = "address", undo = "not_going" }
 
 # Once On my way has set the status, the member's phone opens its own
 # Messages app with this text to the client's number, for them to read,
@@ -429,6 +432,14 @@ presets = { status = "done" }
 offered_when = { field = "status", values = ["in_progress"] }
 # Done cannot be taken back, so it always asks for a second press, even
 # for a member who may not write the notes and so is asked for nothing.
+confirm = true
+
+# For a member on the way who turns back. It asks once.
+[[objects.quick_actions]]
+name = "not_going"
+label = "Not going"
+presets = { status = "scheduled" }
+offered_when = { field = "status", values = ["on_the_way"] }
 confirm = true
 
 [[objects.validation_rules]]

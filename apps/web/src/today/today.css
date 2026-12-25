@@ -295,3 +295,21 @@
   .today-map__sheet { grid-row: 3; grid-column: 2; max-height: none; border-top: 0; border-inline-start: 1px solid var(--border-subtle); }
 }
 @media (forced-colors: active) { .today-map__badge { forced-color-adjust: none; } }
+/* The way to a record (ADR 0041 §10): the map's page with one record. */
+.today-way__header { justify-content: space-between; }
+.today-way__header .today-map__title { text-align: center; }
+.today-way__notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); color: var(--text-primary); font-size: inherit; }
+.today-way__notice p { flex: 1 1 14rem; margin: 0; }
+.today-way__sheet { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); max-height: 64dvh; }
+.today-way__facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr)); gap: var(--space-3); margin: var(--space-1) 0 0; }
+.today-way__facts > div { display: flex; flex-direction: column-reverse; justify-content: flex-end; padding: var(--space-3); border-radius: var(--radius-md); background: var(--surface-muted); }
+.today-way__facts dt { color: var(--text-secondary); font-size: var(--text-sm); }
+.today-way__facts dd { margin: 0; font-size: var(--text-lg); font-weight: 700; font-variant-numeric: tabular-nums; }
+.today-way__actions { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-2); }
+.today-way__actions > .ui-button { flex: 1 1 9rem; min-width: 0; max-width: 100%; min-height: 3rem; white-space: normal; }
+.today-way__actions > .today-way__navigate { flex-basis: 100%; }
+.today-way__undo { display: grid; gap: var(--space-3); }
+.today-way__undo p { margin: 0; }
+.today-next__way .ui-button { max-width: 100%; white-space: normal; }
+.today-next__way { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-top: var(--space-3); }
+.today-next__way p { margin: 0; font-weight: 700; }
