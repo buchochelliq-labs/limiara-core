@@ -86,10 +86,11 @@ addresses.
 ### The visit on your lock screen
 
 Go to **Settings**, then **Lock screen**, and tap **Turn on**. After you tap
-**Start**, the lock screen shows "Visit in progress" and the time since you
+**On my way**, the lock screen shows "On the way" and the time since you set off.
+After you tap **Start**, it changes to "Visit in progress" and the time since you
 started. It goes away when you tap **Done**, and after eight hours at the latest.
-It needs iOS 16.1 or later. If the app says that
-Live Activities are turned off, turn them on for Limiara in the iPhone's Settings.
+It needs iOS 16.1 or later. If the app says that Live Activities are turned off,
+turn them on for Limiara in the iPhone's Settings.
 
 ## Good to know
 

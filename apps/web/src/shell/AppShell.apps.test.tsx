@@ -206,3 +206,92 @@ describe('apps in the shell (ADR 0041 §6)', () => {
     expect(switcher()?.textContent).toContain('Service');
   });
 });
+
+describe('Settings → Open the app in', () => {
+  const route = '/settings/opening-app';
+  const scope = {workspaceId: shellFixture('ready').activeWorkspaceId, memberId: 'local-user'};
+  const radios = () => Array.from(container?.querySelectorAll<HTMLInputElement>('main input[type="radio"]') ?? []);
+  const named = (name: string) => radios().find(radio => text(container?.querySelector(`label[for="${radio.id}"]`)).includes(name));
+  const link = () => container?.querySelector<HTMLAnchorElement>(`main a[href="${route}"]`);
+  const choose = (name: string) => act(async () => { named(name)?.click(); });
+
+  it('is in Settings, saying what opens now, only when there is more than one app', async () => {
+    const {onNavigate} = await mount(model([sales, service]), '/settings');
+    expect(text(link())).toBe('Open the app inWhat you see first. Now: Sales');
+    await act(async () => { link()?.click(); });
+    expect(onNavigate).toHaveBeenCalledWith(route);
+    act(() => root?.unmount());
+    container?.remove();
+    const only = {...model([service]), navigation: [{id: 'objects.example.service:job', label: 'Jobs', route: '/o/example.service:job', icon: 'cube', order: 1}]};
+    await mount(only, '/settings');
+    expect(container?.querySelector('main .settings-links')).not.toBeNull();
+    expect(link()).toBeNull();
+    act(() => root?.unmount());
+    container?.remove();
+    // Its address, opened all the same, says there is nothing to choose.
+    await mount(only, route);
+    expect(radios()).toHaveLength(0);
+    expect(text(container?.querySelector('main'))).toContain('There is one app you can use here');
+  });
+
+  it('lists the apps the member can use, marks the default, and keeps a choice', async () => {
+    window.localStorage.setItem(appPreferenceKey('device', scope), sales.id);
+    const {rerender} = await mount(model([service, sales]), route);
+    expect(container?.querySelector('main h1')?.textContent).toBe('Open the app in');
+    const group = container?.querySelector('main fieldset');
+    expect(group?.querySelector('legend')?.textContent).toBe('App to open first');
+    expect(radios().map(radio => text(container?.querySelector(`label[for="${radio.id}"]`)))).toEqual(['Service Default', 'Sales', 'All features']);
+    // The choice made for this device in the app menu is what opens, so it is what is checked.
+    expect(named('Sales')?.checked).toBe(true);
+    await choose('Service');
+    expect(named('Service')?.checked).toBe(true);
+    expect(text(container?.querySelector('main [role="status"]'))).toBe('Service will open first.');
+    expect(window.localStorage.getItem(appPreferenceKey('default', scope))).toBe(service.id);
+    expect(window.localStorage.getItem(appPreferenceKey('device', scope))).toBeNull();
+    // What is on screen stays: the choice is for the next time.
+    await rerender('/');
+    expect(switcher()?.textContent).toContain('Sales');
+    act(() => root?.unmount());
+    container?.remove();
+    await mount(model([service, sales]));
+    expect(switcher()?.textContent).toContain('Service');
+  });
+
+  it('says so when the choice cannot be kept, and leaves the earlier one', async () => {
+    await mount(model([sales, service]), route);
+    const refuse = vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => { throw new Error('refused'); });
+    await choose('Service');
+    const alert = container?.querySelector('main [role="alert"]');
+    expect(text(alert)).toContain('Your choice was not kept');
+    expect(text(alert)).toContain('Sales still opens first');
+    expect(named('Sales')?.checked).toBe(true);
+    refuse.mockRestore();
+    await choose('Service');
+    expect(container?.querySelector('main [role="alert"]')).toBeNull();
+    expect(named('Service')?.checked).toBe(true);
+  });
+
+  it('says where the choice is kept: this browser, or this device in the app', async () => {
+    const {rerender} = await mount(model([sales, service]), route);
+    const note = () => text(container?.querySelector('main .appearance__note-line'));
+    expect(note()).toBe('Your choice is kept in this browser only, for this workspace. It replaces a default you chose in the app menu.');
+    device.inShell = true;
+    await rerender(route);
+    expect(note()).toBe('Your choice is kept on this device only, for this workspace. It replaces a default you chose in the app menu.');
+  });
+
+  it('names the browser tab and moves the focus to its heading when it opens from Settings', async () => {
+    const {rerender} = await mount(model([sales, service]), '/settings');
+    await rerender(route);
+    expect(document.title).toContain('Open the app in');
+    expect(document.activeElement?.textContent).toBe('Open the app in');
+    expect(document.activeElement?.tagName).toBe('H1');
+  });
+
+  it('never offers or checks an app the member can no longer use', async () => {
+    window.localStorage.setItem(appPreferenceKey('default', scope), 'example.gone:gone');
+    await mount(model([sales, service]), route);
+    expect(radios()).toHaveLength(3);
+    expect(named('Sales')?.checked).toBe(true);
+  });
+});

@@ -1658,6 +1658,34 @@ async fn navigation(controller: &Controller, workspace: Uuid) -> Vec<String> {
         .collect()
 }
 
+/// The apps the open workspace offers, in order, with their items' routes.
+async fn offered_apps(controller: &Controller, workspace: Uuid) -> Vec<(String, Vec<String>)> {
+    let (status, ui) = call(
+        controller,
+        "GET",
+        &format!("/api/v1/workspaces/{workspace}/ui/contributions"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{ui}");
+    ui["apps"]
+        .as_array()
+        .expect("apps")
+        .iter()
+        .map(|app| {
+            (
+                app["id"].as_str().unwrap_or_default().to_owned(),
+                app["items"]
+                    .as_array()
+                    .expect("items")
+                    .iter()
+                    .filter_map(|item| item["route"].as_str().map(str::to_owned))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
 fn every_plugin() -> Vec<String> {
     [
         "platform.sales",
@@ -1698,8 +1726,8 @@ async fn a_local_workspace_starts_with_the_plugins_chosen() {
     let plugins = controller.local_plugins().await.expect("plugins");
     assert!(plugins.iter().all(|plugin| plugin.enabled), "{plugins:?}");
 
-    // Sales' app (ADR 0041 §6), without reports, which a local workspace
-    // does not serve.
+    // Jobs comes first, so it is what opens (ADR 0041 §6); then Sales' app,
+    // without reports, which a local workspace does not serve.
     let (status, ui) = call(
         &controller,
         "GET",
@@ -1708,9 +1736,9 @@ async fn a_local_workspace_starts_with_the_plugins_chosen() {
     )
     .await;
     assert_eq!(status, 200, "{ui}");
-    assert_eq!(ui["apps"][0]["id"], "platform.sales:sales", "{ui}");
-    assert_eq!(ui["apps"][0]["label"], "Sales", "{ui}");
-    let items: Vec<&str> = ui["apps"][0]["items"]
+    assert_eq!(ui["apps"][1]["id"], "platform.sales:sales", "{ui}");
+    assert_eq!(ui["apps"][1]["label"], "Sales", "{ui}");
+    let items: Vec<&str> = ui["apps"][1]["items"]
         .as_array()
         .expect("items")
         .iter()
@@ -1725,12 +1753,13 @@ async fn a_local_workspace_starts_with_the_plugins_chosen() {
         ],
         "{ui}"
     );
-    // Field Service's Jobs app: requests, jobs, visits and the schedule.
+    // Field Service's Jobs app: requests, jobs, visits and the schedule,
+    // then Contacts' people and organisations, who the work is for.
     assert_eq!(ui["apps"].as_array().map(Vec::len), Some(2), "{ui}");
-    assert_eq!(ui["apps"][1]["id"], "platform.fieldservice:jobs", "{ui}");
-    assert_eq!(ui["apps"][1]["label"], "Jobs", "{ui}");
-    assert_eq!(ui["apps"][1]["icon"], "jobs", "{ui}");
-    let items: Vec<&str> = ui["apps"][1]["items"]
+    assert_eq!(ui["apps"][0]["id"], "platform.fieldservice:jobs", "{ui}");
+    assert_eq!(ui["apps"][0]["label"], "Jobs", "{ui}");
+    assert_eq!(ui["apps"][0]["icon"], "jobs", "{ui}");
+    let items: Vec<&str> = ui["apps"][0]["items"]
         .as_array()
         .expect("items")
         .iter()
@@ -1743,6 +1772,8 @@ async fn a_local_workspace_starts_with_the_plugins_chosen() {
             "/o/platform.fieldservice:job",
             "/o/platform.fieldservice:visit",
             "/o/platform.fieldservice:visit?view=calendar",
+            "/o/platform.contacts:person",
+            "/o/platform.contacts:organisation",
         ],
         "{ui}"
     );
@@ -1830,7 +1861,7 @@ async fn a_local_workspace_starts_with_the_plugins_chosen() {
             .collect()
     };
     assert_eq!(
-        cards(0),
+        cards(1),
         [
             "platform.sales:my_open_opportunities",
             "platform.sales:new_leads_this_week"
@@ -1838,7 +1869,7 @@ async fn a_local_workspace_starts_with_the_plugins_chosen() {
         "{ui}"
     );
     assert_eq!(
-        cards(1),
+        cards(0),
         [
             "platform.fieldservice:next_visit",
             "platform.fieldservice:done_today",
@@ -1848,7 +1879,7 @@ async fn a_local_workspace_starts_with_the_plugins_chosen() {
         ],
         "{ui}"
     );
-    assert!(ui["apps"][1]["cards"][4]["route"].is_null(), "{ui}");
+    assert!(ui["apps"][0]["cards"][4]["route"].is_null(), "{ui}");
     let card = |id: &str| {
         let path = format!("{base}/dashboard-cards/{id}");
         let controller = &controller;
@@ -1979,6 +2010,77 @@ async fn plugins_are_enabled_and_disabled_in_the_open_workspace() {
         .find(|plugin| plugin.id == "platform.sales")
         .expect("sales");
     assert!(sales.enabled);
+    controller.close_local().await;
+    phone.shut_down().await;
+}
+
+/// Which app a phone-only workspace opens in follows its plugins (ADR 0041
+/// §6): Sales alone as before, Jobs once Field Service is on, also when the
+/// workspace is opened again; and Jobs lists people and organisations only
+/// while Contacts is on.
+#[tokio::test]
+async fn jobs_comes_first_and_lists_customers_while_contacts_is_on() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let created = controller
+        .create_local_with("Tuga", "Ada", &["platform.sales".to_owned()])
+        .await
+        .expect("created");
+    let ids = |apps: &[(String, Vec<String>)]| -> Vec<String> {
+        apps.iter().map(|(id, _)| id.clone()).collect()
+    };
+    let sales = "platform.sales:sales";
+    let jobs = "platform.fieldservice:jobs";
+    let apps = offered_apps(&controller, created.id).await;
+    assert_eq!(ids(&apps), [sales], "as before, without Field Service");
+
+    let own = [
+        "/o/platform.fieldservice:request",
+        "/o/platform.fieldservice:job",
+        "/o/platform.fieldservice:visit",
+        "/o/platform.fieldservice:visit?view=calendar",
+    ];
+    let customers = [
+        "/o/platform.contacts:person",
+        "/o/platform.contacts:organisation",
+    ];
+    let set = |plugin: &'static str, enabled: bool| {
+        let controller = &controller;
+        async move {
+            controller
+                .set_local_plugins(&[(plugin.to_owned(), enabled)])
+                .await
+                .expect("set")
+        }
+    };
+    set("platform.fieldservice", true).await;
+    let apps = offered_apps(&controller, created.id).await;
+    assert_eq!(ids(&apps), [jobs, sales]);
+    assert_eq!(apps[0].1, own, "nothing of Contacts, which is off");
+
+    set("platform.contacts", true).await;
+    let apps = offered_apps(&controller, created.id).await;
+    assert_eq!(apps[0].1, [&own[..], &customers[..]].concat());
+    set("platform.contacts", false).await;
+    let apps = offered_apps(&controller, created.id).await;
+    assert_eq!(ids(&apps), [jobs, sales]);
+    assert_eq!(apps[0].1, own, "gone with Contacts, and the app stays");
+    set("platform.contacts", true).await;
+
+    // Opened again, as after the app updates.
+    controller.close_local().await;
+    drop(controller);
+    let controller = phone.launch().await;
+    controller.open_local(created.id).await.expect("opened");
+    let apps = offered_apps(&controller, created.id).await;
+    assert_eq!(ids(&apps), [jobs, sales]);
+    assert_eq!(apps[0].1, [&own[..], &customers[..]].concat());
+    controller
+        .set_local_plugins(&[("platform.fieldservice".to_owned(), false)])
+        .await
+        .expect("disabled");
+    let apps = offered_apps(&controller, created.id).await;
+    assert_eq!(ids(&apps), [sales], "Contacts alone does not offer Jobs");
     controller.close_local().await;
     phone.shut_down().await;
 }

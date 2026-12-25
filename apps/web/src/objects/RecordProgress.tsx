@@ -1,11 +1,12 @@
 import {useContext, useEffect, useRef, useState} from 'react';
-import {elapsedText, progressSince, type ActivityOffer} from '../device/activity';
+import {activityStage, elapsedText, progressSince, type ActivityOffer} from '../device/activity';
 import {ActivityContext} from '../device/activityContext';
 import {useLanguage} from '../i18n';
 import type {ObjectRecord} from './api';
 
 /**
- * The time a record has been in progress, on its own page (ADR 0054 §2):
+ * The time a record has been in progress, or in the state its plugin
+ * declares before that, on its own page (ADR 0054 §2):
  * the same label and the same count the phone's lock screen shows, for a
  * record of an object whose plugin declares it. Which object, which values
  * mean "in progress" and which field holds the start all come from the
@@ -31,8 +32,9 @@ export function RecordProgress({object, record}: {object: string; record: Object
   // keeps counting from there, as on the lock screen.
   const first = useRef({key: '', at: 0});
   let since: number | undefined;
-  if (offer) {
-    const key = JSON.stringify([offer.id, record.id, record.values[offer.whenField], record.values[offer.sinceField]]);
+  const stage = offer && activityStage(offer, record.values);
+  if (offer && stage) {
+    const key = JSON.stringify([offer.id, record.id, record.values[offer.whenField], record.values[stage.sinceField]]);
     if (first.current.key !== key) first.current = {key, at: Date.now()};
     since = progressSince(offer, record.values, first.current.at);
   }
@@ -43,10 +45,10 @@ export function RecordProgress({object, record}: {object: string; record: Object
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [running]);
-  if (!offer || since === undefined) return null;
+  if (!stage || since === undefined) return null;
   // A timer is not announced as it counts: a screen reader reads it on demand.
   return <p className="record-progress" role="timer" aria-live="off" aria-atomic="true">
-    <span className="record-progress__label">{offer.label}</span>
+    <span className="record-progress__label">{stage.label}</span>
     <time className="record-progress__time" dateTime={new Date(since).toISOString()}>{elapsedText(now - since)}</time>
   </p>;
 }

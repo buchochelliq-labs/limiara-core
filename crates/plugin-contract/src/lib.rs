@@ -18,7 +18,7 @@ pub use guided::{
     CreateOptionDecl, CreateRecordDecl, GuidedCreateDecl, GuidedStepDecl, GuidedStepKind,
     StepRelationshipDecl,
 };
-pub use progress::ProgressActivityDecl;
+pub use progress::{EarlierStateDecl, ProgressActivityDecl};
 pub use reminders::ReminderDecl;
 pub use reports::{ReportChartDecl, ReportDecl};
 
@@ -2101,6 +2101,7 @@ delete_behaviour = "restrict""#,
         assert_eq!(
             automations("visit"),
             [
+                ("set_off_at_on_the_way", "set_off_at"),
                 ("started_at_on_start", "started_at"),
                 ("finished_at_on_done", "finished_at")
             ]
@@ -2422,6 +2423,17 @@ items = [
         let long = format!("label = \"{}\"", "w".repeat(81));
         assert!(refused(&swap("label = \"Work\"", &long)).contains("label"));
         assert!(refused(&swap("\"tasks\"", "\"<svg>\"")).contains("icon"));
+        // Its place among the workspace's apps, optional and bounded.
+        assert_eq!(parsed.apps[0].order, None);
+        for (order, kept) in [("1", 1), ("1000", 1000)] {
+            let placed = manifest(&format!("{valid}\norder = {order}")).expect("a valid order");
+            assert_eq!(placed.apps[0].order, Some(kept));
+        }
+        for order in ["0", "1001"] {
+            assert!(refused(&format!("{valid}\norder = {order}")).contains("order"));
+        }
+        assert!(manifest(&format!("{valid}\norder = -1")).is_err());
+        assert!(manifest(&format!("{valid}\norder = \"first\"")).is_err());
         // Only the plugin's own objects and reports, or a dependency's.
         assert!(refused(&swap("\"task\" }", "\"project\" }")).contains("does not declare"));
         assert!(
@@ -2479,6 +2491,10 @@ items = [
         );
         assert!(viewing("list").is_ok());
         // Left out of the stored manifest when there are none.
+        assert!(serde_json::to_value(&parsed.apps[0])
+            .expect("json")
+            .get("order")
+            .is_none());
         let none = objects_manifest("example.work", TASK).expect("no apps");
         assert!(serde_json::to_value(&none)
             .expect("json")
@@ -4397,6 +4413,99 @@ en = "Show the task in progress on the lock screen"
             Manifest::parse_toml(&base_manifest(&three)),
             Err(ManifestError::InvalidProgressActivity { reason, .. }) if reason.contains("at most 2")
         ));
+    }
+
+    #[test]
+    fn a_progress_activity_may_name_the_state_before_it() {
+        const ACTIVITY: &str = r#"
+[[objects]]
+name = "task"
+label = "Task"
+plural_label = "Tasks"
+key_prefix = "tsk"
+
+[[objects.fields]]
+name = "picked_up_at"
+label = "Picked up at"
+field_type = "date_time"
+indexed = true
+
+[[objects.fields]]
+name = "started_at"
+label = "Started at"
+field_type = "date_time"
+
+[[objects.fields]]
+name = "status"
+label = "Status"
+field_type = "picklist"
+options = [{ value = "open", label = "Open", default = true }, { value = "picked_up", label = "Picked up" }, { value = "started", label = "Started" }]
+
+[[objects.fields]]
+name = "size"
+label = "Size"
+field_type = "picklist"
+options = [{ value = "picked_up", label = "Small", default = true }]
+
+[[progress_activities]]
+name = "task_in_progress"
+object = "task"
+when = { field = "status", values = ["started"] }
+since = "started_at"
+
+[progress_activities.label]
+en = "Task in progress"
+
+[progress_activities.setting]
+en = "Show the task you picked up or started on the lock screen"
+
+[progress_activities.earlier]
+when = { field = "status", values = ["picked_up"] }
+since = "picked_up_at"
+
+[progress_activities.earlier.label]
+en = "Task picked up"
+"#;
+        let parsed = Manifest::parse_toml(&base_manifest(ACTIVITY)).expect("both states");
+        let earlier = parsed.progress_activities[0]
+            .earlier
+            .as_ref()
+            .expect("the state before");
+        assert_eq!(earlier.since, "picked_up_at");
+        assert_eq!(earlier.when.values, ["picked_up"]);
+        assert_eq!(earlier.label["en"], "Task picked up");
+        // Stored and read back as declared; without one, nothing is added.
+        let json = serde_json::to_value(&parsed).expect("json");
+        let again: Manifest = serde_json::from_value(json).expect("read back");
+        assert_eq!(again.progress_activities, parsed.progress_activities);
+        let alone = &ACTIVITY[..ACTIVITY
+            .find("[progress_activities.earlier]")
+            .expect("the state before")];
+        let alone = Manifest::parse_toml(&base_manifest(alone)).expect("one state");
+        let json = serde_json::to_value(&alone).expect("json");
+        assert!(json["progress_activities"][0].get("earlier").is_none());
+
+        let start = ACTIVITY
+            .find("[progress_activities.earlier]")
+            .expect("the state before");
+        let refused = |from: &str, to: &str| {
+            let (before, block) = ACTIVITY.split_at(start);
+            assert!(block.contains(from), "{from}");
+            let toml = format!("{before}{}", block.replacen(from, to, 1));
+            match Manifest::parse_toml(&base_manifest(&toml)) {
+                Err(ManifestError::InvalidProgressActivity { reason, .. }) => reason,
+                other => panic!("expected a refusal for {to}, got {other:?}"),
+            }
+        };
+        assert!(refused("[\"picked_up\"]", "[\"gone\"]").contains("1 to 50"));
+        // One record is in one of the two, never in both.
+        assert!(refused("[\"picked_up\"]", "[\"started\"]").contains("in one state"));
+        assert!(refused("field = \"status\"", "field = \"size\"").contains("same picklist"));
+        assert!(refused("\"picked_up_at\"", "\"status\"").contains("date-and-time"));
+        // The last to enter it is asked for first, which needs the index.
+        assert!(refused("\"picked_up_at\"", "\"started_at\"").contains("indexed"));
+        assert!(refused("en = \"Task picked up\"", "en = \"For {client}\"").contains("no argument"));
+        assert!(refused("en = \"Task picked up\"", "de = \"Aufgabe\"").contains("given in en"));
     }
 
     #[test]

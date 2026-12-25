@@ -8,7 +8,7 @@ shows only the ways that make sense for it.
 
 ## Calendar
 
-**Visits calendar**, at the bottom of **Jobs**, shows your week.
+**Visits calendar**, under **More** in **Jobs**, shows your week.
 
 1. Tap a day in the strip to see it.
 2. Tap the arrows to change the week, or **Today** to come back.

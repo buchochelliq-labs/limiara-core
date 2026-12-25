@@ -4,7 +4,7 @@ Get to a customer, a job or a visit quickly.
 
 ## Search in a list
 
-1. Open the list: **Jobs**, **Visits**, or **People** in **All features**.
+1. Open the list: **Jobs**, **Visits**, or **People** under **More**.
 2. Tap **Search and filters**.
 3. Type part of the name or title and tap **Search**.
 

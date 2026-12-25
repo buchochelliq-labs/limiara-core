@@ -50,6 +50,7 @@ Only what you turn on, and never a name or an address:
 
 - "Your next job starts in 30 minutes";
 - "Are you starting your next job?";
+- "On the way" and the time since you set off;
 - "Visit in progress" and the time since you started.
 
 To turn them on or off, see [Let the phone help](your-day.md#let-the-phone-help).
@@ -66,6 +67,14 @@ language set for Limiara in the iPhone's Settings.
 ## Look
 
 **Settings**, then **Appearance**, changes the colours and chooses light or dark.
+
+## Open the app in
+
+**Settings**, then **Open the app in**, chooses what you see first: **Jobs**,
+**Sales** or **All features**. It counts from the next time the app starts.
+
+The choice is for this workspace on this phone. A backup does not keep it. You see
+this setting only when there is more than one thing to open.
 
 ## In the iPhone's own Settings
 

@@ -708,6 +708,7 @@ async fn field_service_suite() {
     for (action, expected) in [
         ("objects.quick_action.renamed", 1),
         ("objects.validation_rule.renamed", 1),
+        ("objects.automation.renamed", report.renamed_automations),
     ] {
         let count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM audit_log WHERE tenant_id = $1 AND action = $2 \
@@ -720,16 +721,21 @@ async fn field_service_suite() {
         .expect("audit");
         assert_eq!(count, expected, "{action}");
     }
-    let skipped: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM audit_log WHERE tenant_id = $1 \
-         AND action = 'objects.validation_rule.skipped' \
-         AND metadata->>'plugin' = 'platform.fieldservice' AND metadata ? 'reason'",
-    )
-    .bind(tenant)
-    .fetch_one(&migrator)
-    .await
-    .expect("audit");
-    assert_eq!(skipped, report.skipped);
+    for (action, expected) in [
+        ("objects.validation_rule.skipped", report.skipped),
+        ("objects.automation.skipped", report.skipped_automations),
+    ] {
+        let skipped: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_log WHERE tenant_id = $1 AND action = $2 \
+             AND metadata->>'plugin' = 'platform.fieldservice' AND metadata ? 'reason'",
+        )
+        .bind(tenant)
+        .bind(action)
+        .fetch_one(&migrator)
+        .await
+        .expect("audit");
+        assert_eq!(skipped, expected, "{action}");
+    }
     assert_eq!(report.renamed, 2);
 }
 
@@ -738,14 +744,17 @@ async fn field_service_suite() {
 async fn postgres_store_resolves_apps_for_each_member() {
     let app = pool("PLATFORM_TEST_DATABASE_URL").await;
     let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
-    let tenant = Uuid::now_v7();
-    sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'Apps conformance')")
-        .bind(tenant)
-        .execute(&migrator)
-        .await
-        .expect("tenant");
+    let tenants = [Uuid::now_v7(), Uuid::now_v7()];
+    for tenant in tenants {
+        sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'Apps conformance')")
+            .bind(tenant)
+            .execute(&migrator)
+            .await
+            .expect("tenant");
+    }
     let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
-    conformance::apps::run(store, tenant).await;
+    conformance::apps::run(store.clone(), tenants[0]).await;
+    conformance::apps::several_plugins(store, tenants[1]).await;
 }
 
 #[tokio::test]

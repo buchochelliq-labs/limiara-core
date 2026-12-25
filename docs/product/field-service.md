@@ -30,19 +30,41 @@ deleted. Enabling it again brings everything back unchanged.
 
 ## The Jobs app
 
-Field Service brings the **Jobs** app (ADR 0041 §6), which a member picks
-from the app switcher next to the workspace name. Its rail holds, in order:
+Field Service brings the **Jobs** app (ADR 0041 §6). It is the app Limiara
+opens in while Field Service is on, unless you choose another in
+**Settings → Open the app in**. You can switch apps at any time from the
+switcher next to the workspace name, or at the top of the menu on a phone;
+that lasts until Limiara next starts. Jobs holds, in order:
 
 - **Requests**, the request list;
 - **Jobs**, the job list;
 - **Visits**, the visit list;
 - **Visits calendar**, the schedule: visits on the calendar from their
-  scheduled start to their end; moving one moves both.
+  scheduled start to their end; moving one moves both;
+- **People** and **Organisations**, your customers, while Contacts is on and
+  you may see them. In a workspace on a server they appear here once its
+  contacts have [moved to the object engine](../adr/0035-contacts-on-the-object-engine.md);
+  until then they stay under **All features**. They open the same pages as
+  there, so a workspace that arranged its Contacts pages keeps them.
+
+On a phone the bar at the bottom shows Today, Requests, Jobs and Visits.
+While your customers are listed, they and the calendar are under **More**,
+where **Edit tabs** puts any of them in the bar. Otherwise the calendar is
+the fifth button.
+
+Your choice of app is kept in this browser or on this device, for one
+workspace. A backup does not hold it: restored on another phone, the
+workspace opens in Jobs until you choose again.
+
+**All features** and **Open the app in** are there only while there is
+something else to open. With only Field Service and Contacts on, Jobs has
+everything, so neither is shown and the app opens in Jobs, whatever was
+chosen before.
 
 Like every app, Jobs only arranges navigation and grants nothing. Each
 member sees only the items whose objects they may read, and a member who
-may read none of them is not offered the app. Requests, jobs and visits
-stay under **All features** too.
+may read no requests, jobs or visits is not offered the app. Its items are
+under **All features** too, while that is shown.
 
 Jobs opens on its Today home (ADR 0041 §5, §7): the greeting, then its
 cards, then its items under **In Jobs**. It lists five cards, in this
@@ -180,6 +202,7 @@ all visits, such as the office's, sees every one.
 | Scheduled end | When the visit should end. |
 | Status | The visit's path: Scheduled (the default), On the way, In progress, then Done or Cancelled. |
 | Address | Where the visit takes place. |
+| Set off at | When the member set off for the visit. |
 | Started at, Finished at | When the work began and ended. |
 | Completion notes | What was done, as long text; personal data. |
 
@@ -191,7 +214,7 @@ permissions, with the change in the visit's history as the action's:
 
 | Quick action | Offered while | Does |
 | --- | --- | --- |
-| On my way | Scheduled | Sets the status to On the way. In the iPhone app, then opens Messages with a text to the client. |
+| On my way | Scheduled | Sets the status to On the way; Set off at is noted. In the iPhone app, then opens Messages with a text to the client. |
 | Start | Scheduled or On the way | Sets the status to In progress; Started at is noted. |
 | Done | In progress | Asks for the completion notes and sets the status to Done; Finished at is noted. |
 
@@ -255,20 +278,26 @@ someone else creates for a technician's visit stay theirs until then.
 
 ## Times noted for you
 
-The plugin adds four automations when it creates its objects. Each sets a
+The plugin adds five automations when it creates its objects. Each sets a
 time to now the first time a record reaches a status, unless the record
-already has one, so a time a member gives stands:
+already has one, so a time a member gives stands. Set off at is the
+exception: a Scheduled visit has none, so one given there is cleared. It is
+cleared when a visit is put back to Scheduled, so setting off again notes
+the new time, and when a visit On the way is given to another member, who
+has not set off yet. The earlier one stays in the visit's history.
 
 | Automation | Sets |
 | --- | --- |
 | `converted_at_on_convert` | A request's Converted at, when it is marked Converted. |
 | `completed_at_on_done` | A job's Completed at, when it is marked Done. |
+| `set_off_at_on_the_way` | A visit's Set off at, when it is marked On the way. |
 | `started_at_on_start` | A visit's Started at, when it is marked In progress. |
 | `finished_at_on_done` | A visit's Finished at, when it is marked Done. |
 
 They are ordinary automations: administrators find them in each object's
 automations and may change, turn off or delete them. Upgrading the plugin
-never adds them back or changes them.
+never adds them back or changes them. A new one comes with an upgrade only
+together with its new field, as Set off at did in version 0.1.15.
 
 ## Personal data
 
@@ -310,20 +339,28 @@ says how to turn it on. How it behaves:
 - The circles are removed when the member turns it off, signs out or closes the
   workspace, and when a visit is done, cancelled or no longer theirs.
 
-## The visit in progress on the lock screen
+## Your visit on the lock screen
 
 [The visit on your lock screen](../guide/using/your-day.md#the-visit-on-your-lock-screen)
 says how to turn it on. It needs iOS 16.1 or later. How it behaves:
 
-- It shows "Visit in progress" and the time, never a client, an address or the
+- It shows "On the way" and the time since the member set off, then "Visit in
+  progress" and the time since the start. Never a client, an address or the
   visit's name. Tapping it opens the Jobs home, after the phone is unlocked.
-- It starts when the member taps Start with the app open. A visit started
-  elsewhere appears when they next open the app.
-- Done ends it. So does turning it off, signing out, closing the workspace, and
-  the visit being cancelled, deleted or no longer theirs.
-- With two visits in progress it shows the one started first, then the other.
-- The phone stops showing it after eight hours. If the visit is still in progress
-  it comes back, counting from the same start, when the app next opens.
+- One switch covers both. A member who had it on for the visit in progress now
+  sees both.
+- It starts when the member taps On my way or Start with the app open. A visit
+  changed elsewhere appears when they next open the app.
+- Done ends it. So does putting the visit back to Scheduled, turning it off,
+  signing out, closing the workspace, and the visit being cancelled, deleted or no
+  longer theirs.
+- A visit in progress is shown before one on the way. With two in progress it
+  shows the one started first, then the other. With two on the way it shows the one
+  set off to last. One given to a member while somebody else was on the way is not
+  shown until they set off themselves.
+- The phone stops showing it after eight hours, the way there included. If the
+  visit is still on the way or in progress it comes back, counting from the same
+  start, when the app next opens.
 - The same count is on the visit's own page in the app. It is a display only, not
   time tracking.
 - If Live Activities are off for the app in the iPhone's Settings, the switch says
@@ -371,7 +408,7 @@ take them from a plugin:
 - a visit's address filled from its job's site address, and the client's name and
   phone from the job's customer;
 - checklist items that follow their visit's sharing;
-- clients in the Jobs app, and a map of more than today's visits;
+- in the Jobs app, a map of more than today's visits;
 - areas and the Office and Technician role templates;
 - Portuguese labels;
 - signature and photos, which are being built ([ADR 0055](../adr/0055-photos-and-signatures.md)).
