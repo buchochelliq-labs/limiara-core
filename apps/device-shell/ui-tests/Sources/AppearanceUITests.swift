@@ -14,6 +14,12 @@ final class AppearanceUITests: XCTestCase {
 
     func testChangingTheAppearanceLeavesTheAppDrawn() {
         app.launch()
+        // Once a keyboard has shown, iOS keeps a clear window over the app:
+        // the one that hid everything when it was painted.
+        let address = app.textFields.firstMatch
+        need(address, "Workspace address")
+        press(address)
+        pause(2)
         let menu = named("Open navigation")
         tap("Explore a demonstration workspace", until: menu)
         mustBeDrawn("the workspace", dark: nil)

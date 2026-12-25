@@ -63,8 +63,9 @@ enum NativeChrome {
             .compactMap { $0 as? UIWindowScene }
             .flatMap { $0.windows }
         for window in windows {
-            // The others are iOS's own, left alone: some are clear and lie
-            // over the whole app, and painted one hides all of it. The root
+            // The others are iOS's own, left alone. Once a keyboard has shown,
+            // a clear one stays over the whole app (UITextEffectsWindow), and
+            // painted it hides everything until the app is closed. The root
             // view is asked, not the window: while a full-screen sheet is
             // up, the page is in no window.
             guard let root = window.rootViewController?.viewIfLoaded else { continue }
