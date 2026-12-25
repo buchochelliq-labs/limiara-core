@@ -817,7 +817,8 @@ const LINKS = new Set(['is', 'e', 'are', 'sao']);
  * email ana arroba exemplo ponto pt": the words before the first name
  * answer the first field, unless its name is said later. A name is matched
  * as whole words, without case or accents; the longest name wins where
- * two start alike. Only the first time a name is said counts.
+ * two start alike. Only the first time a name is said counts. What follows
+ * a name two fields share is given to neither: the member fills them.
  */
 export function splitByLabel(heard: string, slots: readonly VoiceSlot[]): Map<string, string> {
   const result = new Map<string, string>();
@@ -832,12 +833,13 @@ export function splitByLabel(heard: string, slots: readonly VoiceSlot[]): Map<st
   // Each heard word's folded parts ("e-mail" is "e", "mail"), and the heard word each part is from.
   const parts = raw.flatMap((word, index) => words(word).map(part => ({part, index})));
   const labels = slots.map(slot => ({key: slot.key, words: words(slot.label)})).filter(slot => slot.words.length > 0).sort((a, b) => b.words.length - a.words.length);
+  const shared = new Set(labels.filter(label => labels.some(other => other.key !== label.key && other.words.join(' ') === label.words.join(' '))).map(label => label.key));
   const marks: {key: string; start: number; end: number}[] = [];
   for (let at = 0; at < parts.length;) {
     const start = parts[at]?.index ?? 0;
     const wordStart = at === 0 || parts[at - 1]?.index !== start;
     const match = wordStart ? labels.find(label => {
-      if (marks.some(mark => mark.key === label.key)) return false;
+      if (!shared.has(label.key) && marks.some(mark => mark.key === label.key)) return false;
       if (!label.words.every((word, offset) => parts[at + offset]?.part === word)) return false;
       // The name ends where a heard word ends.
       const last = parts[at + label.words.length - 1]?.index;
@@ -854,7 +856,7 @@ export function splitByLabel(heard: string, slots: readonly VoiceSlot[]): Map<st
   if (lead && !marks.some(mark => mark.key === first.key)) result.set(first.key, lead);
   marks.forEach((mark, position) => {
     const text = take(mark.end, marks[position + 1]?.start ?? raw.length);
-    if (text) result.set(mark.key, text);
+    if (text && !shared.has(mark.key)) result.set(mark.key, text);
   });
   return result;
 }

@@ -258,6 +258,12 @@ describe('types a voice answer does not read', () => {
 describe('a step with several fields', () => {
   const slots = [{key: 'name', label: 'Name'}, {key: 'phone', label: 'Phone'}, {key: 'email', label: 'Email'}, {key: 'mobile', label: 'Mobile phone'}];
 
+  it('gives nothing to either of two fields with one name', () => {
+    const two = [{key: 'name', label: 'Nome'}, {key: 'site', label: 'Morada'}, {key: 'custom:site', label: 'Morada'}];
+    expect(Object.fromEntries(splitByLabel('Ana, morada Rua das Flores 1', two))).toEqual({name: 'Ana'});
+    expect(Object.fromEntries(splitByLabel('morada Rua das Flores 1, morada Rua Nova 2', two))).toEqual({});
+  });
+
   it('gives each field what follows its name', () => {
     const split = splitByLabel('Ana Silva, phone is 912 345 678, email ana at example dot com', slots);
     expect(Object.fromEntries(split)).toEqual({name: 'Ana Silva', phone: '912 345 678', email: 'ana at example dot com'});
