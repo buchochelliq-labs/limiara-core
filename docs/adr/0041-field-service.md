@@ -482,7 +482,9 @@ trip to the client.
   and editable for this visit;
 - status, the path field: scheduled, on the way, in progress; done
   (positive), cancelled (negative);
-- `started_at`, `finished_at` (`date_time`), completion notes;
+- `started_at`, `finished_at` (`date_time`), completion notes, and
+  `set_off_at`, when the member was last on their way (added 2026-12-25,
+  [ADR 0054](0054-notifications-the-phone-writes.md#when-the-member-set-off));
 - signature and photos once the file field (#198) exists: photos as a
   file field, the signature as an image drawn on the device with a
   first-party component, with the signer's name.
@@ -1424,7 +1426,8 @@ These come after the field service plugin and My day:
   the widget, it ends on sign-out, wipe and a locked lease.
   *(2026-12-23: designed in
   [ADR 0054](0054-notifications-the-phone-writes.md), with a reminder
-  before the next visit; the client's name there is deferred.)*
+  before the next visit; the client's name there is deferred.
+  2026-12-25: it also shows "On the way" after On my way.)*
 - **A next-visit widget**, from the replica, through a native plugin with
   `device.replica_changes`. The widget's snapshot (the next visit's
   client, time and locality) is a copy outside the replica's protection,

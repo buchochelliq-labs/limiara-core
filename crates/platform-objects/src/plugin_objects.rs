@@ -23,8 +23,9 @@
 //!   install and offered to the objects its related-to fields allow when it
 //!   resumes (`crate::related_actions`).
 //! - **Starting automations** a plugin object declares are added as
-//!   workspace automations when the object is created, and left to the
-//!   workspace's administrators afterwards (`crate::automation`).
+//!   workspace automations when the object is created, or by the upgrade
+//!   that adds every field they set, and left to the workspace's
+//!   administrators afterwards (`crate::automation`).
 //! - **Timeline sources** a plugin object declares are kept with it on
 //!   install, replaced on upgrade and dropped with the declaration
 //!   (`crate::timeline`).
@@ -50,7 +51,9 @@ use crate::{
 };
 use crate::{DataClassification, FieldGovernance};
 use chrono::Utc;
-use plugin_contract::objects::{ObjectDataClassification, ObjectOptionOutcome};
+use plugin_contract::objects::{
+    ObjectAutomationDecl, ObjectDataClassification, ObjectOptionOutcome,
+};
 use plugin_contract::{Manifest, ObjectDecl, ObjectFieldDecl};
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -352,20 +355,31 @@ impl ObjectService {
                 self.rename_records(tx.as_mut(), &object, context).await?;
             }
         }
-        // Starting automations come with a new object only: afterwards they
-        // belong to the workspace's administrators. They are checked once
-        // every object's fields are installed, so a formula may follow a
-        // lookup to an object declared later in the manifest.
+        // Starting automations come with a new object, and on one the
+        // workspace already has, with the fields they set: one that sets
+        // only fields this upgrade has just added cannot have been changed
+        // or deleted by anyone. Afterwards they belong to the workspace's
+        // administrators. They are checked once every object's fields are
+        // installed, so a formula may follow a lookup to an object declared
+        // later in the manifest.
         for declared in &manifest.objects {
             let api_name = format!("{plugin_id}:{}", declared.name);
-            if !installed.created_objects.contains(&api_name) {
+            let created = installed.created_objects.contains(&api_name);
+            let created_fields = &installed.created_fields;
+            let wanted = |decl: &ObjectAutomationDecl| {
+                created
+                    || decl.set.iter().all(|value| {
+                        created_fields.contains(&format!("{api_name}/{plugin_id}:{}", value.field))
+                    })
+            };
+            if !declared.automations.iter().any(wanted) {
                 continue;
             }
             let object = tx
                 .object_by_api_name(&api_name)
                 .await?
                 .ok_or(ObjectError::Invariant)?;
-            self.put_plugin_automations(tx.as_mut(), plugin_id, &object, declared, context)
+            self.put_plugin_automations(tx.as_mut(), plugin_id, &object, declared, wanted, context)
                 .await?;
         }
         // Quick actions and validation rules stay the plugin's own (ADR 0041

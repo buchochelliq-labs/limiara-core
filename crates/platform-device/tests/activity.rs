@@ -280,7 +280,7 @@ async fn a_workspace_on_the_phone_only_shows_the_visit_in_progress_from_start_to
     assert!(!status.activities[0].enabled && !status.showing);
     assert_eq!(
         status.activities[0].setting,
-        "Show the visit in progress on the lock screen"
+        "Show on the lock screen the visit you are on the way to or working on"
     );
     assert_eq!(
         (
@@ -475,6 +475,152 @@ async fn a_workspace_on_the_phone_only_shows_the_visit_in_progress_from_start_to
     // Deleted: what it showed goes with it.
     controller.delete_local(local.id).await.expect("deleted");
     nothing(&mut handle).await;
+    controller.shut_down().await;
+}
+
+/// An ordinary edit of the visit's status, as from its path.
+async fn move_to(controller: &Controller, workspace: Uuid, visit: &Value, status: &str) -> Value {
+    let path = format!(
+        "{}/{}",
+        visits(workspace),
+        visit["id"].as_str().expect("id")
+    );
+    let (_, current) = call(controller, "GET", &path, None).await;
+    let (answer, after) = call(
+        controller,
+        "PATCH",
+        &path,
+        Some(json!({
+            "expected_version": current["version"],
+            "platform.fieldservice:status": status,
+        })),
+    )
+    .await;
+    assert_eq!(answer, 200, "{after}");
+    after
+}
+
+/// The next thing the phone is handed that is not `last`.
+async fn after(handle: &mut ActivityHandle, last: &Showing) -> Option<Showing> {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let next = handle.changed().await.expect("the app is running");
+            if next.as_ref() != Some(last) {
+                return next;
+            }
+        }
+    })
+    .await
+    .expect("the phone was handed nothing new")
+}
+
+#[tokio::test]
+async fn a_visit_on_the_way_is_shown_and_becomes_the_visit_in_progress() {
+    const SET_OFF: &str = "platform.fieldservice:set_off_at";
+    const STARTED: &str = "platform.fieldservice:started_at";
+    let phone = Phone::new();
+    let controller = phone.launch();
+    controller.resume().await;
+    let mut handle = lock_screen(&controller);
+    let local = controller
+        .create_local_with("Tuga", "Ada", &[PLUGIN.to_owned()])
+        .await
+        .expect("created");
+    let activity = controller.local_services().activity().clone();
+    let boiler = visit_now(&controller, local.id, "Boiler at Maria's", json!({})).await;
+    let radiator = visit_now(&controller, local.id, "Radiator", json!({})).await;
+
+    // One switch for both: its words say so, and so does each label.
+    turn(&controller, true).await;
+    let status = activity.status(None);
+    assert_eq!(status.activities.len(), 1, "{status:?}");
+    let earlier = status.activities[0].earlier.as_ref().expect("on the way");
+    assert_eq!(
+        (earlier.label.as_str(), earlier.since_field.as_str()),
+        ("On the way", SET_OFF)
+    );
+    assert_eq!(earlier.when_values, ["on_the_way"]);
+
+    // On my way: the plugin's words and the time the member set off.
+    let set_off = tap(&controller, local.id, &boiler, "on_my_way").await;
+    let way = shown(&mut handle).await;
+    assert_eq!(
+        way,
+        Showing {
+            label: "On the way".into(),
+            since: seconds(&set_off[SET_OFF]),
+            stale_at: None,
+            token: way.token.clone(),
+        }
+    );
+    // Start, a while later: the very next thing the phone is handed is the
+    // visit in progress, from its own start. Nothing comes in between.
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    let started = tap(&controller, local.id, &boiler, "start").await;
+    let working = after(&mut handle, &way).await.expect("no gap");
+    assert_eq!(working.label, "Visit in progress");
+    assert_eq!(working.since, seconds(&started[STARTED]));
+    assert!(working.since > way.since);
+    // A new token: one the member took off on the way comes back now.
+    assert_ne!(working.token, way.token);
+
+    // Another visit on the way: the one in progress stays, and is followed
+    // by the other when it is done.
+    let set_off = tap(&controller, local.id, &radiator, "on_my_way").await;
+    activity.refresh().await;
+    assert_eq!(activity.showing(), Some(Some(working.clone())));
+    tap(&controller, local.id, &boiler, "done").await;
+    let next = after(&mut handle, &working).await.expect("the other");
+    assert_eq!(
+        (next.label.as_str(), next.since),
+        ("On the way", seconds(&set_off[SET_OFF]))
+    );
+    controller
+        .set_activity(None, Some("pt-PT".into()))
+        .await
+        .expect("language");
+    let portuguese = after(&mut handle, &next).await.expect("still shown");
+    assert_eq!(
+        (portuguese.label.as_str(), &portuguese.token),
+        ("A caminho", &next.token)
+    );
+
+    // Put back: nothing is shown. On my way again counts from then.
+    move_to(&controller, local.id, &radiator, "scheduled").await;
+    nothing(&mut handle).await;
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    let again = tap(&controller, local.id, &radiator, "on_my_way").await;
+    let shown_again = shown(&mut handle).await;
+    assert_eq!(shown_again.since, seconds(&again[SET_OFF]));
+    assert!(shown_again.since > next.since);
+    // Put back and set off again before the phone was told of either: the
+    // new time all the same.
+    activity.refresh().await;
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    move_to(&controller, local.id, &radiator, "scheduled").await;
+    let third = tap(&controller, local.id, &radiator, "on_my_way").await;
+    activity.refresh().await;
+    let current = activity.showing().flatten().expect("shown");
+    assert_eq!(current.since, seconds(&third[SET_OFF]));
+    // Cancelled: nothing.
+    move_to(&controller, local.id, &radiator, "cancelled").await;
+    nothing(&mut handle).await;
+
+    // Leaving for another app right after On my way: what to show is read
+    // at once, and a phone that never answers holds the member only
+    // briefly.
+    let gutter = visit_now(&controller, local.id, "Gutter", json!({})).await;
+    tap(&controller, local.id, &gutter, "on_my_way").await;
+    tokio::time::timeout(Duration::from_secs(5), activity.before_leaving())
+        .await
+        .expect("bounded");
+    assert!(matches!(activity.showing(), Some(Some(_))));
+    turn(&controller, false).await;
+    nothing(&mut handle).await;
+    tokio::time::timeout(Duration::from_millis(500), activity.before_leaving())
+        .await
+        .expect("with it off there is nothing to wait for");
+    controller.close_local().await;
     controller.shut_down().await;
 }
 

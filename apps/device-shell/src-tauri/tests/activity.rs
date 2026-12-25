@@ -288,13 +288,18 @@ async fn the_member_turns_it_on_and_the_phone_shows_the_visit_from_start_to_done
             "showing": false,
             "activities": [{
                 "id": ACTIVITY,
-                "setting": "Show the visit in progress on the lock screen",
+                "setting": "Show on the lock screen the visit you are on the way to or working on",
                 "label": "Visit in progress",
                 "enabled": false,
                 "object": VISIT,
                 "when_field": "platform.fieldservice:status",
                 "when_values": ["in_progress"],
                 "since_field": "platform.fieldservice:started_at",
+                "earlier": {
+                    "label": "On the way",
+                    "when_values": ["on_the_way"],
+                    "since_field": "platform.fieldservice:set_off_at",
+                },
             }],
         })
     );
@@ -392,7 +397,7 @@ async fn the_member_turns_it_on_and_the_phone_shows_the_visit_from_start_to_done
     assert_eq!(state["activities"][0]["enabled"], true);
     assert_eq!(
         state["activities"][0]["setting"],
-        "Mostrar a visita em curso no ecrã bloqueado"
+        "Mostrar no ecrã bloqueado a visita para a qual vai a caminho ou em que está a trabalhar"
     );
     assert_eq!(state["showing"], false);
     // Nothing in progress: the phone is told to show nothing.
@@ -459,6 +464,72 @@ async fn the_member_turns_it_on_and_the_phone_shows_the_visit_from_start_to_done
         (&json!(false), &json!(false))
     );
     assert_eq!(handed(&phone, false).await.activity, None);
+    shell.controller().close_local().await;
+    shell.controller().shut_down().await;
+}
+
+/// Messages, as the phone opens it: what the lock screen had been handed
+/// by then is kept, since the phone starts nothing once Messages is open.
+struct Messages {
+    phone: Arc<Phone>,
+    seen: Mutex<Vec<Option<device_notices::Show>>>,
+}
+
+impl device_shell::message_open::MessageOpener for Messages {
+    fn open(&self, _link: &device_shell::message_open::MessageLink) -> Result<bool, String> {
+        self.seen.lock().expect("seen").push(self.phone.last());
+        Ok(true)
+    }
+}
+
+/// On my way saves, then opens Messages at once (ADR 0041 §9): the phone
+/// is handed "On the way" before the app goes behind Messages, and
+/// Messages opens all the same when the phone refuses the activity.
+#[tokio::test]
+async fn on_my_way_is_on_the_lock_screen_before_messages_opens() {
+    let directory = tempfile::tempdir().expect("dir");
+    let phone = Phone::new(device_notices::Activities::Ready);
+    let messages = Arc::new(Messages {
+        phone: phone.clone(),
+        seen: Mutex::new(Vec::new()),
+    });
+    let shell = shell(directory.path(), Some(phone.clone())).with_message_open(
+        device_shell::message_open::MessageOpens::new(Some(
+            messages.clone() as Arc<dyn device_shell::message_open::MessageOpener>
+        )),
+    );
+    shell.controller().resume().await;
+    let local = shell
+        .controller()
+        .create_local_with("Tuga", "Ada", &["platform.fieldservice".to_owned()])
+        .await
+        .expect("created");
+    let (status, state) = call(
+        &shell,
+        "PUT",
+        activity::ACTIVITY_PATH,
+        Some(json!({"activity": ACTIVITY, "enabled": true})),
+    )
+    .await;
+    assert_eq!(status, 200, "{state}");
+    let message = json!({"to": "+351912345678", "body": "I am on my way."});
+
+    let boiler = visit(&shell, local.id).await;
+    tap(&shell, local.id, &boiler, "on_my_way").await;
+    let (status, opened) = call(&shell, "POST", "/api/device/message", Some(message.clone())).await;
+    assert_eq!((status, &opened["opened"]), (200, &json!(true)));
+    let seen = messages.seen.lock().expect("seen")[0].clone();
+    let shown = seen
+        .and_then(|show| show.activity)
+        .expect("handed before Messages opened");
+    assert_eq!(shown.label, "On the way");
+
+    // The phone refuses every activity: Messages opens all the same.
+    tap(&shell, local.id, &boiler, "start").await;
+    *phone.failing.lock().expect("failing") = usize::MAX;
+    let (status, opened) = call(&shell, "POST", "/api/device/message", Some(message)).await;
+    assert_eq!((status, &opened["opened"]), (200, &json!(true)));
+    assert_eq!(messages.seen.lock().expect("seen").len(), 2);
     shell.controller().close_local().await;
     shell.controller().shut_down().await;
 }

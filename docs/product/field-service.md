@@ -183,6 +183,7 @@ all visits, such as the office's, sees every one.
 | Scheduled end | When the visit should end. |
 | Status | The visit's path: Scheduled (the default), On the way, In progress, then Done or Cancelled. |
 | Address | Where the visit takes place. |
+| Set off at | When the member set off for the visit. |
 | Started at, Finished at | When the work began and ended. |
 | Completion notes | What was done, as long text; personal data. |
 
@@ -194,7 +195,7 @@ permissions, with the change in the visit's history as the action's:
 
 | Quick action | Offered while | Does |
 | --- | --- | --- |
-| On my way | Scheduled | Sets the status to On the way. In the iPhone app, then opens Messages with a text to the client. |
+| On my way | Scheduled | Sets the status to On the way; Set off at is noted. In the iPhone app, then opens Messages with a text to the client. |
 | Start | Scheduled or On the way | Sets the status to In progress; Started at is noted. |
 | Done | In progress | Asks for the completion notes and sets the status to Done; Finished at is noted. |
 
@@ -265,20 +266,24 @@ someone else creates for a technician's visit stay theirs until then.
 
 ## Times noted for you
 
-The plugin adds four automations when it creates its objects. Each sets a
+The plugin adds five automations when it creates its objects. Each sets a
 time to now the first time a record reaches a status, unless the record
-already has one, so a time a member gives stands:
+already has one, so a time a member gives stands. Set off at is also
+cleared when a visit is put back to Scheduled, so setting off again notes
+the new time; the earlier one stays in the visit's history.
 
 | Automation | Sets |
 | --- | --- |
 | `converted_at_on_convert` | A request's Converted at, when it is marked Converted. |
 | `completed_at_on_done` | A job's Completed at, when it is marked Done. |
+| `set_off_at_on_the_way` | A visit's Set off at, when it is marked On the way. |
 | `started_at_on_start` | A visit's Started at, when it is marked In progress. |
 | `finished_at_on_done` | A visit's Finished at, when it is marked Done. |
 
 They are ordinary automations: administrators find them in each object's
 automations and may change, turn off or delete them. Upgrading the plugin
-never adds them back or changes them.
+never adds them back or changes them. A new one comes with an upgrade only
+together with its new field, as Set off at did in version 0.1.15.
 
 ## Personal data
 
@@ -327,30 +332,32 @@ nobody can turn it on for you.
 - The circles are removed when you turn it off, sign out or close the
   workspace, and when a visit is done, cancelled or no longer yours.
 
-## The visit in progress on the lock screen
+## Your visit on the lock screen
 
 In the iPhone app (iOS 16.1 or later), Settings → Lock screen lets you
-have the phone show "Visit in progress" and the time since you started,
-on the lock screen and, on an iPhone that has one, in the Dynamic Island.
+have the phone show "On the way" and the time since you set off, then
+"Visit in progress" and the time since you started, on the lock screen
+and, on an iPhone that has one, in the Dynamic Island. One switch covers
+both; if you had it on for the visit in progress, it now shows both.
 It is off until you turn it on, for that workspace on that phone only;
 nobody can turn it on for you, and it works the same in a workspace that
 lives only on the phone.
 
 - It shows those words and the time, and nothing else: no client, no
   address and no name of the visit. Anyone who sees the phone sees that
-  you are on a visit and since when.
-- It starts when you tap Start with the app open. A visit started
-  somewhere else appears when you next open the app.
-- Done ends it. So does turning it off, signing out, closing the
-  workspace, and the visit being cancelled, deleted or no longer yours.
-- With two visits in progress it shows the one started first, then the
-  other.
-- The phone stops showing it after eight hours. If the visit is still in
-  progress it comes back, counting from the same start, the next time you
+  you are on the way or on a visit, and since when.
+- It starts when you tap On my way or Start with the app open. A visit
+  changed somewhere else appears when you next open the app.
+- Done ends it. So does putting the visit back to Scheduled, turning it
+  off, signing out, closing the workspace, and the visit being cancelled,
+  deleted or no longer yours.
+- A visit in progress is shown before one you are on the way to. With two
+  in progress it shows the one started first, then the other.
+- The phone stops showing it after eight hours, the way there included. If
+  you are still on the way or on the visit it comes back, counting from the same start, the next time you
   open the app.
 - Tapping it opens the app at the Jobs home, after the phone is unlocked.
-- The same count is on the visit's own page in the app while it is in
-  progress. It is a display only, not time tracking.
+- The same count is on the visit's own page in the app. It is a display only, not time tracking.
 - If Live Activities are off for the app in the iPhone's Settings, the
   switch says so; turn them on there first.
 

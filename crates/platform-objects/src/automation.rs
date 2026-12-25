@@ -2383,8 +2383,8 @@ impl ObjectService {
         Ok(automation)
     }
 
-    /// Adds the starting automations a plugin object declares (ADR 0037
-    /// §6), as the plugin installer, inside the install's transaction. Each
+    /// Adds those of the starting automations a plugin object declares (ADR
+    /// 0037 §6) that `wanted` takes, as the plugin installer, inside the install's transaction. Each
     /// is checked like an administrator's automation, so a formula the
     /// engine refuses fails the install.
     pub(crate) async fn put_plugin_automations(
@@ -2393,12 +2393,13 @@ impl ObjectService {
         plugin_id: &str,
         object: &ObjectDefinition,
         declared: &plugin_contract::ObjectDecl,
+        wanted: impl Fn(&plugin_contract::objects::ObjectAutomationDecl) -> bool + Send,
         context: MutationContext,
     ) -> Result<(), ObjectError> {
         let existing = tx.automations(object.id).await?;
         let now = Utc::now();
         let actor = Some(self.caller().user_id());
-        for decl in &declared.automations {
+        for decl in declared.automations.iter().filter(|decl| wanted(decl)) {
             if existing
                 .iter()
                 .any(|automation| automation.name == decl.name)

@@ -1,6 +1,6 @@
 import {useCallback, useContext, useEffect, useState, type RefObject} from 'react';
 import {Alert, Button, Skeleton} from '../components/ui';
-import {ActivityError, activityChangedEvent, type ActivityFailure, type ActivityOffer, type ActivityState} from '../device/activity';
+import {ActivityError, activityChangedEvent, activityStages, type ActivityFailure, type ActivityOffer, type ActivityState} from '../device/activity';
 import {ActivityContext} from '../device/activityContext';
 import {useLanguage, useT} from '../i18n';
 
@@ -89,7 +89,7 @@ export function ActivitySettingsPage({onNavigate, headingRef}: {onNavigate: (rou
           <div>
             <h2>{offer.setting}</h2>
             <p className="activity-settings__state" role="status" aria-live="polite"><strong>{offer.enabled ? t('settings.lock_screen.on') : t('settings.lock_screen.off')}</strong></p>
-            <p>{t('settings.lock_screen.shows', {label: offer.label})}</p>
+            {activityStages(offer).map(stage => <p key={stage.label}>{t('settings.lock_screen.shows', {label: stage.label})}</p>)}
           </div>
           <Button variant={offer.enabled ? 'secondary' : 'primary'} loading={busy === offer.id} disabled={busy !== null && busy !== offer.id} aria-label={t.accessibleName(offer.enabled ? 'settings.lock_screen.turn_off_named' : 'settings.lock_screen.turn_on_named', {setting: offer.setting})} onClick={() => void turn(offer, !offer.enabled)}>{offer.enabled ? t('settings.lock_screen.turn_off') : t('settings.lock_screen.turn_on')}</Button>
         </li>)}

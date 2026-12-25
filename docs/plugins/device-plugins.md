@@ -58,14 +58,18 @@ and none in a workspace on the phone only) and a token, or `None` for
 nothing. Make
 the OS show exactly that. Until the first answer, touch nothing the OS
 holds: a launch that cannot yet tell what is open ends nothing, and
-quitting the app says nothing either. `tapped()` reports that the member
+quitting the app says nothing either. Call `handed()` with each answer
+once the OS replied, whatever it replied: before the shell opens another
+app over itself, it waits for that, for a second at most. `tapped()` reports that the member
 tapped it; the shell then tells the page which object's list to open.
 
 Which record is in progress is decided in `platform-device`, reading as
 the member: their own records (`owner = $me`) that a plugin's
 [`[[progress_activities]]`](objects.md#activities-in-progress) declares,
 the earliest started first, and only for the declarations the member
-turned on, on this device. Nothing is shown after the record is done,
+turned on, on this device. Where a declaration names an earlier state, a
+record in it comes after every record in progress. The token is new when
+a record moves from one state to the other. Nothing is shown after the record is done,
 deleted, reassigned or unreadable, after sign-out, a wipe, a locked
 lease, the plugin being disabled or another workspace being opened.
 

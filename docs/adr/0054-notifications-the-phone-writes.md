@@ -18,6 +18,10 @@ same plugin, `[[reminders]]`, Field Service's declaration, the setting
 and the time-sensitive entitlement. See [As built](#as-built) for what differs from
 the text below and what is not yet checked.
 
+Amended (2026-12-25, #539), decided by the product owner: the live view
+also shows while the member is **on the way** to a visit, before it is in
+progress. See [Amendment: on the way](#amendment-on-the-way-2026-12-25).
+
 Decided by the product owner (2026-12-23): the phone may raise
 notifications it writes itself, with no client, address or record name,
 while a push still carries nothing; a Live Activity for the visit in
@@ -405,6 +409,131 @@ The build PRs give the steps and update `docs/operations/testflight.md`.
 - **Not built:** the simulator test of §10 (a notice pending, then gone
   after a clear), and the OS background refresh of §5, which the app does
   not have.
+
+## Amendment: on the way (2026-12-25)
+
+Decided by the product owner on 25 December 2026, with mock-ups (#539):
+after **On my way**, the lock screen and the Dynamic Island say "On the
+way" and the time since the member set off. On **Start** it becomes "Visit
+in progress". This is the first part of #539; the route and the arrival
+time follow (see [What comes next](#what-comes-next)). Built, and not yet
+checked on an iPhone.
+
+### One activity with an earlier state
+
+A declaration may name **one state before its own**:
+
+```toml
+[progress_activities.earlier]
+when = { field = "status", values = ["on_the_way"] }
+since = "set_off_at"
+[progress_activities.earlier.label]
+en = "On the way"
+```
+
+- **Not a second declaration.** Each declaration has its own switch, and
+  two of them do not say that one follows the other. The state belongs to
+  the activity that is already there, so there is one setting and one
+  order. A manifest without it means what it did.
+- **Checked** as the declaration is: other values of the same picklist, so
+  a record is in one of the two states and never in both; a date-and-time
+  field of its own; and a label with no argument. It has no `setting`.
+- **A state the member cannot be shown is left out alone:** the start is
+  hidden from them, or their workspace's plugin has no such field yet. The
+  visit in progress is shown as before.
+- **In progress wins.** A record in progress is shown before any that is
+  on the way, whichever began first: the member is at work there, and the
+  time is a time spent. When it is done, the same activity moves on to the
+  one on the way. Among several on the way, the one set off to first.
+- **No gap on Start.** Both states come from one read of the replica, and
+  what the phone is handed is replaced, not cleared and set: ActivityKit's
+  update of the one activity. A read that began earlier never publishes
+  later, as before.
+- **A token for each state.** The record gets a new token when it moves
+  on, so a member who took "On the way" off the lock screen still gets the
+  visit in progress when they start it.
+- **It ends** as §3 and §4 say, for the same reasons: put back, cancelled,
+  done, deleted, reassigned, unreadable, a locked lease, sign-out, a wipe,
+  the plugin or the setting off. The stale date is the same.
+- **iOS's eight hours** count for the one activity, the way there
+  included. After them it comes back when the app next comes forward.
+- **Swift is unchanged.** It is handed a label, a time and a token, as
+  before.
+
+### When the member set off
+
+A visit gains `set_off_at`, "Set off at": a date and time beside
+`started_at` and `finished_at`, set by a starting automation, with
+history, and as writable as they are (ADR 0041 §8, "Read-only times").
+
+- **Set** when the visit is On the way and has none, so a second edit on
+  the way changes nothing and a phone's own time stands on the server.
+- **Cleared** when the visit is put back to Scheduled. `started_at` keeps
+  the first time only; here that would show a time that is not true. A
+  member who turns back at 9 and sets off again at 14 has been on the way
+  since 14. The first time stays in the visit's history.
+- **Kept** through Start, Done and Cancelled: when somebody set off to a
+  visit that was then called off is worth knowing. A cancelled visit moved
+  straight to On the way, not through Scheduled, keeps the old time; On
+  my way is only offered from Scheduled.
+- **One automation, not two.** One that sets and another that clears would
+  each read a field the other sets, and neither would then run on a synced
+  phone (ADR 0041 §8).
+- **A visit reassigned on the way** shows the new member the time the
+  first one set off, as a visit in progress does with its start. The
+  office puts it back to Scheduled to start afresh.
+
+**Workspaces that already have the plugin** get the field with the new
+version, as fields always came. Its automation would not have: upgrades
+never added one to an object that existed (ADR 0037 §6). They now add one
+that sets **only fields the same upgrade adds**. Nobody can have changed or
+deleted such an automation, so the rule that an administrator's choice
+stands is kept. No migration is needed. A visit already On the way when
+the upgrade comes has no time, so nothing is shown for it until it is
+next saved, which notes that moment.
+
+### Before Messages opens
+
+On my way saves the status and then opens Messages (ADR 0041 §9). iOS
+starts an activity only for an app in front, so an activity asked for
+after Messages opened would wait until the member came back, perhaps
+after the drive. The shell therefore reads and hands over what to show
+just before it opens Messages, and waits for iOS's answer for one second
+at most. Messages opens in every case: with the setting off nothing is
+waited for, and a refusal or a slow answer changes nothing else.
+
+### The setting covers both
+
+One switch, whose words now say both: "Show on the lock screen the visit
+you are on the way to or working on". The page lists each label the lock
+screen may show.
+
+**A yes given before carries over.** It was a yes to showing the plugin's
+fixed words and a time on this phone, for the member's own visits, and
+that is still all there is: two more words and another time, never a
+person, a place or a record. It is seen by the same people, those who see
+the phone, and it follows only from the member's own tap on On my way.
+Asking again would turn off what they chose. What it adds is said where
+they made the choice, and the switch turns both off. Anything beyond the
+plugin's words and times, such as the client's name, does not carry over
+and needs its own yes (Deferred).
+
+### What comes next
+
+The arrival time ("about 10:18") needs the route, so it is not here and
+nothing estimates it. Its place is **one optional second time**, beside
+`since`: `Showing` in `platform-device`, `Shown` in the `device-notices`
+plugin and `ContentState` in Swift, with the words around it as a text of
+the earlier state in the manifest. In Swift it must be optional, so that
+an activity started by an older version of the app can still be read. No
+empty field was added ahead of it.
+
+### Only an iPhone can show
+
+That "Visit in progress" replaces "On the way" in place, with no second
+activity and no flash; that iOS accepts an activity asked for just before
+Messages opens; and how both labels fit the Dynamic Island, in English
+and Portuguese.
 
 ## Deferred
 

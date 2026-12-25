@@ -1749,6 +1749,8 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
         automations,
         [
             ("finished_at_on_done".to_owned(), true),
+            // Its field came with the upgrade, and so it did too.
+            ("set_off_at_on_the_way".to_owned(), true),
             ("started_at_on_start".to_owned(), true)
         ]
     );
@@ -2186,6 +2188,35 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
         .await
         .expect("on the way");
     assert_eq!(value(&on_the_way, "started_at"), None);
+    let first = value(&on_the_way, "set_off_at")
+        .cloned()
+        .expect("when she set off is noted");
+    // Another edit on the way keeps it.
+    let noted = ana
+        .update_record(
+            VISIT,
+            &on_the_way.public_id,
+            on_the_way.version,
+            &body(json!({field("completion_notes"): "Bring the ladder"})),
+            context(),
+        )
+        .await
+        .expect("a note");
+    assert_eq!(value(&noted, "set_off_at"), Some(&first));
+    // Put back, she is not on the way to it: the time goes, and setting off
+    // again notes the new one.
+    let back = move_to(&ana, VISIT, &noted, "scheduled")
+        .await
+        .expect("put back");
+    assert_eq!(value(&back, "set_off_at"), None);
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let on_the_way = move_to(&ana, VISIT, &back, "on_the_way")
+        .await
+        .expect("on the way again");
+    let set_off_at = value(&on_the_way, "set_off_at")
+        .cloned()
+        .expect("the new time");
+    assert_ne!(set_off_at, first);
     let started = move_to(&ana, VISIT, &on_the_way, "in_progress")
         .await
         .expect("started");
@@ -2203,6 +2234,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
         .await
         .expect("done");
     assert_eq!(value(&finished, "started_at"), Some(&started_at));
+    assert_eq!(value(&finished, "set_off_at"), Some(&set_off_at));
     assert!(
         value(&finished, "finished_at").is_some(),
         "finished at is noted"
