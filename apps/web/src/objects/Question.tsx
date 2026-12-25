@@ -1,10 +1,8 @@
-import {useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode} from 'react';
+import {useContext, useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode} from 'react';
 import {Button} from '../components/ui';
 import {useT} from '../i18n';
 import {FilesLockedContext} from '../shell/FilesLocked';
-
-/** How long taps count for nothing after the question appears: the second of two may be on its way. */
-const SETTLE_MS = 600;
+import {holdSecondPress, SECOND_PRESS_MS} from './secondPress';
 
 /** The history entry of a question that has just gone, to be taken back unless it comes again at once. */
 let leaving: number | undefined;
@@ -41,7 +39,10 @@ export function Question({title, confirm, opener, onConfirm, onCancel, children}
   useEffect(() => { no.current = onCancel; });
   // Only the first counts: a no and a yes may come before the question is gone.
   const answer = (say: () => void) => { if (answered.current) return; answered.current = true; say(); };
-  const settled = () => performance.now() - since.current >= SETTLE_MS;
+  // Taps count for nothing just after the question appears: the second of two may be on its way.
+  const settled = () => performance.now() - since.current >= SECOND_PRESS_MS;
+  /** An answer by a press, whose second, if it is a double one, is not for the page behind. */
+  const pressed = (event: MouseEvent, say: () => void) => { if (!settled()) return; if (!answered.current) holdSecondPress(event.nativeEvent); answer(say); };
 
   // Closed before React takes it out of the page: only then does the browser free the rest of the page.
   useLayoutEffect(() => {
@@ -86,13 +87,13 @@ export function Question({title, confirm, opener, onConfirm, onCancel, children}
     onCancel={event => { event.preventDefault(); answer(onCancel); }} onClose={() => { if (!dialog.current?.open) answer(onCancel); }}
     // Nor does such a tap take the focus from Cancel.
     onMouseDown={event => { if (!settled()) event.preventDefault(); }}
-    onClick={event => { if (event.target === event.currentTarget && settled()) answer(onCancel); }}>
+    onClick={event => { if (event.target === event.currentTarget) pressed(event, onCancel); }}>
     <div className="ui-question__panel">
       <h2 id={titleId}>{title}</h2>
       <div ref={body} id={bodyId} className="ui-question__body" tabIndex={scrolls ? 0 : undefined}>{children}</div>
       <div ref={answers} className="ui-question__answers">
-        <Button type="button" variant="danger" onClick={() => { if (settled()) answer(onConfirm); }}>{confirm}</Button>
-        <Button type="button" variant="secondary" onClick={() => { if (settled()) answer(onCancel); }}>{t('common.cancel')}</Button>
+        <Button type="button" variant="danger" onClick={event => pressed(event, onConfirm)}>{confirm}</Button>
+        <Button type="button" variant="secondary" onClick={event => pressed(event, onCancel)}>{t('common.cancel')}</Button>
       </div>
     </div>
   </dialog>;
