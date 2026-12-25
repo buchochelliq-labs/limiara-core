@@ -883,7 +883,7 @@ describe('emptying the bin', () => {
     client.binToEmpty.mockResolvedValueOnce({cutoff: 'c', fingerprint: 'fc', count: 3, linked: 1, unrestorable: 1, staying: 2});
     await show(client, {language: 'pt-PT'});
     await press('Esvaziar');
-    expect(says()).toEqual(['Esvaziar toda a reciclagem?', 'São eliminados todos os 3 registos, mesmo os que esta página não mostra.', '1 deles foi eliminado com outro registo e não tem linha própria.', '1 deles é de um tipo que foi eliminado: não aparece na lista e já não podia ser restaurado.', '2 registos ficam, porque estão associados a uma funcionalidade desativada.', 'O que for eliminado a partir de agora fica.', 'O histórico deles também é eliminado. Não é possível anular. Se houver uma cópia de segurança anterior, ela ainda os guarda.', 'Eliminar 3 definitivamente', 'Cancelar']);
+    expect(says()).toEqual(['Esvaziar toda a reciclagem?', 'São eliminados todos os 3 registos, mesmo os que esta página não mostra.', '1 deles foi eliminado com outro registo e não tem linha própria.', '1 deles é de um tipo que foi eliminado: não aparece na lista e já não podia ser restaurado.', '2 registos ficam, porque estão associados a uma funcionalidade desativada.', 'O que for eliminado a partir de agora fica na reciclagem.', 'O histórico deles também é eliminado. Esta ação não pode ser anulada. Se houver uma cópia de segurança anterior, os registos continuam nessa cópia.', 'Eliminar 3 definitivamente', 'Cancelar']);
     await answer('Cancelar');
     await press('Selecionar');
     await press('Selecionar todos os visíveis');

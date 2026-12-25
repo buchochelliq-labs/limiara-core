@@ -302,7 +302,7 @@ impl platform_device::positions::PositionSource for NoLookups {
 async fn lookup(shell: &Shell, workspace: uuid::Uuid, on: bool) {
     let path = format!("/api/v1/workspaces/{workspace}/objects/workspace-settings");
     let (_, read) = call(shell, "GET", &path, None).await;
-    let change = json!({"address_lookup": {"ios": on}, "expected_version": read["version"]});
+    let change = json!({"address_lookup": {"saved_ios": on}, "expected_version": read["version"]});
     let (status, changed) = call(shell, "PUT", &path, Some(change)).await;
     assert_eq!(status, 200, "{changed}");
 }

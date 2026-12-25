@@ -708,6 +708,7 @@ async fn field_service_suite() {
     for (action, expected) in [
         ("objects.quick_action.renamed", 1),
         ("objects.validation_rule.renamed", 1),
+        ("objects.automation.renamed", report.renamed_automations),
     ] {
         let count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM audit_log WHERE tenant_id = $1 AND action = $2 \
@@ -720,16 +721,21 @@ async fn field_service_suite() {
         .expect("audit");
         assert_eq!(count, expected, "{action}");
     }
-    let skipped: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM audit_log WHERE tenant_id = $1 \
-         AND action = 'objects.validation_rule.skipped' \
-         AND metadata->>'plugin' = 'platform.fieldservice' AND metadata ? 'reason'",
-    )
-    .bind(tenant)
-    .fetch_one(&migrator)
-    .await
-    .expect("audit");
-    assert_eq!(skipped, report.skipped);
+    for (action, expected) in [
+        ("objects.validation_rule.skipped", report.skipped),
+        ("objects.automation.skipped", report.skipped_automations),
+    ] {
+        let skipped: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_log WHERE tenant_id = $1 AND action = $2 \
+             AND metadata->>'plugin' = 'platform.fieldservice' AND metadata ? 'reason'",
+        )
+        .bind(tenant)
+        .bind(action)
+        .fetch_one(&migrator)
+        .await
+        .expect("audit");
+        assert_eq!(skipped, expected, "{action}");
+    }
     assert_eq!(report.renamed, 2);
 }
 
@@ -2684,6 +2690,64 @@ async fn postgres_store_takes_no_files() {
     let now = chrono::Utc::now();
     assert_eq!(tx.erase_removed_files(now, 10).await.expect("none"), 0);
     tx.commit().await.expect("commit");
+}
+
+/// Nor does it take a field that would hold one, whoever asks: an engine
+/// that may create them, or anything that writes to the store itself.
+#[tokio::test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+async fn postgres_store_refuses_the_field_types_that_hold_files() {
+    use platform_objects::record_files::FILES_UNAVAILABLE;
+    use platform_objects::{FieldType, ObjectError};
+    let tenant = Uuid::now_v7();
+    sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'No files')")
+        .bind(tenant)
+        .execute(&pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await)
+        .await
+        .expect("tenant");
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(
+        pool("PLATFORM_TEST_DATABASE_URL").await,
+    ));
+    let admin = conformance::service(
+        &store,
+        conformance::caller(tenant, Uuid::now_v7(), &conformance::ADMIN_PERMISSIONS, &[]),
+    )
+    .with_file_fields();
+    admin
+        .create_object(conformance::object("note", "Note"), conformance::context())
+        .await
+        .expect("object");
+    let text = admin
+        .create_field(
+            "custom:note",
+            conformance::field("text", FieldType::Text),
+            conformance::context(),
+        )
+        .await
+        .expect("text");
+    for kind in [FieldType::Photos, FieldType::Signature] {
+        let refused = admin
+            .create_field(
+                "custom:note",
+                conformance::field("held", kind),
+                conformance::context(),
+            )
+            .await
+            .expect_err("refused");
+        assert_eq!(
+            conformance::codes(&refused),
+            [platform_objects::service::FILE_FIELDS_UNAVAILABLE]
+        );
+        let mut field = text.clone();
+        field.id = Uuid::now_v7();
+        field.api_name = "custom:held".into();
+        field.field_type = kind;
+        let mut tx = store.begin(tenant).await.expect("transaction");
+        assert!(matches!(
+            tx.insert_field(&field).await,
+            Err(ObjectError::Conflict(FILES_UNAVAILABLE))
+        ));
+    }
 }
 
 /// A workspace with a plugin turned off, `binned` records in its recycle

@@ -1,0 +1,16 @@
+{
+  "notices": {
+    "planned": "Not built yet",
+    "experimental": "May still change",
+    "historical": "Out of date, for background"
+  },
+  "audiences": {
+    "user": "users",
+    "administrator": "administrators",
+    "operator": "operators",
+    "contributor": "contributors",
+    "plugin-developer": "plugin developers",
+    "architect": "architects",
+    "security-reviewer": "security reviewers"
+  }
+}

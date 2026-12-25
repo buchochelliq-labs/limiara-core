@@ -4249,3 +4249,589 @@ async fn an_unlock_sweeps_files_no_row_knows() {
     controller.close_local().await;
     phone.shut_down().await;
 }
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+/// Stands in for the decoder: takes what says it is good, and makes other
+/// bytes of it.
+struct TestImages;
+
+impl platform_device::SignatureImages for TestImages {
+    fn clean(
+        &self,
+        image: &[u8],
+    ) -> Result<platform_objects::CleanImage, platform_objects::ImageRefused> {
+        let content = image
+            .strip_prefix(PNG)
+            .filter(|content| content.starts_with(b"good"))
+            .ok_or(platform_objects::ImageRefused)?;
+        platform_objects::CleanImage::signature([PNG, b"clean ", content].concat(), (4, 3))
+    }
+}
+
+/// Protects the folder, and runs what the test asks for first: this is when
+/// an image is about to be sealed.
+#[derive(Default)]
+struct Meanwhile(
+    Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Whether it then fails to protect it.
+    Mutex<bool>,
+);
+
+#[async_trait]
+impl platform_device::FileProtection for Meanwhile {
+    async fn protect(&self, _: &Path) -> bool {
+        let first = self.0.lock().expect("meanwhile").take();
+        if let Some(first) = first {
+            first();
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        }
+        !*self.1.lock().expect("refused")
+    }
+}
+
+/// A local workspace whose notes hold photos and a signature, which only a
+/// test's engine can create, and a note in it.
+struct WithFiles {
+    phone: Phone,
+    controller: Arc<Controller>,
+    meanwhile: Arc<Meanwhile>,
+    workspace: Uuid,
+    /// The path of the note's record.
+    note: String,
+}
+
+impl WithFiles {
+    async fn new() -> Self {
+        use platform_objects::{MutationContext, ObjectCaller, ObjectService};
+        let phone = Phone::new();
+        let controller = phone.launch().await;
+        let meanwhile = Arc::new(Meanwhile::default());
+        controller.set_file_protection(meanwhile.clone());
+        controller.set_signature_images(Arc::new(TestImages));
+        let local = controller
+            .create_local("Notebook", "Ada")
+            .await
+            .expect("created");
+        let record = define_and_save(&controller, local.id).await;
+        let object = format!("/api/v1/workspaces/{}/objects/custom:note", local.id);
+        let (_, defined) = call(&controller, "GET", &object, None).await;
+        let tracked = json!({"expected_version": defined["version"], "track_history": true});
+        let (status, body) = call(&controller, "PATCH", &object, Some(tracked)).await;
+        assert_eq!(status, 200, "{body}");
+        controller.close_local().await;
+        let databases = beside(&phone, local.id);
+        let engine = ObjectService::new(
+            Arc::new(platform_objects::store::SqliteObjectStore::new(
+                databases.clone(),
+            )),
+            ObjectCaller::new(
+                local.id,
+                local.owner_id,
+                BTreeSet::from([platform_objects::OBJECTS_MANAGE_PERMISSION.to_owned()]),
+                vec![local.role_id],
+            ),
+        )
+        .with_file_fields();
+        for (name, kind) in [("pictures", "photos"), ("mark", "signature")] {
+            let field = json!({"name": name, "label": name, "field_type": kind});
+            engine
+                .create_field(
+                    "custom:note",
+                    serde_json::from_value(field).expect("field"),
+                    MutationContext::new(Uuid::now_v7()),
+                )
+                .await
+                .expect("field");
+        }
+        databases.close_all().await;
+        controller.open_local(local.id).await.expect("open");
+        Self {
+            note: format!(
+                "/api/v1/workspaces/{}/objects/custom:note/records/{record}",
+                local.id
+            ),
+            phone,
+            controller,
+            meanwhile,
+            workspace: local.id,
+        }
+    }
+
+    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        call(
+            &self.controller,
+            method,
+            &format!("{}{path}", self.note),
+            body,
+        )
+        .await
+    }
+
+    async fn sign(&self, content: &str, replaces: Option<&str>) -> (u16, Value) {
+        let mut body = signature(&[PNG, content.as_bytes()].concat());
+        if let Some(replaces) = replaces {
+            body["replaces"] = json!(replaces);
+        }
+        self.call("POST", "/files/custom:mark", Some(body)).await
+    }
+
+    async fn bytes(&self, path: &str) -> http::Response<Vec<u8>> {
+        let request = http::Request::builder()
+            .method("GET")
+            .uri(format!("{}{path}", self.note))
+            .body(Vec::new())
+            .expect("request");
+        let bridge = self.controller.bridge().expect("open");
+        bridge.handle(request).await
+    }
+
+    /// The id of the signature the note holds.
+    async fn mark(&self) -> Option<String> {
+        let (status, note) = self.call("GET", "", None).await;
+        assert_eq!(status, 200, "{note}");
+        note["custom:mark"]["id"].as_str().map(str::to_owned)
+    }
+
+    async fn signed(&self) -> String {
+        for _ in 0..500 {
+            if let Some(mark) = self.mark().await {
+                return mark;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the signature was not saved");
+    }
+
+    fn sealed(&self) -> usize {
+        std::fs::read_dir(sealed_folder(&self.phone, self.workspace))
+            .map_or(0, |entries| entries.count())
+    }
+}
+
+fn signature(image: &[u8]) -> Value {
+    use base64::Engine as _;
+    let image = base64::engine::general_purpose::STANDARD.encode(image);
+    json!({"image": image, "signer": "Maria"})
+}
+
+/// ADR 0055 §§6 to 8: a signature through the routes.
+#[tokio::test]
+async fn a_signature_is_added_shown_replaced_and_followed_through_the_routes() {
+    let on = WithFiles::new().await;
+    let (status, added) = on.sign("good one", None).await;
+    assert_eq!(status, 201, "{added}");
+    let first = added["id"].as_str().expect("id").to_owned();
+    assert_eq!(on.mark().await.as_deref(), Some(first.as_str()));
+    for size in ["", "?size=preview"] {
+        let shown = on.bytes(&format!("/files/custom:mark/{first}{size}")).await;
+        assert_eq!(shown.status(), 200);
+        assert_eq!(shown.body(), &[PNG, b"clean good one"].concat());
+        for (name, value) in [
+            ("content-type", "image/png"),
+            ("x-content-type-options", "nosniff"),
+            ("cache-control", "no-store"),
+        ] {
+            assert_eq!(shown.headers()[name], value);
+        }
+    }
+    let (_, changes) = on.call("GET", "/files/custom:mark/changes", None).await;
+    assert_eq!(
+        changes,
+        json!({"signature": first, "tracked": true, "fields": [], "unrecorded": false})
+    );
+    let (_, history) = on.call("GET", "/history", None).await;
+    assert_eq!(history["data"][0]["version"], 2, "{history}");
+
+    // Another goes in its place only as asked.
+    let (status, refused) = on.sign("good two", None).await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (409, &json!("records.signature_changed"))
+    );
+    assert_eq!(refused["kept"], Value::Null, "it is gone for good");
+    let (status, added) = on.sign("good two", Some(&first)).await;
+    assert_eq!(status, 201, "{added}");
+    let missing = on.bytes(&format!("/files/custom:mark/{first}")).await;
+    assert_eq!(missing.status(), 404, "the record holds another");
+    let (_, removed) = on.call("GET", "/files/custom:mark/removed", None).await;
+    assert_eq!(removed["data"][0]["file"]["id"], json!(first));
+    assert_eq!(removed["data"][0]["file"]["signer"], "Maria");
+    let shown = on
+        .bytes(&format!("/files/custom:mark/removed/{first}"))
+        .await;
+    assert_eq!(shown.status(), 200);
+    for (method, path) in [("POST", "/restore"), ("DELETE", "")] {
+        let path = format!("/files/custom:mark/removed/{first}{path}");
+        let (status, refused) = on.call(method, &path, None).await;
+        assert_eq!(
+            (status, &refused["code"]),
+            (409, &json!("files.signature_not_restored"))
+        );
+    }
+
+    // A file that does not open says so and fails nothing else.
+    let second = on.mark().await.expect("second");
+    std::fs::write(
+        sealed_folder(&on.phone, on.workspace).join(&second),
+        "changed",
+    )
+    .expect("damaged");
+    let damaged = on.bytes(&format!("/files/custom:mark/{second}")).await;
+    let body: Value = serde_json::from_slice(damaged.body()).expect("problem");
+    assert_eq!(
+        (damaged.status().as_u16(), &body["code"]),
+        (404, &json!("files.damaged"))
+    );
+    assert_eq!(on.mark().await, Some(second.clone()));
+
+    // While the phone is locked nothing is shown.
+    on.controller.suspend_local().await;
+    let locked = on.bytes(&format!("/files/custom:mark/{second}")).await;
+    let body: Value = serde_json::from_slice(locked.body()).expect("problem");
+    assert_eq!(
+        (locked.status().as_u16(), &body["code"]),
+        (409, &json!("storage.workspace_locked"))
+    );
+    on.controller.resume_local().await;
+
+    // The readable export does not carry files yet, and names none.
+    let exports = tempfile::tempdir().expect("dir");
+    let exported = on
+        .controller
+        .export_readable(exports.path())
+        .await
+        .expect("export");
+    let text = String::from_utf8_lossy(&std::fs::read(&exported).expect("zip")).into_owned();
+    for secret in [second.as_str(), "Maria"] {
+        assert!(!text.contains(secret), "{secret}");
+    }
+    on.phone.shut_down().await;
+}
+
+/// ADR 0055 §6: what the page may send, and what it may not.
+#[tokio::test]
+async fn the_page_sends_only_a_signature_and_only_a_good_one() {
+    let on = WithFiles::new().await;
+    let good = signature(&[PNG, b"good"].concat());
+    let (status, refused) = on
+        .call("POST", "/files/custom:pictures", Some(good.clone()))
+        .await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (403, &json!("files.added_by_app_only"))
+    );
+    for path in ["/files/custom:none", "/files/name", "/files/mark"] {
+        let (status, refused) = on.call("POST", path, Some(good.clone())).await;
+        assert_eq!(
+            (status, &refused["code"]),
+            (404, &json!("resource.unavailable"))
+        );
+    }
+    let with = |key: &str, value: Value| {
+        let mut body = good.clone();
+        body[key] = value;
+        body
+    };
+    let large = signature(&[PNG, b"good", &vec![0; 200 * 1024]].concat());
+    for (body, code) in [
+        (signature(b"<svg onload='x()'/>"), "files.image_invalid"),
+        (signature(PNG), "files.image_invalid"),
+        (large, "files.image_invalid"),
+        (with("image", json!("not base64")), "files.image_invalid"),
+        (with("signer", json!(" ")), "records.file_text_invalid"),
+        (
+            with("signer", json!("a\u{0}b")),
+            "records.file_text_invalid",
+        ),
+        (
+            with("signed_at", json!("2020-01-01T00:00:00Z")),
+            "request.invalid",
+        ),
+        (with("replaces", json!("../x")), "request.invalid"),
+        (with("shown_version", json!("1")), "request.invalid"),
+        (
+            with("shown_version", json!(0)),
+            "records.shown_version_invalid",
+        ),
+        (
+            with("shown_version", json!(99)),
+            "records.shown_version_invalid",
+        ),
+        (json!([]), "request.invalid"),
+    ] {
+        let (status, refused) = on.call("POST", "/files/custom:mark", Some(body)).await;
+        assert_eq!(
+            (status, &refused["errors"][0]["code"]),
+            (400, &json!(code)),
+            "{refused}"
+        );
+    }
+    for path in [
+        "/files/custom:mark/none",
+        "/files/custom:mark/..%2f..%2fx",
+        "/files/custom:mark/removed/none",
+    ] {
+        let answer = on.bytes(path).await;
+        assert_eq!(answer.status(), 404, "{path}");
+    }
+    let wrong = format!("/files/custom:mark/{}?size=huge", Uuid::now_v7());
+    assert_eq!(on.bytes(&wrong).await.status(), 400);
+    assert_eq!(on.mark().await, None);
+    assert_eq!(on.sealed(), 0, "nothing was written");
+    on.phone.shut_down().await;
+}
+
+/// Until a decoder is there, no signature is taken at all.
+#[tokio::test]
+async fn without_a_decoder_no_signature_is_taken() {
+    let on = WithFiles::new().await;
+    on.phone.shut_down().await;
+    let controller = on.phone.launch().await;
+    controller.set_file_protection(Arc::new(Protected));
+    controller.open_local(on.workspace).await.expect("open");
+    let (status, refused) = call(
+        &controller,
+        "POST",
+        &format!("{}/files/custom:mark", on.note),
+        Some(signature(&[PNG, b"good"].concat())),
+    )
+    .await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (409, &json!("files.unavailable"))
+    );
+    on.phone.shut_down().await;
+}
+
+/// ADR 0055 §4: the phone locks once the image is being sealed and before
+/// it is saved. The image is kept, and saved after the unlock.
+#[tokio::test]
+async fn a_lock_between_the_seal_and_the_save_keeps_the_image_and_saves_it_after() {
+    let on = WithFiles::new().await;
+    let locking = on.controller.clone();
+    *on.meanwhile.0.lock().expect("meanwhile") = Some(Box::new(move || {
+        tokio::spawn(async move { locking.suspend_local().await });
+    }));
+    let (status, kept) = on.sign("good", None).await;
+    assert_eq!(
+        (status, &kept["code"]),
+        (409, &json!("storage.workspace_locked")),
+        "{kept}"
+    );
+    let file = kept["kept"].as_str().expect("it is kept").to_owned();
+    assert!(
+        sealed_folder(&on.phone, on.workspace).join(&file).exists(),
+        "it was sealed before the lock"
+    );
+    on.controller.resume_local().await;
+    assert_eq!(on.signed().await, file);
+    let shown = on.bytes(&format!("/files/custom:mark/{file}")).await;
+    assert_eq!(shown.body(), &[PNG, b"clean good"].concat());
+    on.phone.shut_down().await;
+}
+
+/// The same lock, and the member closes the workspace before unlocking: the
+/// image is saved when it is opened again. Deleting it drops the image.
+#[tokio::test]
+async fn an_image_that_waits_outlives_closing_the_workspace() {
+    let on = WithFiles::new().await;
+    let locking = on.controller.clone();
+    *on.meanwhile.0.lock().expect("meanwhile") = Some(Box::new(move || {
+        tokio::spawn(async move { locking.suspend_local().await });
+    }));
+    let (_, kept) = on.sign("good", None).await;
+    let file = kept["kept"].as_str().expect("it is kept").to_owned();
+    on.controller.close_local().await;
+    on.controller.resume_local().await;
+    on.controller.open_local(on.workspace).await.expect("open");
+    assert_eq!(on.signed().await, file);
+    on.phone.shut_down().await;
+}
+
+/// Signatures saved one after another while the unlocks ask for sweeps: no
+/// sweep takes one, since both use the open workspace's own files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sweep_of_the_open_workspace_takes_no_signature_being_saved() {
+    let on = WithFiles::new().await;
+    let controller = on.controller.clone();
+    let sweeping = tokio::spawn(async move {
+        loop {
+            controller.resume_local().await;
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    });
+    let mut last: Option<String> = None;
+    let mut all = Vec::new();
+    for _ in 0..25 {
+        let (status, added) = on.sign("good", last.as_deref()).await;
+        assert_eq!(status, 201, "{added}");
+        let id = added["id"].as_str().expect("id").to_owned();
+        all.push(id.clone());
+        last = Some(id);
+    }
+    sweeping.abort();
+    let _ = sweeping.await;
+    let last = all.pop().expect("one");
+    let shown = on.bytes(&format!("/files/custom:mark/{last}")).await;
+    assert_eq!(shown.status(), 200);
+    for file in all {
+        let shown = on
+            .bytes(&format!("/files/custom:mark/removed/{file}"))
+            .await;
+        assert_eq!(shown.status(), 200, "one of those replaced");
+    }
+    on.phone.shut_down().await;
+}
+
+/// The shell could not protect the folder: nothing is written there, and the
+/// image is kept until it can be.
+#[tokio::test]
+async fn an_image_waits_for_a_folder_that_could_not_be_protected() {
+    let on = WithFiles::new().await;
+    *on.meanwhile.1.lock().expect("refused") = true;
+    let (status, kept) = on.sign("good", None).await;
+    assert_eq!(
+        (status, &kept["code"]),
+        (503, &json!("files.unprotected")),
+        "{kept}"
+    );
+    assert_eq!(on.sealed(), 0);
+    *on.meanwhile.1.lock().expect("refused") = false;
+    on.controller.resume_local().await;
+    assert_eq!(on.signed().await, kept["kept"].as_str().expect("kept"));
+    on.phone.shut_down().await;
+}
+
+/// The same, held still: the image is sealed and its row is refused, as
+/// when storage fails, while a sweep goes through the folder. The sweep
+/// leaves it, and it is saved once storage works again.
+#[tokio::test]
+async fn a_sweep_leaves_a_sealed_image_that_waits_for_its_row() {
+    let on = WithFiles::new().await;
+    let databases = beside(&on.phone, on.workspace);
+    let pool = databases.pool(on.workspace).await.expect("pool");
+    let run = |sql: &'static str| {
+        let pool = pool.clone();
+        async move { sqlx::query(sql).execute(&pool).await.expect("trigger") }
+    };
+    run("CREATE TRIGGER no_files BEFORE INSERT ON record_files \
+         BEGIN SELECT RAISE(ABORT, 'storage failed'); END")
+    .await;
+    let (status, kept) = on.sign("good", None).await;
+    assert_eq!(status, 503, "{kept}");
+    let file = kept["kept"].as_str().expect("it is kept").to_owned();
+    let folder = sealed_folder(&on.phone, on.workspace);
+    assert!(folder.join(&file).exists());
+    for _ in 0..3 {
+        let left = folder.join(Uuid::now_v7().to_string());
+        std::fs::write(&left, "sealed").expect("left behind");
+        on.controller.resume_local().await;
+        until("the sweep", || !left.exists()).await;
+    }
+    assert!(folder.join(&file).exists(), "a sweep took the image");
+    run("DROP TRIGGER no_files").await;
+    drop(pool);
+    databases.close_all().await;
+    on.controller.resume_local().await;
+    assert_eq!(on.signed().await, file);
+    let shown = on.bytes(&format!("/files/custom:mark/{file}")).await;
+    assert_eq!(shown.status(), 200);
+    on.phone.shut_down().await;
+}
+
+/// ADR 0055 §5: with fields that hold files, what the notice counts, what
+/// the list of removed files says and what the purge takes are the same.
+#[tokio::test]
+async fn the_notice_the_list_and_the_purge_agree_on_a_replaced_signature() {
+    let on = WithFiles::new().await;
+    let clock = TestClock::new();
+    on.controller.set_wall_clock(clock.clone());
+    // The clock is read as a workspace opens.
+    on.controller.close_local().await;
+    on.controller.open_local(on.workspace).await.expect("open");
+    let (_, added) = on.sign("good one", None).await;
+    let first = added["id"].as_str().expect("id").to_owned();
+    on.sign("good two", Some(&first)).await;
+    let status = removal(&on.controller, on.workspace).await;
+    assert_eq!(status["files"][0]["files"], 1, "{status}");
+    let list = || async { on.call("GET", "/files/custom:mark/removed", None).await.1 };
+    assert_eq!(list().await["data"][0]["erased_from"], Value::Null);
+    let status = told_files(
+        &on.controller,
+        on.workspace,
+        json!([]),
+        json!(["custom:note"]),
+    )
+    .await;
+    assert_eq!(status["set"], true, "{status}");
+    assert!(list().await["data"][0]["erased_from"].is_string());
+    assert_eq!(on.sealed(), 2);
+    for _ in 0..23 {
+        clock.pass(1);
+        on.controller.empty_recycle_bins().await.expect("pass");
+    }
+    assert_eq!(list().await["data"], json!([]));
+    assert_eq!(on.sealed(), 1, "only the one it holds");
+    let held = on.mark().await.expect("held");
+    let shown = on.bytes(&format!("/files/custom:mark/{held}")).await;
+    assert_eq!(shown.status(), 200);
+    on.phone.shut_down().await;
+}
+
+/// ADR 0055 §5: what the question before a field is deleted has to say.
+#[tokio::test]
+async fn the_page_is_told_how_many_files_go_with_a_field() {
+    let on = WithFiles::new().await;
+    let (_, added) = on.sign("good one", None).await;
+    let first = added["id"].as_str().expect("id").to_owned();
+    // The replaced one waits to be erased already.
+    on.sign("good two", Some(&first)).await;
+    let object = format!("/api/v1/workspaces/{}/objects/custom:note", on.workspace);
+    let ask = |field: &'static str| {
+        let path = format!("{object}/fields/{field}/delete/preview");
+        let controller = on.controller.clone();
+        async move { call(&controller, "GET", &path, None).await }
+    };
+    assert_eq!(
+        ask("custom:mark").await,
+        (200, json!({"files": 1, "quick_actions": 0}))
+    );
+    assert_eq!(
+        ask("custom:pictures").await,
+        (200, json!({"files": 0, "quick_actions": 0}))
+    );
+    let (status, missing) = ask("custom:none").await;
+    assert_eq!(
+        (status, &missing["code"]),
+        (404, &json!("resource.unavailable"))
+    );
+
+    // It only tells: the field is there still, and the deletion checks for
+    // itself.
+    let (_, defined) = call(&on.controller, "GET", &object, None).await;
+    let version = defined["fields"]
+        .as_array()
+        .expect("fields")
+        .iter()
+        .find(|field| field["api_name"] == "custom:mark")
+        .expect("mark")["version"]
+        .as_i64()
+        .expect("version");
+    let delete = |version: i64| format!("{object}/fields/custom:mark?expected_version={version}");
+    let (status, stale) = call(&on.controller, "DELETE", &delete(version + 1), None).await;
+    assert_eq!(status, 409, "{stale}");
+
+    // A field its reader may not read is not counted for them.
+    let hidden = json!({"expected_version": version, "read_permission": "notes.secret.read"});
+    let field = format!("{object}/fields/custom:mark");
+    let (status, body) = call(&on.controller, "PATCH", &field, Some(hidden)).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, refused) = ask("custom:mark").await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (403, &json!("auth.permission_denied")),
+        "{refused}"
+    );
+    on.phone.shut_down().await;
+}

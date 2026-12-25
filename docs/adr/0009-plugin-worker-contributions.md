@@ -1,4 +1,9 @@
-# 0009-plugin-worker-contributions: plugin-worker-contributions
+# 0009: Plugin worker contributions
+
+## Status
+
+Built: `apps/worker/src/plugin_runtime.rs`, checked in CI by
+`scripts/test-plugin-runtime.sh`.
 
 ## Context
 

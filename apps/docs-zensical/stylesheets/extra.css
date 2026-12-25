@@ -21,3 +21,20 @@
   flex-wrap: wrap;
   gap: 0.75rem 1.25rem;
 }
+
+/* The status line on top of a page and the line at its foot. */
+.md-typeset .doc-status {
+  padding: 0.25rem 0.6rem;
+  border-left: 0.2rem solid var(--md-default-fg-color--light);
+  background: var(--md-code-bg-color);
+}
+
+.md-typeset .doc-care {
+  margin-top: 2rem;
+  color: var(--md-default-fg-color--light);
+  font-size: 0.65rem;
+}
+
+.md-typeset .doc-care a {
+  text-decoration: underline;
+}

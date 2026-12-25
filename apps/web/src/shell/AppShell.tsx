@@ -224,9 +224,10 @@ function ShellNavigation({model, route, search = '', app, offersBin, onNavigate,
   </nav>;
 }
 
-function partOfDay(now: Date): 'morning' | 'afternoon' | 'evening' {
+/** Languages turn to their evening greeting at different hours, so 18:00 to 20:00 is a part of its own and each catalogue says which greeting it takes. */
+function partOfDay(now: Date): 'morning' | 'afternoon' | 'early_evening' | 'evening' {
   const hour = now.getHours();
-  return hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening';
+  return hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : hour < 20 ? 'early_evening' : 'evening';
 }
 
 /** The shell's text for each reason it shows no features (ADR 0042 §3). */
@@ -665,7 +666,11 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   const addressLookup = useMemo(() => {
     if (!inDeviceShell() || model.status !== 'ready') return null;
     const settings = createWorkspaceSettingsClient(model.activeWorkspaceId);
-    const turnOn = async () => { await settings.setAddressLookup({ios: true}, (await settings.get()).version); };
+    // Saved addresses are looked up only while lookup itself is not off.
+    const turnOn = async () => {
+      const now = await settings.get();
+      await settings.setAddressLookup({...(now.addressLookup.ios === false ? {ios: true} : {}), saved_ios: true}, now.version);
+    };
     return {client: createAddressLookupClient(), ...(turnsOnLookup ? {turnOn} : {})};
   }, [model.status, model.activeWorkspaceId, turnsOnLookup]);
   const memberId = model.user.id;

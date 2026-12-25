@@ -327,7 +327,7 @@ describe('the way to the next record', () => {
     agreed();
     const cases: [MapRoute['outcome'], string][] = [
       ['denied', 'may not use the phone\u2019s position'], ['off', 'Check that Location Services are on'], ['imprecise', 'Allow Precise Location'],
-      ['not_found', 'No route by car'], ['failed', 'could not be worked out'], ['no_pin', 'has no position on the map'], ['too_many', 'asked for many routes'], ['lookup_off', 'Looking up map positions is not turned on'],
+      ['not_found', 'No route by car'], ['failed', 'could not be worked out'], ['no_pin', 'has no position on the map'], ['too_many', 'asked for many routes'], ['lookup_off', 'Map positions are not turned on'],
     ];
     const device = phone();
     await mount(device, body('travelling'));
@@ -367,7 +367,7 @@ describe('the way to the next record', () => {
     await press('Show the route');
     expect(device.map.route).not.toHaveBeenCalled();
     device.state.missing = undefined;
-    await press('Turn on address lookup');
+    await press('Turn on map positions');
     expect(turnOn).toHaveBeenCalledTimes(1);
     expect(device.map.route).toHaveBeenCalledTimes(1);
   });

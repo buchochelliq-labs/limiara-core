@@ -8,6 +8,9 @@ import {resolveContactsPeopleDirectory, type PeopleDirectoryQuery, type PeopleDi
 import {contactsPersonPermissions} from './person-metadata';
 import {loyaltyDefaultSet} from '../plugin-ui/extension-fields/fixtures';
 
+/** Text without the marks and tags that isolate a name inside a message. */
+const plain = (text: string | null | undefined) => (text ?? '').replace(/[\u2068\u2069]|<\/?bdi>/g, '');
+
 const noop = () => undefined;
 const allPermissions = new Set<string>(Object.values(contactsPersonPermissions));
 const readOnlyPermissions = new Set<string>([contactsPersonPermissions.read]);
@@ -52,7 +55,7 @@ describe('people directory metadata migration', () => {
 
   it('shows active filters as removable chips', () => {
     const resolved = resolve({query: {...defaultQuery, query: 'Maya', label: 'Client'}, permissions: allPermissions});
-    expect(resolved.dataSources.directory.chips).toEqual([
+    expect((resolved.dataSources.directory.chips as {label: string}[]).map(chip => ({...chip, label: plain(chip.label)}))).toEqual([
       {id: 'query', label: 'Search: Maya', action: 'search-people', parameter: 'query', value: ''},
       {id: 'label', label: 'Relationship: Client', action: 'filter-people', parameter: 'label', value: 'All'},
     ]);

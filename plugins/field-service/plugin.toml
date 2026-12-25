@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "platform.fieldservice"
 name = "Field Service"
-version = "0.1.15"
+version = "0.1.16"
 description = "Requests, jobs, visits and their checklists, each on a path (ADR 0041)"
 # A manifest-only plugin, like Sales and Activities (ADR 0033 §3): it links no
 # backend code. Its objects are engine objects the kernel installs through
@@ -40,10 +40,10 @@ distribution = "core-oob"
 source_repository = "https://github.com/buchochelliq-labs/limiara-core"
 source_revision = "f503016005d488a5ead676f7aea899b5156703d9"
 build_provenance = "https://github.com/buchochelliq-labs/limiara-core/attestations/platform.fieldservice.intoto.jsonl"
-artifact_digest = "sha256:c3bb3f81ebbc6823a459a827218137096f4ab1c5dd0d04687f397eab05258788"
+artifact_digest = "sha256:478553e213c258fda3a13ceb6227ed8eb097a5cde0ec3c3b96a929b70ca4891f"
 artifact_path = "artifact/native.link"
-signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.15/platform.fieldservice.sig"
-sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.15/platform.fieldservice.spdx.json"
+signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.16/platform.fieldservice.sig"
+sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.16/platform.fieldservice.spdx.json"
 
 # Its records live in the object engine, which both stores host.
 [storage]
@@ -358,6 +358,15 @@ track_history = true
 data_classification = "personal"
 purpose = "Know where the visit takes place"
 
+# When the member last set off for the visit: cleared when it is put back or
+# reassigned. Indexed so a phone can ask for the last set off to first.
+[[objects.fields]]
+name = "set_off_at"
+label = "Set off at"
+field_type = "date_time"
+indexed = true
+track_history = true
+
 [[objects.fields]]
 name = "started_at"
 label = "Started at"
@@ -377,6 +386,15 @@ field_type = "long_text"
 data_classification = "personal"
 purpose = "Record what was done for the client"
 
+# One automation notes the time and clears it: two would each read a field
+# the other sets, and neither would run on a phone offline (ADR 0041 §8).
+[[objects.automations]]
+name = "set_off_at_on_the_way"
+description = "Sets Set off at to now when the visit is marked On the way, and clears it when the visit is put back to Scheduled or, on the way, given to another member"
+trigger = "create_or_update"
+condition = "IF(ISPICKVAL(platform.fieldservice:status, 'on_the_way'), IF(ISNEW() || ISCHANGED(platform.fieldservice:status), ISBLANK(platform.fieldservice:set_off_at), ISCHANGED(owner) && NOT(ISBLANK(platform.fieldservice:set_off_at))), ISPICKVAL(platform.fieldservice:status, 'scheduled') && NOT(ISBLANK(platform.fieldservice:set_off_at)))"
+set = [{ field = "set_off_at", formula = "IF(ISPICKVAL(platform.fieldservice:status, 'on_the_way') && (ISNEW() || ISCHANGED(platform.fieldservice:status)), NOW(), NULL)" }]
+
 [[objects.automations]]
 name = "started_at_on_start"
 description = "Sets Started at to now the first time the visit is marked In progress"
@@ -394,7 +412,7 @@ set = [{ field = "finished_at", formula = "NOW()" }]
 # A visit's quick actions (ADR 0041 §7), offered on the Next visit card.
 # Each is offered only from the statuses before it, and runs as the member,
 # through the engine's permissions, validation and audit; the automations
-# above note when the visit started and finished.
+# above note when the member set off and when the visit started and finished.
 [[objects.quick_actions]]
 name = "on_my_way"
 label = "On my way"
@@ -671,10 +689,11 @@ pt-PT = "Começar trabalho"
 en = "Not now"
 pt-PT = "Agora não"
 
-# The visit in progress on the lock screen (ADR 0054): on a phone whose
-# member turned it on, the earliest of their own visits In progress shows
-# these words and the time since it started. Nothing else leaves the
-# app: no client, no address and no title.
+# The member's visit on the lock screen (ADR 0054): on a phone whose member
+# turned it on, the earliest of their own visits In progress shows these
+# words and the time since it started; while there is none, one they are on
+# the way to shows its own words and the time since they set off. Nothing
+# else leaves the app: no client, no address and no title.
 [[progress_activities]]
 name = "visit_in_progress"
 object = "visit"
@@ -686,8 +705,16 @@ en = "Visit in progress"
 pt-PT = "Visita em curso"
 
 [progress_activities.setting]
-en = "Show the visit in progress on the lock screen"
-pt-PT = "Mostrar a visita em curso no ecrã bloqueado"
+en = "Show on the lock screen the visit you are on the way to or working on"
+pt-PT = "Mostrar no ecrã bloqueado a visita para onde vai ou em que está a trabalhar"
+
+[progress_activities.earlier]
+when = { field = "status", values = ["on_the_way"] }
+since = "set_off_at"
+
+[progress_activities.earlier.label]
+en = "On the way"
+pt-PT = "A caminho"
 
 # A reminder before the next visit (ADR 0054 §5): on a phone whose member
 # turned it on, one notice the chosen minutes before each of their own

@@ -3,6 +3,9 @@
 **Status:** experimental. Board: [ADR 0037 §3](../adr/0037-sales-pipeline.md).
 Calendar: issue #357, part of the field service work (#355).
 
+To learn the views step by step, read
+[Calendar, tables and boards](../guide/using/calendar-tables-boards.md).
+
 Every object home, at `/o/{object}`, lists its records as a **Table**. Two
 more views are offered when the object's fields allow them, and each
 member's choice is remembered per object on that device:
@@ -25,12 +28,11 @@ each with its type, who deleted it and the day it is kept until. It is in the
 menu beside Settings, and in More on a phone. The member can search by name,
 filter by type (`?type={object}`) or to their own deletions, and sort.
 
-**Restore** is on the records the member may bring back, and **Select**
-restores several, in the order that puts links between them back. A record
-whose master is also deleted offers **Restore both**. What could not be
-restored stays selected, with the reason. A restore of several goes on while
-the member opens other pages, until they switch workspace or sign out. On a phone the page works from the
-device's own copy, offline too.
+[Undo a mistake](../guide/using/undo-and-recycle-bin.md#you-deleted-something) shows
+how to restore. A restore of several puts links between the records back in order.
+What could not be restored stays selected, with the reason, and the restore goes on
+while the member opens other pages, until they switch workspace or sign out. On a
+phone the page works from the device's own copy, offline too.
 
 Members who may modify every record (`records.modify_all`) can also remove
 records before their day, except on a synced phone:
@@ -148,7 +150,11 @@ that is. Daylight-saving changes never move an entry to another day.
 The first day of the week, the 12- or 24-hour clock, and month and day
 names come from the member's locale through the browser's `Intl` support
 (its week information, with a fallback by region where a browser has
-none). The calendar's own words are whole sentences with named values and
+none). The first day of the week differs from that in two cases: it is
+Monday in Portuguese, whatever the region, and Monday in every language
+where the region is Portugal (ADR 0042 §7). The region is the one the
+browser's language names; on the iPhone that is not always the Region
+chosen in iOS Settings. The calendar's own words are whole sentences with named values and
 plural forms, ready for translation. Its layout uses logical (start and
 end) properties, so in a right-to-left page the grid, the
 previous and next arrows and arrow-key navigation follow the reading

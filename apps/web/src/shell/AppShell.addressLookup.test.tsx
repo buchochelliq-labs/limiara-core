@@ -31,12 +31,27 @@ async function turnOnIn(mode: string | undefined, permissions: string[]) {
   expect(lookup?.client).toBeDefined();
   act(() => root?.unmount());
   container.remove();
-  return lookup?.turnOn !== undefined;
+  return lookup?.turnOn;
 }
 
 it('lets a member turn address lookup on only where the device may change it', async () => {
-  expect(await turnOnIn('local', ['maps.settings.manage'])).toBe(true);
-  expect(await turnOnIn('local', [])).toBe(false);
+  expect(await turnOnIn('local', ['maps.settings.manage'])).toBeDefined();
+  expect(await turnOnIn('local', [])).toBeUndefined();
   // A synced device leaves the workspace's settings to the server.
-  expect(await turnOnIn('replica', ['maps.settings.manage'])).toBe(false);
+  expect(await turnOnIn('replica', ['maps.settings.manage'])).toBeUndefined();
+});
+
+it.each([
+  [{}, {saved_ios: true}],
+  [{ios: true}, {saved_ios: true}],
+  // Lookup off is off for saved addresses too, so both are turned on.
+  [{ios: false}, {ios: true, saved_ios: true}],
+  [{ios: false, saved_ios: false}, {ios: true, saved_ios: true}],
+])('decides about saved addresses from the map, with %j before', async (before, change) => {
+  const turnOn = await turnOnIn('local', ['maps.settings.manage']);
+  const answered = (lookup: object) => new Response(JSON.stringify({time_zone: null, effective_time_zone: 'UTC', address_lookup: lookup, version: 4}), {headers: {'content-type': 'application/json'}});
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(answered(before)).mockResolvedValueOnce(answered(change));
+  await turnOn?.();
+  expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body))).toEqual({address_lookup: change, expected_version: 4});
+  fetcher.mockRestore();
 });

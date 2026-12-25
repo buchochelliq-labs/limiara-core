@@ -10,12 +10,18 @@
 export type AddressLookupPlatform = 'ios' | 'android' | 'web';
 export const addressLookupPlatforms: readonly AddressLookupPlatform[] = ['ios', 'android', 'web'];
 /**
+ * What is decided: each platform's lookup of what is typed, and apart from
+ * it whether an iPhone may look up the addresses saved in records too
+ * (§4.4), which only `true` allows and which is off while `ios` is.
+ */
+export type AddressLookupDecision = AddressLookupPlatform | 'saved_ios';
+/**
  * Whether address lookup is on, per platform: `true` on, `false` off, and a
  * platform left out not decided yet, which keeps lookup off.
  */
-export type AddressLookupSetting = Partial<Record<AddressLookupPlatform, boolean>>;
-/** A change: `true` or `false` decides a platform, `null` makes it undecided again. */
-export type AddressLookupChange = Partial<Record<AddressLookupPlatform, boolean | null>>;
+export type AddressLookupSetting = Partial<Record<AddressLookupDecision, boolean>>;
+/** A change: `true` or `false` decides, `null` makes it undecided again. */
+export type AddressLookupChange = Partial<Record<AddressLookupDecision, boolean | null>>;
 /** The permission that changes address lookup. */
 export const mapsSettingsManagePermission = 'maps.settings.manage';
 /** The permission that turns Allow Add to Contacts on or off. */
@@ -54,9 +60,9 @@ export type WorkspaceSettingsClient = {
 function addressLookupFromApi(value: unknown): AddressLookupSetting {
   const result: AddressLookupSetting = {};
   if (typeof value !== 'object' || value === null) return result;
-  for (const platform of addressLookupPlatforms) {
-    const decision = (value as Record<string, unknown>)[platform];
-    if (typeof decision === 'boolean') result[platform] = decision;
+  for (const name of [...addressLookupPlatforms, 'saved_ios'] as const) {
+    const decision = (value as Record<string, unknown>)[name];
+    if (typeof decision === 'boolean') result[name] = decision;
   }
   return result;
 }

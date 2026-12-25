@@ -2526,7 +2526,7 @@ async fn every_workspace_setting_reaches_the_device_once_per_change() {
         json!({
             "time_zone": "Europe/Lisbon",
             "default_theme": "platform.themes:tuga",
-            "address_lookup": {"ios": false, "web": true},
+            "address_lookup": {"ios": false, "web": true, "saved_ios": true},
             "contacts_export_ios": true,
         }),
     )
@@ -2539,6 +2539,7 @@ async fn every_workspace_setting_reaches_the_device_once_per_change() {
     assert!(!read.address_lookup.on("ios"));
     assert!(read.address_lookup.on("android"));
     assert!(read.address_lookup.on("web"));
+    assert_eq!(read.address_lookup.saved_ios, Some(true));
     assert!(read.contacts_export_ios);
     assert_eq!(read.version, changed.version);
     assert_eq!(read.updated_by, changed.updated_by);
@@ -4021,6 +4022,11 @@ async fn offline_status_changes_ticks_and_notes_push_in_order_with_the_devices_t
             json!({status.clone(): "on_the_way"}),
         )
         .await;
+    let set_off_at = world
+        .on_device(VISIT, &visit.public_id)
+        .await
+        .and_then(|visit| visit.values.get(&fs("set_off_at")).cloned())
+        .expect("On my way sets when the member set off, with its clock");
     let started = world
         .edit(
             &world.device(),
@@ -4092,6 +4098,7 @@ async fn offline_status_changes_ticks_and_notes_push_in_order_with_the_devices_t
     );
     let server = world.on_server(VISIT, &visit.public_id).await;
     assert_eq!(server.values.get(&status), Some(&json!("done")));
+    assert_eq!(server.values.get(&fs("set_off_at")), Some(&set_off_at));
     assert_eq!(server.values.get(&fs("started_at")), Some(&started_at));
     assert_eq!(server.values.get(&fs("finished_at")), Some(&finished_at));
     assert_eq!(
@@ -4106,11 +4113,13 @@ async fn offline_status_changes_ticks_and_notes_push_in_order_with_the_devices_t
     );
 
     // Marked as asserted by the device, beside the server's own clock: each
-    // status change went as its own update, Start's and Done's each with
-    // the time it set.
+    // status change went as its own update, each with the time it set.
     let marks = device_clock_entries(&world, &visit.public_id).await;
-    assert_eq!(marks.len(), 2, "{marks:?}");
-    for (mark, field) in marks.iter().zip([fs("started_at"), fs("finished_at")]) {
+    assert_eq!(marks.len(), 3, "{marks:?}");
+    for (mark, field) in marks
+        .iter()
+        .zip([fs("set_off_at"), fs("started_at"), fs("finished_at")])
+    {
         assert_eq!(mark["asserted_by"], json!("device"));
         assert_eq!(mark["fields"], json!([field]));
         assert!(mark["device_sent_at"].is_string() && mark["received_at"].is_string());
@@ -4729,7 +4738,12 @@ async fn each_offline_status_change_reaches_the_server_as_its_own_update() {
         "after-save runs per step"
     );
     let server = world.on_server(VISIT, &visit.public_id).await;
-    for field in [fs("started_at"), fs("finished_at"), fs("completion_notes")] {
+    for field in [
+        fs("set_off_at"),
+        fs("started_at"),
+        fs("finished_at"),
+        fs("completion_notes"),
+    ] {
         assert_eq!(
             server.values.get(&field),
             on_device.values.get(&field),
@@ -4741,7 +4755,11 @@ async fn each_offline_status_change_reaches_the_server_as_its_own_update() {
     let fields: Vec<&Value> = marks.iter().map(|mark| &mark["fields"]).collect();
     assert_eq!(
         fields,
-        vec![&json!([fs("started_at")]), &json!([fs("finished_at")])]
+        vec![
+            &json!([fs("set_off_at")]),
+            &json!([fs("started_at")]),
+            &json!([fs("finished_at")])
+        ]
     );
     // The device ends with the server's copy, nothing left to send.
     let after = world.sync().await;
@@ -5153,7 +5171,11 @@ async fn an_office_edit_to_another_field_keeps_the_steps() {
     let fields: Vec<&Value> = marks.iter().map(|mark| &mark["fields"]).collect();
     assert_eq!(
         fields,
-        vec![&json!([fs("started_at")]), &json!([fs("finished_at")])]
+        vec![
+            &json!([fs("set_off_at")]),
+            &json!([fs("started_at")]),
+            &json!([fs("finished_at")])
+        ]
     );
     let after = world.sync().await;
     assert!(after.pushed.is_empty(), "{after:?}");
@@ -6961,6 +6983,39 @@ async fn nothing_of_a_field_made_unreadable_stays_in_the_replica() {
             .get("custom:notes"),
         Some(&json!("Back door"))
     );
+}
+
+/// Nor does the list of what history did not record name such a field, while
+/// it goes on naming the others (ADR 0055 §8).
+#[tokio::test]
+async fn an_unreadable_field_leaves_the_list_of_unrecorded_changes() {
+    let world = World::new().await;
+    let acme = world
+        .create(
+            &world.member,
+            ACCOUNT,
+            json!({"name": "Acme", "custom:tier": "Sapphire", "custom:notes": "Back door"}),
+        )
+        .await;
+    world.sync().await;
+    device_edit(
+        &world,
+        &acme.public_id,
+        json!({"custom:tier": "Emerald", "custom:notes": "Side door"}),
+    )
+    .await
+    .expect("offline edit");
+    let list = "record_activity.unrecorded".to_owned();
+    for field in ["custom:tier", "custom:notes"] {
+        let cells = replica_cells_holding(&world, field).await;
+        assert!(cells.contains(&list), "{field}: {cells:?}");
+    }
+    change_field(&world, "custom:tier", json!({"read_permission": TIER_READ})).await;
+    world.sync().await;
+    let cells = replica_cells_holding(&world, "custom:tier").await;
+    assert!(!cells.contains(&list), "{cells:?}");
+    let cells = replica_cells_holding(&world, "custom:notes").await;
+    assert!(cells.contains(&list), "{cells:?}");
 }
 
 /// The member's unsent edit to a field goes when the field leaves the

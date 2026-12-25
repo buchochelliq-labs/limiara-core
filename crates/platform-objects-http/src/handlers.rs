@@ -40,7 +40,7 @@ struct Problem {
     errors: Vec<ValidationIssue>,
 }
 
-fn problem(
+pub(crate) fn problem(
     status: StatusCode,
     code: &'static str,
     detail: &'static str,
@@ -189,7 +189,7 @@ fn problem_value(error: ObjectError) -> (StatusCode, Value) {
     (status, body)
 }
 
-fn invalid_query() -> Response {
+pub(crate) fn invalid_query() -> Response {
     problem(
         StatusCode::BAD_REQUEST,
         "validation.failed",
@@ -755,7 +755,11 @@ async fn records_json(service: &ObjectService, object: &str, records: &[Record])
         .collect()
 }
 
-async fn one_record_json(service: &ObjectService, object: &str, record: &Record) -> Value {
+pub(crate) async fn one_record_json(
+    service: &ObjectService,
+    object: &str,
+    record: &Record,
+) -> Value {
     records_json(service, object, std::slice::from_ref(record))
         .await
         .pop()
@@ -805,7 +809,7 @@ fn record_json(
     value
 }
 
-async fn respond_records<H: ObjectsHost>(
+pub(crate) async fn respond_records<H: ObjectsHost>(
     state: &H,
     caller: &Caller,
     status: StatusCode,
@@ -1132,6 +1136,29 @@ pub async fn delete_field<H: ObjectsHost>(
         .await
     {
         Ok(field) => Json(field_json(&field)).into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
+/// What the member is told before a field is deleted: how many files that
+/// would newly leave to be erased (ADR 0055 §5), and how many quick actions
+/// it would delete (ADR 0032 §4). It decides nothing, and the deletion makes
+/// its own checks.
+pub async fn preview_field_deletion<H: ObjectsHost>(
+    State(state): State<H>,
+    Path((_workspace, object, field)): Path<(Uuid, String, String)>,
+    Extension(caller): Extension<Caller>,
+) -> Response {
+    let service = match service(&state, &caller).await {
+        Ok(service) => service,
+        Err(response) => return response,
+    };
+    match service.field_deletion_preview(&object, &field).await {
+        Ok(told) => Json(json!({
+            "files": told.files,
+            "quick_actions": told.quick_actions,
+        }))
+        .into_response(),
         Err(error) => error_response(error),
     }
 }
@@ -3319,6 +3346,9 @@ fn history_json(entry: &platform_objects::HistoryEntry) -> Value {
         "field": entry.field,
         "old_value": entry.old_value,
         "new_value": entry.new_value,
+        // The version the change made of the record; null for entries
+        // written before versions were recorded.
+        "version": entry.version,
         "changed_at": entry.changed_at,
         "changed_by": crate::user_reference(entry.changed_by),
         // Where the change came from (#233); null for entries written

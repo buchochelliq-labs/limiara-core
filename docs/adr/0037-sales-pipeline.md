@@ -2,7 +2,9 @@
 
 ## Status
 
-Proposed (2026-11-20). Builds on ADR 0015 (metadata-driven objects),
+Built in part (proposed 2026-11-20): leads, opportunities, the path, the board,
+reports and Today cards are in `plugins/sales`; converting a lead, contact roles,
+currencies and forecasts are not built. Builds on ADR 0015 (metadata-driven objects),
 ADR 0017 (field history), ADR 0019 (the query language), ADR 0023
 (composite writes), ADR 0016 (sharing and the role hierarchy), ADR 0026
 (rollups), ADR 0027 (reports), ADR 0032 (quick actions), ADR 0033
@@ -278,6 +280,9 @@ they are the workspace's. Sales declares one, `probability_from_stage`,
 setting probability to `PICKLISTWEIGHT(stage)` when the stage changes
 unless the same save changes it. Updating other records, creating records and
 publishing events stay out of manifests.
+*(Amended 2026-12-25 by [ADR 0054](0054-notifications-the-phone-writes.md#when-the-member-set-off):
+an upgrade also adds an automation that sets only fields the same upgrade
+adds.)*
 
 **Opportunity contact role** (`key_prefix = "ocr"`, sharing controlled by
 its opportunity), the people involved in a deal, with fields:

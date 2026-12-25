@@ -29,7 +29,7 @@ Home and Settings are host routes. No feature is hard-coded into the rail: Peopl
 
 The shell reads the contributions again every 15 seconds, when its window gets focus and when the app comes back to the front, and rebuilds its pages on a new revision. When they cannot be read for now (no answer within 10 seconds, after which the read goes on for up to 30, `5xx`, `408` or `429`), the pages stay as they are for up to 60 seconds from the first failure, whether or not another read is still out. On a phone whose files are locked (`409 storage.workspace_locked`) they also stay, under a cover that hides everything, whatever is open on them included; no key reaches them, and focus returns to where it was. The time, that without an answer included, stops while the app is in the background and goes on when it comes back; only a read that succeeds starts it anew. After that, and at once for any other refusal, the pages give way to an error or to the permission state. A first load or a switch of workspace goes on while the app is left; one that is refused, or has no answer in 30 seconds, says that it failed, and opens by itself once it succeeds. The member and their workspaces, which are read before it, are asked for again in the same way, except after a refusal that will not pass.
 
-The current development server falls back to realistic Northstar/Riverview fixture context when Gate 1 endpoints are not reachable. Production builds do not use that fallback. Development-only `shell-state` query values (`loading`, `empty`, `denied`, and `error`) make the lifecycle states deterministic for review.
+The current development server falls back to realistic Northstar/Riverview fixture context when no API is reachable. Production builds do not use that fallback. Development-only `shell-state` query values (`loading`, `empty`, `denied`, and `error`) make the lifecycle states deterministic for review.
 
 ## Contacts people workflows
 
@@ -68,7 +68,7 @@ API.
 - After a workspace change, focus moves to the current route heading. Client-side route changes update browser history, document title, active navigation, and heading focus.
 - Direct routes that are disabled or unavailable receive the same guarded result as navigation omissions.
 
-Typed query caching, full route registration, session-expiry handling, and backend permission enforcement remain coordinated with #7 and the Gate 1 session issues.
+The server checks permissions on every request, whatever the shell shows.
 
 ## Evidence
 

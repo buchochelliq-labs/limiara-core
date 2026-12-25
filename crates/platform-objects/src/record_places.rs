@@ -14,7 +14,7 @@
 //! A device that looks the text up itself, for its own member and in its
 //! own memory only (ADR 0046 §4.4), asks [`ObjectService::record_address`]
 //! for one record's address as that member reads it, and whether the record
-//! is one of the coming days' that is not finished.
+//! is one of the coming days' that is not finished, or a finished one of today.
 
 use crate::model::{FieldType, ObjectDefinition};
 use crate::service::ObjectService;
@@ -100,6 +100,9 @@ pub struct RecordAddress {
     /// Whether the record is not finished and is of today, of the coming
     /// days asked about, or still going on.
     pub coming: bool,
+    /// Whether the record is finished and of today, by when it starts: one
+    /// that a map of the day still shows.
+    pub finished_of_today: bool,
 }
 
 impl RecordAddress {
@@ -115,6 +118,7 @@ impl fmt::Debug for RecordAddress {
         formatter
             .debug_struct("RecordAddress")
             .field("coming", &self.coming)
+            .field("finished_of_today", &self.finished_of_today)
             .finish_non_exhaustive()
     }
 }
@@ -160,46 +164,66 @@ fn instant(value: Option<&Value>) -> Option<DateTime<Utc>> {
         .map(|at| at.with_timezone(&Utc))
 }
 
-/// Whether `record` is one of the `days` from today on, or still going on,
-/// and is not finished. A field the member may not read decides nothing for
-/// them: without the start or the status, it is not.
-fn is_coming(
+/// When a record is, for a device that looks its address up.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum When {
+    /// Not finished, and one of the coming days or still going on.
+    Coming,
+    /// Finished, and started or due to start today.
+    FinishedOfToday,
+    /// Neither, or the member may not read it.
+    Other,
+}
+
+/// When `record` is, `days` from today on being the coming ones. A field the
+/// member may not read decides nothing for them: without the start or the
+/// status, it is neither coming nor of today.
+fn when_is(
     schedule: &Schedule,
     definition: &ObjectDefinition,
     hidden: &BTreeSet<String>,
     record: &Record,
     clock: Clock,
     days: i64,
-) -> bool {
+) -> When {
     let read = |key: &str| {
         let field = definition.field(key).filter(|field| field.is_active())?;
         (!hidden.contains(key)).then_some((field, record.values.get(key)))
     };
     let when = |key: &str| read(key).and_then(|(_, value)| instant(value));
+    let mut finished = false;
     if let Some(status) = &schedule.status {
         let Some((field, value)) = read(status) else {
-            return false;
+            return When::Other;
         };
-        let closed = value.and_then(Value::as_str).is_some_and(|value| {
+        finished = value.and_then(Value::as_str).is_some_and(|value| {
             field
                 .options
                 .iter()
                 .any(|option| option.value == value && option.outcome.is_closed())
         });
-        if closed {
-            return false;
-        }
     }
     let Some(starts) = when(&schedule.starts) else {
-        return false;
+        return When::Other;
     };
     let ends = schedule.ends.as_deref().and_then(when);
     let today = clock.today();
-    let last = today
-        .checked_add_signed(Duration::days(days))
-        .unwrap_or(today);
-    starts < clock.start_of(last)
-        && (starts >= clock.start_of(today) || ends.is_some_and(|ends| ends > clock.now))
+    let before = |days| {
+        let day = today.checked_add_signed(Duration::days(days));
+        starts < clock.start_of(day.unwrap_or(today))
+    };
+    let begun = starts >= clock.start_of(today);
+    if finished {
+        if begun && before(1) {
+            When::FinishedOfToday
+        } else {
+            When::Other
+        }
+    } else if before(days) && (begun || ends.is_some_and(|ends| ends > clock.now)) {
+        When::Coming
+    } else {
+        When::Other
+    }
 }
 
 /// Errors that mean the record is not the member's to see, not a fault.
@@ -256,7 +280,7 @@ impl ObjectService {
 
     /// The address at `path` of the record `id`, as the member reads it at
     /// `now`, and whether the record is one of the `days` from today on that
-    /// is not finished, by the schedule the object's plugin declares for its
+    /// is not finished, or a finished one of today, by the schedule the object's plugin declares for its
     /// map or its arrival prompt. `None` when the member cannot read the
     /// record or the address, or there is none.
     pub async fn record_address(
@@ -291,11 +315,15 @@ impl ObjectService {
         let Some(address) = self.address_at(&object, &hidden, &record, path).await? else {
             return Ok(None);
         };
-        let coming = schedule(plugins, object_name).is_some_and(|schedule| {
+        let when = schedule(plugins, object_name).map_or(When::Other, |schedule| {
             let clock = Clock::new(now, zone);
-            is_coming(&schedule, &object, &hidden, &record, clock, days)
+            when_is(&schedule, &object, &hidden, &record, clock, days)
         });
-        Ok(Some(RecordAddress { address, coming }))
+        Ok(Some(RecordAddress {
+            address,
+            coming: when == When::Coming,
+            finished_of_today: when == When::FinishedOfToday,
+        }))
     }
 
     /// The address `path` holds for `record`, as the member reads it: a

@@ -284,6 +284,8 @@ pub fn field_shape_for(
         FieldType::Text => Some(TEXT_LIMIT),
         FieldType::LongText => Some(LONG_TEXT_LIMIT),
         FieldType::Email => Some(EMAIL_LIMIT),
+        // The photos it holds at most (ADR 0055 §10).
+        FieldType::Photos => Some(crate::file_values::PHOTOS_LIMIT),
         _ => None,
     };
     match (max_length, limit) {
@@ -297,7 +299,7 @@ pub fn field_shape_for(
         (Some(_), None) => issues.push(ValidationIssue::new(
             "max_length",
             "objects.max_length_not_allowed",
-            "only text and email fields have a maximum length",
+            "only text, email and photos fields have a maximum length",
         )),
         _ => {}
     }
@@ -457,6 +459,21 @@ pub fn field_shape_for(
             "field_type",
             "objects.formula_settings_invalid",
             "formula fields cannot be required, unique, indexed, searchable, tracked or defaulted",
+        ));
+    }
+    // A file joins a record that is saved already, through its own route, so
+    // no save can be asked for one (ADR 0055 §§1 and 4).
+    if kind.holds_files()
+        && (input.required
+            || input.unique
+            || input.indexed
+            || input.searchable
+            || input.default_value.is_some())
+    {
+        issues.push(ValidationIssue::new(
+            "field_type",
+            "objects.file_field_settings_invalid",
+            "photos and signature fields cannot be required, unique, indexed, searchable or defaulted",
         ));
     }
     // A formula field's number of decimal places applies to its result.
@@ -813,6 +830,10 @@ pub fn normalise(
                     )
                 })
         }
+        // Wherever a value is taken on its own, as a default, a filter, an
+        // import or on a new record, no field holds the file it names. A
+        // save of a record that has some goes by what its field holds.
+        FieldType::Photos | FieldType::Signature => crate::file_values::given(field, None, value),
         // Refused above: formula and roll-up values are computed, never written.
         FieldType::Formula | FieldType::Rollup => Ok(None),
     }
@@ -1044,7 +1065,12 @@ fn apply(
             ));
             continue;
         };
-        let normalised = match normalise(field, raw, country) {
+        let taken = if field.field_type.holds_files() {
+            crate::file_values::given(field, values.get(key), raw)
+        } else {
+            normalise(field, raw, country)
+        };
+        let normalised = match taken {
             // A record brought in from elsewhere keeps a number its
             // country's plan does not have, as written, when it is at
             // least made of a phone number's characters: refusing it would

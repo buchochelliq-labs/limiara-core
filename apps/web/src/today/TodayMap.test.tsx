@@ -13,6 +13,7 @@ import {cardBodyFromApi, createDashboardCardsApiClient, DashboardCardsError, typ
 import {TodayCards} from './TodayCards';
 import {insideSentence, stopsOf} from './TodayMap';
 import type {ShownRecord} from './format';
+import portuguese from '../locales/pt.json';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -705,6 +706,12 @@ describe('how the records look', () => {
 });
 
 describe('addresses without coordinates', () => {
+  it('are spoken of in Portuguese with the glossary’s words: ativar, never ligar', () => {
+    const texts = Object.entries(portuguese).filter(([id]) => id.startsWith('today.map.lookup_'));
+    expect(texts.length).toBeGreaterThan(3);
+    expect(texts.filter(([, text]) => /\b(des)?lig(a|á|ue)(?!ç)/i.test(text))).toEqual([]);
+  });
+
   const rowText = (id: string) => plain(layer()?.querySelector(`[data-stop="${id}"]`)?.textContent);
   const none = (missing: Record<string, MapMissing>) => {
     const device = phone({placed: []});
@@ -719,16 +726,16 @@ describe('addresses without coordinates', () => {
     expect(rowText('b')).toContain('Leak');
     expect(rowText('b')).toContain('Looking up this address…');
     expect(layer()?.querySelector('.today-map__slot [role="status"]')?.textContent).toBe('Looking up the addresses. They are in the list meanwhile.');
-    Object.assign(state, {placed: ['a', 'b'], unplaced: ['c', 'd'], approximate: ['b'], missing: {c: 'not_found', d: 'over'}});
+    Object.assign(state, {placed: ['a', 'b'], unplaced: ['c', 'd'], approximate: ['b'], missing: {c: 'not_found'}});
     await says({});
     expect(rowText('a')).not.toContain('approximate');
     expect(rowText('b')).toContain('Rua Leak 1 \u00b7 approximate position');
     expect(rowText('c')).toContain('This address was not found on the map');
-    expect(rowText('d')).toContain('Finished: its map position is no longer kept');
+    expect(rowText('d')).toContain('No map position for this address');
     // The phone says so of the pin too, in the page's words.
     expect(client.show.mock.calls[0]![4]).toEqual({approximate: 'approximate position', retry: false});
     await press(layer()?.querySelector<HTMLElement>('[data-stop="b"]') ?? undefined);
-    expect(layer()?.querySelector('.today-map__details')?.textContent).toContain('approximate position');
+    expect(layer()?.querySelector('.today-map__details .today-map__where')?.textContent).toBe('Approximate position');
   });
 
   it('are tried again when the member asks and when the phone is back online', async () => {
@@ -750,18 +757,86 @@ describe('addresses without coordinates', () => {
     expect(client.show.mock.calls[2]![4].retry).toBe(true);
   });
 
+  it('are not tried again by the page while the phone stays online', async () => {
+    const {client, state, says} = none({a: 'looking'});
+    await mount(client);
+    await open();
+    Object.assign(state, {missing: {a: 'waiting'}});
+    await says({});
+    await settle();
+    expect(rowText('a')).toContain('Map position not looked up yet');
+    expect(client.show).toHaveBeenCalledTimes(1);
+  });
+
+  it('are tried again once each time the phone comes back online, and by no other request', async () => {
+    const {client, state, says} = none({a: 'waiting'});
+    let status = 'planned';
+    await mount(client, () => answer([row('a', 'Boiler', status, 9)]));
+    await open();
+    const goes = async (up: boolean) => {
+      online.mockReturnValue(up);
+      await act(async () => { window.dispatchEvent(new Event(up ? 'online' : 'offline')); });
+      await settle();
+    };
+    const retries = () => client.show.mock.calls.map(call => call[4].retry);
+    await goes(false);
+    await goes(true);
+    expect(retries()).toEqual([false, true]);
+    // Still waiting: one try for one return.
+    Object.assign(state, {missing: {a: 'looking'}});
+    await says({});
+    Object.assign(state, {missing: {a: 'waiting'}});
+    await says({});
+    await settle();
+    expect(retries()).toEqual([false, true]);
+    // The records changed: they are drawn again, and nothing is retried.
+    status = 'done';
+    state.read += 1;
+    await says({});
+    await settle();
+    expect(retries()).toEqual([false, true, false]);
+    await goes(false);
+    await goes(true);
+    expect(retries()).toEqual([false, true, false, true]);
+  });
+
+  it('keep the focus in the map when the button that was pressed goes', async () => {
+    const {client, state, says} = none({a: 'waiting'});
+    await mount(client);
+    await open();
+    const again = button('Try again', layer()!);
+    again?.focus();
+    expect(document.activeElement).toBe(again);
+    Object.assign(state, {missing: {a: 'looking'}});
+    await press(again);
+    await says({});
+    expect(button('Try again', layer()!)).toBeUndefined();
+    expect(document.activeElement).toBe(layer());
+  });
+
   it.each(['off', 'undecided'] as const)('say that lookup is %s, what it sends, and turn it on', async why => {
-    const {client} = none({a: why, b: why});
+    const {client, state} = none({a: why, b: why});
     const turnOn = vi.fn(async () => undefined).mockRejectedValueOnce(new Error('no'));
     await mount(client, day, turnOn);
     await open();
-    expect(plain(layer()?.textContent)).toContain('the phone sends these addresses, and nothing else, to Apple.');
-    await press(button('Turn on address lookup', layer()!));
+    // Everything a yes covers, before it is given: these addresses, later
+    // ones, and that the arrival prompt sends them without the map.
+    const said = plain(layer()?.querySelector('.today-map__lookup')?.textContent);
+    expect(said).toContain('the phone sends the saved addresses on the schedule, today’s and later ones, to Apple');
+    expect(said).toContain('even when this map is not opened, to ask when someone arrives');
+    expect(said).toContain('The address box sends what is typed in it');
+    const turn = button('Turn on map positions', layer()!);
+    turn?.focus();
+    await press(turn);
     expect(layer()?.querySelector('[role="alert"]')?.textContent).toBe('The setting could not be saved. Try again in a moment.');
     expect(client.show).toHaveBeenCalledTimes(1);
-    await press(button('Turn on address lookup', layer()!));
+    expect(document.activeElement).toBe(button('Turn on map positions', layer()!));
+    Object.assign(state, {missing: {a: 'looking', b: 'looking'}});
+    await press(button('Turn on map positions', layer()!));
     expect(turnOn).toHaveBeenCalledTimes(2);
     expect(client.show).toHaveBeenCalledTimes(2);
+    expect(button('Turn on map positions', layer()!)).toBeUndefined();
+    expect(document.activeElement).toBe(layer());
   });
 
   it('say who can turn lookup on to a member who may not', async () => {
@@ -769,7 +844,7 @@ describe('addresses without coordinates', () => {
     Object.assign(state, {unplaced: ['b', 'c', 'd'], missing: {b: 'off'}});
     await mount(client);
     await open();
-    expect(layer()?.querySelector('.today-map__sheet')?.textContent).toContain('Someone who manages its map settings can turn it on in a browser');
-    expect(button('Turn on address lookup', layer()!)).toBeUndefined();
+    expect(layer()?.querySelector('.today-map__sheet')?.textContent).toContain('Someone who manages its map settings can turn them on in a browser');
+    expect(button('Turn on map positions', layer()!)).toBeUndefined();
   });
 });

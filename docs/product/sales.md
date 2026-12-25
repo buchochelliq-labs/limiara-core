@@ -3,6 +3,9 @@
 **Status:** experimental. Design: [ADR 0037](../adr/0037-sales-pipeline.md), slice 2.
 Plugin: `platform.sales`, in `plugins/sales`.
 
+To learn Sales step by step, read
+[From an enquiry to work](../guide/using/sales.md).
+
 Sales tracks the deals a workspace works on. The plugin ships two objects,
 **Leads** and **Opportunities**. Each one has a path: the record page shows
 its status or stage as steps, and the list can be shown as a board with one
@@ -83,11 +86,9 @@ probability (its weight) through the objects API.
 
 ## Moving along the path
 
-On a record page, choose a step on the path and **Mark as** to move the
-record there. Choosing a closing step (Qualified or Unqualified, Closed won
-or Closed lost) opens the record's form, so anything else the close needs,
-such as a loss reason, is filled in at the same time. On the board, drag a
-card to another column, or use its **Move to…** menu.
+Choosing a closing step (Qualified or Unqualified, Closed won or Closed lost)
+opens the record's form, so anything else the close needs, such as a loss reason,
+is filled in at the same time.
 
 Every move is an ordinary record update: the record's permissions, sharing,
 validation rules, field history and audit apply to it as to any other edit.
@@ -129,10 +130,10 @@ again**. The cards are offered through the UI contributions and answered
 by `GET /api/v1/workspaces/{id}/dashboard-cards/{card id}`.
 
 Last week's number on New leads this week is counted the same way, so it
-holds only leads you may see. **Customise** above the cards lets you
-reorder and hide them for yourself on this device, and **Reset to the
-app's order** undoes it. If you manage reports, its **Reports for
-everyone** adds a report shared with the workspace to Sales' Today for
+holds only leads you may see. **Edit widgets** lets you
+move, resize and remove cards for yourself, and **Add widget** brings one back
+or makes your own. If you manage reports, **Reports for
+everyone** there adds a report shared with the workspace to Sales' Today for
 every member who can run it, or takes one off; the report is kept.
 
 ## Activities
@@ -146,8 +147,8 @@ may take either out of Activities' lists; they are not added back. See
 
 ## Not yet
 
-Leads and opportunities stand alone for now. Their links to accounts and
-contacts arrive when Contacts moves onto the object engine. Converting a
+Leads and opportunities stand alone for now. They do not link to people
+and organisations in Contacts yet. Converting a
 qualified lead into an account, contact and opportunity, contact roles on
 opportunities, products and quotes,
 multiple currencies and forecasts follow in later slices of [ADR 0037](../adr/0037-sales-pipeline.md).

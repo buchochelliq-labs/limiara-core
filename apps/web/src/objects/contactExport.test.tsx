@@ -219,10 +219,10 @@ describe('the Add to Contacts button', () => {
 
   it('says why it could not, in each language', async () => {
     const cases: [string, string, string][] = [
-      ['contacts_add.off', 'Add to Contacts was turned off for this workspace.', 'Adicionar aos Contactos foi desligado para este espaço de trabalho.'],
+      ['contacts_add.off', 'Add to Contacts was turned off for this workspace.', 'Adicionar aos Contactos foi desativado neste espaço de trabalho.'],
       ['contacts_add.value_not_on_record', 'This record changed since it was opened. Reload it and try again.', 'Este registo foi alterado desde que foi aberto. Recarregue-o e tente novamente.'],
       ['contacts_add.busy', 'A new contact is already open. Save or cancel it first.', 'Já está aberto um novo contacto. Guarde-o ou cancele-o primeiro.'],
-      ['contacts_add.not_recorded', 'The contact was saved to your Contacts, but Limiara could not record it. Tell your workspace administrator.', 'O contacto foi guardado nos seus Contactos, mas o Limiara não conseguiu registá-lo. Informe o administrador do espaço de trabalho.'],
+      ['contacts_add.not_recorded', 'The contact was saved to your Contacts, but Limiara could not record it. Tell your workspace administrator.', 'O contacto foi guardado nos seus Contactos, mas o Limiara não conseguiu registar essa operação. Informe o administrador do espaço de trabalho.'],
       ['contacts_add.failed', 'Contacts could not be opened. Try again in a moment.', 'Não foi possível abrir os Contactos. Tente novamente dentro de momentos.'],
     ];
     for (const [code, english, portuguese] of cases) {

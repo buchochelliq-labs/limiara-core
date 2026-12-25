@@ -3,9 +3,11 @@
 //!
 //! Maps answer a vague address with a town or a country. A pin there would
 //! lie, so an answer is taken only when its own parts agree with the address:
-//! the country, the postcode or the locality, and the street when the
-//! address has one. Only an answer that names the address's own house number
-//! is precise; any other is somewhere along the street.
+//! the country, the street when the address has one, and the town or enough
+//! of the postcode. The same street name is in the next village too, so an
+//! answer is precise only when it names the address's own house number, and
+//! the town agrees or a postcode narrow enough for a street does. Any other
+//! is somewhere along the street.
 
 use platform_objects::address::{part, words, AddressPart};
 use serde_json::Value;
@@ -39,16 +41,20 @@ impl fmt::Debug for Found {
 /// and country, and nothing else of it. The unit, the floor and the notes in
 /// the second line find nothing on a map and stay on the device; the
 /// building's name is sent only when there is no street. `None` for an
-/// address too vague to place: no street, building or postcode.
+/// address too vague for any answer to be taken ([`judge`]): neither a street
+/// nor a postcode that names one.
 pub fn looked_up(address: &Value) -> Option<String> {
     let of = |named| {
         part(address, named)
             .map(str::trim)
             .filter(|text| !text.is_empty())
     };
-    let door = of(AddressPart::Line1).or_else(|| of(AddressPart::Building));
     let postcode = of(AddressPart::Postcode);
-    door.or(postcode)?;
+    let street = of(AddressPart::Line1);
+    if street.is_none() && !postcode.is_some_and(names_a_street) {
+        return None;
+    }
+    let door = street.or_else(|| of(AddressPart::Building));
     let town = [postcode, of(AddressPart::Locality)]
         .into_iter()
         .flatten()
@@ -78,29 +84,33 @@ pub fn judge(address: &Value, found: &Found) -> Option<bool> {
     }
     let of = |named| part(address, named).unwrap_or_default();
     let postcode = postcodes(of(AddressPart::Postcode), &found.postcode);
-    let locality = localities(of(AddressPart::Locality), &found.locality);
-    let area = match of(AddressPart::Country) {
-        // Without a country to compare, both must agree.
-        "" => postcode != Match::No && postcode != Match::Unknown && locality,
-        country if country.eq_ignore_ascii_case(found.country.trim()) => {
-            matches!(postcode, Match::Whole | Match::Part) || locality
-        }
-        _ => false,
+    let town = towns(of(AddressPart::Locality), &found.locality);
+    // Whether it is surely the same place, or only near enough.
+    let sure = match (postcode, town) {
+        (Match::Street, _) => true,
+        (Match::No, Match::Whole) => false,
+        (_, Match::Whole) => true,
+        // Several towns share the postcode.
+        (Match::Whole, _) | (Match::Part, Match::Unknown) => false,
+        _ => return None,
     };
-    if !area {
-        return None;
+    let both = matches!(postcode, Match::Street | Match::Whole | Match::Part);
+    match of(AddressPart::Country) {
+        // Without a country to compare, both must agree.
+        "" if both && town == Match::Whole => {}
+        country if country.eq_ignore_ascii_case(found.country.trim()) && !country.is_empty() => {}
+        _ => return None,
     }
     let line = of(AddressPart::Line1);
     if line.trim().is_empty() {
-        // Only a whole postcode narrows it to a street or so.
-        return (postcode == Match::Whole).then_some(false);
+        // Only such a postcode narrows it to a street or so.
+        return (postcode == Match::Street).then_some(false);
     }
     let street = words(&found.street);
-    let segment = line
-        .split([',', ';'])
-        .map(words)
-        .find(|segment| same_street(segment, &street))?;
-    Some(postcode != Match::No && has_number(line, &segment, &street, &found.number))
+    let parts: Vec<Vec<String>> = line.split([',', ';']).map(words).collect();
+    let at = parts.iter().position(|part| same_street(part, &street))?;
+    let next = parts.get(at + 1).map(Vec::as_slice).unwrap_or_default();
+    Some(sure && has_number(&parts[at], next, &street, &found.number))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -108,18 +118,37 @@ enum Match {
     /// One of the two is missing.
     Unknown,
     No,
-    /// One is the beginning of the other, as `2560` is of `2560-496`.
+    /// One is the beginning of the other, as `2560` is of `2560-496`, or
+    /// both are too short to be more than that.
     Part,
     Whole,
+    /// A whole postcode that names a street or so.
+    Street,
+}
+
+/// Whether the postcode is of a street or a few, not of a town or more:
+/// `2560-496` and `N1 9GU`, and neither `2560` nor `28801`.
+fn names_a_street(postcode: &str) -> bool {
+    let code = words(postcode).concat();
+    // Without the country some write first, as in `D-10115`.
+    let rest = code.trim_start_matches(char::is_alphabetic);
+    if rest.chars().any(char::is_alphabetic) {
+        code.chars().count() >= 5
+    } else {
+        rest.chars().count() >= 7
+    }
 }
 
 fn postcodes(asked: &str, found: &str) -> Match {
+    let street = names_a_street(asked);
     let (asked, found) = (words(asked).concat(), words(found).concat());
     if asked.is_empty() || found.is_empty() {
         Match::Unknown
-    } else if asked == found {
+    } else if asked == found && street {
+        Match::Street
+    } else if asked == found && asked.chars().count() >= 5 {
         Match::Whole
-    } else if asked.len().min(found.len()) >= 3
+    } else if asked.chars().count().min(found.chars().count()) >= 3
         && (asked.starts_with(&found) || found.starts_with(&asked))
     {
         Match::Part
@@ -130,103 +159,280 @@ fn postcodes(asked: &str, found: &str) -> Match {
 
 /// Whether two names are of one town: the same words, or one's within the
 /// other's, as `Silveira` is within `Silveira, Centro`.
-fn localities(asked: &str, found: &str) -> bool {
+fn towns(asked: &str, found: &str) -> Match {
     let (asked, found) = (words(asked), words(found));
     let within = |a: &[String], b: &[String]| {
         a.iter().any(|word| !is_joining(word)) && a.iter().all(|word| b.contains(word))
     };
-    within(&asked, &found) || within(&found, &asked)
+    if asked.is_empty() || found.is_empty() {
+        Match::Unknown
+    } else if within(&asked, &found) || within(&found, &asked) {
+        Match::Whole
+    } else {
+        Match::No
+    }
 }
 
-/// Words that streets are written with or without.
+/// Words that streets are written with or without, unless nothing else
+/// tells the street from another ([`needed`]).
 fn is_joining(word: &str) -> bool {
-    const JOINING: [&str; 17] = [
-        "a", "al", "d", "da", "das", "de", "del", "della", "des", "di", "do", "dos", "du", "e",
-        "la", "le", "the",
+    const JOINING: [&str; 15] = [
+        "a", "da", "das", "de", "del", "della", "des", "di", "do", "dos", "du", "e", "la", "le",
+        "the",
     ];
     JOINING.contains(&word)
+}
+
+/// The ways words of street names are shortened. Nothing else counts as an
+/// abbreviation: guessing would make one street of `Ana` and `Antónia`.
+const SHORT: &[(&str, &str)] = &[
+    // Kinds of street.
+    ("al", "alameda"),
+    ("av", "avenida"),
+    ("av", "avenue"),
+    ("ave", "avenue"),
+    ("bc", "beco"),
+    ("bd", "boulevard"),
+    ("blvd", "boulevard"),
+    ("bvd", "boulevard"),
+    ("c", "calle"),
+    ("calc", "calcada"),
+    ("cc", "calcada"),
+    ("ch", "chemin"),
+    ("cl", "close"),
+    ("cres", "crescent"),
+    ("ct", "court"),
+    ("ctra", "carretera"),
+    ("dr", "drive"),
+    ("est", "estrada"),
+    ("estr", "estrada"),
+    ("hwy", "highway"),
+    ("imp", "impasse"),
+    ("lg", "largo"),
+    ("lgo", "largo"),
+    ("ln", "lane"),
+    ("pc", "praca"),
+    ("pca", "praca"),
+    ("pl", "place"),
+    ("pso", "paseo"),
+    ("pza", "plaza"),
+    ("qta", "quinta"),
+    ("r", "rua"),
+    ("rd", "road"),
+    ("rot", "rotunda"),
+    ("rte", "route"),
+    ("sq", "square"),
+    ("st", "street"),
+    ("str", "strasse"),
+    ("str", "street"),
+    ("ter", "terrace"),
+    ("trav", "travessa"),
+    ("tv", "travessa"),
+    ("urb", "urbanizacao"),
+    // Titles and saints.
+    ("alm", "almirante"),
+    ("cap", "capitao"),
+    ("cons", "conselheiro"),
+    ("d", "dom"),
+    ("d", "dona"),
+    ("dr", "doctor"),
+    ("dr", "doutor"),
+    ("dra", "doutora"),
+    ("eng", "engenheiro"),
+    ("gen", "general"),
+    ("marq", "marques"),
+    ("n", "nossa"),
+    ("pe", "padre"),
+    ("prof", "professor"),
+    ("prof", "professora"),
+    ("s", "sao"),
+    ("sr", "senhor"),
+    ("sra", "senhora"),
+    ("st", "saint"),
+    ("sta", "santa"),
+    ("sto", "santo"),
+    ("visc", "visconde"),
+];
+
+/// Whether the word is only a kind of street, whole or shortened.
+fn is_kind(word: &str) -> bool {
+    const KINDS: [&str; 41] = [
+        "alameda",
+        "avenida",
+        "avenue",
+        "beco",
+        "boulevard",
+        "calcada",
+        "calle",
+        "carretera",
+        "chemin",
+        "close",
+        "court",
+        "crescent",
+        "drive",
+        "estrada",
+        "highway",
+        "impasse",
+        "lane",
+        "largo",
+        "paseo",
+        "place",
+        "plaza",
+        "praca",
+        "quinta",
+        "road",
+        "rotunda",
+        "route",
+        "rua",
+        "rue",
+        "square",
+        "strasse",
+        "street",
+        "terrace",
+        "travessa",
+        "urbanizacao",
+        "via",
+        "way",
+        "weg",
+        "platz",
+        "piazza",
+        "bairro",
+        "viale",
+    ];
+    KINDS.contains(&word)
+        || SHORT
+            .iter()
+            .any(|(short, long)| *short == word && KINDS.contains(long))
 }
 
 fn has_digit(word: &str) -> bool {
     word.chars().any(|character| character.is_ascii_digit())
 }
 
-/// A house number, or a word written before one: `45`, `12B`, `n.º`.
+/// A word written before a house number, as in `n.º 45`.
 fn is_numbering(word: &str) -> bool {
-    has_digit(word) || ["n", "no", "nr", "num", "numero", "number"].contains(&word)
+    ["n", "no", "nr", "num", "numero", "number"].contains(&word)
 }
 
-/// Whether the shorter word is a way to write the longer: `tv` and
-/// `travessa`, `av` and `avenida`, `st` and `street`.
-fn abbreviates(a: &str, b: &str) -> bool {
-    let (short, long) = if a.chars().count() <= b.chars().count() {
-        (a, b)
+fn is_letter(word: &str) -> bool {
+    word.chars().count() == 1 && !has_digit(word)
+}
+
+/// Whether two words are the same, or one is a known way to write the other.
+fn same_word(a: &str, b: &str) -> bool {
+    a == b || SHORT.iter().any(|pair| *pair == (a, b) || *pair == (b, a))
+}
+
+/// The words of `name` that must be in the other name too: not the joining
+/// ones, unless they are all that tells the street apart, as in `Rua A`.
+fn needed<'a>(name: &[&'a str]) -> Vec<&'a str> {
+    let plain: Vec<&str> = name
+        .iter()
+        .copied()
+        .filter(|word| !is_joining(word))
+        .collect();
+    if plain.iter().all(|word| is_kind(word)) {
+        name.to_vec()
     } else {
-        (b, a)
-    };
-    let mut rest = long.chars();
-    short.chars().count() <= 4
-        && !has_digit(a)
-        && !has_digit(b)
-        && short.chars().next() == long.chars().next()
-        && short
-            .chars()
-            .all(|letter| rest.any(|other| other == letter))
+        plain
+    }
 }
 
-/// Whether the part `line` of an address names the street `street`: every
-/// word of either is in the other, joining words, house numbers and
-/// abbreviations aside, and one is the same.
+/// Whether the part `line` of an address names the street `street`: what is
+/// needed of either is in the other, house numbers aside, and they share a
+/// word that is no mere kind of street.
 fn same_street(line: &[String], street: &[String]) -> bool {
-    let of_street: Vec<&String> = street.iter().filter(|word| !is_joining(word)).collect();
-    let of_line: Vec<&String> = line
+    let street: Vec<&str> = street.iter().map(String::as_str).collect();
+    // What follows the house number is the floor or the side, not the street.
+    let mut named = false;
+    let ends = line.iter().position(|word| {
+        let own = street.contains(&word.as_str());
+        named |= own && !is_kind(word);
+        named && !own && has_digit(word)
+    });
+    let line: Vec<&str> = line[..ends.unwrap_or(line.len())]
         .iter()
         .enumerate()
         .filter(|(at, word)| {
             // The letter of a house number, as in `12 B`.
-            let lettered = word.chars().count() == 1 && *at > 0 && has_digit(&line[at - 1]);
-            of_street.contains(word) || !(is_joining(word) || is_numbering(word) || lettered)
+            let lettered = is_letter(word) && *at > 0 && has_digit(&line[at - 1]);
+            street.contains(&word.as_str()) || !(has_digit(word) || is_numbering(word) || lettered)
         })
-        .map(|(_, word)| word)
+        .map(|(_, word)| word.as_str())
         .collect();
-    let covered = |words: &[&String], by: &[&String]| {
-        words.iter().all(|word| {
-            by.iter()
-                .any(|other| *word == *other || abbreviates(word, other))
-        })
+    let covered = |words: &[&str], by: &[&str]| {
+        needed(words)
+            .iter()
+            .all(|word| by.iter().any(|other| same_word(word, other)))
     };
-    of_street.iter().any(|word| of_line.contains(word))
-        && covered(&of_street, &of_line)
-        && covered(&of_line, &of_street)
+    let named = street
+        .iter()
+        .any(|word| line.contains(word) && !is_kind(word));
+    // As `Avenue Road`, whose words are all kinds of street.
+    let whole = street.len() > 1 && street == line;
+    (named || whole) && covered(&street, &line) && covered(&line, &street)
 }
 
-/// Whether the address gives the house number `number`, beside the street's
-/// own words: `25 de Abril` is no number 25.
-fn has_number(line: &str, segment: &[String], street: &[String], number: &str) -> bool {
+/// Whether the address gives the house number `number`: beside the street's
+/// own words in `part`, or else as all there is in the part after it, `next`,
+/// as in `Rua Garrett, 45`. `25 de Abril` is no number 25, and the floor in
+/// `Rua Garrett 45, 3.º` no number 3.
+fn has_number(part: &[String], next: &[String], street: &[String], number: &str) -> bool {
     let number = words(number).concat();
     if !has_digit(&number) {
         return false;
     }
-    // The number stands in the street's own part, or in the one after it,
-    // as in `Rua Garrett, 45`.
-    let mut after = line
-        .split([',', ';'])
-        .map(words)
-        .skip_while(|part| part.as_slice() != segment)
-        .skip(1);
-    let mut left = segment.to_vec();
+    // Where the street's own words are, in their order.
+    let mut taken: Vec<usize> = Vec::new();
     for word in street {
-        if let Some(at) = left.iter().position(|other| other == word) {
-            left.remove(at);
+        let from = taken.last().map_or(0, |last| last + 1);
+        let found = part
+            .iter()
+            .enumerate()
+            .skip(from)
+            .find(|(_, other)| same_word(word, other));
+        if let Some((at, _)) = found {
+            taken.push(at);
         }
     }
-    let next = after.next().unwrap_or_default();
-    [left, next].iter().any(|words| {
-        (0..words.len()).any(|from| {
-            // `12 B` and `12B` are one number.
-            (from + 1..=words.len().min(from + 2)).any(|to| words[from..to].concat() == number)
-        })
-    })
+    let (Some(first), Some(last)) = (taken.first(), taken.last()) else {
+        return false;
+    };
+    // `12 B` and `12B` are one number.
+    let lettered = |words: &[String]| match words {
+        [number, letter, ..] if has_digit(number) && is_letter(letter) => {
+            Some(format!("{number}{letter}"))
+        }
+        _ => None,
+    };
+    let before = &part[..*first];
+    let before = match before {
+        [.., number, letter] if is_letter(letter) && has_digit(number) => {
+            &before[before.len() - 2..]
+        }
+        [.., _] => &before[before.len() - 1..],
+        [] => before,
+    };
+    let own = [unnumbered(&part[last + 1..]), before];
+    let is = |words: &[String]| {
+        words.first() == Some(&number) || lettered(words).as_ref() == Some(&number)
+    };
+    if own
+        .iter()
+        .any(|words| words.first().is_some_and(|word| has_digit(word)))
+    {
+        return own.iter().any(|words| is(words));
+    }
+    unnumbered(next).concat() == number
+}
+
+/// `words` without what is written before a house number, as `n.º` is.
+fn unnumbered(words: &[String]) -> &[String] {
+    match words {
+        [n, o, number, ..] if n == "n" && o == "o" && has_digit(number) => &words[2..],
+        [numbering, number, ..] if is_numbering(numbering) && has_digit(number) => &words[1..],
+        _ => words,
+    }
 }
 
 #[cfg(test)]
@@ -266,14 +472,17 @@ mod tests {
             Some("Rua Garrett 45, Lisboa, PT")
         );
         assert_eq!(
-            looked_up(&json!({"building": "Torre de Belém", "locality": "Lisboa"})).as_deref(),
-            Some("Torre de Belém, Lisboa")
-        );
-        assert_eq!(
             looked_up(&json!({"postcode": "2560-496"})).as_deref(),
             Some("2560-496")
         );
+        assert_eq!(
+            looked_up(&json!({"building": "Torre de Belém", "postcode": "1400-206"})).as_deref(),
+            Some("Torre de Belém, 1400-206")
+        );
         for vague in [
+            // Whatever the maps answered, it would never be taken.
+            json!({"building": "Torre de Belém", "locality": "Lisboa", "country": "PT"}),
+            json!({"postcode": "2560", "country": "PT"}),
             json!({"locality": "Lisboa", "country": "PT"}),
             json!({"country": "PT"}),
             json!({"line2": "By the river"}),
@@ -289,7 +498,7 @@ mod tests {
         let street = found("", "Travessa Penedo do Guincho", "2560-496", "Silveira");
         assert_eq!(judge(&guincho(), &street), Some(false));
         // A number the address does not give is not its door.
-        let other = found("7", "Tv. Penedo do Guincho", "2560", "Torres Vedras");
+        let other = found("7", "Tv. Penedo do Guincho", "2560", "Silveira");
         assert_eq!(judge(&guincho(), &other), Some(false));
         let door = |line: &str| json!({"line1": line, "postcode": "1200-203", "locality": "Lisboa", "country": "PT"});
         let garrett = found("45", "Rua Garrett", "1200-203", "Lisboa");
@@ -312,6 +521,170 @@ mod tests {
         let april = found("25", "Rua 25 de Abril", "1200-203", "Lisboa");
         assert_eq!(judge(&door("Rua 25 de Abril"), &april), Some(false));
         assert_eq!(judge(&door("Rua 25 de Abril 25"), &april), Some(true));
+    }
+
+    /// What each address is answered as, and what is made of it: its door,
+    /// its street, or nothing.
+    #[test]
+    fn a_door_is_precise_only_when_street_number_and_place_all_agree() {
+        const DOOR: Option<bool> = Some(true);
+        const STREET: Option<bool> = Some(false);
+        const REFUSED: Option<bool> = None;
+        type Asked = (&'static str, &'static str, &'static str);
+        type Answered = (&'static str, &'static str, &'static str, &'static str);
+        let table: &[(Asked, Answered, Option<bool>)] = &[
+            // The same street name in the next village.
+            (
+                ("Rua da Igreja 12", "2560-496", "Silveira"),
+                ("12", "Rua da Igreja", "2560", "A dos Cunhados"),
+                REFUSED,
+            ),
+            (
+                ("Rua da Igreja 12", "2560", "Silveira"),
+                ("12", "Rua da Igreja", "2560-046", "A dos Cunhados"),
+                REFUSED,
+            ),
+            (
+                ("Rua da Igreja 12", "2560", "Silveira"),
+                ("12", "Rua da Igreja", "2560", "A dos Cunhados"),
+                REFUSED,
+            ),
+            // The locality agrees, or the whole postcode does.
+            (
+                ("Rua da Igreja 12", "2560", "Silveira"),
+                ("12", "Rua da Igreja", "2560-496", "Silveira"),
+                DOOR,
+            ),
+            (
+                ("Rua da Igreja 12", "2560-496", "Silveira"),
+                ("12", "Rua da Igreja", "2560-496", "Torres Vedras"),
+                DOOR,
+            ),
+            (
+                ("Rua da Igreja 12", "", "Silveira"),
+                ("12", "Rua da Igreja", "2560-496", "Silveira"),
+                DOOR,
+            ),
+            (
+                ("Rua da Igreja 12", "2560-496", ""),
+                ("12", "Rua da Igreja", "2560", "Silveira"),
+                STREET,
+            ),
+            (
+                ("Rua da Igreja 12", "2560-496", "Silveira"),
+                ("12", "Rua da Igreja", "2560-111", "Silveira"),
+                STREET,
+            ),
+            // A postcode of five digits covers more than one town.
+            (
+                ("Calle Mayor 3", "28801", "Alcalá de Henares"),
+                ("3", "Calle Mayor", "28801", "Madrid"),
+                STREET,
+            ),
+            // Streets named by one letter.
+            (
+                ("Rua D 5", "1200-203", "Lisboa"),
+                ("5", "Rua A", "1200-203", "Lisboa"),
+                REFUSED,
+            ),
+            (
+                ("Rua E 5", "1200-203", "Lisboa"),
+                ("5", "Rua A", "1200-203", "Lisboa"),
+                REFUSED,
+            ),
+            (
+                ("Rua A 5", "1200-203", "Lisboa"),
+                ("5", "Rua A", "1200-203", "Lisboa"),
+                DOOR,
+            ),
+            (
+                ("Rua D 5", "1200-203", "Lisboa"),
+                ("5", "Rua", "1200-203", "Lisboa"),
+                REFUSED,
+            ),
+            // Names that only look like one another.
+            (
+                ("Rua do Rio 5", "1200-203", "Lisboa"),
+                ("5", "Rua do Rosário", "1200-203", "Lisboa"),
+                REFUSED,
+            ),
+            (
+                ("Rua Ana 5", "1200-203", "Lisboa"),
+                ("5", "Rua Antónia", "1200-203", "Lisboa"),
+                REFUSED,
+            ),
+            (
+                ("Rua D. Pedro 5", "1200-203", "Lisboa"),
+                ("5", "Rua Pedro", "1200-203", "Lisboa"),
+                REFUSED,
+            ),
+            // Abbreviations people write.
+            (
+                ("Av. Dr. António José 5", "1200-203", "Lisboa"),
+                ("5", "Avenida Doutor António José", "1200-203", "Lisboa"),
+                DOOR,
+            ),
+            (
+                ("Rua D. Maria 5", "1200-203", "Lisboa"),
+                ("5", "Rua Dona Maria", "1200-203", "Lisboa"),
+                DOOR,
+            ),
+            (
+                ("Lg. de Sta. Ana, 5", "1200-203", "Lisboa"),
+                ("5", "Largo Santa Ana", "1200-203", "Lisboa"),
+                DOOR,
+            ),
+            // With or without the joining words.
+            (
+                ("Rua Igreja 12", "2560-496", "Silveira"),
+                ("12", "Rua da Igreja", "2560-496", "Silveira"),
+                DOOR,
+            ),
+            // A floor is no house number.
+            (
+                ("Rua Garrett 45, 3.º Esq", "1200-203", "Lisboa"),
+                ("3", "Rua Garrett", "1200-203", "Lisboa"),
+                STREET,
+            ),
+            (
+                ("Rua Garrett 45, 3.º Esq", "1200-203", "Lisboa"),
+                ("45", "Rua Garrett", "1200-203", "Lisboa"),
+                DOOR,
+            ),
+            (
+                ("Rua Garrett 45 3.º Esq", "1200-203", "Lisboa"),
+                ("3", "Rua Garrett", "1200-203", "Lisboa"),
+                STREET,
+            ),
+            (
+                ("Rua Garrett, 3.º Esq", "1200-203", "Lisboa"),
+                ("3", "Rua Garrett", "1200-203", "Lisboa"),
+                STREET,
+            ),
+            (
+                ("Rua Garrett, n.º 45", "1200-203", "Lisboa"),
+                ("45", "Rua Garrett", "1200-203", "Lisboa"),
+                DOOR,
+            ),
+            (
+                ("Edifício Aurora, 45 Rua Garrett", "1200-203", "Lisboa"),
+                ("45", "Rua Garrett", "1200-203", "Lisboa"),
+                DOOR,
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for ((line, postcode, locality), (number, street, code, town), expected) in table {
+            let address = json!({"line1": line, "postcode": postcode, "locality": locality,
+                                 "country": "PT"});
+            let judged = judge(&address, &found(number, street, code, town));
+            if judged != *expected {
+                wrong.push(format!(
+                    "{line}, {postcode} {locality} -> {number} {street}, {code}, {town}: \
+                     {judged:?}, not {expected:?}"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]

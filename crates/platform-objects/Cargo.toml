@@ -8,6 +8,11 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Lets an engine create fields that hold files, for tests alone: no app names
+# this feature (ADR 0055, slice 2), which `no_app_turns_file_fields_on` checks.
+file-fields = []
+
 [dependencies]
 async-trait.workspace = true
 base64.workspace = true
@@ -36,6 +41,7 @@ unicode-properties = { version = "0.1.4", default-features = false, features = [
 uuid.workspace = true
 
 [dev-dependencies]
+platform-objects = { path = ".", features = ["file-fields"] }
 tracing-subscriber.workspace = true
 tokio.workspace = true
 tempfile = "3"

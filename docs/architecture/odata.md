@@ -1,14 +1,26 @@
 # OData endpoint strategy
 
-OData is useful for enterprise reporting tools and low-code integrations that expect standardized metadata, entity sets, and query conventions. Limiara exposes OData as a governed read/API projection, not as raw table access.
+OData lets reporting tools read records through a standard they already know.
+Limiara offers a small, experimental part of it, as a checked view of the
+records and never as access to tables.
 
-Phase 1 adds workspace-scoped stubs:
+## What works today
+
+For people in Contacts, for members with `contacts.people.read`:
+
 - `GET /api/v1/workspaces/{workspace_id}/odata/$metadata`
 - `GET /api/v1/workspaces/{workspace_id}/odata/contacts/people`
 
-Rules:
-- OData endpoints remain workspace-scoped and permission-checked.
-- Disabled plugins must not expose their entity sets.
-- `$metadata` must include standard fields and later tenant custom fields that the caller is allowed to see.
-- `$filter`, `$select`, `$orderby`, `$top`, and `$skiptoken` should map to vetted query builders only.
-- OData must not bypass RLS, plugin lifecycle state, audit policy, or rate limits.
+The [Contacts API](../api/contacts.md) describes them. They are deprecated with
+the rest of that API once a workspace moves to the object engine. For every
+other object, use the [query route](../api/objects.md#query) of the Objects
+API.
+
+## Rules for any OData endpoint
+
+- It belongs to one workspace, and checks the caller's permissions.
+- A plugin that is off exposes nothing.
+- `$metadata` lists only the fields the caller may see.
+- `$filter`, `$select`, `$orderby`, `$top` and `$skiptoken` go through checked
+  query builders.
+- It never goes around row-level security, audit or plugin state.

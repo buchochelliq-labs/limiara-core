@@ -1,4 +1,5 @@
 import organisationDetailDocument from '../../../../plugins/contacts/ui/pages/organisation-detail.json';
+import {activeAccessibleName, activeText} from '../i18n';
 import organisationDirectoryDocument from '../../../../plugins/contacts/ui/pages/organisation-directory.json';
 import organisationResourceDocument from '../../../../plugins/contacts/ui/resources/organisation.json';
 import {withStandardFields} from '../plugin-ui/standard-fields/model';
@@ -100,11 +101,11 @@ function organisationRecord(organisation: Organisation, fieldIds: ReadonlySet<st
 }
 
 function preview(selected: Organisation | undefined, selectedId: string | undefined, fieldIds: ReadonlySet<string>, archived: boolean): UiNode {
-  if (!selectedId) return {id: 'organisation-preview', component: 'platform.ui.record-preview', props: {label: 'Organisation preview', empty_title: 'Select an organisation', empty_description: 'Choose an organisation to keep its account context visible while you scan the directory.'}};
-  if (!selected) return {id: 'organisation-preview', component: 'platform.ui.record-preview', props: {label: 'Organisation preview'}, children: [stateNode('stale-organisation-selection', 'unavailable', 'Organisation unavailable', 'This organisation may have been archived, removed, or belong to another workspace.')]};
-  return {id: 'organisation-preview', component: 'platform.ui.record-preview', props: {label: `${selected.name} preview`}, children: [
-    {id: 'selected-organisation-summary', component: 'platform.ui.record-summary', props: {label: `${selected.name} summary`, resource: resourceDefinition.id, record: organisationRecord(selected, fieldIds, archived), fields: [{key: 'sector', label: 'Sector'}, {key: 'telephone', label: 'Phone', format: 'phone'}, {key: 'address', label: 'Address'}, {key: 'account_status__c', label: 'Account status'}].filter(field => fieldIds.has(field.key))}},
-    {id: 'selected-organisation-actions', component: 'platform.ui.action-bar', props: {label: 'Selected organisation actions'}, children: [actionNode('edit-selected-organisation', 'edit-organisation', 'Edit organisation'), actionNode('open-selected-organisation', 'open-organisation', 'Open full record')]},
+  if (!selectedId) return {id: 'organisation-preview', component: 'platform.ui.record-preview', props: {label: activeText('contacts.organisation.preview'), empty_title: activeText('contacts.organisation.select'), empty_description: activeText('contacts.organisation.select_help')}};
+  if (!selected) return {id: 'organisation-preview', component: 'platform.ui.record-preview', props: {label: activeText('contacts.organisation.preview')}, children: [stateNode('stale-organisation-selection', 'unavailable', activeText('contacts.organisation.unavailable'), activeText('contacts.organisation.not_found_help'))]};
+  return {id: 'organisation-preview', component: 'platform.ui.record-preview', props: {label: activeAccessibleName('contacts.preview_of', {name: selected.name})}, children: [
+    {id: 'selected-organisation-summary', component: 'platform.ui.record-summary', props: {label: activeAccessibleName('contacts.summary_of', {name: selected.name}), resource: resourceDefinition.id, record: organisationRecord(selected, fieldIds, archived), fields: [{key: 'sector', label: activeText('contacts.organisation.sector')}, {key: 'telephone', label: activeText('contacts.phone'), format: 'phone'}, {key: 'address', label: activeText('contacts.organisation.address')}, {key: 'account_status__c', label: activeText('contacts.organisation.status')}].filter(field => fieldIds.has(field.key))}},
+    {id: 'selected-organisation-actions', component: 'platform.ui.action-bar', props: {label: activeText('contacts.organisation.selected_actions')}, children: [actionNode('edit-selected-organisation', 'edit-organisation', activeText('contacts.organisation.edit')), actionNode('open-selected-organisation', 'open-organisation', activeText('contacts.open_full'))]},
   ]};
 }
 
@@ -126,19 +127,19 @@ export function resolveContactsOrganisationDirectory(options: {query: Organisati
   const hasFilters = Boolean(needle || status !== 'All');
   const staleCursor = query.cursor === 'page-2' && filtered.length <= pageSize;
   let root = cloneNode(directoryDefinition.root);
-  if (!pluginEnabled || state === 'disabled') root = {...root, children: [stateNode('organisations-disabled', 'unavailable', 'Contacts is disabled', 'Enable the Contacts plugin to use the organisation directory.')]};
-  else if (!permitted || state === 'denied') root = {...root, children: [stateNode('organisations-denied', 'denied', 'Organisations are unavailable', 'You do not have permission to view organisations in this workspace.')]};
-  else if (state === 'loading') root = replaceNode(root, 'organisations-content', stateNode('organisations-loading', 'loading', 'Loading organisations', 'The directory is loading.'));
-  else if (state === 'error') root = replaceNode(root, 'organisations-content', stateNode('organisations-error', 'error', 'Organisations could not be loaded', 'Check your connection and try again. Your search has been preserved.'));
-  else if (state === 'empty') root = replaceNode(root, 'organisations-content', stateNode('organisations-empty', 'empty', 'Add your first organisation', 'Organisations you add to this workspace will appear here.', [actionNode('empty-add-organisation', 'add-organisation', 'Add organisation')]));
-  else if (staleCursor) root = replaceNode(root, 'organisations-content', stateNode('organisations-stale-cursor', 'unavailable', 'This result page is no longer available', 'The organisation list changed. Return to the first page.', [actionNode('stale-cursor-reset', 'clear-organisations-query', 'Return to first page')]));
-  else if (filtered.length === 0 && hasFilters) root = replaceNode(root, 'organisations-content', stateNode('organisations-no-results', 'empty', 'No organisations match this search', 'Try a different name or clear the status filter.', [actionNode('no-results-clear', 'clear-organisations-query', 'Clear filters')]));
+  if (!pluginEnabled || state === 'disabled') root = {...root, children: [stateNode('organisations-disabled', 'unavailable', activeText('contacts.disabled'), activeText('contacts.organisations.enable'))]};
+  else if (!permitted || state === 'denied') root = {...root, children: [stateNode('organisations-denied', 'denied', activeText('contacts.organisations.unavailable'), activeText('contacts.organisations.denied'))]};
+  else if (state === 'loading') root = replaceNode(root, 'organisations-content', stateNode('organisations-loading', 'loading', activeText('contacts.organisations.loading'), activeText('contacts.directory_loading')));
+  else if (state === 'error') root = replaceNode(root, 'organisations-content', stateNode('organisations-error', 'error', activeText('contacts.organisations.load_failed'), activeText('contacts.directory_failed')));
+  else if (state === 'empty') root = replaceNode(root, 'organisations-content', stateNode('organisations-empty', 'empty', activeText('contacts.organisations.first'), activeText('contacts.organisations.first_help'), [actionNode('empty-add-organisation', 'add-organisation', activeText('shell.title.add_organisation'))]));
+  else if (staleCursor) root = replaceNode(root, 'organisations-content', stateNode('organisations-stale-cursor', 'unavailable', activeText('contacts.organisations.page_gone'), activeText('contacts.organisations.page_gone_help'), [actionNode('stale-cursor-reset', 'clear-organisations-query', activeText('contacts.organisations.first_page'))]));
+  else if (filtered.length === 0 && hasFilters) root = replaceNode(root, 'organisations-content', stateNode('organisations-no-results', 'empty', activeText('contacts.organisations.no_match'), activeText('contacts.organisations.no_match_help'), [actionNode('no-results-clear', 'clear-organisations-query', activeText('contacts.clear_filters'))]));
   else root = replaceNode(root, 'organisation-preview', preview(selected, query.selected || undefined, fieldIds, archived));
   if (!fieldIds.has('account_status__c')) root = removeNode(root, 'organisations-status-filter');
-  root = filterNode(root, permissions, actionIds, fieldIds) ?? stateNode('organisations-denied', 'denied', 'Organisations are unavailable', 'You do not have permission to view organisations.');
+  root = filterNode(root, permissions, actionIds, fieldIds) ?? stateNode('organisations-denied', 'denied', activeText('contacts.organisations.unavailable'), activeText('contacts.organisations.denied_short'));
   const variant = !pluginEnabled || state === 'disabled' ? 'plugin-disabled' : !permitted || state === 'denied' ? 'denied' : state === 'loading' || state === 'error' || state === 'empty' ? state : staleCursor ? 'stale-cursor' : filtered.length === 0 && hasFilters ? 'no-results' : query.selected && !selected ? 'stale-selection' : archived ? 'archived-selection' : selected ? 'selected' : 'ready';
   const page: ResolvedPage = {page_id: directoryDefinition.id, definition_version: 1, selected_variant: variant, source_versions: {'platform.contacts': '0.1.0'}, publication_versions: [], resource: resource ? resourceDefinition.id : null, data_sources: resource ? directoryDefinition.data_sources ?? [] : [], actions: resource ? actions : [], root, content_hash: `platform.contacts.organisation-directory@1:${variant}:${fieldIds.has('account_status__c') ? 'custom' : 'standard'}:${actions.map(action => action.id).join(',')}`};
-  return {page, resources: resource ? [resource] : [], dataSources: {directory: {query: query.query, status, sort: query.sort, cursor: query.cursor, has_filters: hasFilters, items: visible.map(item => organisationRecord(item, fieldIds, archived && item.id === selected?.id) as CollectionItem), selected: selected ? organisationRecord(selected, fieldIds, archived) : null, selected_id: selected?.id ?? '', previous_cursor: query.cursor === 'page-2' && !staleCursor ? 'page-1' : '', next_cursor: start + pageSize < filtered.length ? 'page-2' : '', result_heading: `${filtered.length} ${filtered.length === 1 ? 'organisation' : 'organisations'}`, result_description: `Showing ${visible.length} of ${filtered.length}`}}, announcement: variant === 'ready' || variant === 'selected' ? `${filtered.length} organisations found. Showing ${visible.length}.` : ''};
+  return {page, resources: resource ? [resource] : [], dataSources: {directory: {query: query.query, status, sort: query.sort, cursor: query.cursor, has_filters: hasFilters, items: visible.map(item => organisationRecord(item, fieldIds, archived && item.id === selected?.id) as CollectionItem), selected: selected ? organisationRecord(selected, fieldIds, archived) : null, selected_id: selected?.id ?? '', previous_cursor: query.cursor === 'page-2' && !staleCursor ? 'page-1' : '', next_cursor: start + pageSize < filtered.length ? 'page-2' : '', result_heading: activeText('contacts.organisations.count', {count: filtered.length}), result_description: activeText('contacts.showing_of', {shown: visible.length, total: filtered.length})}}, announcement: variant === 'ready' || variant === 'selected' ? activeText('contacts.organisations.found', {count: filtered.length, shown: visible.length}) : ''};
 }
 
 function personItem(person: Person, fields: ReadonlySet<string>): CollectionItem {
@@ -148,12 +149,12 @@ function personItem(person: Person, fields: ReadonlySet<string>): CollectionItem
 
 function detailStateRoot(state: Exclude<OrganisationDetailState, 'ready' | 'archived' | 'version-changed'>): UiNode {
   const values = {
-    loading: ['loading', 'Loading organisation', 'Organisation details are loading.'],
-    missing: ['unavailable', 'Organisation not found', 'This organisation may have been archived, removed, or belong to another workspace.'],
-    denied: ['denied', 'Organisation unavailable', 'You do not have permission to view this organisation.'],
-    error: ['error', 'Organisation could not be loaded', 'Check your connection and try again.'],
-    disabled: ['unavailable', 'Organisation unavailable', 'The Contacts plugin is disabled for this workspace.'],
-    'workspace-changed': ['unavailable', 'Organisation unavailable', 'This organisation belongs to a different workspace. Return to organisations to continue.'],
+    loading: ['loading', activeText('contacts.organisation.loading'), activeText('contacts.organisation.details_loading')],
+    missing: ['unavailable', activeText('contacts.organisation.not_found'), activeText('contacts.organisation.not_found_help')],
+    denied: ['denied', activeText('contacts.organisation.unavailable'), activeText('contacts.organisation.view_denied')],
+    error: ['error', activeText('contacts.organisation.load_failed'), activeText('fields.arrange.load_failed')],
+    disabled: ['unavailable', activeText('contacts.organisation.unavailable'), activeText('contacts.plugin_disabled')],
+    'workspace-changed': ['unavailable', activeText('contacts.organisation.unavailable'), activeText('contacts.organisation.other_workspace')],
   } as const;
   const [variant, title, description] = values[state];
   return stateNode(`organisation-${state}`, variant, title, description);

@@ -35,6 +35,16 @@ pub const PLUGIN_OWNED: &str = "objects.plugin_owned";
 pub const LIST_LIMIT_DEFAULT: u16 = 50;
 pub const LIST_LIMIT_MAX: u16 = 200;
 
+/// What deleting a field takes with it
+/// ([`ObjectService::field_deletion_preview`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FieldDeletionPreview {
+    /// Files the deletion would newly leave to be erased.
+    pub files: u64,
+    /// Quick actions the deletion would delete.
+    pub quick_actions: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MutationContext {
     pub correlation_id: Uuid,
@@ -73,6 +83,8 @@ impl MutationContext {
 
 /// Archiving a record in the recycle bin, or unarchiving one (ADR 0035 G1).
 pub const ARCHIVE_DELETED: &str = "records.deleted";
+/// This engine or this store takes no field that holds files (ADR 0055).
+pub const FILE_FIELDS_UNAVAILABLE: &str = "objects.field_type_unavailable";
 /// Archiving a record that is already archived.
 pub const ALREADY_ARCHIVED: &str = "records.already_archived";
 /// Unarchiving a record that is not archived.
@@ -187,6 +199,9 @@ pub struct ObjectService {
     /// which of its date-time values the device's clock set (ADR 0041 §8):
     /// that record's change notes it in its audit entry.
     device_clock: Option<Arc<crate::device_clock::DeviceClockStamp>>,
+    /// Whether a field that holds files may be created
+    /// ([`Self::with_file_fields`]).
+    file_fields: bool,
 }
 
 impl ObjectService {
@@ -201,7 +216,18 @@ impl ObjectService {
             observer: None,
             assistant_marker: None,
             device_clock: None,
+            file_fields: false,
         }
+    }
+
+    /// An engine that creates `photos` and `signature` fields, which no
+    /// released app may until their backups, screens and the plugin that
+    /// uses them are built (ADR 0055, slices 3 to 5). It exists only with the
+    /// `file-fields` feature, which only tests turn on.
+    #[cfg(feature = "file-fields")]
+    pub fn with_file_fields(mut self) -> Self {
+        self.file_fields = true;
+        self
     }
 
     /// This engine for one operation of a device's push carrying
@@ -381,7 +407,23 @@ impl ObjectService {
         context: MutationContext,
         change: Change<'_>,
     ) -> Result<(), ObjectError> {
+        self.record_change_with(tx, context, change, None).await
+    }
+
+    /// [`Self::record_change`], where `files` are the ids of the files the
+    /// change added and removed. Only the audit entry names them (ADR 0055
+    /// §8).
+    async fn record_change_with(
+        &self,
+        tx: &mut dyn ObjectTx,
+        context: MutationContext,
+        change: Change<'_>,
+        files: Option<Value>,
+    ) -> Result<(), ObjectError> {
         let (mut audit, mut event) = change.evidence(self.evidence(context));
+        if let (Some(files), Some(map)) = (files, audit.metadata.as_object_mut()) {
+            map.insert("files".into(), files);
+        }
         // Times a device's clock set (ADR 0041 §8), on the marked record's
         // own change only: the audit entry says the device asserted them.
         if let (false, Some(stamp), Some((object, record, kind, fields))) = (
@@ -1104,6 +1146,17 @@ impl ObjectService {
                 .map_err(|issue| issues.push(issue))
                 .ok()
                 .flatten();
+        // Only where the store keeps files, and never in a copy of a
+        // server's workspace, whose files have nowhere to go (ADR 0055 §11).
+        if input.field_type.holds_files()
+            && !(self.file_fields && tx.keeps_files() && !self.is_replica())
+        {
+            issues.push(ValidationIssue::new(
+                "field_type",
+                FILE_FIELDS_UNAVAILABLE,
+                "photos and signature fields are not available here",
+            ));
+        }
         issues.extend(values::check_governance(&input.governance));
         let governance = values::normalise_governance(input.governance.clone());
         let read_permission = crate::field_security::permission_id(
@@ -1201,7 +1254,7 @@ impl ObjectService {
             unique: shape.unique,
             indexed: input.indexed || shape.unique,
             searchable: input.searchable && input.field_type.may_be_searchable(),
-            track_history: input.track_history,
+            track_history: input.track_history || input.field_type == FieldType::Signature,
             max_length: shape.max_length,
             scale: rollup.as_ref().map_or(shape.scale, |found| found.scale),
             options: shape.options,
@@ -1543,6 +1596,24 @@ impl ObjectService {
         }
         if let Some(track) = input.track_history {
             field.track_history = track;
+            // Who replaced or removed a signature is always on record while
+            // the object keeps history (ADR 0055 §8).
+            if !track && field.field_type == FieldType::Signature {
+                issues.push(ValidationIssue::new(
+                    "track_history",
+                    "objects.signature_history_required",
+                    "a signature field always records its history",
+                ));
+            }
+        }
+        if field.field_type.holds_files()
+            && (field.required || field.indexed || input.default_value.is_some())
+        {
+            issues.push(ValidationIssue::new(
+                "field_type",
+                "objects.file_field_settings_invalid",
+                "photos and signature fields cannot be required, indexed or defaulted",
+            ));
         }
         if let Some(position) = input.position {
             field.position = position.clamp(0, 10_000);
@@ -1552,11 +1623,12 @@ impl ObjectService {
                 FieldType::Text => values::TEXT_LIMIT,
                 FieldType::LongText => values::LONG_TEXT_LIMIT,
                 FieldType::Email => values::EMAIL_LIMIT,
+                FieldType::Photos => crate::file_values::PHOTOS_LIMIT,
                 _ => {
                     issues.push(ValidationIssue::new(
                         "max_length",
                         "objects.max_length_not_allowed",
-                        "only text and email fields have a maximum length",
+                        "only text, email and photos fields have a maximum length",
                     ));
                     0
                 }
@@ -1711,23 +1783,59 @@ impl ObjectService {
         field_api_name: Option<&str>,
     ) -> Result<u64, ObjectError> {
         let mut tx = self.begin_read().await?;
+        self.files_going_with_in(tx.as_mut(), api_name, field_api_name)
+            .await
+            .map(|(files, _)| files)
+    }
+
+    /// What deleting a field takes with it, for the member to be told before:
+    /// [`files_going_with`](Self::files_going_with), under its rules, and the
+    /// quick actions the deletion would delete (ADR 0032 §4). Those on
+    /// objects the caller may not customise are not among them.
+    pub async fn field_deletion_preview(
+        &self,
+        api_name: &str,
+        field_api_name: &str,
+    ) -> Result<FieldDeletionPreview, ObjectError> {
+        let mut tx = self.begin_read().await?;
+        let (files, object) = self
+            .files_going_with_in(tx.as_mut(), api_name, Some(field_api_name))
+            .await?;
+        let field = object.field(field_api_name).ok_or(ObjectError::NotFound)?;
+        let quick_actions = self
+            .quick_actions_going_with(tx.as_mut(), &object, field)
+            .await?;
+        Ok(FieldDeletionPreview {
+            files,
+            quick_actions,
+        })
+    }
+
+    async fn files_going_with_in(
+        &self,
+        tx: &mut dyn ObjectTx,
+        api_name: &str,
+        field_api_name: Option<&str>,
+    ) -> Result<(u64, ObjectDefinition), ObjectError> {
         let object = match field_api_name {
-            Some(_) => self.customisable_object(tx.as_mut(), api_name).await?,
+            Some(_) => self.customisable_object(tx, api_name).await?,
             None => {
                 self.caller.require_manage()?;
-                self.active_object(tx.as_mut(), api_name).await?
+                self.active_object(tx, api_name).await?
             }
         };
         let field = field_api_name
             .map(|name| object.field(name).ok_or(ObjectError::NotFound))
             .transpose()?;
-        let access = self.access(tx.as_mut()).await?;
-        let hidden = self.hidden_fields(tx.as_mut(), &access, &object).await?;
+        let access = self.access(tx).await?;
+        let hidden = self.hidden_fields(tx, &access, &object).await?;
         if field.map_or(!hidden.is_empty(), |field| hidden.contains(&field.api_name)) {
             return Err(ObjectError::PermissionDenied);
         }
-        tx.count_field_files(object.id, field.map(|field| field.id))
-            .await
+        let files = tx
+            .count_field_files(object.id, field.map(|field| field.id))
+            .await?;
+        Ok((files, object))
     }
 
     pub async fn delete_field(
@@ -2727,6 +2835,25 @@ impl ObjectService {
         context: MutationContext,
         run: &mut Run,
     ) -> Result<Record, ObjectError> {
+        self.update_existing_with(tx, access, object, current, body, None, context, run)
+            .await
+    }
+
+    /// [`Self::update_existing`], where `files` is a field that holds files
+    /// and its new references, which only the engine writes (ADR 0055 §2).
+    /// The caller has checked that the member may change that field.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn update_existing_with(
+        &self,
+        tx: &mut dyn ObjectTx,
+        access: Option<&ObjectAccess>,
+        object: &ObjectDefinition,
+        current: Record,
+        body: &Map<String, Value>,
+        files: Option<(String, Value)>,
+        context: MutationContext,
+        run: &mut Run,
+    ) -> Result<Record, ObjectError> {
         if let Some(access) = access {
             Self::check_readable_input(access, object, body)?;
         }
@@ -2753,6 +2880,10 @@ impl ObjectService {
             record.notes = notes;
         }
         record.values = change.values;
+        if let Some((field, value)) = files {
+            record.values.insert(field.clone(), value);
+            changed.push(field);
+        }
         if access.is_none() && changed.is_empty() {
             return Ok(current);
         }
@@ -2802,10 +2933,20 @@ impl ObjectService {
         if named {
             changed.insert(0, "name".into());
         }
-        self.record_change(
+        let files = self
+            .settle_files(
+                tx,
+                object,
+                &current.values,
+                &record.values,
+                record.updated_at,
+            )
+            .await?;
+        self.record_change_with(
             tx,
             context,
             Change::RecordUpdated(object, &record, &changed),
+            files,
         )
         .await?;
         self.note_automatic(tx, &record, access.map(|_| &trusted))
@@ -2928,11 +3069,6 @@ impl ObjectService {
         if let Some(before) = before {
             self.remember_bases(tx, before, after).await?;
         }
-        self.log_activity(tx, object, after, ActivityKind::of(kind), context)
-            .await?;
-        if !object.track_history {
-            return Ok(());
-        }
         let entry = |field: Option<String>,
                      old_value: Option<Value>,
                      new_value: Option<Value>,
@@ -2948,8 +3084,12 @@ impl ObjectService {
             changed_by: self.caller.actor(),
             correlation_id: Some(context.correlation_id),
             source: self.source(context),
+            version: Some(after.version),
         };
         let mut entries = Vec::new();
+        // What changed and no entry tells, so that a signature never looks
+        // untouched because history was off (ADR 0055 §8).
+        let mut unrecorded = Vec::new();
         match (kind, before) {
             (HistoryKind::Changed, Some(before)) => {
                 if before.name != after.name {
@@ -2980,26 +3120,57 @@ impl ObjectService {
                         HistoryKind::Changed,
                     ));
                 }
-                for field in object
-                    .fields
-                    .iter()
-                    .filter(|field| field.is_active() && field.track_history)
-                {
+                if !object.track_history {
+                    unrecorded.extend(
+                        entries
+                            .drain(..)
+                            .filter_map(|entry: HistoryEntry| entry.field),
+                    );
+                }
+                for field in object.fields.iter().filter(|field| field.is_active()) {
                     let old_value = before.values.get(&field.api_name);
                     let new_value = after.values.get(&field.api_name);
-                    if old_value != new_value {
-                        entries.push(entry(
-                            Some(field.api_name.clone()),
-                            old_value.cloned(),
-                            new_value.cloned(),
-                            HistoryKind::Changed,
-                        ));
+                    if old_value == new_value {
+                        continue;
                     }
+                    // A signature is never set, replaced or taken away
+                    // without a trace, whatever the object keeps.
+                    if field.field_type != FieldType::Signature
+                        && !(object.track_history && field.track_history)
+                    {
+                        unrecorded.push(field.api_name.clone());
+                        continue;
+                    }
+                    // The whole list before and after would repeat it at
+                    // each photo (ADR 0055 §8).
+                    let (old_value, new_value) = match field.field_type {
+                        FieldType::Photos => (
+                            None,
+                            Some(crate::file_values::difference(old_value, new_value)),
+                        ),
+                        _ => (old_value.cloned(), new_value.cloned()),
+                    };
+                    entries.push(entry(
+                        Some(field.api_name.clone()),
+                        old_value,
+                        new_value,
+                        HistoryKind::Changed,
+                    ));
                 }
             }
             (HistoryKind::Changed, None) => return Err(ObjectError::Invariant),
-            (kind, _) => entries.push(entry(None, None, None, kind)),
+            (kind, _) if object.track_history => entries.push(entry(None, None, None, kind)),
+            _ => {}
         }
+        self.log_activity(
+            tx,
+            object,
+            after,
+            ActivityKind::of(kind),
+            &unrecorded,
+            context,
+        )
+        .await?;
         tx.append_history(&entries).await
     }
 
@@ -3043,16 +3214,18 @@ impl ObjectService {
 
     /// Keeps the write's activity entry (ADR 0017, "Record activity"):
     /// every write, whatever the object and its fields track, with the
-    /// version it left the record at.
+    /// version it left the record at. `unrecorded` names the fields it
+    /// changed that no history entry tells of.
     pub(crate) async fn log_activity(
         &self,
         tx: &mut dyn ObjectTx,
         object: &ObjectDefinition,
         record: &Record,
         kind: ActivityKind,
+        unrecorded: &[String],
         context: MutationContext,
     ) -> Result<(), ObjectError> {
-        tx.append_activity(&[RecordActivity {
+        let entry = RecordActivity {
             id: Uuid::now_v7(),
             record_id: record.id,
             object_id: object.id,
@@ -3062,8 +3235,8 @@ impl ObjectService {
             changed_by: self.caller.actor(),
             correlation_id: Some(context.correlation_id),
             source: self.source(context),
-        }])
-        .await
+        };
+        tx.append_activity(&[entry], Some(unrecorded)).await
     }
 
     /// A member's edit: the next version and every stamp (ADR 0014).
@@ -3315,8 +3488,15 @@ impl ObjectService {
         )
         .await?;
         changed.sort();
-        self.log_activity(tx, object, &record, ActivityKind::Updated, context)
-            .await?;
+        self.log_activity(
+            tx,
+            object,
+            &record,
+            ActivityKind::Updated,
+            &changed,
+            context,
+        )
+        .await?;
         self.record_change(
             tx,
             context,

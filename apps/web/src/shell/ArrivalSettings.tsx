@@ -4,6 +4,7 @@ import {ArrivalError, arrivalChangedEvent, type ArrivalFailure, type ArrivalStat
 import {ArrivalContext} from '../device/arrivalContext';
 import {useLanguage, useT} from '../i18n';
 import {useExplanationFocus} from './useExplanationFocus';
+import {addressLookupProviders} from '../workspace/addressLookup';
 
 export const arrivalSettingsRoute = '/settings/arrival';
 
@@ -86,6 +87,7 @@ export function ArrivalSettingsPage({onNavigate, headingRef}: {onNavigate: (rout
         <ul>
           <li>{t('settings.arrival.explain.position')}</li>
           <li>{t('settings.arrival.explain.circles')}</li>
+          <li>{t('settings.arrival.explain.lookup', {company: addressLookupProviders.ios?.company ?? ''})}</li>
           <li>{t('settings.arrival.explain.lock_screen')}</li>
           <li>{t('settings.arrival.explain.permission')}</li>
         </ul>

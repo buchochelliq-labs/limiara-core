@@ -119,6 +119,7 @@ export function limiaraCatalogues(options: CataloguePluginOptions = {}): Plugin 
           `export const pseudoLocales = ${JSON.stringify(pseudo)};`,
           `export const selectable = ${JSON.stringify(selectable)};`,
           `export const preview = ${JSON.stringify(marked)};`,
+          `export const firstDays = ${JSON.stringify(Object.fromEntries(languages.flatMap(tag => { const day = manifest.catalogues[tag]?.firstDayOfWeek; return day === undefined ? [] : [[tag, day]]; })))};`,
           `export const loaders = {`,
           ...loaders,
           `};`,

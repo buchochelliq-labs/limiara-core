@@ -2,10 +2,11 @@
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {ObjectsClient, QueryResult} from './api';
+import {ObjectsApiError, type ObjectsClient, type QueryResult} from './api';
 import {calendarFixtureObject, createCalendarFixtureClient, DUE_ON, ENDS_AT, STARTS_AT, VISIT} from './calendarFixture';
 import {calendarFieldsOf, CALENDAR_MAX_ENTRIES, CALENDAR_PAGE} from './calendarRange';
 import {ObjectHome} from './ObjectPages';
+import {sourceText} from '../i18n';
 import {moveProblem, RecordCalendar} from './RecordCalendar';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
@@ -35,7 +36,7 @@ const button = (name: string) => [...container.querySelectorAll('button')].find(
 const click = async (element: Element | undefined | null) => { await act(async () => { (element as HTMLElement).click(); }); await settle(); };
 const names = () => [...container.querySelectorAll('.record-calendar__name')].map(item => item.textContent);
 const cell = (key: string) => container.querySelector(`[data-cell="${key}"]`) as HTMLElement;
-const title = () => container.querySelector('.record-calendar__title')?.textContent;
+const title = () => container.querySelector('.record-calendar__title')?.textContent?.replace(/[\u2068\u2069]/g, '');
 
 async function calendar(client: ObjectsClient, options: {locale?: string; onOpen?: (id: string) => void; onNew?: (presets: Record<string, {value: string; label: string}>) => void; field?: string; dir?: 'rtl'; scope?: {workspaceId: string; memberId?: string}} = {}) {
   const object = await client.describe(VISIT);
@@ -557,7 +558,17 @@ describe('the calendar view (#357)', () => {
     });
 
     it('shows only the generic message for an error that is not the API\'s', () => {
-      expect(moveProblem('en-GB', new Error('TypeError: fetch failed at bridge.ts:41'), 'Visit A', 'Starts at')).toBe('Visit A could not be moved.');
+      expect(moveProblem(sourceText, new Error('TypeError: fetch failed at bridge.ts:41'), 'Visit A', calendarFixtureObject(), 'Starts at').replace(/[\u2068\u2069]/g, '')).toBe('Visit A could not be moved.');
+    });
+
+    it('names each field a refused move still needs', () => {
+      const refused = new ObjectsApiError('invalid', 'validation.failed', [
+        {field: 'custom:site', code: 'records.value_required', detail: 'Site is required'},
+        {field: STARTS_AT, code: 'rules.failed', detail: 'Visits end by six.'},
+      ]);
+      for (const kind of ['move', 'resize'] as const) {
+        expect(moveProblem(sourceText, refused, 'Visit A', calendarFixtureObject(), 'Starts at', kind).replace(/[\u2068\u2069]/g, '')).toBe(`Site: ${sourceText('issue.records.value_required')} Visits end by six.`);
+      }
     });
   });
 

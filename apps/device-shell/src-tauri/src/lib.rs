@@ -535,6 +535,12 @@ impl Shell {
             return secure(no_store(response));
         }
         if path == message_open::MESSAGE_PATH {
+            // Messages opens over the app, and the phone starts an activity
+            // only for an app in front: the change just saved is shown
+            // first (ADR 0054 §4). It never stops Messages from opening.
+            if request.method() == Method::POST {
+                self.activity.before_leaving(&self.controller).await;
+            }
             let response = self.message_open.respond(&request).await;
             return secure(no_store(response));
         }

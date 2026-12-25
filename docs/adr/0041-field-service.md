@@ -2,7 +2,8 @@
 
 ## Status
 
-Proposed (2026-12-07). Builds on ADR 0005 (UI composition and extension
+Built in part (proposed 2026-12-07): `plugins/field-service` and the "as built"
+notes below (#358, #360, #364, #367, #379) say what is in. Builds on ADR 0005 (UI composition and extension
 security), ADR 0011 (the shell, Home and the `dashboard-card` slot),
 ADR 0015 (metadata-driven objects), ADR 0019 (the query language),
 ADR 0024 (Limiara on the device, §6 local-only capabilities), ADR 0030
@@ -496,7 +497,9 @@ trip to the client.
   and editable for this visit;
 - status, the path field: scheduled, on the way, in progress; done
   (positive), cancelled (negative);
-- `started_at`, `finished_at` (`date_time`), completion notes;
+- `started_at`, `finished_at` (`date_time`), completion notes, and
+  `set_off_at`, when the member was last on their way (added 2026-12-25,
+  [ADR 0054](0054-notifications-the-phone-writes.md#when-the-member-set-off));
 - signature and photos once the file field (#198) exists: photos as a
   file field, the signature as an image drawn on the device with a
   first-party component, with the signer's name.
@@ -1049,8 +1052,8 @@ Android are not offered.
     that is given up because the app went behind is asked for once more
     when it is back.
   - *What leaves.* MapKit sends where the phone is and where the visit is
-    to Apple. So a route needs the workspace's yes to address lookup
-    (ADR 0046 §4.4), also when the address has coordinates, the member's
+    to Apple. So a route needs the workspace's yes to **Map positions**
+    (`saved_ios`, ADR 0046 §4.4; the yes to the search is not one), also when the address has coordinates, the member's
     own yes, asked on this screen before the first route, and the location
     permission, asked by iOS at that moment. The shell keeps the member's
     yes for them and this workspace, with the arrival prompt's setting and
@@ -1076,7 +1079,7 @@ Android are not offered.
     the screen says that the time is from before. It is kept in memory only, never on the record, and is gone
     once it has passed, the address changes or the visit is no longer on
     the way.
-  - *Without a route* (no signal, no permission, lookup off, no position)
+  - *Without a route* (no signal, no permission, Map positions off, no position)
     one sentence says why, and Start navigation still opens from the
     address. A position on the street only is said to lead to the street.
   - *Not going* puts the visit back to Scheduled, after one question. The
@@ -1490,7 +1493,8 @@ These come after the field service plugin and My day:
   the widget, it ends on sign-out, wipe and a locked lease.
   *(2026-12-23: designed in
   [ADR 0054](0054-notifications-the-phone-writes.md), with a reminder
-  before the next visit; the client's name there is deferred.)*
+  before the next visit; the client's name there is deferred.
+  2026-12-25: it also shows "On the way" after On my way.)*
 - **A next-visit widget**, from the replica, through a native plugin with
   `device.replica_changes`. The widget's snapshot (the next visit's
   client, time and locality) is a copy outside the replica's protection,

@@ -109,19 +109,19 @@ impl Table {
     }
 
     /// What is kept for the address `digest` at `key`, unless it is out of
-    /// date at `now`. An answer for an address the record no longer has goes;
-    /// one kept for the same address of another record is taken over, with
-    /// the time it was looked up.
+    /// date at `now`: the record's own answer, or the one kept for the same
+    /// address of another record, then with the time it was looked up, for
+    /// the caller to keep for this one too. Nothing is written here, since a
+    /// write may wait seconds for another's, such as a sync's.
     pub async fn find(
         &self,
         key: &Key,
         digest: &str,
         now: DateTime<Utc>,
-    ) -> Result<Option<Kept>, SqliteStoreError> {
+    ) -> Result<Option<(Kept, Option<DateTime<Utc>>)>, SqliteStoreError> {
         let tenant = self.workspace.to_string();
         let path = key.path.key();
-        let fresh =
-            |(kept, at): (Kept, DateTime<Utc>)| super::is_fresh(&kept, at, now).then_some(kept);
+        let fresh = |(kept, at): &(Kept, DateTime<Utc>)| super::is_fresh(kept, *at, now);
         let pool = self.files.pool(self.workspace).await?;
         let own: Option<DigestAndAnswer> = sqlx::query_as(
             "SELECT digest, latitude, longitude, precise, looked_up_at FROM device_positions \
@@ -136,9 +136,9 @@ impl Table {
         .map_err(fault)?;
         if let Some((found, latitude, longitude, precise, at)) = own {
             if found == digest {
-                return Ok(kept((latitude, longitude, precise, at)).and_then(fresh));
+                let own = kept((latitude, longitude, precise, at)).filter(fresh);
+                return Ok(own.map(|(kept, _)| (kept, None)));
             }
-            self.remove(key).await?;
         }
         let same: Option<Answer> = sqlx::query_as(
             "SELECT latitude, longitude, precise, looked_up_at FROM device_positions \
@@ -149,14 +149,8 @@ impl Table {
         .fetch_optional(&pool)
         .await
         .map_err(fault)?;
-        let Some((kept, at)) = same.and_then(kept) else {
-            return Ok(None);
-        };
-        if !super::is_fresh(&kept, at, now) {
-            return Ok(None);
-        }
-        self.keep(key, digest, &kept, at).await?;
-        Ok(Some(kept))
+        let same = same.and_then(kept).filter(fresh);
+        Ok(same.map(|(kept, at)| (kept, Some(at))))
     }
 
     pub async fn keep(
@@ -282,5 +276,50 @@ mod tests {
             assert!(theirs.iter().all(|table| ours.contains(table)));
             assert!(ours.contains(&"device_positions"));
         }
+    }
+
+    /// Someone else, such as a sync, may write for seconds: what is known is
+    /// answered meanwhile, also for another record at the same address.
+    #[tokio::test]
+    async fn what_is_known_is_answered_while_another_writes() {
+        let directory = tempfile::tempdir().expect("directory");
+        let files = SqliteTenantDatabases::new(directory.path(), &file_migrations());
+        let files = std::sync::Arc::new(files);
+        let workspace = Uuid::now_v7();
+        let table = Table::new(workspace, files.clone());
+        let key = |record: &str| Key {
+            object: "acme.rounds:stop".into(),
+            record: record.into(),
+            path: AddressPath::own("site"),
+        };
+        let at = Utc::now();
+        let place = Kept::At {
+            latitude: 1.0,
+            longitude: 2.0,
+            precise: true,
+        };
+        table
+            .keep(&key("one"), "here", &place, at)
+            .await
+            .expect("kept");
+
+        let write = files.begin(workspace).await.expect("write");
+        let started = std::time::Instant::now();
+        let own = table.find(&key("one"), "here", at).await.expect("read");
+        assert_eq!(own, Some((place, None)));
+        let (found, looked_up) = table
+            .find(&key("two"), "here", at)
+            .await
+            .expect("read")
+            .expect("known");
+        assert_eq!(found, place);
+        assert!(looked_up.is_some());
+        // An address that changed has no answer yet.
+        let moved = table.find(&key("one"), "there", at).await.expect("read");
+        assert_eq!(moved, None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        drop(write);
+        assert_eq!(table.rows().await.expect("read").len(), 1);
+        files.close_all().await;
     }
 }

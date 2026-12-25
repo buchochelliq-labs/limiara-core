@@ -139,7 +139,7 @@ describe('validation issues in the member’s language', () => {
     ]} /></LanguageProvider>));
     for (let index = 0; index < 400 && !container.textContent?.includes('Introduza'); index += 1) await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
     expect(container.textContent).toContain('custom:phone: Introduza um número de telefone que exista no respetivo país');
-    expect(container.textContent).toContain('custom:email: Introduza um endereço de email como nome@exemplo.com.');
+    expect(container.textContent).toContain('custom:email: Introduza um endereço de e-mail como nome@exemplo.com.');
     expect(container.textContent).toContain('record: A regra falhou');
   });
 });

@@ -864,6 +864,16 @@ impl ObjectService {
                 if !tx.update_record(&record, existing.version).await? {
                     return Err(ObjectError::VersionConflict);
                 }
+                // An import brings no files, so those the record held wait
+                // to be erased as after any other change (ADR 0055 §5).
+                self.settle_files(
+                    tx,
+                    object,
+                    &existing.values,
+                    &record.values,
+                    self.stamp_time(),
+                )
+                .await?;
                 match (existing.deleted_at, record.deleted_at) {
                     (None, Some(_)) => ChangeKind::Deleted,
                     (Some(_), None) => ChangeKind::Undeleted,
@@ -922,7 +932,7 @@ impl ObjectService {
             })
             .collect();
         if !activity.is_empty() {
-            tx.append_activity(&activity).await?;
+            tx.append_activity(&activity, None).await?;
         }
         let history: Vec<HistoryEntry> = imported_history
             .into_iter()
@@ -938,6 +948,7 @@ impl ObjectService {
                 changed_by: entry.changed_by,
                 correlation_id: Some(context.correlation_id),
                 source: Some(crate::MutationSource::system()),
+                version: entry.version,
             })
             .collect();
         if !history.is_empty() {

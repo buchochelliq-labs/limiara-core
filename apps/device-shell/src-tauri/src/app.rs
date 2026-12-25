@@ -490,12 +490,15 @@ impl crate::address::AddressSource for PhonePlaces {
         "Apple Maps"
     }
 
-    fn suggest(&self, text: &str) -> Result<Vec<device_places::Suggestion>, String> {
-        self.0.suggest(text).map_err(|error| error.0)
+    fn suggest(
+        &self,
+        text: &str,
+    ) -> Result<Vec<device_places::Suggestion>, device_places::PlacesError> {
+        self.0.suggest(text)
     }
 
-    fn find(&self, text: &str) -> Result<Option<device_places::Place>, String> {
-        self.0.find(text).map_err(|error| error.0)
+    fn find(&self, text: &str) -> Result<Option<device_places::Place>, device_places::PlacesError> {
+        self.0.find(text)
     }
 }
 

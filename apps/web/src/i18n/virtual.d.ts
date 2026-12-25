@@ -12,6 +12,8 @@ declare module 'virtual:limiara-locales' {
   export const selectable: readonly string[];
   /** The selectable languages offered before their review (ADR 0042 §10), which Settings marks as previews. */
   export const preview: readonly string[];
+  /** The first day of the week of each language that states one, as `Intl` counts it: 1 is Monday, 7 Sunday. */
+  export const firstDays: Readonly<Record<string, number>>;
   /** A fixed map from each language to the import of its chunk. */
   export const loaders: Readonly<Record<string, () => Promise<{default: CompiledMessages}>>>;
 }
