@@ -804,7 +804,8 @@ Where capture differs from the text above, or settles what it left open:
   request that asked for it goes on without its page, and cannot know whether
   anybody hears its answer. So the app notes every lost photo under an id of its
   own, and the answer has the same id. A page that shows the answer says so by
-  that id; with no page left, the notice on every page tells of it.
+  that id; with no page left, the notice on every page tells of it. While the
+  app cannot hear that, as behind a lock, the page says it again at each look.
 - **The notice stays until the member hides it,** also when the app was closed
   (As decided, 11). It says what it was, when, why, and has a way to the
   record. The workspace's own sealed database keeps for each, in
@@ -819,13 +820,19 @@ Where capture differs from the text above, or settles what it left open:
   written at the unlock or the next opening. If iOS ends the app before that,
   nobody is told of that one: the photo and the word of it are both lost. The
   same holds for an image still waiting to be saved. A restored backup has the
-  notices it was made with, so one that was hidden since can come back.
+  notices it was made with, so one that was hidden since can come back. They
+  leave the phone in no other way: the readable export has none, a workspace on
+  the phone does not sync, and no assistant reaches it.
+- **A signature refused after its page has gone is not told of yet,** as when iOS
+  ends the web view during the save: the request goes on without the page and
+  takes its answer for heard. That is on the roadmap. One that waited and was
+  refused later is told of.
 - **A camera that a restriction turns off,** such as Screen Time, has a reason
   and words of its own, since Settings has nothing to allow then.
 - **Leaving a signature that was begun asks first** (As decided, 10): the way
   back, Back, a swipe back and Escape alike, when there is a stroke or a name
   that is not saved. "Keep signing" has the focus. Under the cover of a locked
-  phone nothing is asked.
+  phone nothing can be asked, so the signature stays and Back does nothing.
 - **Back leaves the photo or the space to sign, and never the record,** also the
   second time, when the first one had to stay for a caption that was not saved.
 - **A signature carries the version of the record that was on the screen**
