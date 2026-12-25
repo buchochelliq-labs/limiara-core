@@ -15,7 +15,10 @@ final class AppearanceUITests: XCTestCase {
     func testChangingTheAppearanceLeavesTheAppDrawn() {
         app.launch()
         // Once a keyboard has shown, iOS keeps a clear window over the app:
-        // the one that hid everything when it was painted.
+        // the one that hid everything when it was painted. The keyboard itself
+        // is not asserted, since none shows while the Mac's own is connected.
+        // The test then relies on that window all the same: being driven by a
+        // UI test was seen to bring it without any typing.
         let address = app.textFields.firstMatch
         need(address, "Workspace address")
         press(address)
@@ -26,31 +29,39 @@ final class AppearanceUITests: XCTestCase {
         tap("Open navigation", until: named("Settings"))
         // By how it starts: a link in Settings reads its description too.
         tap("Settings", until: starting("Appearance"))
-        scroll(to: starting("Appearance"))
+        scroll(to: starting("Appearance"), "Appearance")
         press(starting("Appearance"))
         need(named("Dark"), "Dark")
         for (mode, dark) in [("Dark", true), ("Light", false), ("Dark", true)] {
-            scroll(to: named(mode))
+            scroll(to: named(mode), mode)
             press(named(mode))
             mustBeDrawn("Settings, after choosing \(mode)", dark: dark)
             keepPicture("after choosing \(mode)")
         }
+        // The window behind the page changes a little after the page does.
+        pause(3)
+        mustBeDrawn("Settings, a while after the last change", dark: true)
     }
 
     // MARK: - What the screen shows
 
-    /// Waits until something is drawn, on a dark or a light ground if asked.
+    /// Waits until the app is in front and something is drawn, on a dark or a
+    /// light ground if asked.
     private func mustBeDrawn(_ what: String, dark: Bool?) {
         for _ in 0..<60 {
-            if let ground = Self.ground(XCUIScreen.main.screenshot().image), dark == nil || ground.dark == dark { return }
+            if app.state == .runningForeground, let ground = Self.groundIsDark(XCUIScreen.main.screenshot().image),
+                dark == nil || ground == dark
+            { return }
             pause(0.5)
         }
-        fail("\(what) is there, and the screen is blank or not in its colours")
+        if app.state != .runningForeground { fail("\(what): the app is no longer in front") }
+        fail("\(what): the screen is blank or not in its colours")
     }
 
-    /// The colour most of the screen has, below the status bar; nil when
-    /// fewer than one pixel in a hundred is unlike it: nothing is drawn.
-    private static func ground(_ picture: UIImage) -> (dark: Bool, share: Double)? {
+    /// Whether the colour most of the screen has, below the status bar, is a
+    /// dark one; nil when fewer than one pixel in a hundred is unlike it:
+    /// nothing is drawn.
+    private static func groundIsDark(_ picture: UIImage) -> Bool? {
         let (width, height) = (100, 200)
         guard let image = picture.cgImage,
             let canvas = CGContext(
@@ -71,7 +82,7 @@ final class AppearanceUITests: XCTestCase {
         let all = counts.values.reduce(0, +)
         guard let most = counts.max(by: { $0.value < $1.value }), all - most.value > all / 100 else { return nil }
         let light = (most.key >> 8) + (most.key >> 4 & 15) + (most.key & 15)
-        return (light < 22, Double(most.value) / Double(all))
+        return light < 22
     }
 
     // MARK: - Finding and tapping, by the names VoiceOver reads
@@ -101,8 +112,8 @@ final class AppearanceUITests: XCTestCase {
 
     /// Drags the page until `found` is in the middle of the screen, clear of
     /// the bars at its top and bottom.
-    private func scroll(to found: XCUIElement) {
-        need(found, found.description)
+    private func scroll(to found: XCUIElement, _ name: String) {
+        need(found, name)
         let window = app.frame
         for _ in 0..<12 {
             let missing = window.midY - found.frame.midY

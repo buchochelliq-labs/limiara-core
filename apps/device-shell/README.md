@@ -80,7 +80,8 @@ cargo tauri ios dev      # or: cargo tauri ios build --debug --target aarch64-si
 `bash scripts/test-device-ios.sh` builds the device crates for iPhone and the
 simulator, runs the object engine's conformance suite and the
 `platform-device` tests inside an iOS Simulator, then packages, installs and
-launches the app there. The `ios` workflow runs it on a macOS runner when
+launches the app there. Last, the UI tests in `ui-tests/` drive the app's
+screens by the names VoiceOver reads and look at what is drawn. The `ios` workflow runs it on a macOS runner when
 the device code changes.
 
 The same job measures a local workspace (ADR 0024, "Standalone
