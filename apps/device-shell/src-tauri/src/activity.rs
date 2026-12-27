@@ -517,6 +517,19 @@ mod tests {
                 assert!(!source.contains(shared), "{shared}");
             }
         }
+        // An arrival is drawn only until it has passed, by the stale date and
+        // by the clock, and nothing else reads it to draw it.
+        let coming = extension
+            .split("private func comingArrival(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("the one place that says so");
+        for needed in ["!pastStaleDate(context)", "arrival.at > Date()"] {
+            assert!(coming.contains(needed), "{needed}");
+        }
+        assert_eq!(coming.matches("context.state.arrival").count(), 1);
+        assert_eq!(extension.matches("context.state.arrival").count(), 2);
+        assert!(extension.contains("context.state.arrival == nil && pastStaleDate(context)"));
         // Every request for an activity is made without a push type.
         assert_eq!(
             plugin.matches(".request(").count(),

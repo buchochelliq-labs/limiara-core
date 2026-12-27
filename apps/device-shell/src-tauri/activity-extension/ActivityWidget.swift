@@ -45,11 +45,15 @@ private func isStale(_ context: ActivityViewContext<ProgressActivityAttributes>)
     context.state.arrival == nil && pastStaleDate(context)
 }
 
-/// About when the member arrives, until that has passed.
+/// About when the member arrives, until that has passed: by the stale date,
+/// and by the clock whenever this is drawn.
 private func comingArrival(
     _ context: ActivityViewContext<ProgressActivityAttributes>
 ) -> ProgressActivityAttributes.Arrival? {
-    pastStaleDate(context) ? nil : context.state.arrival
+    guard !pastStaleDate(context), let arrival = context.state.arrival, arrival.at > Date() else {
+        return nil
+    }
+    return arrival
 }
 
 /// The arrival's words with the time in them, as the phone's clock is set.
