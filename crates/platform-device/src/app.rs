@@ -1781,10 +1781,17 @@ impl Controller {
         if local.is_some() || self.phase() != Phase::SignedOut {
             return;
         }
-        if self.finish_wiping().await {
-            return;
+        // Read once: a wipe left unfinished is finished before the session
+        // it belongs to is used. Without a session to go by, nothing opens
+        // and the marks stay for the next launch.
+        let stored = self.services.vault.load().await;
+        if let Ok(stored) = &stored {
+            let session = stored.as_ref().map(|stored| stored.profile.workspace.id);
+            if self.finish_wiping(session).await {
+                return;
+            }
         }
-        match self.services.vault.load().await {
+        match stored {
             Ok(Some(stored)) => {
                 let files = device_databases(&self.directory, self.services.keys.clone());
                 if let Err(notice) = self.activate(stored, files, None).await {
@@ -1862,18 +1869,9 @@ impl Controller {
     /// Finishes the wipes the app ended in the middle of, before anything
     /// opens the workspace again, empty. Answers whether the stored session
     /// was one of theirs.
-    async fn finish_wiping(&self) -> bool {
-        let unfinished = self.wiping.all();
-        if unfinished.is_empty() {
-            return false;
-        }
-        let session = match self.services.vault.load().await {
-            Ok(session) => session.map(|stored| stored.profile.workspace.id),
-            // Said by the launch, which reads it next.
-            Err(_) => return false,
-        };
+    async fn finish_wiping(&self, session: Option<Uuid>) -> bool {
         let mut signed_out = false;
-        for id in unfinished {
+        for id in self.wiping.all() {
             let files = device_databases(&self.directory, self.services.keys.clone());
             let theirs = session == Some(id);
             self.delete_replica(&files, id, theirs).await;
