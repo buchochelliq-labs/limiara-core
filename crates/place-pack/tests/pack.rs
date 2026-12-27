@@ -417,6 +417,22 @@ fn a_street_has_its_doors_and_their_postcodes() {
     let twelve = doors("12");
     assert_eq!(twelve[0], ("12".into(), "1000-004".into()));
     assert_eq!(twelve[1], ("12".into(), "1000-300".into()));
+    let shared = |street, text| -> Vec<(String, bool)> {
+        let found = pack.doors(street, text, ALL).expect("doors");
+        let rows = found.rows.into_iter();
+        rows.map(|door| (door.number, door.shared)).collect()
+    };
+    let door = |number: &str, shared| (number.to_owned(), shared);
+    assert_eq!(
+        shared(olmo, "12"),
+        [
+            door("12", true),
+            door("12", true),
+            door("12 A", false),
+            door("12 B", false),
+            door("120", false),
+        ]
+    );
     for typed in ["12a", "12 A", " 12-a"] {
         assert_eq!(numbers(typed), ["12 A"], "{typed}");
     }
@@ -462,6 +478,31 @@ fn an_area_has_the_postcodes_of_what_has_no_street() {
     let long = "1".repeat(MOST_TEXT + 1);
     let street = a_street(&pack, "olmo");
     assert_eq!(pack.doors(street, &long, ALL), Err(PackError::TextTooLong));
+}
+
+/// Two areas of one town have a street of one name: a number of both, with
+/// two postcodes, is certain in neither.
+#[test]
+fn a_door_is_shared_with_the_same_street_of_another_area() {
+    let mut draft = numbered();
+    let mut other = street("Rua de Dr. Olmo", "1000");
+    other.postcodes = vec![doors(1_000_555, &["2"]), doors(1_000_300, &["10"])];
+    draft.areas[0].streets.push(other);
+    let pack = Pack::read(&write(&draft).expect("written")).expect("read");
+    let beach = pack
+        .areas(id(&pack, "Oldport"), "beach", ALL)
+        .expect("areas");
+    let scope = Scope::Area(beach.rows[0].id);
+    let olmo = pack.streets(scope, "olmo", ALL).expect("streets").rows[0].id;
+    let found = pack.doors(olmo, "", ALL).expect("doors");
+    let shared: Vec<&str> = found
+        .rows
+        .iter()
+        .filter(|door| door.shared)
+        .map(|door| door.number.as_str())
+        .collect();
+    // Number 10 is on both under one postcode, which is certain.
+    assert_eq!(shared, ["2", "12", "12"]);
 }
 
 /// A pack of the first version answers that it has none.
@@ -667,6 +708,44 @@ fn a_damaged_file_never_panics() {
         }
         assert!(refused > bytes.len());
     }
+}
+
+/// The second version's own tables, each with one thing wrong.
+#[test]
+fn a_table_that_does_not_fit_the_others_is_refused() {
+    let bytes = write(&numbered()).expect("written");
+    let number = |at: usize| {
+        let four = bytes[at..at + 4].try_into().expect("four");
+        u32::from_le_bytes(four) as usize
+    };
+    // From the end: the numbers, then for three areas where each ends, three
+    // suffixes, and two known names.
+    let sum = (0..bytes.len() - 45).find(|at| {
+        [number(*at), number(at + 4), number(at + 8)] == [4, 2, 3]
+            && at + 20 + 4 * 8 + 4 * 3 + 8 * 2 + 4 * 3 + 4 * 3 + number(at + 12) == bytes.len()
+    });
+    let details = number(sum.expect("the counts") + 12);
+    let ends = bytes.len() - details - 12;
+    let (suffixes, known) = (ends - 12, ends - 12 - 16);
+    let damaged = |change: &dyn Fn(&mut Vec<u8>)| {
+        let mut bytes = bytes.clone();
+        change(&mut bytes);
+        Pack::read(&bytes).err()
+    };
+    let wrong = |what| Some(PackError::Damaged(what));
+    let put = |at: usize, n: u8| move |bytes: &mut Vec<u8>| bytes[at] = n;
+    assert_eq!(damaged(&put(known, 3)), wrong("an area is missing"));
+    let turned = |bytes: &mut Vec<u8>| bytes[known..known + 16].rotate_left(8);
+    assert_eq!(damaged(&turned), wrong("the known names are out of order"));
+    let none = |at: usize| move |bytes: &mut Vec<u8>| bytes[at..at + 4].fill(0);
+    assert_eq!(damaged(&none(known + 4)), wrong("a name is empty"));
+    assert_eq!(damaged(&none(suffixes)), wrong("a name is empty"));
+    // The first area takes the start of the second one's numbers.
+    let first = bytes[ends];
+    assert_eq!(
+        damaged(&put(ends, first + 1)),
+        wrong("a number belongs to no street")
+    );
 }
 
 /// Counts that promise more than the file has are refused before anything is

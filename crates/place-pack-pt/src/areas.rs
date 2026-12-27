@@ -6,7 +6,7 @@ use crate::limits::Parish;
 use crate::names::{is_broken, is_in, plain};
 use crate::{Report, Row, Texts};
 use place_pack::fold;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub(crate) struct Area {
     /// Its place in the limits.
@@ -35,7 +35,11 @@ impl Areas {
         report: &mut Report,
     ) -> Self {
         let localities = localities(texts, rows);
-        let locality = |row: &Row| localities.get(&row.locality).map_or("", String::as_str);
+        let locality = |row: &Row| {
+            localities
+                .get(&row.locality)
+                .map_or("", |own| own.name.as_str())
+        };
         // How many addresses of each parish are in each locality.
         let mut counts: BTreeMap<usize, BTreeMap<&str, usize>> = BTreeMap::new();
         for row in rows {
@@ -131,37 +135,96 @@ impl Areas {
     }
 }
 
-/// Each locality without accents, in capitals, and without the short form of
-/// its municipality ("ARCOZELO VNG"), which is one only if several have it.
-fn localities(texts: &Texts, rows: &[Row]) -> HashMap<u32, String> {
-    let numbers: BTreeSet<u32> = rows.iter().map(|row| row.locality).collect();
-    let names: Vec<(u32, String)> = numbers
+/// Whether each row's own locality names another municipality than the one it
+/// stands in: by its name ("LISBOA"), or by the short form after it, which
+/// is that of the municipality most of its addresses are in.
+///
+/// Villages have the names of far municipalities too. One is meant only where
+/// it has addresses under the same first half of the postcode.
+pub(crate) fn elsewhere(parishes: &[Parish], rows: &[Row], texts: &Texts) -> Vec<bool> {
+    let municipality = |row: &Row| {
+        let parish = parishes.get(row.parish as usize);
+        parish.map_or("", Parish::municipality_code)
+    };
+    let mut by_name: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    for parish in parishes {
+        let own = by_name.entry(plain(&parish.municipality)).or_default();
+        own.insert(parish.municipality_code());
+    }
+    let localities = localities(texts, rows);
+    let mut votes: HashMap<&str, BTreeMap<&str, usize>> = HashMap::new();
+    let mut halves: HashSet<(&str, u32)> = HashSet::new();
+    for row in rows {
+        halves.insert((municipality(row), row.postcode / 1000));
+        if let Some(own) = localities.get(&row.locality).filter(|l| !l.code.is_empty()) {
+            let own = votes.entry(&own.code).or_default();
+            *own.entry(municipality(row)).or_default() += 1;
+        }
+    }
+    let by_code: HashMap<&str, &str> = votes
         .into_iter()
-        .map(|n| {
-            let name = Some(texts.text(n)).filter(|name| !is_broken(name));
-            let words = name.unwrap_or_default();
-            let words: Vec<String> = words.split_whitespace().map(plain).collect();
-            (n, words.join(" "))
+        .filter_map(|(code, own)| {
+            let most = own.into_iter().max_by_key(|(town, n)| (*n, *town))?;
+            Some((code, most.0))
         })
         .collect();
+    rows.iter()
+        .map(|row| {
+            let here = municipality(row);
+            let Some(own) = localities.get(&row.locality) else {
+                return false;
+            };
+            let named: Vec<&str> = match by_code.get(own.code.as_str()) {
+                Some(town) => vec![town],
+                None => by_name
+                    .get(&own.name)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .collect(),
+            };
+            let half = row.postcode / 1000;
+            !named.contains(&here) && named.iter().any(|town| halves.contains(&(*town, half)))
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct Locality {
+    name: String,
+    /// The short form of its municipality, when it has one.
+    code: String,
+}
+
+/// Each locality without accents, in capitals, and without the short form of
+/// its municipality ("ARCOZELO VNG"), which is one only if several have it.
+fn localities(texts: &Texts, rows: &[Row]) -> HashMap<u32, Locality> {
+    let numbers: BTreeSet<u32> = rows.iter().map(|row| row.locality).collect();
+    let numbers: Vec<u32> = numbers.into_iter().collect();
     fn split(name: &str) -> Option<(&str, &str)> {
-        let (name, code) = name.rsplit_once(' ')?;
+        let (name, code) = name.trim().rsplit_once(' ')?;
+        // As it is written: "DÃO" is a river.
         let letters = code.len() == 3 && code.bytes().all(|b| b.is_ascii_uppercase());
         (letters && !is_in(facts::NOT_CODES, code)).then_some((name, code))
     }
     let mut codes: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for (name, code) in names.iter().filter_map(|(_, name)| split(name)) {
+    for (name, code) in numbers.iter().filter_map(|n| split(texts.text(*n))) {
         codes.entry(code).or_default().insert(name);
     }
-    names
+    numbers
         .iter()
-        .map(|(n, name)| {
-            let without = split(name)
-                .filter(|(_, code)| codes.get(code).is_some_and(|names| names.len() >= 3));
-            (
-                *n,
-                without.map_or(name.as_str(), |(name, _)| name).to_owned(),
-            )
+        .map(|n| {
+            let whole = Some(texts.text(*n)).filter(|name| !is_broken(name));
+            let whole = whole.unwrap_or_default();
+            let (name, code) = split(whole)
+                .filter(|(_, code)| codes.get(code).is_some_and(|names| names.len() >= 3))
+                .unwrap_or((whole, ""));
+            let words: Vec<String> = name.split_whitespace().map(plain).collect();
+            let locality = Locality {
+                name: words.join(" "),
+                code: code.to_owned(),
+            };
+            (*n, locality)
         })
         .collect()
 }

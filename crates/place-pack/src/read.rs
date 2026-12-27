@@ -148,6 +148,9 @@ pub struct Door {
     /// As people write it: `12`, `12 A`.
     pub number: String,
     pub postcode: String,
+    /// The same number has another postcode too, on this street or on one of
+    /// its name in another area of the town: this one is not certain.
+    pub shared: bool,
 }
 
 /// Which part of a list to answer. At most [`MOST_ROWS`] rows.
@@ -435,6 +438,10 @@ impl Pack {
                 for n in words.iter().chain(&official).chain(&suffixes) {
                     text(*n)?;
                 }
+                // Text 0 is the empty one.
+                if known.iter().any(|row| row.1 == 0) || suffixes.contains(&0) {
+                    return Err(PackError::Damaged("a name is empty"));
+                }
                 for (area, name) in &known {
                     text(*name)?;
                     if size(*area)? >= areas.len() {
@@ -622,9 +629,7 @@ impl Pack {
         let mut found = Vec::new();
         for (code, doors) in self.details_of_street(street)? {
             for (digits, suffix) in doors {
-                let suffix = suffix
-                    .and_then(|n| self.more.suffixes.get(n as usize))
-                    .map_or("", |n| self.text(*n));
+                let suffix = self.suffix(suffix);
                 let fits =
                     wanted.is_empty() || plain(&format!("{digits}{suffix}")).starts_with(&wanted);
                 if fits {
@@ -633,8 +638,19 @@ impl Pack {
             }
         }
         found.sort_unstable();
+        let mut codes: BTreeMap<(u32, &str), BTreeSet<u32>> = BTreeMap::new();
+        for namesake in self.namesakes(street)? {
+            for (code, doors) in self.details_of_street(namesake)? {
+                for (digits, suffix) in doors {
+                    let own = codes.entry((digits, self.suffix(suffix))).or_default();
+                    own.insert(code);
+                }
+            }
+        }
         Ok(paged(&found, page, |(digits, suffix, code)| {
+            let codes = codes.get(&(*digits, *suffix));
             Some(Door {
+                shared: codes.is_some_and(|codes| codes.len() > 1),
                 number: match suffix.is_empty() {
                     true => digits.to_string(),
                     false => format!("{digits} {suffix}"),
@@ -642,6 +658,25 @@ impl Pack {
                 postcode: self.more.pattern.written(*code),
             })
         }))
+    }
+
+    fn suffix(&self, n: Option<u32>) -> &str {
+        n.and_then(|n| self.more.suffixes.get(n as usize))
+            .map_or("", |n| self.text(*n))
+    }
+
+    /// Every street of this one's name in its town, itself too.
+    fn namesakes(&self, street: StreetId) -> Result<Vec<StreetId>, PackError> {
+        let at = street.0 as usize;
+        let name = |street: usize| self.street_names.get(street).map(|n| n & !OUTSIDE);
+        let own = self.areas.partition_point(|a| a.streets.end <= at);
+        let place = self.areas.get(own).ok_or(PackError::NoSuchStreet)?.place;
+        let areas = self.areas.iter().filter(|area| area.place == place);
+        Ok(areas
+            .flat_map(|area| area.streets.clone())
+            .filter(|street| name(*street) == name(at))
+            .filter_map(|street| u32::try_from(street).ok().map(StreetId))
+            .collect())
     }
 
     /// The best other name of an area for what is wanted.

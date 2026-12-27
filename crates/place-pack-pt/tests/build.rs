@@ -46,6 +46,14 @@ fn addresses() -> Vec<Address> {
         "OLMEDA",
     );
     add(0.0, "AV DR S PEDRO VII", &["8"], 9900004, "OLMEDA");
+    // As many as make a street, all with a house's name after it.
+    add(
+        0.0,
+        "R LIMA VIVENDA LUA",
+        &["1", "2", "3", "4"],
+        9900004,
+        "OLMEDA",
+    );
     add(0.0, "LG CORAÇÃO", &["1", "2"], 9900004, "OLMEDA");
     add(0.0, "TV CORAÇÃO", &["1"], 9900004, "OLMEDA");
     add(0.0, "BC CORACAO", &["1"], 9900004, "OLMEDA");
@@ -58,6 +66,9 @@ fn addresses() -> Vec<Address> {
     let many: Vec<&str> = many.iter().map(String::as_str).collect();
     add(2000.0, "R MAR", &many, 9910001, "PRAIAL ODA");
     add(2000.0, "R MAR", &many[..30], 9920001, "SANTA OLAIA");
+    // One postcode is on both sides, mostly on one.
+    add(2000.0, "R MAR", &["50"], 9910001, "SANTA OLAIA");
+    add(2000.0, "R SAL", &["1"], 9910001, "PRAYAL");
     add(2000.0, "R SOL", &["1"], 9920001, "STA OLAYA");
     // The town's short form ends other localities too, so it is one.
     add(0.0, "R FLORES", &["3"], 9900001, "CABO ODA");
@@ -161,6 +172,8 @@ fn names_are_read_and_never_completed() {
         // An accent that most records of the word have.
         "Beco Coração",
         "Rua Olho d'Agua",
+        // Without the house's name.
+        "Rua Lima",
     ] {
         assert!(all.iter().any(|own| own == name), "{name}: {all:?}");
     }
@@ -202,6 +215,26 @@ fn addresses_from_everywhere_at_one_point_are_left_out() {
         address.locality = "VILA ALVA".into();
     }
     assert_eq!(build(all).1.not_placed, 0);
+}
+
+/// An address is never given a town that its source does not say.
+#[test]
+fn an_address_that_names_another_town_is_left_out() {
+    let mut all = addresses();
+    // It stands in Vila Alva, and says Olmeda, by name and by short form.
+    all.push(address(6000.0, "R LONGE", "1", 9_900_001, "OLMEDA"));
+    all.push(address(6000.0, "R LONGE", "1", 9_900_001, "CABO ODA"));
+    let (bytes, report) = build(all);
+    assert_eq!(report.other_town, 2);
+    assert_eq!(bytes, build(addresses()).0);
+    // A village of the same name, under a postcode of its own, is itself.
+    let mut all = addresses();
+    all.push(address(6000.0, "R PERTO", "1", 9_940_001, "OLMEDA"));
+    let (bytes, report) = build(all);
+    assert_eq!(report.other_town, 0);
+    let pack = Pack::read(&bytes).expect("read");
+    let alva = town(&pack, "vila alva", "Distrito Um");
+    assert_eq!(names(&pack, alva, "perto"), ["Rua Perto"]);
 }
 
 /// Some records have a byte of another alphabet where a letter was.
@@ -274,6 +307,8 @@ fn a_merged_parish_is_the_old_ones_where_the_source_tells() {
     // The slip went where its postcode is.
     let olaia = town(&pack, "santa olaia", "Olmeda");
     assert_eq!(names(&pack, olaia, ""), ["Rua Mar", "Rua Sol"]);
+    let praial = town(&pack, "praial", "Olmeda");
+    assert_eq!(names(&pack, praial, ""), ["Rua Mar", "Rua Sal"]);
     // The other is found by each old name, and by the localities in it.
     for (text, by) in [
         ("serro", "Serro"),

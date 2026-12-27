@@ -59,6 +59,9 @@ pub struct Report {
     pub no_parish: usize,
     /// At a point where the source puts what it could not place.
     pub not_placed: usize,
+    /// Naming another municipality than the one they stand in: no address
+    /// is given a town that its source does not say.
+    pub other_town: usize,
     pub towns: usize,
     pub areas: usize,
     pub merged_split: usize,
@@ -219,6 +222,10 @@ impl<'a> Builder<'a> {
             return Err(BuildError::Empty);
         }
         let parishes = &self.limits.parishes;
+        let mut elsewhere = areas::elsewhere(parishes, &self.rows, &self.texts).into_iter();
+        let before = self.rows.len();
+        self.rows.retain(|_| !elsewhere.next().unwrap_or_default());
+        self.report.other_town = before - self.rows.len();
         let areas = Areas::of(parishes, &self.rows, &self.texts, &mut self.report);
         let made = streets::of(&areas, parishes, &self.rows, &self.texts, &mut self.report);
         let (towns, areas) = draft(&areas, made, self.limits);

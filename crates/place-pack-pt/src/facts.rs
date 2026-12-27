@@ -277,6 +277,6 @@ pub const PARTICLES: &str = "DE DA DO DOS DAS E";
 
 /// Endings of three letters that are words and not the short form of a
 /// municipality that the source writes after some localities.
-pub const NOT_CODES: &str = "RIO VER SUL MAR REI PAZ";
+pub const NOT_CODES: &str = "RIO VER SUL MAR REI PAZ BOA COA MOU";
 /// How the official name of a merged parish starts.
 pub const MERGED: &str = "União d";

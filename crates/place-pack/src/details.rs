@@ -217,3 +217,54 @@ impl<'a> Run<'a> {
         Ok(street)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One area with one street, whose postcodes are below 100, in a pack
+    /// with one suffix.
+    fn street(bytes: &[u8]) -> Result<Read, PackError> {
+        let (mut run, _) = Run::new(bytes, 100, 1)?;
+        run.street()
+    }
+
+    #[test]
+    fn a_street_is_read_within_its_bounds() {
+        // Base 10, none alone; postcodes 10 and 15; doors 1 and 3 A; none.
+        let read = street(&[10, 0, 2, 0, 5, 2, 2, 5, 0, 0]);
+        assert_eq!(
+            read,
+            Ok(vec![(10, vec![(1, None), (3, Some(0))]), (15, vec![])])
+        );
+        for (bytes, what) in [
+            (&[10, 0, 1, 90, 0][..], "a postcode above the highest"),
+            (&[10, 0, 2, 0, 0, 0, 0], "a postcode twice"),
+            (&[10, 0, 1, 0, 1, 3, 1], "a suffix that is not there"),
+            (&[10, 0, 1, 0, 1, 3], "it ends early"),
+            (&[10, 0, 0x80, 0x80, 0x80, 0x80, 0x80, 0], "six bytes"),
+            (&[10, 0, 0xff, 0xff, 0xff, 0xff, 0x7f], "above 32 bits"),
+        ] {
+            assert_eq!(street(bytes), Err(DAMAGED), "{what}");
+        }
+        // Two distances that together are more than a door number may be.
+        let far = [0xfe, 0xff, 0xff, 0xff, 0x07];
+        let twice = [&[10, 0, 1, 0, 2][..], &far, &far].concat();
+        assert_eq!(street(&twice), Err(DAMAGED));
+    }
+
+    /// Before anything is allocated for it.
+    #[test]
+    fn a_count_is_never_more_than_the_bytes_left() {
+        let counted = |bytes: &[u8]| {
+            let (mut run, _) = Run::new(bytes, 100, 1)?;
+            run.count()
+        };
+        assert_eq!(counted(&[10, 0, 2, 0, 0]), Ok(2));
+        assert_eq!(counted(&[10, 0, 3, 0, 0]), Err(DAMAGED));
+        assert_eq!(
+            counted(&[10, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 0]),
+            Err(DAMAGED)
+        );
+    }
+}
