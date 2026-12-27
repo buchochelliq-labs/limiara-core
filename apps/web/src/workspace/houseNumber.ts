@@ -43,9 +43,9 @@ export function isInDistrict(postcode: string, {listed}: PickedStreet): boolean 
   return postcode !== '' && (district === '' || postcode.toUpperCase().startsWith(`${district} `));
 }
 
-/** Whether a postcode the maps found may be of a number on a listed street: they name that number and street, and it is where the list has it. */
+/** Whether a postcode the maps found may be of a number on a listed street: they name that number and street, it is where the list has it, and no other street there has the name. */
 export function isListedPostcode(found: FoundPlace, picked: PickedStreet, number: string): boolean {
-  return sameText(found.number, number) && isOnStreet(found.street, picked.place.street, picked.place.country) && isInDistrict(found.postcode, picked);
+  return !picked.listed?.twice && sameText(found.number, number) && isOnStreet(found.street, picked.place.street, picked.place.country) && isInDistrict(found.postcode, picked);
 }
 
 /** Two texts with the same letters and digits: "sk4 4hy" and "SK44HY". */
