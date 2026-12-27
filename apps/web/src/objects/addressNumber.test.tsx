@@ -121,7 +121,7 @@ describe('a street picked without a number', () => {
     await type('999');
     expect(button('Use 999 as typed')).toBeUndefined();
     await wait(250);
-    expect(text()).toContain('Apple Maps does not suggest number 999 on this street. Check it, or use it as typed.');
+    expect(text()).toContain('Apple Maps does not suggest number 999 on this street. Filled in with the number you typed. Check it and add the postcode before you go on.');
     expect(rows()).toEqual(['Rua de Almeida Garrett 999São João da Talha, Portugal']);
     await click('Use 999 as typed');
     expect(filled.at(-1)).toEqual({...street, line1: 'Rua Garrett 999', postcode: ''});
