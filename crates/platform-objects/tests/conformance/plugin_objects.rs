@@ -99,6 +99,14 @@ async fn listed(who: &ObjectService) -> Vec<String> {
 }
 
 pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
+    // One after the other: in a debug build either's stack frame is large,
+    // and both at once with the calls below them overflow a test's stack.
+    let report = Box::pin(tracker(store.clone(), tenant)).await;
+    Box::pin(dormant(&store, tenant)).await;
+    report
+}
+
+async fn tracker(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
     let member = Uuid::now_v7();
     let admin = service(&store, caller(tenant, member, &ADMIN_PERMISSIONS, &[]));
     let installer = service(
@@ -755,15 +763,15 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
         .await
         .expect("records are back after reinstalling");
 
-    Box::pin(dormant(&store, tenant, member, &admin)).await;
     Report {
         record_ids: vec![apollo.id, launch.id],
     }
 }
 
-/// Dormant objects wait for their plugin to wake them (ADR 0035 G11). Apart
-/// from [`run`], whose stack frame is large in a debug build.
-async fn dormant(store: &Arc<dyn ObjectStore>, tenant: Uuid, member: Uuid, admin: &ObjectService) {
+/// Dormant objects wait for their plugin to wake them (ADR 0035 G11).
+async fn dormant(store: &Arc<dyn ObjectStore>, tenant: Uuid) {
+    let member = Uuid::now_v7();
+    let admin = service(store, caller(tenant, member, &ADMIN_PERMISSIONS, &[]));
     let vault_plugin = "example.vault";
     let mut vault = fixture();
     vault.id = vault_plugin.into();
