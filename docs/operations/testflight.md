@@ -105,15 +105,18 @@ The app can offer a country's towns, areas and streets from a list inside it ([A
 This is optional. Without it a build goes on, the app has no lists, and the run's summary says **No place lists in this build**. To have them, create:
 
 1. In the private store, a GitHub repository, the file `RELEASE/FILE` as `place-lists.json` names them: today `2026-10/gb.places`.
-2. A **fine-grained personal access token** with access to that one repository and the single permission **Contents: Read-only**, with an expiry date.
-3. Two more secrets in the `testflight` environment, and nowhere else:
+2. A **GitHub App** in the organization that owns the store: no webhook, the single repository permission **Contents: Read-only**, and **Only on this account**. Generate a private key for it, and install it on that one repository only.
+3. Three more secrets in the `testflight` environment, and nowhere else:
 
 | Secret | Value |
 | --- | --- |
 | `PLACE_LISTS_REPOSITORY` | The store as `owner/name`. It is a secret so that no log shows it. |
-| `PLACE_LISTS_TOKEN` | The token. |
+| `PLACE_LISTS_APP_ID` | The app's **Client ID**. |
+| `PLACE_LISTS_APP_KEY` | The whole text of the private key's `.pem` file, with its first and last lines. |
 
-With only one of the two, with a token that has expired, or with a file that is not the one named, the run fails. After the build the workflow checks that the lists are in the app, and the summary names them. When the token expires, create another and replace the secret.
+Each run gets its own token from the app. It reads that one repository and stops working after an hour at most. Delete the `.pem` file once the secret is saved. To replace the key, generate another, replace the secret, then delete the old key in the app's settings.
+
+With only some of the three, with an app that is not installed on the store, or with a file that is not the one named, the run fails. After the build the workflow checks that the lists are in the app, and the summary names them.
 
 To build an app with the lists on your own computer, put the files in a folder and give its full path: `TAURI_PLACE_LISTS=/path/to/folder cargo tauri ios build`.
 
