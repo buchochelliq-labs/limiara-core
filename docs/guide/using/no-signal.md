@@ -10,7 +10,8 @@ dictation, reminders and the recycle bin.
 
 These need a connection:
 
-- address suggestions, so type the address yourself;
+- address suggestions. In Great Britain you can still pick the town, area and street.
+  Elsewhere, type the address yourself;
 - the picture of the map; the list under it still works;
 - directions in your maps app;
 - sending a text message;

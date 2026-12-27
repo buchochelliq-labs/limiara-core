@@ -29,6 +29,12 @@ Check the date as well as the time.
 Type the address in the boxes. Check your signal, and **Address lookup** in
 **Settings**.
 
+**My town, area or street is not in the list**
+
+Tap **Search the maps**, or type the address in the boxes. The list is for Great Britain
+only. It appears when your **Time zone** in **Settings**, or your iPhone's **Region**, is
+the United Kingdom.
+
 **The suggestions are in another country**
 
 Go to **Settings**, then **Time zone**, and choose where you work. For the Azores,

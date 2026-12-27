@@ -261,6 +261,45 @@ serves it to its own web view only, and plugins cannot reach it.
   `address_lookup.too_fast`, `address_lookup.daily_limit` and
   `address_lookup.failed` (`502`, the provider did not answer).
 
+### Place lists on a device
+
+An app may carry a country's list of places, to find an address step by step
+([ADR 0046](../adr/0046-guided-create.md) §4.5). The list is on the device, so
+nothing here is sent, paced, capped or counted, and it works offline and with
+lookup turned off.
+
+- `GET /api/device/address-lookup` also answers `lists`: `null`, or `{"steps",
+  "credit", "statements", "licence", "minChars"}` for the list of the country in
+  use, chosen as for suggestions. `steps` is in order, from `town`, `area` and
+  `street`. `credit` stands under each list and `statements` in Settings. It is there
+  whatever `available` and `on` say.
+- `GET /api/device/address-lookup/list?step=&under=&text=&page=` answers `{"rows",
+  "total"}`, 50 rows a page: the rows of `step` under the row whose id is `under`,
+  that fit `text`. The first step needs `text`.
+- A row is `{"id", "title", "other", "line", "near", "around", "leadsTo", "place"}`.
+  `other` is the name in a second language, `line` says where it is, `near` that it
+  is outside the place asked about, and `around` that it is listed for the town
+  typed, such as a borough. `leadsTo` is the next step, or `null` for a street, whose
+  `place` is `{"street", "locality", "country", "district", "shared"}`: `district` is
+  the first part of its postcode, and `shared` says the town has another street of
+  that name.
+- **Error codes:** `address_lookup.no_list` (`404`),
+  `address_lookup.list_invalid` (`400`) and `address_lookup.list_changed`
+  (`409`): the id is from another release of the list, so the member picks again.
+- **The list is untrusted.** Its SHA-256 is checked when the app is built and when
+  the list is first opened, and one that fails is not offered.
+
+Great Britain's list is made from OS Open Names, under the Open Government Licence
+v3.0:
+
+> Contains OS data © Crown copyright and database rights 2026.
+> Contains Royal Mail data © Royal Mail copyright and database right 2026.
+> Contains National Statistics data © Crown copyright and database right 2026.
+
+To add a country, build its file with a program of its own, as
+`crates/place-pack-gb` does, and add it to
+`apps/device-shell/src-tauri/place-lists.json`.
+
 ### Adding an address engine
 
 An engine is one adapter and one entry, both in the shell's
