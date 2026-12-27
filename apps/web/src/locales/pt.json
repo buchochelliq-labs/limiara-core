@@ -656,6 +656,7 @@
   "today.widget.field.updated_by": "Última alteração por",
   "today.widget.field.created_at": "Criado",
   "today.widget.field.updated_at": "Última alteração",
+  "today.widget.field.touched_at": "Última atividade",
   "today.widget.compare_with": "Comparar com o período anterior: {period}",
   "today.widget.compare_hint": "Para comparar com o período anterior, conte registos de hoje, desta semana ou deste mês.",
   "today.widget.compare.yesterday": "ontem",

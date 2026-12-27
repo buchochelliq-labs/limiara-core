@@ -7,6 +7,7 @@
 
 import {formatValue, type FieldType, type ObjectDescription, type ObjectField} from '../objects/api';
 import {addressText, isMaskedValue} from '../objects/address';
+import type {MessageId} from '../i18n';
 import {routeObject} from '../shell/apps';
 import type {CardAction, CardBody, CardChecklist, CardCompare, CardJourney, CardMap, CardRecord} from './api';
 
@@ -14,6 +15,17 @@ import type {CardAction, CardBody, CardChecklist, CardCompare, CardJourney, Card
 const USER_FIELDS = new Set(['owner', 'created_by', 'updated_by']);
 /** Standard fields that hold a timestamp. */
 const TIME_FIELDS = new Set(['created_at', 'updated_at', 'touched_at']);
+
+/** The names of the fields every record has: the engine gives them in English. No other field's key is without its owner's prefix. */
+const standardNames: Readonly<Record<string, MessageId>> = {
+  owner: 'today.widget.field.owner', created_by: 'today.widget.field.created_by', updated_by: 'today.widget.field.updated_by',
+  created_at: 'today.widget.field.created_at', updated_at: 'today.widget.field.updated_at', touched_at: 'today.widget.field.touched_at',
+};
+
+/** The message naming a field every record has, or nothing for one an object declares. */
+export function standardFieldName(key: string): MessageId | undefined {
+  return Object.hasOwn(standardNames, key) ? standardNames[key] : undefined;
+}
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/;

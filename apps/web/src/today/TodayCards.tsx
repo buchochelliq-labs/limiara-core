@@ -17,7 +17,7 @@ import {ReportChartView} from '../objects/Reports';
 import {personalWidgetId, workspaceCardReport} from '../shell/data';
 import type {AppCardContribution} from '../shell/types';
 import {DashboardCardsError, WorkspaceCardError, type CardAction, type CardChecklist, type CardCompare, type CardJourney, type DashboardCardsClient, type WorkspaceCardFailure, type WorkspaceCardsClient} from './api';
-import {countTrend, prepareCard, type CardLookups, type ShownCard, type ShownRecord} from './format';
+import {countTrend, prepareCard, standardFieldName, type CardLookups, type ShownCard, type ShownRecord} from './format';
 import {arrangeCards, insertionIndex, layoutOf, movableCards, moveCard, moveCardTo, readCardLayout, setCardHidden, setCardSize, widgetSizes, type ArrangedCard, type CardLayout, type CardLayoutScope, type WidgetRect} from './layout';
 import {createDashboardLayoutClient, createLayoutPersistence, type DashboardLayoutClient} from './layoutStore';
 import {useAppearance} from '../themes/AppearanceProvider';
@@ -1058,8 +1058,12 @@ function RecordName({record, onNavigate}: {record: ShownRecord; onNavigate: Navi
 }
 
 function Fields({record}: {record: ShownRecord}) {
+  const t = useT();
   return <dl className="today-fields">
-    {record.fields.map(field => <div key={field.key} className="today-fields__item"><dt>{field.label}</dt><dd>{field.text}</dd></div>)}
+    {record.fields.map(field => {
+      const standard = standardFieldName(field.key);
+      return <div key={field.key} className="today-fields__item"><dt>{standard ? t(standard) : field.label}</dt><dd>{field.text}</dd></div>;
+    })}
   </dl>;
 }
 
