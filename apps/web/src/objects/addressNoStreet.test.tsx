@@ -419,6 +419,18 @@ describe.each(['en', 'pt-PT'])('a second line kept from an address in another to
     expect(status()).toContain(STILL);
   });
 
+  it('says nothing of a second line the member emptied', async () => {
+    await edit({...old, locality: 'Lone', postcode: '2000-001'});
+    await find('old', 'Oldport', 'North End');
+    await typeShown('line2', '');
+    await press(say('address_lookup.steps.no_street'));
+    expect([shown('line2'), shown('locality')]).toEqual(['', 'Oldport']);
+    expect(status()).not.toContain(STILL.slice(0, 15));
+    await press('1000-020');
+    expect([shown('line2'), shown('locality')]).toEqual(['', 'Oldport']);
+    expect(status()).not.toContain(STILL.slice(0, 15));
+  });
+
   it.each([['the town is the same', {...old, locality: 'OLDPORT'}, 'Beach'], ['there is no second line', {...old, line2: '', locality: 'Farport'}, 'North End'], ['there was no town', {line1: 'x', line2: 'Beach', country: 'PT'}, 'Beach']])('says nothing where %s', async (_, address, after) => {
     await edit(address as Record<string, string>);
     // At first no street says the town.

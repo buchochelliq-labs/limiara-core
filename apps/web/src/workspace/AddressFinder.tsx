@@ -495,7 +495,7 @@ export function AddressFinder({address: draft, onFound, areaLine, onAreaLine}: {
   const ofStreet = (postcode: string) => postcode !== '' && draftPart(draft, 'postcode') === postcode && t('address_lookup.number.street_postcode');
   // Said while it is so, for a line that may be the old address's.
   const townNow = draftPart(draft, 'locality');
-  const oldLine = stays !== null && secondLine === stays.line && townNow !== '' && !sameText(townNow, stays.town) && t('address_lookup.find.second_line', {text: secondLine});
+  const oldLine = stays !== null && secondLine !== '' && secondLine === stays.line && townNow !== '' && !sameText(townNow, stays.town) && t('address_lookup.find.second_line', {text: secondLine});
   const failed = problem === 'failed' || problem === 'unavailable';
   const list = (step: Filling['step'], suggestions: AddressSuggestion[]) => suggestions.length > 0 && <div className="address-finder__results">
     <ul className="address-finder__list" aria-label={t.accessibleName('address_lookup.find.suggestions', {provider})}>
