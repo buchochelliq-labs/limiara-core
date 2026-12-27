@@ -2070,6 +2070,8 @@
   "device.backup.error.too_new": "A newer version of the app made this backup. Update the app, then restore it.",
   "device.backup.error.key_first": "Make this workspace’s recovery key first, then back it up.",
   "device.backup.error.already_here": "This workspace is already on this device. Delete it first, then restore the backup.",
+  "device.backup.error.found": "This workspace was already on this device, but missing from the list. It is listed again, unchanged, with automatic backups and reminders off. Open it, or delete it and then restore the backup with its recovery key.",
+  "device.backup.error.files_unreadable": "The backup was not restored: this device has files of this workspace that it cannot open. They were left alone. Restore the backup on another device, and do not delete the app before you have asked for help.",
   "device.backup.error.keychain": "This device cannot keep keys in iCloud Keychain.",
   "device.backup.saved": "{what, select, backup {The backup was saved.} other {The export was saved.}}",
   "device.backup.cancelled": "Nothing was saved, and the app kept no copy.",

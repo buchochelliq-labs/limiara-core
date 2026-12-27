@@ -106,6 +106,19 @@ You do not need to restore. Tap **Open** next to it: what is on the phone is
 normally newer than the backup. To go back to an older state on purpose, see
 [Go back to an older backup](backups.md#go-back-to-an-older-backup).
 
+**"This workspace was already on this device, but missing from the list"**
+
+The app found your work and put it back in the list. The backup was not restored.
+Tap **Open** and look: this is normally what you want. Then turn on automatic
+backups and your reminders again. Delete it and restore the backup only if you want
+the older state, and only with the paper key in your hand.
+
+**"This device has files of this workspace that it cannot open"**
+
+The backup was not restored, and the app left those files alone. Restore the backup
+on another iPhone. Do not delete the app, because that deletes the files too: first
+[ask for help](../../support/index.md).
+
 **"The recovery key is wrong, or the file is not a backup"**
 
 Check each letter. If you ever made a new key, older backups need the old one.

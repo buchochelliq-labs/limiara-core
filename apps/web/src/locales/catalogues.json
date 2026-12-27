@@ -51,6 +51,8 @@
     "contacts.person.view_denied",
     "contacts.person.write_denied",
     "device.backup.error.already_here",
+    "device.backup.error.files_unreadable",
+    "device.backup.error.found",
     "device.backup.error.key_first",
     "device.backup.error.key_invalid",
     "device.backup.error.key_needed",

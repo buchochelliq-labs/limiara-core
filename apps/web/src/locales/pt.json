@@ -2070,6 +2070,8 @@
   "device.backup.error.too_new": "Esta cópia de segurança foi feita por uma versão mais recente da aplicação. Atualize a aplicação e restaure-a depois.",
   "device.backup.error.key_first": "Crie primeiro a chave de recuperação deste espaço de trabalho e faça depois a cópia de segurança.",
   "device.backup.error.already_here": "Este espaço de trabalho já está neste dispositivo. Elimine-o primeiro e restaure depois a cópia de segurança.",
+  "device.backup.error.found": "Este espaço de trabalho já estava neste dispositivo, mas não aparecia na lista. Voltou à lista, sem alterações, com as cópias de segurança automáticas e os lembretes desativados. Abra-o, ou elimine-o e restaure depois a cópia de segurança com a respetiva chave de recuperação.",
+  "device.backup.error.files_unreadable": "A cópia de segurança não foi restaurada: este dispositivo tem ficheiros deste espaço de trabalho que não consegue abrir. Não se mexeu neles. Restaure a cópia de segurança noutro dispositivo e não elimine a aplicação antes de pedir ajuda.",
   "device.backup.error.keychain": "Este dispositivo não consegue guardar chaves no Porta-chaves em iCloud.",
   "device.backup.saved": "{what, select, backup {A cópia de segurança foi guardada.} other {A exportação foi guardada.}}",
   "device.backup.cancelled": "Nada foi guardado e a aplicação não ficou com nenhuma cópia.",

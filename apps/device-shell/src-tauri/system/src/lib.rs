@@ -864,6 +864,16 @@ mod ios {
                 .map_err(failed)
         }
 
+        /// Makes `path` a directory whose new files the app can make while
+        /// the phone is locked, once it was unlocked since it started. For
+        /// files that hold nothing.
+        pub fn writable_while_locked(&self, path: &str) -> Result<(), SystemError> {
+            self.0
+                .run_mobile_plugin::<Done>("writableWhileLocked", Path { path })
+                .map(|_| ())
+                .map_err(failed)
+        }
+
         /// Offers the file at `path` through the system's export sheet,
         /// and answers once the member closes it.
         pub fn share(&self, path: &str) -> Result<Shared, SystemError> {
