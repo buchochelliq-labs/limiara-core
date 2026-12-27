@@ -55,6 +55,8 @@ pub enum Kind {
     /// An administrative area that people name as they would a town.
     District = 4,
     Other = 5,
+    /// A part of a town, listed so that its own name is found too.
+    Suburb = 6,
 }
 
 impl Kind {
@@ -66,6 +68,7 @@ impl Kind {
             3 => Self::Hamlet,
             4 => Self::District,
             5 => Self::Other,
+            6 => Self::Suburb,
             _ => return None,
         })
     }

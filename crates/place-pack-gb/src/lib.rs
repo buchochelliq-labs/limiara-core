@@ -6,7 +6,9 @@
 //! - **Towns** are every city, town, village and hamlet, and the
 //!   metropolitan and London boroughs, since people say "Stockport" for the
 //!   borough. A borough and its own town are one ("Stockport"), and London
-//!   is all of its boroughs.
+//!   is all of its boroughs. A city whose council has its name also has the
+//!   settlements that have grown into it ("Clifton" in Nottingham). Suburbs are
+//!   listed as well, so that "Brixton" is not only a village in Devon.
 //! - **Areas** are the source's places. A suburb belongs to the town that
 //!   most of the roads around it name.
 //! - **Streets** go to the nearest area of their town by distance between
@@ -52,9 +54,9 @@ pub struct Report {
     pub roads_outside: usize,
     /// Roads whose own town has no place in their borough.
     pub roads_elsewhere: usize,
-    /// Roads in a district without any place, left out.
+    /// Roads with neither a town nor a place in their district, left out.
     pub roads_dropped: usize,
-    /// Suburbs with no road near that names a town, left on their own.
+    /// Suburbs with no road around that names a town, left on their own.
     pub suburbs_alone: usize,
     /// Places no road is nearest to, left out.
     pub areas_empty: usize,
@@ -223,6 +225,14 @@ fn read(source: impl BufRead) -> Result<(Vec<Place>, Vec<Road>), BuildError> {
             });
         }
     }
+    // A settlement that has grown into another one and that no road names,
+    // such as Leith, is a suburb in all but its label.
+    let named: BTreeSet<&str> = roads.iter().map(|road| road.place.as_str()).collect();
+    for place in &mut places {
+        if place.kind == Some(Kind::Other) && !named.contains(place.id.as_str()) {
+            place.kind = None;
+        }
+    }
     places.sort_by(|a, b| a.id.cmp(&b.id));
     roads.sort_by(|a, b| a.id.cmp(&b.id));
     Ok((places, roads))
@@ -324,7 +334,8 @@ fn streets(
         if own.is_none() && !town.is_empty() {
             report.roads_elsewhere += 1;
         }
-        let nearest = own.or(nearby).and_then(|near| {
+        let own = own.or(nearby).or_else(|| by_town.get(town));
+        let nearest = own.and_then(|near| {
             near.iter()
                 .filter_map(|n| Some((apart(places.get(*n)?.point, road.point), *n)))
                 .min()
@@ -364,6 +375,29 @@ fn once(name: &str) -> &str {
     }
 }
 
+/// Whether the place's council, in either language, has its name.
+fn named_after(place: &Place) -> bool {
+    let name = facts::plain(&place.name);
+    let mut councils = place.county.split(" - ").chain([place.district.as_str()]);
+    councils.any(|council| facts::plain(council) == name)
+}
+
+/// Where a place is, in words: its borough and county, its county, or the
+/// region where its county only says its own name again.
+fn within(place: &Place) -> String {
+    let county = once(&place.county);
+    let name = facts::plain(&place.name);
+    if capital(place) {
+        county.to_owned()
+    } else if place.borough {
+        format!("{}, {county}", place.district)
+    } else if county.split(" - ").any(|own| facts::plain(own) == name) {
+        place.region.clone()
+    } else {
+        county.to_owned()
+    }
+}
+
 fn towns(
     places: &[Place],
     parents: &[usize],
@@ -376,13 +410,15 @@ fn towns(
     let mut own: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     let mut boroughs: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
     let mut whole_capital = Vec::new();
-    for ((place, parent), streets) in places.iter().zip(parents).zip(streets) {
+    let mut alone: BTreeMap<usize, usize> = BTreeMap::new();
+    for (n, ((place, parent), streets)) in places.iter().zip(parents).zip(streets).enumerate() {
         if streets.is_empty() {
             report.areas_empty += usize::from(!capital(place));
             continue;
         }
         let at = areas.len();
         own.entry(*parent).or_default().push(at);
+        alone.insert(n, at);
         if place.borough {
             let key = (place.county.as_str(), place.district.as_str());
             boroughs.entry(key).or_default().push(at);
@@ -423,34 +459,60 @@ fn towns(
             areas: own,
         });
     }
+    // The settlements the source calls "other" are the ones that a larger
+    // town has grown around, by council.
+    let mut grown: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
+    for (n, areas) in &own {
+        if let Some(place) = places.get(*n).filter(|p| p.kind == Some(Kind::Other)) {
+            let key = (place.county.as_str(), place.district.as_str());
+            grown.entry(key).or_default().extend(areas);
+        }
+    }
+    let mut rest = Vec::new();
     for (n, place) in places.iter().enumerate() {
-        let areas = if capital(place) {
+        let mut areas = if capital(place) {
             std::mem::take(&mut whole_capital)
         } else if taken.contains(&n) {
             continue;
+        } else if place.kind.is_none() {
+            alone.get(&n).map(|at| vec![*at]).unwrap_or_default()
         } else {
-            own.remove(&n).unwrap_or_default()
+            own.get(&n).cloned().unwrap_or_default()
         };
+        if matches!(place.kind, Some(Kind::City | Kind::Town)) && named_after(place) {
+            let key = (place.county.as_str(), place.district.as_str());
+            areas.extend(grown.get(&key).into_iter().flatten());
+        }
         if areas.is_empty() {
             continue;
         }
-        let county = once(&place.county);
-        let same = |county: &str| facts::plain(county) == facts::plain(&place.name);
-        let within = if capital(place) {
-            county.to_owned()
-        } else if place.borough {
-            format!("{}, {county}", place.district)
-        } else if county.split(" - ").any(same) {
-            place.region.clone()
-        } else {
-            county.to_owned()
+        let within = match parents.get(n).and_then(|parent| places.get(*parent)) {
+            Some(town) if place.kind.is_none() && !place.borough && town.id != place.id => {
+                format!("{}, {}", town.name, within(town))
+            }
+            _ => within(place),
         };
+        rest.push((place, within, areas));
+    }
+    // Two of one name in one county are told apart by their district.
+    let mut seen: BTreeMap<(&str, String), usize> = BTreeMap::new();
+    for (place, within, _) in &rest {
+        *seen.entry((&place.name, within.clone())).or_default() += 1;
+    }
+    for (place, within, areas) in rest {
+        let twice = seen
+            .get(&(place.name.as_str(), within.clone()))
+            .is_some_and(|n| *n > 1);
         towns.push(DraftTown {
             name: place.name.clone(),
             other_name: other(&place.name, &place.other_name),
-            within,
+            within: if twice && !place.borough && !place.district.is_empty() {
+                format!("{}, {within}", place.district)
+            } else {
+                within
+            },
             code: place.code.clone(),
-            kind: place.kind.unwrap_or(Kind::Other),
+            kind: place.kind.unwrap_or(Kind::Suburb),
             areas,
         });
     }

@@ -2,7 +2,7 @@
 //! from OS Open Names; the boroughs' and the capital's names are real,
 //! because the program knows them.
 
-use place_pack::{write, Pack, Page, Scope};
+use place_pack::{write, Kind, Pack, Page, Scope};
 use place_pack_gb::{build, BuildError};
 
 const ALL: Page = Page { skip: 0, rows: 200 };
@@ -76,6 +76,10 @@ fn rows() -> Vec<Row> {
         place(11, "City of Westminster", "City", 50100, 1000, WESTMINSTER),
         place(12, "Inner Green", "Suburban Area", 52000, 1000, CAMDEN),
         Row { other: "Swansea", ..place(20, "Abertawe", "City", 100, 80000, SWANSEA) },
+        place(22, "Old Harbour", "Other Settlement", 3000, 80000, SWANSEA),
+        // No road names it, so it is a suburb.
+        place(24, "Dock Side", "Other Settlement", 1500, 80000, SWANSEA),
+        place(23, "Clydach", "Town", 100, 88000, SWANSEA),
         place(21, "Newtown", "Village", 100, 95000, POWYS),
         road(101, "Moor Road", 2900, 1000, 1, STOCKPORT),
         road(102, "Moor Lane, East", 3100, 1000, 1, STOCKPORT),
@@ -91,6 +95,9 @@ fn rows() -> Vec<Row> {
         road(110, "Palace Road", 50000, 1010, 10, WESTMINSTER),
         road(111, "Garden Road", 52000, 1010, 10, CAMDEN),
         Row { other: "Bridge Road", ..road(120, "Heol y Bont", 100, 80100, 20, SWANSEA) },
+        road(122, "Quay Road", 3000, 80100, 22, SWANSEA),
+        road(124, "Dock Road", 1500, 80100, 20, SWANSEA),
+        road(123, "Mill Road", 100, 88100, 23, SWANSEA),
         road(121, "Long Road", 100, 95100, 21, POWYS),
         Row { kind: "Numbered Road", ..road(130, "A1", 1000, 1000, 1, STOCKPORT) },
         Row { kind: "Postcode", ..road(131, "ZZ1 1ZZ", 1000, 1000, 1, STOCKPORT) },
@@ -163,7 +170,10 @@ fn a_borough_without_a_town_of_its_name_is_one_too() {
     assert_eq!(town(&pack, "sale").0, "Sale | Trafford, Greater Manchester");
     let found = pack.towns("greater manchester", ALL).expect("towns");
     let names: Vec<_> = found.rows.iter().map(|town| town.name).collect();
-    assert_eq!(names, ["Stockport", "Millbrook", "Sale", "Trafford"]);
+    assert_eq!(
+        names,
+        ["Stockport", "Millbrook", "Sale", "Trafford", "Upper Moor"]
+    );
 }
 
 #[test]
@@ -197,9 +207,34 @@ fn both_languages_are_found_and_a_town_is_not_within_itself() {
 }
 
 #[test]
+fn a_city_has_the_settlements_it_grew_around() {
+    let pack = pack();
+    // A town of the same council is a town of its own.
+    assert_eq!(
+        town(&pack, "swansea").1,
+        ["Abertawe", "Dock Side", "Old Harbour"]
+    );
+    assert_eq!(town(&pack, "old harbour").1, ["Old Harbour"]);
+    assert_eq!(town(&pack, "dock").0, "Dock Side | Abertawe, Wales");
+    assert_eq!(town(&pack, "clydach").0, "Clydach | Abertawe - Swansea");
+}
+
+#[test]
+fn a_suburb_is_found_by_its_own_name() {
+    let pack = pack();
+    let (name, areas, _) = town(&pack, "upper moor");
+    assert_eq!(name, "Upper Moor | Stockport, Greater Manchester");
+    assert_eq!(areas, ["Upper Moor"]);
+    assert_eq!(
+        pack.towns("upper", ALL).expect("towns").rows[0].kind,
+        Kind::Suburb
+    );
+}
+
+#[test]
 fn it_says_what_it_made_and_whose_data_it_is() {
     let (draft, report) = build(source(&rows()).as_bytes(), "2026-10").expect("built");
-    assert_eq!((report.places, report.roads), (10, 12));
+    assert_eq!((report.places, report.roads), (13, 15));
     assert_eq!((report.roads_outside, report.roads_elsewhere), (1, 2));
     assert_eq!((report.suburbs_alone, report.areas_empty), (1, 1));
     assert_eq!(report.roads_dropped, 0);
