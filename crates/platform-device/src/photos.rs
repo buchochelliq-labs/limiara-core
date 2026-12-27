@@ -72,7 +72,7 @@ impl std::fmt::Debug for PhotoPlace {
 }
 
 impl PhotoPlace {
-    /// How many more photos the field takes, at least one.
+    /// How many more photos the field and the app take, at least one.
     pub fn room(&self) -> usize {
         self.room
     }
@@ -123,7 +123,12 @@ impl Controller {
                 target.place() == (one.object.as_str(), one.record.as_str(), one.field.as_str())
             })
             .count();
-        let room = target.room().saturating_sub(waiting);
+        // What the app holds for other records and workspaces has limits of
+        // its own, so that nothing opens for a photo it could not keep.
+        let room = target
+            .room()
+            .saturating_sub(waiting)
+            .min(self.file_saves().places(engine.caller().tenant_id()));
         if room == 0 {
             return Err(NotAdded::TooManyWaiting);
         }

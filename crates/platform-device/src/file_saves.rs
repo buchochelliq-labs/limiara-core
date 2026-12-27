@@ -439,13 +439,23 @@ impl FileSaves {
             Some((open, files)) if *open == workspace => files.clone(),
             _ => return Err(NotAdded::Failed(FileError::Locked.into())),
         };
-        let mine = |waiting: &&Arc<Waiting>| waiting.workspace == workspace;
-        if state.waiting.iter().filter(mine).count() >= WAITING_MAX
-            || state.waiting.len() >= WAITING_TOTAL_MAX
-        {
+        if Self::free(state, workspace) == 0 {
             return Err(NotAdded::TooManyWaiting);
         }
         Ok(files)
+    }
+
+    /// How many more of the workspace's images may wait now.
+    fn free(state: &State, workspace: Uuid) -> usize {
+        let mine = |waiting: &&Arc<Waiting>| waiting.workspace == workspace;
+        WAITING_MAX
+            .saturating_sub(state.waiting.iter().filter(mine).count())
+            .min(WAITING_TOTAL_MAX.saturating_sub(state.waiting.len()))
+    }
+
+    /// The same, to be asked before an image is taken.
+    pub(crate) fn places(&self, workspace: Uuid) -> usize {
+        Self::free(&self.state(), workspace)
     }
 
     /// Saves an image that is safe to store, and keeps it until it is saved
