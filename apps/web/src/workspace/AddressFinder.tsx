@@ -188,8 +188,8 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
     : crumb ? {step: crumb.step, under: crumb.id, text: wanted}
       : text.length >= lists.minChars ? {step: firstStep, text} : null;
   const places = usePlaceList({client, question, onChanged: () => { setTrail([]); setFilter(''); setProblem('list_changed'); focusNext.current = inputId; },
-    // In the first step the maps go on by themselves; further on, the places picked are gone.
-    onGone: () => { if (crumb) { setProblem('no_list'); focusNext.current = inputId; } setTrail([]); setFilter(''); read(); }});
+    // In the first step the maps go on by themselves; further on, the places picked are gone, and the town typed before is not sent for that.
+    onGone: () => { if (crumb) { setProblem('no_list'); setTyped(''); focusNext.current = inputId; } setTrail([]); setFilter(''); read(); }});
   const [firstCrumb] = trail;
   const town = firstCrumb?.name ?? '';
   // The town as the maps are told of it: with where it is, when its name is not the only one.

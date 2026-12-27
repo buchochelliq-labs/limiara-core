@@ -231,7 +231,7 @@ describe('finding an address step by step', () => {
 
   it('starts again in the box when the list is gone after a town was picked', async () => {
     await show();
-    await type('old');
+    await type('oldport');
     await click('Oldport (Hen Borth)Greater Oldport · choose an area');
     list = () => new AddressLookupError('no_list');
     const {lists: _, ...without} = maps;
@@ -240,6 +240,9 @@ describe('finding an address step by step', () => {
     await wait(150);
     expect([trail(), document.activeElement]).toEqual([[], box()]);
     expect(status()).toContain('The list of places is no longer there. Start again.');
+    // The town typed before is not sent to the maps by itself.
+    await wait(400);
+    expect([box().value, suggested]).toEqual(['', []]);
   });
 
   it('goes on from a town the maps name only when it is one in the list’s country, and else lets the member pick', async () => {
