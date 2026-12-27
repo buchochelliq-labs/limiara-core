@@ -299,6 +299,7 @@ async fn the_member_turns_it_on_and_the_phone_shows_the_visit_from_start_to_done
                     "label": "On the way",
                     "when_values": ["on_the_way"],
                     "since_field": "platform.fieldservice:set_off_at",
+                    "arrival": true,
                 },
             }],
         })
