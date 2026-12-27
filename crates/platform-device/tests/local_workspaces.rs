@@ -340,6 +340,34 @@ impl Phone {
         }
     }
 
+    /// Waits until nothing has a local workspace's file open. A phone that
+    /// ends the app ends its threads too. Here the thread of a database call
+    /// given up in the middle goes on for a moment, and at its end removes
+    /// the journal by name: the next launch's, if that has made one by then.
+    /// Only Linux lists the open files; elsewhere it is given a moment.
+    async fn writes_ended(&self) {
+        if !cfg!(target_os = "linux") {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            return;
+        }
+        let local = self.directory.path().canonicalize().expect("directory");
+        let local = local.join("local");
+        let writing = || {
+            std::fs::read_dir("/proc/self/fd")
+                .expect("open files")
+                .filter_map(Result::ok)
+                .filter_map(|file| std::fs::read_link(file.path()).ok())
+                .any(|file| file.starts_with(&local))
+        };
+        for _ in 0..2_000 {
+            if !writing() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("a workspace's file is still open");
+    }
+
     /// The app launched: a new controller over what the phone kept.
     async fn launch(&self) -> Arc<Controller> {
         let controller = Controller::new(
@@ -5729,6 +5757,7 @@ async fn a_restore_ended_at_any_moment_can_be_made_again() {
         let within = std::time::Duration::from_millis(moment * 4);
         let finished = tokio::time::timeout(within, restore).await.is_ok();
         phone.shut_down().await;
+        phone.writes_ended().await;
         let next = phone.launch().await;
         if next.local_workspaces().await.expect("list").is_empty() {
             assert!(!finished);
