@@ -208,6 +208,90 @@ async fn a_phone_only_workspace_names_everything_in_the_language_asked() {
     world.files.close_all().await;
 }
 
+/// The member sets off (ADR 0041 §10): the next card, the route's way back
+/// and the message are in the language asked, and every action still runs by
+/// its own name.
+#[tokio::test]
+async fn the_way_to_a_visit_is_named_in_the_language_asked() {
+    let world = World::new().await;
+    let jobs = "/objects/platform.fieldservice:job/records";
+    let job = json!({
+        "name": "Fuga", "platform.fieldservice:client_name": "Rosa Lima",
+        "platform.fieldservice:client_phone": "+351 912 345 678",
+        "platform.fieldservice:site_address":
+            {"line1": "Rua das Flores 12", "locality": "Lisboa", "country": "PT"},
+    });
+    let job = world.answer("POST", jobs, None, Some(job)).await;
+    let created = String::from_utf8(job.body().clone()).expect("text");
+    assert_eq!(job.status(), 201, "{created}");
+    let job: Value = serde_json::from_str(&created).expect("json");
+    let visits = "/objects/platform.fieldservice:visit/records";
+    let start = chrono::Utc::now() + chrono::Duration::minutes(5);
+    let visit = json!({
+        "name": "Reparar", "platform.fieldservice:job": job["id"],
+        "platform.fieldservice:scheduled_start": start.to_rfc3339(),
+        "platform.fieldservice:scheduled_end": (start + chrono::Duration::hours(1)).to_rfc3339(),
+    });
+    let visit = world.answer("POST", visits, None, Some(visit)).await;
+    let created = String::from_utf8(visit.body().clone()).expect("text");
+    assert_eq!(visit.status(), 201, "{created}");
+    let visit: Value = serde_json::from_str(&created).expect("json");
+    let record = format!("{visits}/{}", visit["id"].as_str().expect("id"));
+
+    let card = "/dashboard-cards/platform.fieldservice:next_visit";
+    let planned = world.get(card, "pt-PT").await;
+    assert_eq!(planned["label"], "Próxima visita");
+    assert_eq!(
+        label_of(&planned["actions"], "name", "on_my_way"),
+        "Estou a caminho"
+    );
+    let message = world
+        .get(
+            &format!("{record}/quick-actions/on_my_way/message?locale=pt-PT"),
+            "pt-PT",
+        )
+        .await;
+    assert_eq!(
+        message["body"],
+        "Olá Rosa Lima, daqui fala Ana, da Canalizações Costa. Estou a caminho."
+    );
+
+    let run = json!({"expected_version": visit["version"], "values": {}});
+    let left = world
+        .answer(
+            "POST",
+            &format!("{record}/quick-actions/on_my_way"),
+            Some("pt-PT"),
+            Some(run),
+        )
+        .await;
+    assert_eq!(left.status(), 200);
+    let left: Value = serde_json::from_slice(left.body()).expect("json");
+    let on_the_way = world.get(card, "pt-PT").await;
+    assert_eq!(label_of(&on_the_way["actions"], "name", "start"), "Iniciar");
+    let undo = &on_the_way["journey"]["undo"];
+    assert_eq!(
+        (&undo["name"], &undo["label"]),
+        (&json!("not_going"), &json!("Já não vou"))
+    );
+    let english = world.get(card, "en").await;
+    assert_eq!(english["label"], "Next visit");
+    assert_eq!(english["journey"]["undo"]["label"], "Not going");
+
+    // The name in Portuguese is no way to run it.
+    let named = |name: &str| format!("{record}/quick-actions/{name}");
+    let run = || Some(json!({"expected_version": left["version"], "values": {}}));
+    let by_label = world
+        .answer("POST", &named("J%C3%A1%20n%C3%A3o%20vou"), None, run())
+        .await;
+    assert!(by_label.status().is_client_error());
+    let back = world
+        .answer("POST", &named("not_going"), Some("pt-PT"), run())
+        .await;
+    assert_eq!(back.status(), 200);
+    world.files.close_all().await;
+}
+
 /// The update path of every phone already in use: the workspace has this
 /// version's objects and no translations, and the app that opens it carries
 /// the same plugin versions with them.

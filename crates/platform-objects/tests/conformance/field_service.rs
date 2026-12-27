@@ -3154,7 +3154,7 @@ pub async fn on_my_way_reads_well(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let (nick, company) = (Some("Nick Costa"), Some("Silva Lda"));
     assert_eq!(
         written(visits[0].clone(), "pt-PT", None, company).await,
-        "Olá João, da Silva Lda. Estou a caminho.",
+        "Olá João Pereira, da Silva Lda. Estou a caminho.",
         "what the earlier text wrote"
     );
 
@@ -3168,30 +3168,30 @@ pub async fn on_my_way_reads_well(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             true,
             nick,
             company,
-            "Hi João, this is Nick from Silva Lda. I am on my way.",
-            "Olá João, daqui fala Nick, da Silva Lda. Estou a caminho.",
+            "Hi João Pereira, this is Nick from Silva Lda. I am on my way.",
+            "Olá João Pereira, daqui fala Nick, da Silva Lda. Estou a caminho.",
         ),
         (
             true,
             None,
             company,
-            "Hi João. I am on my way.",
-            "Olá João. Estou a caminho.",
+            "Hi João Pereira. I am on my way.",
+            "Olá João Pereira. Estou a caminho.",
         ),
         // Every workspace has a name; without one the text still reads well.
         (
             true,
             nick,
             None,
-            "Hi João. I am on my way.",
-            "Olá João. Estou a caminho.",
+            "Hi João Pereira. I am on my way.",
+            "Olá João Pereira. Estou a caminho.",
         ),
         (
             true,
             None,
             None,
-            "Hi João. I am on my way.",
-            "Olá João. Estou a caminho.",
+            "Hi João Pereira. I am on my way.",
+            "Olá João Pereira. Estou a caminho.",
         ),
         (
             false,
