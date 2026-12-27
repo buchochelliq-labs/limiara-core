@@ -152,14 +152,45 @@ pub fn is_hidden(name: &str) -> bool {
 }
 
 /// Whether a farm of hardly an address has a person's name: somebody's home.
+/// A title or a first name anywhere in it says so, but not a saint's. When
+/// it is not sure, it is taken for one.
 pub fn is_a_home(name: &str, first_names: &BTreeSet<String>) -> bool {
-    let mut words = name.split_whitespace();
+    let name = plain(&name.replace('.', " "));
+    let mut words = name
+        .split_whitespace()
+        .map(|word| SHORT_WORDS.get(word).copied().unwrap_or(word));
     let farm = words
         .next()
         .and_then(kind)
         .is_some_and(|kind| facts::FARMS.contains(&kind));
-    let next = words.next().map(plain).unwrap_or_default();
-    farm && (first_names.contains(&next) || is_in(facts::BEFORE_NAMES, &next))
+    let words: Vec<&str> = words
+        .filter(|word| !is_in(facts::PARTICLES, word))
+        .collect();
+    farm && words.iter().enumerate().any(|(n, word)| {
+        let before = n.checked_sub(1).and_then(|n| words.get(n));
+        let holy = before.is_some_and(|word| is_in(facts::HOLY, word));
+        let next = words.get(n + 1).copied().unwrap_or_default();
+        let person = match *word {
+            // "Vale d'Água".
+            "D" => !is_in(facts::ELIDED, next),
+            word => is_in(facts::PEOPLE, word) || first_names.contains(word),
+        };
+        person && !holy
+    })
+}
+
+/// Whether a floor or a unit is one in the usual short forms: "3", "2º ESQ",
+/// "R/C", "LOJA A".
+pub fn is_a_part(text: &str) -> bool {
+    let text = plain(text).replace("R/C", "RC").replace("C/V", "CV");
+    let words = text.split(|c: char| !c.is_alphanumeric());
+    let mut letters = 0;
+    words.filter(|word| !word.is_empty()).all(|word| {
+        let digits = word.trim_start_matches(|c: char| c.is_ascii_digit());
+        let rest = digits.trim_matches(['º', 'ª']);
+        letters += usize::from(rest.len() == 1);
+        rest.is_empty() || rest.len() == 1 && letters <= 1 || is_in(facts::DOORS, rest)
+    })
 }
 
 /// Whether a source's street field is surely a way with nobody's home in it:

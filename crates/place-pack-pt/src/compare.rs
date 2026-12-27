@@ -7,7 +7,7 @@
 use crate::names;
 use crate::plane::{Point, Zone};
 use crate::source::Address;
-use crate::Texts;
+use crate::{streets, Texts};
 use std::collections::{BTreeSet, HashMap};
 
 pub const FIELDS: [&str; 6] = ["street", "house", "unit", "floor", "postcode", "locality"];
@@ -66,13 +66,14 @@ pub struct Comparer {
 }
 
 /// A text for the examples. One that may name a person, or a home by whose
-/// it is, is not written out: only streets of a kind of way, and houses that
-/// are numbers.
+/// it is, is not written out: only streets of a kind of way, houses that are
+/// a number to the end, and floors and units in the usual short forms.
 fn said(texts: &Texts, field: usize, n: u32) -> &str {
     let text = texts.text(n);
     let shown = match FIELDS[field] {
         "street" => names::is_way(text),
-        "house" => text.starts_with(|c: char| c.is_ascii_digit()),
+        "house" => streets::door(text).is_some(),
+        "unit" | "floor" => names::is_a_part(text),
         _ => true,
     };
     match shown || text.is_empty() {

@@ -361,6 +361,29 @@ fn two_sources_are_compared_field_by_field() {
     assert_eq!(result.examples.len(), 3);
     assert!(!result.examples.concat().contains("LIMA"), "{result:?}");
 
+    // Nor in a unit, a floor, or after a number.
+    let mut private = base.clone();
+    private[0].house = "12 CASA MARIA LIMA".into();
+    private[1].unit = "HERDEIROS DE JOSE LIMA".into();
+    private[2].floor = "VIVENDA LIMA".into();
+    let result = compared(&private);
+    assert_eq!(result.changed_fields[1..4], [1, 1, 1]);
+    assert!(!result.examples.concat().contains("LIMA"), "{result:?}");
+    // What says which door it is, is written out.
+    let mut plain = base.clone();
+    plain[0].house = "12-A".into();
+    plain[1].unit = "ESQ FTE".into();
+    plain[2].floor = "R/C".into();
+    let said = compared(&plain).examples.concat();
+    for text in ["12-A", "ESQ FTE", "R/C"] {
+        assert!(said.contains(text), "{text}: {said}");
+    }
+
+    // Two initials may be somebody's.
+    let mut initials = base.clone();
+    initials[1].unit = "J M".into();
+    assert!(!compared(&initials).examples.concat().contains("J M"));
+
     let result = compared(&second);
     assert!(result.examples[0].contains("street \"R FLORES\" is \"R FLOR\""));
 }

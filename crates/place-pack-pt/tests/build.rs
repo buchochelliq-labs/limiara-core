@@ -425,3 +425,93 @@ fn what_cannot_be_placed_is_counted_and_a_bad_release_refused() {
     let empty = Builder::new(&limits, "2026-10").expect("release").finish();
     assert!(matches!(empty, Err(BuildError::Empty)));
 }
+
+/// Whoever lives on a farm is in its name in many ways. All are hidden
+/// while it has hardly an address, whichever word says it.
+#[test]
+fn a_farm_with_a_persons_name_is_hidden_however_it_is_written() {
+    let listed = |names: &[(&str, usize)]| {
+        let mut all = vec![address(6000.0, "R FLORES", "1", 9_900_001, "X")];
+        for (n, (name, times)) in names.iter().enumerate() {
+            for house in 0..*times {
+                let house = (house + 1).to_string();
+                all.push(address(
+                    6000.0,
+                    name,
+                    &house,
+                    8_000_000 + n as u32 * 1000,
+                    "X",
+                ));
+            }
+        }
+        let pack = pack(all);
+        let alva = town(&pack, "vila alva", "Distrito Um");
+        let rows = names_all(&pack, alva);
+        rows.into_iter()
+            .filter(|name| name != "Rua Flores")
+            .collect::<Vec<_>>()
+    };
+    for name in [
+        "MTE DA MARIA TESTE",
+        "QTA D MARIA TESTE",
+        "QTA D. TESTE",
+        "QTA DONA TESTE",
+        "QTA DA DONA TESTE",
+        "QTA SENHOR TESTE",
+        "QTA DA SENHORA TESTE",
+        "QTA SRA TESTE",
+        "QTA DOUTOR TESTE",
+        "QTA DOUTORA TESTE",
+        "QTA DRA TESTE",
+        "CSL ANTONIO TESTE",
+        "CSL ANTÓNIO TESTE",
+        "CSL MANUEL TESTE",
+        "CSL DO MANUEL",
+        "MTE NOVO DO JOAQUIM TESTE",
+        "MTE DA TIA TESTE",
+        "PTO JOSE TESTE",
+    ] {
+        assert!(listed(&[(name, 2)]).is_empty(), "{name}");
+        // With more addresses it is a place like another.
+        assert_eq!(listed(&[(name, 3)]).len(), 1, "{name}");
+    }
+    // Places called after a saint, or after no one.
+    for name in [
+        "QTA S JOSE",
+        "QTA NOSSA SENHORA SAUDE",
+        "MTE SANTA MARIA",
+        "VALE D AGUA",
+        "MTE NOVO",
+    ] {
+        assert_eq!(listed(&[(name, 1)]).len(), 1, "{name}");
+    }
+}
+
+/// One street written in two ways, of which only one says that it is a
+/// home, is hidden under both.
+#[test]
+fn one_way_of_writing_a_home_hides_the_others() {
+    for (one, other) in [
+        ("QTA PROFESSOR TESTE", "QTA PROF TESTE"),
+        ("QTA PADRE TESTE", "QTA PE TESTE"),
+    ] {
+        let all = vec![
+            address(6000.0, "R FLORES", "1", 9_900_001, "X"),
+            address(6000.0, one, "1", 9_900_002, "X"),
+            address(6000.0, other, "2", 9_900_002, "X"),
+        ];
+        let (_, report) = build(all.clone());
+        assert_eq!(
+            (report.names_hidden, report.addresses_hidden),
+            (1, 2),
+            "{one}"
+        );
+        let pack = pack(all);
+        let alva = town(&pack, "vila alva", "Distrito Um");
+        assert_eq!(names_all(&pack, alva), ["Rua Flores"]);
+    }
+}
+
+fn names_all(pack: &Pack, town: TownId) -> Vec<String> {
+    names(pack, town, "")
+}

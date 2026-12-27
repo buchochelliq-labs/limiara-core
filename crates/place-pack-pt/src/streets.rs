@@ -77,11 +77,27 @@ pub(crate) fn of(
     let first_names = names::first_names(written.keys().map(|(_, name)| *name));
     let chosen = choose(&written);
 
+    // One way of writing it is enough to say whose home a street is.
+    let mut homes: BTreeSet<(usize, &str)> = BTreeSet::new();
+    let mut nameless: BTreeSet<(usize, &str)> = BTreeSet::new();
+    for ((area, name), key) in chosen.keys.iter().filter(|(_, key)| !key.is_empty()) {
+        // A house on a longer street is not that street's name.
+        if names::key(name) != *key {
+            continue;
+        }
+        if names::is_hidden(name) {
+            nameless.insert((*area, key));
+        }
+        if names::is_a_home(name, &first_names) {
+            homes.insert((*area, key));
+        }
+    }
+
     // How each street is shown: by area and key.
     let mut shown: HashMap<(usize, &str), Option<String>> = HashMap::new();
     for ((area, key), (name, addresses)) in &chosen.names {
-        let hidden =
-            names::is_hidden(name) || *addresses < FEW && names::is_a_home(name, &first_names);
+        let at = (*area, key.as_str());
+        let hidden = nameless.contains(&at) || *addresses < FEW && homes.contains(&at);
         let read = names::shown(name, &accents);
         let broken = names::is_broken(name);
         if broken {
@@ -266,7 +282,7 @@ fn choose<'a>(written: &BTreeMap<(usize, &'a str), Written>) -> Chosen<'a> {
 }
 
 /// A door number: up to four digits, and one or two letters after them.
-fn door(text: &str) -> Option<(u32, String)> {
+pub(crate) fn door(text: &str) -> Option<(u32, String)> {
     let text = text.trim().to_uppercase();
     let digits = text
         .find(|c: char| !c.is_ascii_digit())
