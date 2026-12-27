@@ -84,7 +84,9 @@ xcodegen generate --spec apps/device-shell/ui-tests/project.yml --project "$root
 windows() { echo "WINDOWS $name $1"; ask scratch.cmd windows; }
 typed() { launch; shot "$1-0-signin"; windows "$1 at sign-in"; ask scratch.cmd typing; sleep 2; windows "$1 after typing"; shot "$1-1-typed"; open; windows "$1 workspace open"; shot "$1-2-open"; }
 if device now "$now" "$newest"; then
+  xcrun simctl terminate "$sim" app.limiara.shell; mkdir -p "$box/.com.apple.Foundation.NSItemProvider.planted"; echo x > "$box/.com.apple.Foundation.NSItemProvider.planted/left.heic"
   ui photos
+  echo "PICKER"; cat "$box/scratch-picker.log"; echo "NOW"; find "$box" | sed "s|$box|tmp|"
 
 fi
 xcrun simctl shutdown "$sim"

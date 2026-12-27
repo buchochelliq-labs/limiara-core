@@ -6,7 +6,7 @@
 
 use super::field_service::field_service;
 use super::{body, caller, context, service, ADMIN_PERMISSIONS};
-use platform_objects::record_places::RecordPlace;
+use platform_objects::record_places::{AddressPath, RecordPlace};
 use platform_objects::*;
 use plugin_contract::Manifest;
 use serde_json::{json, Value};
@@ -223,6 +223,98 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         Err(ObjectError::NotFound)
     ));
 
+    // --- One record's address, for a device that looks its text up ---------
+    let own = AddressPath::own(ADDRESS);
+    let through = AddressPath {
+        through: Some(field("job")),
+        field: field("site_address"),
+    };
+    assert_eq!(AddressPath::from_key(&through.key()), through);
+    assert_eq!(AddressPath::from_key(&own.key()), own);
+    let noon = |days: i64| {
+        let day = chrono::Utc::now().date_naive() + chrono::Duration::days(days);
+        day.and_hms_opt(12, 0, 0).expect("noon").and_utc()
+    };
+    let address = |member: &ObjectService, record: &Record, path: &AddressPath, now, days| {
+        let (member, id, path, manifest) = (
+            member.clone(),
+            record.public_id.clone(),
+            path.clone(),
+            field_service(),
+        );
+        async move {
+            member
+                .record_address(&[&manifest], VISIT, &id, &path, now, days)
+                .await
+                .expect("the address")
+        }
+    };
+    let found = address(&ana, &second, &own, noon(0), 7)
+        .await
+        .expect("hers");
+    assert_eq!(found.address["line1"], json!("Rua sem ponto"));
+    assert_eq!((found.at(), found.coming), (None, true));
+    // Saved coordinates come with it.
+    let at = address(&ana, &first, &own, noon(0), 7).await.expect("hers");
+    assert_eq!(at.at(), Some((38.7106, -9.1423)));
+    // Not another member's, nor one without an address.
+    assert_eq!(address(&ana, &bens, &own, noon(0), 7).await, None);
+    assert_eq!(address(&ana, &third, &own, noon(0), 7).await, None);
+    assert_eq!(address(&nobody, &second, &own, noon(0), 7).await, None);
+    // The coming days only: neither yesterday's nor one further ahead.
+    for (now, days, coming) in [
+        (noon(1), 7, false),
+        (noon(-6), 7, true),
+        (noon(-7), 7, false),
+        (noon(0), 1, true),
+    ] {
+        let read = address(&ana, &second, &own, now, days).await.expect("hers");
+        assert_eq!(
+            (read.coming, read.finished_of_today),
+            (coming, false),
+            "{now} {days}"
+        );
+    }
+    // Through the record it points at.
+    assert_eq!(address(&ana, &second, &through, noon(0), 7).await, None);
+    let sited = office
+        .update_record(
+            JOB,
+            &job.public_id,
+            job.version,
+            &body(
+                json!({field("site_address"): {"line1": "Rua do Local 1", "locality": "Lisboa"}}),
+            ),
+            context(),
+        )
+        .await
+        .expect("a site");
+    assert_eq!(sited.public_id, job.public_id);
+    let site = address(&ana, &second, &through, noon(0), 7)
+        .await
+        .expect("the site");
+    assert_eq!(site.address["line1"], json!("Rua do Local 1"));
+    // Finished: not of the coming days any more, and told apart only on its
+    // own day.
+    let finished = office
+        .update_record(
+            VISIT,
+            &second.public_id,
+            second.version,
+            &body(json!({field("status"): "cancelled"})),
+            context(),
+        )
+        .await
+        .expect("cancelled");
+    for (now, today) in [(noon(0), true), (noon(1), false), (noon(-1), false)] {
+        let over = address(&ana, &finished, &own, now, 7).await.expect("hers");
+        assert_eq!(
+            (over.coming, over.finished_of_today),
+            (false, today),
+            "{now}"
+        );
+    }
+
     // --- Field-level security ----------------------------------------------
     // An address she may not read: the card stays and has no map, and no
     // record is placed.
@@ -239,6 +331,15 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             .await,
         Err(ObjectError::NotFound)
     ));
+    assert_eq!(address(&ana, &second, &own, noon(0), 7).await, None);
+    // When it is or how far along is not hers to read: it is not a coming
+    // one, whatever it holds.
+    for name in ["status", "scheduled_start"] {
+        install(hiding("visit", name)).await;
+        let read = address(&ana, &third, &through, noon(0), 7).await;
+        let read = read.expect("the site");
+        assert!(!read.coming && !read.finished_of_today, "{name}");
+    }
     // An end she may not read is left out, and so is the client.
     install(hiding("visit", "scheduled_end")).await;
     let open_ended = card(&ana, &plugins).await;

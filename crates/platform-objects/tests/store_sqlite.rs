@@ -177,6 +177,7 @@ fn sqlite_store_installs_the_field_service_plugin() {
         for (action, expected) in [
             ("objects.quick_action.renamed", 1),
             ("objects.validation_rule.renamed", 1),
+            ("objects.automation.renamed", report.renamed_automations),
         ] {
             let count: i64 = sqlx::query_scalar(
                 "SELECT count(*) FROM audit_log WHERE action = ?1 \
@@ -189,15 +190,21 @@ fn sqlite_store_installs_the_field_service_plugin() {
             .expect("audit");
             assert_eq!(count, expected, "{action}");
         }
-        let skipped: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM audit_log WHERE action = 'objects.validation_rule.skipped' \
-             AND json_extract(metadata, '$.plugin') = 'platform.fieldservice' \
-             AND json_extract(metadata, '$.reason') IS NOT NULL",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("audit");
-        assert_eq!(skipped, report.skipped);
+        for (action, expected) in [
+            ("objects.validation_rule.skipped", report.skipped),
+            ("objects.automation.skipped", report.skipped_automations),
+        ] {
+            let skipped: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM audit_log WHERE action = ?1 \
+                 AND json_extract(metadata, '$.plugin') = 'platform.fieldservice' \
+                 AND json_extract(metadata, '$.reason') IS NOT NULL",
+            )
+            .bind(action)
+            .fetch_one(&pool)
+            .await
+            .expect("audit");
+            assert_eq!(skipped, expected, "{action}");
+        }
         assert_eq!(report.renamed, 2);
     });
 }
@@ -361,7 +368,8 @@ async fn sqlite_store_resolves_apps_for_each_member() {
         SQLITE_MIGRATIONS,
     ));
     let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
-    conformance::apps::run(store, uuid::Uuid::now_v7()).await;
+    conformance::apps::run(store.clone(), uuid::Uuid::now_v7()).await;
+    conformance::apps::several_plugins(store, uuid::Uuid::now_v7()).await;
 }
 
 #[tokio::test]

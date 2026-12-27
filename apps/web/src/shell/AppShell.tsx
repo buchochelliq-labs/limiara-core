@@ -28,7 +28,7 @@ import type {PersonDetailState} from '../contacts/person-detail-metadata';
 import brandMark from '../assets/limiara-mark.svg';
 import {AppLauncher} from './AppLauncher';
 import {AppSwitcher, DrawerApps, useAppText} from './AppSwitcher';
-import {activeAppItem, appForRoute, appListingObject, defaultApp, memberDefaultApp, readAppChoice, shellApps, writeAppChoice, type AppChoices, type ShellApp} from './apps';
+import {activeAppItem, appForRoute, appListingObject, defaultApp, memberDefaultApp, readAppChoice, shellApps, writeAppChoice, writeOpeningApp, type AppChoices, type ShellApp} from './apps';
 import {activeContributionFor, featuresWithOwnBin, movedRoute} from './navigation';
 export {activeContributionFor} from './navigation';
 import {ObjectGlyph, ObjectTile} from './ObjectIcon';
@@ -39,6 +39,7 @@ import {moreRoute} from './tabLayout';
 import type {AppCardContribution, NavigationContribution, ShellMessage, ShellViewModel} from './types';
 import {quote, useT, type MessageId} from '../i18n';
 import {LanguageSettingsPage, languageSettingsRoute} from './LanguageSettings';
+import {OpeningAppSettingsPage, openingAppSettingsRoute, type OpeningApp} from './OpeningAppSettings';
 import {AboutPage, aboutRoute} from './About';
 import {AppearanceSettingsPage, appearanceSettingsRoute} from './AppearanceSettings';
 import {BatterySettingsPage, batterySettingsRoute} from './BatterySettings';
@@ -86,6 +87,7 @@ import {createRemovalClient} from '../objects/removal';
 import {RecycleBinPage} from '../objects/RecycleBin';
 import {movedBinRoute, recycleBinRoute} from '../objects/binRoute';
 import type {Stay} from '../objects/stay';
+import {OnlyHereContext, useOnlyHere} from './onlyHere';
 import {useOffersRecycleBin} from './useOffersRecycleBin';
 import {useStay} from './useStay';
 import {ConflictsNotice, ConflictsPage} from '../conflicts/ConflictsPage';
@@ -95,7 +97,7 @@ import {AddressLookupSettingsPage, addressLookupSettingsRoute} from '../workspac
 import {AddToContactsSettingsPage, addToContactsSettingsRoute} from '../workspace/AddToContactsSettingsPage';
 import {AddressLookupContext} from '../workspace/AddressFinder';
 import {createAddressLookupClient} from '../workspace/addressLookup';
-import {contactsExportManagePermission, mapsSettingsManagePermission} from '../workspace/settings';
+import {contactsExportManagePermission, createWorkspaceSettingsClient, mapsSettingsManagePermission} from '../workspace/settings';
 import type {DraftsContribution} from '../drafts/types';
 
 type AppShellProps = {
@@ -366,12 +368,12 @@ function UserMenu({model, onNavigate, onSignOut}: Pick<AppShellProps, 'model' | 
   return <div className="user-menu">
     <button ref={buttonRef} className="user-menu__trigger" aria-expanded={open} aria-haspopup="menu" onClick={() => { if (!open) setOpened(value => value + 1); setOpen(value => !value); }}>
       <Avatar name={model.user.displayName} size="small" />
-      <span className="user-menu__identity"><strong>{model.user.displayName}</strong><small>{model.user.role}</small></span>
+      <span className="user-menu__identity"><strong>{model.user.displayName}</strong></span>
       <CaretDown aria-hidden="true" />
     </button>
     {open && <div className="user-menu__popover" aria-label={t('shell.user_menu.label')}>
-      <div className="user-menu__summary"><Avatar name={model.user.displayName} /><div><strong>{model.user.displayName}</strong><span>{model.user.role}</span></div></div>
-      <button><UserCircle aria-hidden="true" />{t('shell.user_menu.account_settings')}</button>
+      <div className="user-menu__summary"><Avatar name={model.user.displayName} /><div><strong>{model.user.displayName}</strong></div></div>
+      <button onClick={() => { setOpen(false); onNavigate(`/users/${encodeURIComponent(model.user.id)}`); }}><UserCircle aria-hidden="true" />{t('shell.user_menu.details')}</button>
       {hasDrafts && <button onClick={() => { setOpen(false); onNavigate(draftsRoute); }}><Note aria-hidden="true" />{t('shell.user_menu.drafts', {count: drafts.drafts.length})}</button>}
       <button disabled={!onSignOut || signingOut} aria-busy={signingOut || undefined} onClick={() => { if (!onSignOut) return; setSigningOut(true); onSignOut(); }}><SignOut aria-hidden="true" />{signingOut ? t('shell.user_menu.signing_out') : t('shell.user_menu.sign_out')}</button>
     </div>}
@@ -392,8 +394,13 @@ function SettingsLink({route, title, description, onNavigate}: {route: string; t
   return <li><a href={route} onClick={event => { event.preventDefault(); onNavigate(route); }}><strong>{title}</strong><span>{description}</span></a></li>;
 }
 
-function SettingsHome({onNavigate, headingRef, canManageObjects, canReadDeviceEnergy, tabs}: Pick<AppShellProps, 'onNavigate'> & {headingRef: React.RefObject<HTMLHeadingElement | null>; canManageObjects: boolean; canReadDeviceEnergy: boolean; tabs?: TabBarState}) {
+function SettingsHome({onNavigate, headingRef, canManageObjects, canReadDeviceEnergy, tabs, opening}: Pick<AppShellProps, 'onNavigate'> & {headingRef: React.RefObject<HTMLHeadingElement | null>; canManageObjects: boolean; canReadDeviceEnergy: boolean; tabs?: TabBarState; opening?: OpeningApp}) {
   const t = useT();
+  // A choice is kept on the device in its app, and in the browser on the web.
+  const inShell = inDeviceShell();
+  // One member and no server: no reporting lines, and no devices signed in to it.
+  const onlyHere = useOnlyHere();
+  const appText = useAppText();
   // The member's own battery use, where the device shell keeps reports.
   const ownBattery = useDeviceMenu()?.battery !== undefined;
   // The arrival prompt, where the phone has it and the workspace asks.
@@ -409,16 +416,17 @@ function SettingsHome({onNavigate, headingRef, canManageObjects, canReadDeviceEn
     <header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 ref={headingRef} tabIndex={-1}>{t('settings.title')}</h1></div></header>
     <ul className="settings-links">
       <SettingsLink route={objectManagerRoute} title={t('settings.object_manager.title')} description={t('settings.object_manager.description')} onNavigate={onNavigate} />
-      <SettingsLink route={membersRoute} title={t('settings.members.title')} description={t('settings.members.description')} onNavigate={onNavigate} />
-      <SettingsLink route={devicesRoute} title={t('settings.devices.title')} description={t('settings.devices.description')} onNavigate={onNavigate} />
+      {!onlyHere && <SettingsLink route={membersRoute} title={t('settings.members.title')} description={t('settings.members.description')} onNavigate={onNavigate} />}
+      {!onlyHere && <SettingsLink route={devicesRoute} title={t('settings.devices.title')} description={t('settings.devices.description')} onNavigate={onNavigate} />}
       {canReadDeviceEnergy && <SettingsLink route={deviceEnergyRoute} title={t('settings.device_energy.title')} description={t('settings.device_energy.description')} onNavigate={onNavigate} />}
       <SettingsLink route={queryRoute} title={t('settings.query.title')} description={t('settings.query.description')} onNavigate={onNavigate} />
       {canManageObjects && <SettingsLink route={draftSettingsRoute} title={t('settings.record_drafts.title')} description={t('settings.record_drafts.description')} onNavigate={onNavigate} />}
       {canManageObjects && <SettingsLink route={timeZoneSettingsRoute} title={t('settings.time_zone.title')} description={t('settings.time_zone.description')} onNavigate={onNavigate} />}
       <SettingsLink route={addressLookupSettingsRoute} title={t('settings.address_lookup.title')} description={t('settings.address_lookup.description')} onNavigate={onNavigate} />
       <SettingsLink route={addToContactsSettingsRoute} title={t('settings.add_to_contacts.title')} description={t('settings.add_to_contacts.description')} onNavigate={onNavigate} />
-      <SettingsLink route={languageSettingsRoute} title={t('settings.language.title')} description={t('settings.language.description')} onNavigate={onNavigate} />
-      <SettingsLink route={appearanceSettingsRoute} title={t('settings.appearance.title')} description={t('settings.appearance.description')} onNavigate={onNavigate} />
+      <SettingsLink route={languageSettingsRoute} title={t('settings.language.title')} description={t(inShell ? 'settings.language.description' : 'settings.language.description_browser')} onNavigate={onNavigate} />
+      <SettingsLink route={appearanceSettingsRoute} title={t('settings.appearance.title')} description={t(inShell ? 'settings.appearance.description' : 'settings.appearance.description_browser')} onNavigate={onNavigate} />
+      {opening && <SettingsLink route={openingAppSettingsRoute} title={t('settings.opening_app.title')} description={t('settings.opening_app.description', {app: appText.label(opening.opens)})} onNavigate={onNavigate} />}
       {tabs && <EditTabsSetting tabs={tabs} />}
       {ownArrival && <SettingsLink route={arrivalSettingsRoute} title={t('settings.arrival.title')} description={t('settings.arrival.description')} onNavigate={onNavigate} />}
       {ownActivity && <SettingsLink route={activitySettingsRoute} title={t('settings.lock_screen.title')} description={t('settings.lock_screen.description')} onNavigate={onNavigate} />}
@@ -429,7 +437,7 @@ function SettingsHome({onNavigate, headingRef, canManageObjects, canReadDeviceEn
   </div>;
 }
 
-function PageContent({route, search = '', model, homeApp, onNavigate, contactsClient, usersClient, devicesClient, deviceEnergyClient, objectsClient, dashboardCardsClient, workspaceCardsClient, personalWidgetsClient, tabs, stay}: Pick<AppShellProps, 'route' | 'search' | 'model' | 'onNavigate' | 'contactsClient' | 'usersClient' | 'devicesClient' | 'deviceEnergyClient' | 'objectsClient' | 'dashboardCardsClient' | 'workspaceCardsClient' | 'personalWidgetsClient'> & {stay: Stay; homeApp?: ShellApp; tabs?: TabBarState}) {
+function PageContent({route, search = '', model, homeApp, onNavigate, contactsClient, usersClient, devicesClient, deviceEnergyClient, objectsClient, dashboardCardsClient, workspaceCardsClient, personalWidgetsClient, tabs, opening, stay}: Pick<AppShellProps, 'route' | 'search' | 'model' | 'onNavigate' | 'contactsClient' | 'usersClient' | 'devicesClient' | 'deviceEnergyClient' | 'objectsClient' | 'dashboardCardsClient' | 'workspaceCardsClient' | 'personalWidgetsClient'> & {stay: Stay; homeApp?: ShellApp; tabs?: TabBarState; opening?: OpeningApp}) {
   const t = useT();
   const callerPermissions = useMemo(() => new Set(model.permissions), [model.permissions]);
   // The client is recreated only when the workspace or a forced write state
@@ -481,7 +489,7 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
   const workspaceMode = model.workspaces.find(item => item.id === model.activeWorkspaceId)?.mode;
   const ownPages = useMemo(() => featuresWithOwnBin(model.navigation), [model.navigation]);
   const iconOf = (object: string) => model.navigation.find(item => item.route === `/o/${object}` || item.route === `/o/${encodeURIComponent(object)}`)?.icon ?? 'cube';
-  const title = isHome ? t('shell.title.overview') : userId ? t('shell.title.user') : route === draftsRoute ? t('shell.title.drafts') : route === conflictsRoute ? t('shell.title.conflicts') : route === draftSettingsRoute ? t('settings.record_drafts.title') : route === timeZoneSettingsRoute ? t('settings.time_zone.title') : route === addressLookupSettingsRoute ? t('settings.address_lookup.title') : route === addToContactsSettingsRoute ? t('settings.add_to_contacts.title') : route === recycleBinRoute() ? t('recycle_bin.open') : route === '/settings' ? t('settings.title') : route === languageSettingsRoute ? t('settings.language.title') : route === aboutRoute ? t('settings.about.title') : route === appearanceSettingsRoute ? t('settings.appearance.title') : route === batterySettingsRoute ? t('settings.battery.title') : route === arrivalSettingsRoute ? t('settings.arrival.title') : route === activitySettingsRoute ? t('settings.lock_screen.title') : route === reminderSettingsRoute ? t('settings.reminders.title') : route === objectManagerRoute || managedObject ? t('settings.object_manager.title') : route === membersRoute ? t('settings.members.title') : route === devicesRoute ? t('settings.devices.title') : route === deviceEnergyRoute ? t('settings.device_energy.title') : route === queryRoute ? t('settings.query.title') : route === reportsRoute || route.startsWith(`${reportsRoute}/`) ? t('shell.title.reports') : route === searchRoute ? t('search.title') : objectApiName ? (activeContribution?.label ?? t('shell.title.records')) : route === '/contacts/people/new' ? t('shell.title.add_person') : route === '/contacts/organisations/new' ? t('shell.title.add_organisation') : editPersonId ? t('shell.title.edit', {name: editPersonName}) : detailPersonId ? detailPersonName : editOrganisationId ? t('shell.title.edit', {name: organisationName}) : detailOrganisationId ? organisationName : route === '/contacts/organisations' ? t('shell.title.organisations') : activeContribution?.label ?? t('shell.title.unavailable');
+  const title = isHome ? t('shell.title.overview') : userId ? t('shell.title.user') : route === draftsRoute ? t('shell.title.drafts') : route === conflictsRoute ? t('shell.title.conflicts') : route === draftSettingsRoute ? t('settings.record_drafts.title') : route === timeZoneSettingsRoute ? t('settings.time_zone.title') : route === addressLookupSettingsRoute ? t('settings.address_lookup.title') : route === addToContactsSettingsRoute ? t('settings.add_to_contacts.title') : route === recycleBinRoute() ? t('recycle_bin.open') : route === '/settings' ? t('settings.title') : route === languageSettingsRoute ? t('settings.language.title') : route === openingAppSettingsRoute ? t('settings.opening_app.title') : route === aboutRoute ? t('settings.about.title') : route === appearanceSettingsRoute ? t('settings.appearance.title') : route === batterySettingsRoute ? t('settings.battery.title') : route === arrivalSettingsRoute ? t('settings.arrival.title') : route === activitySettingsRoute ? t('settings.lock_screen.title') : route === reminderSettingsRoute ? t('settings.reminders.title') : route === objectManagerRoute || managedObject ? t('settings.object_manager.title') : route === membersRoute ? t('settings.members.title') : route === devicesRoute ? t('settings.devices.title') : route === deviceEnergyRoute ? t('settings.device_energy.title') : route === queryRoute ? t('settings.query.title') : route === reportsRoute || route.startsWith(`${reportsRoute}/`) ? t('shell.title.reports') : route === searchRoute ? t('search.title') : objectApiName ? (activeContribution?.label ?? t('shell.title.records')) : route === '/contacts/people/new' ? t('shell.title.add_person') : route === '/contacts/organisations/new' ? t('shell.title.add_organisation') : editPersonId ? t('shell.title.edit', {name: editPersonName}) : detailPersonId ? detailPersonName : editOrganisationId ? t('shell.title.edit', {name: organisationName}) : detailOrganisationId ? organisationName : route === '/contacts/organisations' ? t('shell.title.organisations') : activeContribution?.label ?? t('shell.title.unavailable');
   const subtitle = activeContribution ? t.rich('shell.page.manage_feature', {feature: quote(activeContribution.label)}) : t('shell.page.route_unavailable_here');
   const headingRef = useRef<HTMLHeadingElement>(null);
   const hasMounted = useRef(false);
@@ -492,8 +500,9 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
     hasMounted.current = true;
   }, [title, model.activeWorkspaceId, t]);
 
-  if (route === '/settings') return <SettingsHome onNavigate={onNavigate} headingRef={headingRef} canManageObjects={callerPermissions.has('objects.manage')} canReadDeviceEnergy={callerPermissions.has(energyReadPermission)} tabs={tabs} />;
+  if (route === '/settings') return <SettingsHome onNavigate={onNavigate} headingRef={headingRef} canManageObjects={callerPermissions.has('objects.manage')} canReadDeviceEnergy={callerPermissions.has(energyReadPermission)} tabs={tabs} opening={opening} />;
   if (route === languageSettingsRoute) return <LanguageSettingsPage onNavigate={onNavigate} headingRef={headingRef} />;
+  if (route === openingAppSettingsRoute) return <OpeningAppSettingsPage opening={opening} onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === batterySettingsRoute) return <BatterySettingsPage onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === arrivalSettingsRoute) return <ArrivalSettingsPage onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === activitySettingsRoute) return <ActivitySettingsPage onNavigate={onNavigate} headingRef={headingRef} />;
@@ -507,6 +516,7 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
   if (route === addressLookupSettingsRoute) return <AddressLookupSettingsPage workspaceId={model.activeWorkspaceId} canManage={callerPermissions.has(mapsSettingsManagePermission)} headingRef={headingRef} onNavigate={onNavigate} />;
   if (route === addToContactsSettingsRoute) return <AddToContactsSettingsPage workspaceId={model.activeWorkspaceId} canManage={callerPermissions.has(contactsExportManagePermission)} headingRef={headingRef} onNavigate={onNavigate} />;
   if (route === recycleBinRoute()) return <RecycleBinPage client={resolvedObjects} memberId={model.user.id} type={new URLSearchParams(search).get('type') || undefined} onDevice={workspaceMode === 'replica'} deviceOnly={workspaceMode === 'local'} canRemove={callerPermissions.has('records.modify_all')} stay={stay} iconOf={iconOf} ownPages={ownPages} onNavigate={onNavigate} headingRef={headingRef} />;
+  if (workspaceMode === 'local' && (route === membersRoute || route === devicesRoute)) return <NotUsedHere title={title} onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === membersRoute) return <MembersPage client={resolvedObjects} onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === deviceEnergyRoute) return <DeviceEnergyPage client={resolvedEnergy} canRead={callerPermissions.has(energyReadPermission)} onNavigate={onNavigate} headingRef={headingRef} />;
   if (route === devicesRoute) return <DevicesPage client={resolvedDevices} address={currentWorkspaceAddress(model.activeWorkspaceId)} onNavigate={onNavigate} headingRef={headingRef} />;
@@ -539,6 +549,16 @@ function PageContent({route, search = '', model, homeApp, onNavigate, contactsCl
     </header>
     <section className="module-ready" aria-labelledby="module-ready-heading"><div className="module-ready__icon"><ObjectGlyph icon={activeContribution.icon} /></div><div><p className="app-eyebrow">{t('shell.feature.enabled')}</p><h2 id="module-ready-heading">{t.rich('shell.feature.ready', {feature: quote(activeContribution.label)})}</h2><p>{t('shell.feature.ready_detail')}</p></div></section>
   </div>;
+}
+
+/** A page about a workspace's other members or its server, opened by a link in one kept only on this device. */
+function NotUsedHere({title, onNavigate, headingRef}: {title: string; onNavigate: (route: string) => void; headingRef: React.RefObject<HTMLHeadingElement | null>}) {
+  const t = useT();
+  return <div className="content-canvas"><header className="page-header"><div>
+    <p className="page-header__breadcrumb"><a href="/settings" onClick={event => { event.preventDefault(); onNavigate('/settings'); }}>{t('settings.title')}</a></p>
+    <h1 ref={headingRef} tabIndex={-1}>{title}</h1>
+    <p>{t('shell.page.not_used_only_here')}</p>
+  </div></header></div>;
 }
 
 /** The view an address asks an object's home for, as an app item opens it (`?view=board`). */
@@ -651,8 +671,6 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   // offered; choices are kept on this device, per workspace and member.
   const apps = useMemo(() => shellApps(model.apps, model.navigation), [model.apps, model.navigation]);
   const guidedCreates = useMemo(() => model.guidedCreates ?? [], [model.guidedCreates]);
-  // Address lookup on the place step is the device shell's: a browser has no maps to ask (ADR 0046 §4).
-  const addressLookup = useMemo(() => inDeviceShell() && model.status === 'ready' ? {client: createAddressLookupClient()} : null, [model.status]);
   const themes = useMemo(() => model.themes ?? themesFromApi(undefined), [model.themes]);
   const appearanceScope = useMemo(() => ({workspaceId: model.activeWorkspaceId, userId: model.user.id}), [model.activeWorkspaceId, model.user.id]);
   // The workspace keeps a copy of the choice (ADR 0047 §8): in a browser,
@@ -660,6 +678,19 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
   // replica. A local workspace keeps the choice on the device only.
   const workspaceMode = model.workspaces.find(workspace => workspace.id === model.activeWorkspaceId)?.mode;
   const appearanceClient = useMemo(() => workspaceKeepsAppearance(inDeviceShell(), workspaceMode) ? createAppearanceClient(model.activeWorkspaceId) : null, [model.activeWorkspaceId, workspaceMode]);
+  // Address lookup on the place step is the device shell's: a browser has no maps to ask (ADR 0046 §4).
+  // Only a local workspace is changed here: a synced device leaves its settings to the server.
+  const turnsOnLookup = workspaceMode === 'local' && (model.permissions ?? []).includes(mapsSettingsManagePermission);
+  const addressLookup = useMemo(() => {
+    if (!inDeviceShell() || model.status !== 'ready') return null;
+    const settings = createWorkspaceSettingsClient(model.activeWorkspaceId);
+    // Saved addresses are looked up only while lookup itself is not off.
+    const turnOn = async () => {
+      const now = await settings.get();
+      await settings.setAddressLookup({...(now.addressLookup.ios === false ? {ios: true} : {}), saved_ios: true}, now.version);
+    };
+    return {client: createAddressLookupClient(), ...(turnsOnLookup ? {turnOn} : {})};
+  }, [model.status, model.activeWorkspaceId, turnsOnLookup]);
   const memberId = model.user.id;
   const workspaceId = model.activeWorkspaceId;
   const [choices, setChoices] = useState<AppChoices>({});
@@ -692,6 +723,15 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
     setAppAnnouncement(t(kind === 'member' ? 'shell.apps.default_saved' : 'shell.apps.device_saved', {app: appText.label(app)}));
   };
   const switcherProps = currentApp ? {apps, current: currentApp, memberDefault: memberDefaultApp(apps, choices)?.id, deviceChoice: choices.device, onChoose: chooseApp, onMakeDefault: makeDefault} : undefined;
+  // The same choice in Settings, where there is one to make. What is on
+  // screen stays: it is for the next time.
+  const opens = defaultApp(apps, choices);
+  const opening: OpeningApp | undefined = apps.length > 1 && opens ? {apps, opens, onChoose: app => {
+    if (!writeOpeningApp({workspaceId, memberId}, app.id)) return false;
+    if (currentApp) setVisit({workspace: workspaceId, app: currentApp.id});
+    setChoices({member: app.id});
+    return true;
+  }} : undefined;
   // The home of a workspace without apps stays as it was.
   const homeApp = offersApps ? currentApp : undefined;
   // Only a workspace kept on this device holds photos and signatures (ADR 0055 §11).
@@ -781,7 +821,7 @@ export function AppShell({model, route, search, announcement, onNavigate, onWork
 
     <main ref={mainRef} id="main-content" className="shell-main"><FilesContext.Provider value={files}>
       {pagesOpen && RefusedImages && <Suspense fallback={null}><RefusedImages routeOf={recordRoute} onNavigate={navigate} /></Suspense>}
-      {pagesOpen && route === moreRoute ? <MoreTab key={workspaceStateKey(model)} tabs={tabs} recycleBin={offersBin} onNavigate={navigate} /> : pagesOpen ? moved === undefined ? <ConflictsProvider key={`conflicts-${workspaceStateKey(model)}`} client={resolvedConflicts}><PageContent key={workspaceStateKey(model)} stay={stay} route={route} search={search} model={model} homeApp={homeApp} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} deviceEnergyClient={deviceEnergyClient} objectsClient={objectsClient} dashboardCardsClient={dashboardCardsClient} workspaceCardsClient={workspaceCardsClient} personalWidgetsClient={personalWidgetsClient} tabs={shellFormFactor === 'compact' ? tabs : undefined} /></ConflictsProvider> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 tabIndex={-1}>{model.status === 'loading' ? t('shell.state.loading_workspace') : t('shell.state.workspace_features')}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
+      {pagesOpen && route === moreRoute ? <MoreTab key={workspaceStateKey(model)} tabs={tabs} recycleBin={offersBin} onNavigate={navigate} /> : pagesOpen ? moved === undefined ? <ConflictsProvider key={`conflicts-${workspaceStateKey(model)}`} client={resolvedConflicts}><OnlyHereContext.Provider value={activeWorkspace?.mode === 'local'}><PageContent key={workspaceStateKey(model)} stay={stay} route={route} search={search} model={model} homeApp={homeApp} onNavigate={navigate} contactsClient={contactsClient} usersClient={usersClient} devicesClient={devicesClient} deviceEnergyClient={deviceEnergyClient} objectsClient={objectsClient} dashboardCardsClient={dashboardCardsClient} workspaceCardsClient={workspaceCardsClient} personalWidgetsClient={personalWidgetsClient} tabs={shellFormFactor === 'compact' ? tabs : undefined} opening={opening} /></OnlyHereContext.Provider></ConflictsProvider> : <div className="content-canvas" aria-busy="true" /> : <div className="content-canvas"><header className="page-header"><div><p className="page-header__breadcrumb">{t('shell.breadcrumb.workspace')}</p><h1 tabIndex={-1}>{model.status === 'loading' ? t('shell.state.loading_workspace') : t('shell.state.workspace_features')}</h1></div></header><ShellState model={model} onRetry={onRetry} /></div>}
     </FilesContext.Provider></main>
     {shellFormFactor === 'compact' && model.status === 'ready' && <TabBar layout={tabs.layout} app={currentApp} navigation={model.navigation} route={route} search={search} onNavigate={navigate} />}
   </div></AddressLookupContext.Provider></GuidedCreatesContext.Provider></DraftsContext.Provider></AppearanceProvider>;

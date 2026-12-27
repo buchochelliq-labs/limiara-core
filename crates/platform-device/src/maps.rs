@@ -1,7 +1,6 @@
 //! Records on a map (ADR 0041 §10): while a page of the app lists some
 //! records and asks for it, the phone draws them on its own map, in a
-//! rectangle the page leaves free. Nothing here writes a record or reaches
-//! a network.
+//! rectangle the page leaves free. Nothing here writes a record.
 //!
 //! The shell's side is this service. The page says **which** records, by
 //! object, address field and id, in the order they are numbered, and how
@@ -15,8 +14,12 @@
 //!   a label for VoiceOver, a look and coordinates for each pin, and the
 //!   rectangle. No record id, no object, no address text.
 //! - **A record is never guessed at.** One whose address the member cannot
-//!   read, or that holds no coordinates, has no pin; the page is told
-//!   which have one ([`Answer::placed`]).
+//!   read has no pin; the page is told which have one
+//!   ([`Answer::placed`]). One that holds no coordinates is where the
+//!   device's own lookup of its address says ([`crate::positions`]), if it
+//!   may look; the page is told which of those are approximate
+//!   ([`Answer::approximate`]) and why the others have no pin
+//!   ([`Answer::missing`]), never where any of them is.
 //! - **Nothing outlives what allowed it.** The map goes at once when the
 //!   workspace closes, the member signs out, the device is wiped or another
 //!   workspace opens. It is read again whenever records, plugins or the
@@ -28,10 +31,11 @@
 //! The page hears back by asking ([`MapService::next`]): which records are
 //! on the map, that a pin was tapped, and that the picture is missing.
 
-use platform_objects::record_places::RecordPlace;
+use crate::positions::{Known, Missing, PositionService, Wanted};
+use platform_objects::record_places::{AddressPath, RecordPlace};
 use platform_objects::{ObjectError, ObjectService};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -107,6 +111,14 @@ pub struct MapRequest {
     /// The object's address field, by API name.
     pub address: String,
     pub pins: Vec<AskedPin>,
+    /// How the page says in the member's language that a pin is only near
+    /// its address. VoiceOver reads it with such a pin.
+    #[serde(default)]
+    pub approximate: String,
+    /// Addresses that could not be looked up are tried again now: the member
+    /// asked, or the phone is back online.
+    #[serde(default)]
+    pub retry: bool,
 }
 
 /// The rectangle the page leaves free, in its own points from its top left.
@@ -230,6 +242,14 @@ pub struct Answer {
     /// The records read and found without a map position. One in neither is
     /// not read yet.
     pub unplaced: Vec<String>,
+    /// Those of `placed` that are only near their address, such as on its
+    /// street.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub approximate: Vec<String>,
+    /// Why those of `unplaced` have no position, where the device looks
+    /// addresses up; one without a reason has no address to look up.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub missing: BTreeMap<String, Missing>,
     /// Whether the phone could not load the picture under the pins.
     pub picture_missing: bool,
     /// The record whose pin was tapped, once.
@@ -265,10 +285,8 @@ struct Open {
     view: MapView,
     /// The page's number of that view.
     turn: u64,
-    /// The pins of the last read, with the record each is for, and the
-    /// records it found without a position.
-    pins: Vec<(String, Pin)>,
-    unplaced: Vec<String>,
+    /// What the last read found.
+    shown: Shown,
     revision: u64,
     /// Why the pins are not what the member may see now; `None` when they
     /// are.
@@ -296,8 +314,7 @@ impl Open {
             settled: 0,
             view: MapView::default(),
             turn: 0,
-            pins: Vec::new(),
-            unplaced: Vec::new(),
+            shown: Shown::default(),
             revision: 0,
             unread: Some(Unread::Loading),
             read: 0,
@@ -314,14 +331,17 @@ impl Open {
     /// What the page is told now; what is told once is not told again.
     fn answer(&mut self) -> Answer {
         let known = self.unread.is_none();
-        let placed = self.pins.iter().map(|(record, _)| record.clone());
+        let placed = self.shown.pins.iter().map(|(record, _)| record.clone());
+        let approximate = self.shown.approximate.iter().cloned();
         Answer {
             map: self.id,
             change: self.change,
             read: self.read,
             unread: self.unread,
             placed: placed.filter(|_| known).collect(),
-            unplaced: self.unplaced.clone(),
+            unplaced: self.shown.unplaced.clone(),
+            approximate: approximate.filter(|_| known).collect(),
+            missing: self.shown.missing.clone(),
             picture_missing: self.picture_missing,
             tapped: self.tapped.take(),
             position: self.position.take(),
@@ -333,7 +353,8 @@ impl Open {
     fn outdate(&mut self) {
         self.version += 1;
         self.unread = Some(Unread::Loading);
-        self.unplaced.clear();
+        self.shown.unplaced.clear();
+        self.shown.missing.clear();
         self.change += 1;
     }
 
@@ -341,13 +362,13 @@ impl Open {
     /// were asked for. `again` when nobody waits for this read, so the page
     /// must be told what it means for its own list.
     fn take(&mut self, read: Read, version: u64, asks: u64, again: bool) {
-        let (pins, unplaced, unread) = match read {
-            Ok((pins, unplaced)) => (pins, unplaced, None),
-            Err(why) => (Vec::new(), Vec::new(), Some(why)),
+        let (shown, unread) = match read {
+            Ok(shown) => (shown, None),
+            Err(why) => (Shown::default(), Some(why)),
         };
         let same_request = self.settled == version;
-        let moved = self.pins != pins;
-        let differs = moved || self.unplaced != unplaced || self.unread != unread;
+        let moved = self.shown.pins != shown.pins;
+        let differs = self.shown != shown || self.unread != unread;
         // What the pins do not show, such as another time or client, is on
         // the page's own list: it is told of every change once this settled,
         // and that its list is no longer the member's to see. A read that
@@ -363,17 +384,27 @@ impl Open {
             self.tapped = None;
         }
         self.settled = version;
-        self.pins = pins;
-        self.unplaced = unplaced;
+        self.shown = shown;
         self.unread = unread;
         self.read += u64::from(tells);
         self.change += u64::from(tells || differs);
     }
 }
 
-/// The pins of the records with a position and the ids of those without,
-/// or why neither is known.
-type Read = Result<(Vec<(String, Pin)>, Vec<String>), Unread>;
+/// What a read found of the records asked for.
+#[derive(Debug, Default, PartialEq)]
+struct Shown {
+    /// The pins, with the record each is for.
+    pins: Vec<(String, Pin)>,
+    /// The records of the pins that are only near their address.
+    approximate: Vec<String>,
+    /// The records without a position, and why, where that is known.
+    unplaced: Vec<String>,
+    missing: BTreeMap<String, Missing>,
+}
+
+/// What was found, or why it is not known.
+type Read = Result<Shown, Unread>;
 
 #[derive(Default)]
 struct State {
@@ -431,6 +462,8 @@ struct Inner {
     order: tokio::sync::Mutex<()>,
     tick: Duration,
     hook: Option<ReadHook>,
+    /// Where addresses without coordinates are.
+    positions: std::sync::OnceLock<PositionService>,
 }
 
 /// The shell's map service: one for the app's lifetime.
@@ -465,7 +498,21 @@ impl MapService {
             order: tokio::sync::Mutex::new(()),
             tick,
             hook,
+            positions: std::sync::OnceLock::new(),
         }))
+    }
+
+    /// Asks `positions` where an address without coordinates is, and reads
+    /// again when that changes.
+    pub(crate) fn attach(&self, positions: &PositionService) {
+        if self.0.positions.set(positions.clone()).is_ok() {
+            let service = Arc::downgrade(&self.0);
+            positions.listen(move || {
+                if let Some(service) = service.upgrade() {
+                    Self(service).check();
+                }
+            });
+        }
     }
 
     /// A service whose reads call `hook` once they have read and before
@@ -519,15 +566,19 @@ impl MapService {
         let drawing = state
             .open
             .as_ref()
-            .filter(|open| open.unread.is_none() && !open.pins.is_empty())
+            .filter(|open| open.unread.is_none() && !open.shown.pins.is_empty())
             .map(|open| Drawing {
                 map: open.id,
-                pins: open.pins.iter().map(|(_, pin)| pin.clone()).collect(),
+                pins: open.shown.pins.iter().map(|(_, pin)| pin.clone()).collect(),
                 revision: open.revision,
                 frame: open.view.frame,
                 covered: open.view.covered,
                 selected: open.view.selected.as_ref().and_then(|selected| {
-                    let pin = open.pins.iter().find(|(record, _)| record == selected);
+                    let pin = open
+                        .shown
+                        .pins
+                        .iter()
+                        .find(|(record, _)| record == selected);
                     pin.map(|(_, pin)| pin.number)
                 }),
             });
@@ -702,10 +753,42 @@ impl MapService {
                 .await
                 .map_err(|error| refused(&error))?
         };
+        let found = self.looked_up(engine, request, &places).await;
         if self.0.hook.as_ref().is_some_and(|hook| !hook()) {
             return Err(Unread::Failed);
         }
-        Ok(pins(request, &places))
+        Ok(pins(request, &places, &found))
+    }
+
+    /// What the device's own lookup says of the records of `places` that hold
+    /// no coordinates.
+    async fn looked_up(
+        &self,
+        engine: &ObjectService,
+        request: &MapRequest,
+        places: &[RecordPlace],
+    ) -> BTreeMap<String, Known> {
+        let Some(positions) = self.0.positions.get() else {
+            return BTreeMap::new();
+        };
+        let wanted: Vec<Wanted> = places
+            .iter()
+            .filter(|place| place.at.is_none())
+            .map(|place| Wanted {
+                object: request.object.clone(),
+                record: place.record.clone(),
+                path: AddressPath::own(&request.address),
+            })
+            .collect();
+        if wanted.is_empty() {
+            return BTreeMap::new();
+        }
+        let known = positions.places(engine, &wanted).await;
+        wanted
+            .into_iter()
+            .zip(known)
+            .filter_map(|(wanted, known)| Some((wanted.record, known?)))
+            .collect()
     }
 
     /// Draws what the page asks for, once it says where ([`Self::view`]),
@@ -713,6 +796,9 @@ impl MapService {
     /// have a pin, or why that is not known; the session is open either way.
     pub async fn show(&self, request: MapRequest) -> Result<Answer, MapError> {
         sound(&request)?;
+        if let Some(positions) = self.0.positions.get().filter(|_| request.retry) {
+            positions.retry();
+        }
         let (id, fresh) = {
             let mut state = locked(&self.0.state);
             if state.engine.is_none() {
@@ -950,6 +1036,8 @@ fn sound(request: &MapRequest) -> Result<(), MapError> {
         && id(&request.object)
         && id(&request.address)
         && request.pins.len() <= MAX_PINS
+        && request.approximate.chars().count() <= MAX_DETAIL
+        && !request.approximate.chars().any(char::is_control)
         && request.pins.iter().all(|pin| {
             id(&pin.record)
                 && records.insert(&pin.record)
@@ -959,33 +1047,57 @@ fn sound(request: &MapRequest) -> Result<(), MapError> {
     good.then_some(()).ok_or(MapError::Invalid)
 }
 
-/// The pins of `request`'s records that `places` places, numbered by their
-/// place in the request, so a record without one keeps its number; and the
-/// ids of those read without one. A record that was not read is in neither.
-fn pins(request: &MapRequest, places: &[RecordPlace]) -> (Vec<(String, Pin)>, Vec<String>) {
-    let mut unplaced = Vec::new();
-    let mut pins: Vec<(String, Pin)> = Vec::new();
+/// The pins of `request`'s records that `places` places, or `found` does for
+/// one without coordinates, numbered by their place in the request, so a
+/// record without a pin keeps its number; and those read without a position.
+/// A record that was not read is in neither.
+fn pins(request: &MapRequest, places: &[RecordPlace], found: &BTreeMap<String, Known>) -> Shown {
+    let mut shown = Shown::default();
+    let pins = &mut shown.pins;
     for (number, asked) in (1u32..).zip(&request.pins) {
         let Some(place) = places.iter().find(|place| place.record == asked.record) else {
             continue;
         };
         let name = &place.name;
-        let Some((latitude, longitude)) = place.at else {
-            unplaced.push(asked.record.clone());
+        let (at, near) = match (place.at, found.get(&place.record)) {
+            (Some(at), _) => (Some(at), false),
+            (
+                None,
+                Some(Known::At {
+                    latitude,
+                    longitude,
+                    precise,
+                }),
+            ) => (Some((*latitude, *longitude)), !precise),
+            (None, Some(Known::Missing(why))) => {
+                shown.missing.insert(asked.record.clone(), *why);
+                (None, false)
+            }
+            (None, None) => (None, false),
+        };
+        let Some((latitude, longitude)) = at else {
+            shown.unplaced.push(asked.record.clone());
             continue;
         };
+        let nearly = if near {
+            shown.approximate.push(asked.record.clone());
+            request.approximate.trim()
+        } else {
+            ""
+        };
         // Some ten metres: closer than two pins can be told apart.
-        let near = |other: &Pin| {
+        let same = |other: &Pin| {
             (other.latitude - latitude).abs() < 1e-4 && (other.longitude - longitude).abs() < 1e-4
         };
-        let beside = pins.iter().filter(|(_, other)| near(other)).count();
+        let beside = pins.iter().filter(|(_, other)| same(other)).count();
         let name: String = name
             .chars()
             .filter(|character| !character.is_control())
             .take(MAX_NAME)
             .collect();
         let number_text = number.to_string();
-        let label = [number_text.as_str(), name.trim(), asked.detail.trim()]
+        let detail = asked.detail.trim();
+        let label = [number_text.as_str(), name.trim(), detail, nearly]
             .into_iter()
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
@@ -1002,7 +1114,7 @@ fn pins(request: &MapRequest, places: &[RecordPlace]) -> (Vec<(String, Pin)>, Ve
             },
         ));
     }
-    (pins, unplaced)
+    shown
 }
 
 /// What a native plugin holding `device.map` reaches: what to draw, and a
@@ -1040,6 +1152,10 @@ impl MapHandle {
         if let Some(open) = &mut state.open {
             open.silent = 0;
         }
+        drop(state);
+        if let Some(positions) = self.service.0.positions.get() {
+            positions.front(active);
+        }
     }
 
     /// The phone stopped showing the member on the map `map`, without being
@@ -1059,6 +1175,7 @@ impl MapHandle {
                 return false;
             }
             let record = open
+                .shown
                 .pins
                 .iter()
                 .find(|(_, pin)| pin.number == number)
@@ -1097,6 +1214,8 @@ mod tests {
             object: "example.work:task".to_owned(),
             address: "example.work:place".to_owned(),
             pins,
+            approximate: "approximate position".to_owned(),
+            retry: false,
         }
     }
 
@@ -1121,9 +1240,11 @@ mod tests {
             place("a", "First", Some((38.7, -9.1))),
             place("b", "Second", None),
         ];
-        let (drawn, unplaced) = pins(&request, &places);
+        let shown = pins(&request, &places, &BTreeMap::new());
         // "c" was not read: nothing is known of its position.
-        assert_eq!(unplaced, ["b"]);
+        assert_eq!(shown.unplaced, ["b"]);
+        assert!(shown.approximate.is_empty() && shown.missing.is_empty());
+        let drawn = shown.pins;
         let shown: Vec<_> = drawn
             .iter()
             .map(|(record, pin)| (record.as_str(), pin.number, pin.label.as_str(), pin.beside))
@@ -1135,6 +1256,47 @@ mod tests {
         // A log of one says neither its label nor where it is.
         let logged = format!("{drawn:?}");
         assert!(!logged.contains("First") && !logged.contains("38.7"));
+    }
+
+    #[test]
+    fn an_address_looked_up_has_a_pin_that_says_when_it_is_approximate() {
+        let request = request(["a", "b", "c", "d"].map(|id| asked(id, "09:00")).to_vec());
+        let places = [
+            place("a", "Saved", Some((38.7, -9.1))),
+            place("b", "Door", None),
+            place("c", "Street", None),
+            place("d", "Vague", None),
+        ];
+        let at = |precise| Known::At {
+            latitude: 39.1,
+            longitude: -9.3,
+            precise,
+        };
+        let found = BTreeMap::from([
+            // Saved coordinates win over anything found.
+            ("a".to_owned(), at(false)),
+            ("b".to_owned(), at(true)),
+            ("c".to_owned(), at(false)),
+            ("d".to_owned(), Known::Missing(Missing::NotFound)),
+        ]);
+        let shown = pins(&request, &places, &found);
+        let labels: Vec<_> = shown
+            .pins
+            .iter()
+            .map(|(_, pin)| pin.label.as_str())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "1, Saved, 09:00",
+                "2, Door, 09:00",
+                "3, Street, 09:00, approximate position"
+            ]
+        );
+        assert_eq!(shown.pins[0].1.latitude, 38.7);
+        assert_eq!(shown.approximate, ["c"]);
+        assert_eq!(shown.unplaced, ["d"]);
+        assert_eq!(shown.missing["d"], Missing::NotFound);
     }
 
     #[test]

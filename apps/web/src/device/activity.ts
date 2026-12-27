@@ -23,7 +23,12 @@ export type ActivityOffer = {
   whenValues: string[];
   /** The field that says since when. */
   sinceField: string;
+  /** The state before it, of the same field and under the same switch, when there is one. */
+  earlier?: ActivityStage;
 };
+
+/** One state a record is shown in: its label, the values that say so, and since when. */
+export type ActivityStage = {label: string; whenValues: string[]; sinceField: string};
 
 /** Whether the phone's own settings let the app show an activity. */
 export type ActivitySystem = 'ready' | 'off_in_system';
@@ -74,13 +79,20 @@ function record(value: unknown): Record<string, unknown> {
 
 const text = (value: unknown): string => typeof value === 'string' ? value : '';
 
+const texts = (value: unknown): string[] => Array.isArray(value) ? value.filter((one): one is string => typeof one === 'string') : [];
+
+function earlierFrom(value: unknown): {earlier?: ActivityStage} {
+  const entry = record(value);
+  if (!text(entry.label) || !text(entry.since_field)) return {};
+  return {earlier: {label: text(entry.label), whenValues: texts(entry.when_values), sinceField: text(entry.since_field)}};
+}
+
 function stateFrom(value: unknown): ActivityState {
   const body = record(value);
   const activities = (Array.isArray(body.activities) ? body.activities : []).flatMap(item => {
     const entry = record(item);
-    const values = Array.isArray(entry.when_values) ? entry.when_values.filter((one): one is string => typeof one === 'string') : [];
     if (!text(entry.id) || !text(entry.label) || !text(entry.object) || !text(entry.when_field) || !text(entry.since_field)) return [];
-    return [{id: text(entry.id), setting: text(entry.setting) || text(entry.label), label: text(entry.label), enabled: entry.enabled === true, object: text(entry.object), whenField: text(entry.when_field), whenValues: values, sinceField: text(entry.since_field)}];
+    return [{id: text(entry.id), setting: text(entry.setting) || text(entry.label), label: text(entry.label), enabled: entry.enabled === true, object: text(entry.object), whenField: text(entry.when_field), whenValues: texts(entry.when_values), sinceField: text(entry.since_field), ...earlierFrom(entry.earlier)}];
   });
   const available = body.available === true;
   return {
@@ -138,16 +150,26 @@ export function createActivityClient(fetcher: typeof fetch = fetch): ActivityCli
   };
 }
 
+/** What `offer` shows, in the order a record goes through it. */
+export function activityStages(offer: ActivityOffer): ActivityStage[] {
+  return offer.earlier ? [offer.earlier, offer] : [offer];
+}
+
+/** The state of `offer` that a record holding `values` is in, if any. */
+export function activityStage(offer: ActivityOffer, values: Record<string, unknown>): ActivityStage | undefined {
+  const state = values[offer.whenField];
+  return typeof state === 'string' ? activityStages(offer).find(stage => stage.whenValues.includes(state)) : undefined;
+}
+
 /**
- * Since when `values` has been in progress under `offer`: the moment its
- * start field holds, while its field holds one of the offer's values. A
- * start in the future counts as now, as on the lock screen. Undefined when
- * the record is not in progress or its start cannot be read.
+ * Since when `values` has been in its state under `offer`: the moment that
+ * state's start field holds. A start in the future counts as now, as on
+ * the lock screen. Undefined when the record is in none of the offer's
+ * states or its start cannot be read.
  */
 export function progressSince(offer: ActivityOffer, values: Record<string, unknown>, now: number): number | undefined {
-  const state = values[offer.whenField];
-  if (typeof state !== 'string' || !offer.whenValues.includes(state)) return undefined;
-  const since = values[offer.sinceField];
+  const stage = activityStage(offer, values);
+  const since = stage && values[stage.sinceField];
   if (typeof since !== 'string' || !since) return undefined;
   const started = Date.parse(since);
   return Number.isFinite(started) ? Math.min(started, now) : undefined;

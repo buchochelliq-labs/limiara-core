@@ -2099,7 +2099,7 @@ async fn an_upgrade_keeps_the_rows_that_are_there() {
             "ALTER TABLE record_activity DROP COLUMN unrecorded",
             "DROP TABLE refused_files",
             "DELETE FROM migration_ledger WHERE id LIKE '0082_%' OR id LIKE '0083_%' \
-               OR id LIKE '0084_%'",
+               OR id LIKE '0088_%'",
         ] {
             sqlx::query(sql).execute(&pool).await.expect(sql);
         }

@@ -66,6 +66,21 @@ describe('the time in progress on a record’s own page (ADR 0054 §2)', () => {
     expect(container.querySelector('time')?.textContent).toBe('1:00:32');
   });
 
+  it('shows the state before with its own label and start, then moves on with the record', async () => {
+    const both: ActivityOffer = {...offer, earlier: {label: 'Task picked up', whenValues: ['picked_up'], sinceField: 'example.plugin:picked_up_at'}};
+    const client = phone({...declared, activities: [both]});
+    const pickedUp = {'example.plugin:status': 'picked_up', 'example.plugin:picked_up_at': '2026-05-04T09:55:00Z', 'example.plugin:started_at': null};
+    await show(client, 'example.plugin:task', task(pickedUp));
+    expect(container.querySelector('.record-progress__label')?.textContent).toBe('Task picked up');
+    expect(container.querySelector('time')?.textContent).toBe('5:00');
+    await show(client, 'example.plugin:task', task({...pickedUp, ...started}));
+    expect(container.querySelector('.record-progress__label')?.textContent).toBe('Task in progress');
+    expect(container.querySelector('time')?.textContent).toBe('41:30');
+    // Without a time for that state, nothing is shown rather than another state's.
+    await show(client, 'example.plugin:task', task({...started, 'example.plugin:status': 'picked_up'}));
+    expect(container.textContent).toBe('');
+  });
+
   it('asks for the words in the page’s language', async () => {
     const client = phone(declared);
     vi.useRealTimers();

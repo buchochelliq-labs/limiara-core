@@ -4,6 +4,20 @@ import PhotosUI
 import Tauri
 import UIKit
 
+let scratchLog = FileManager.default.temporaryDirectory.appendingPathComponent("scratch-picker.log")
+func scratchSay(_ line: String) {
+    let old = (try? String(contentsOf: scratchLog, encoding: .utf8)) ?? ""
+    try? (old + line + "\n").write(to: scratchLog, atomically: true, encoding: .utf8)
+}
+func scratchTree(_ when: String) {
+    scratchSay("TREE " + when)
+    let home = URL(fileURLWithPath: NSHomeDirectory())
+    for case let one as URL in FileManager.default.enumerator(at: home, includingPropertiesForKeys: nil) ?? .init() {
+        let path = one.path
+        if path.contains("/tmp/") || ["heic", "heif", "jpg", "jpeg", "png", "webp", "ktx"].contains(one.pathExtension.lowercased()) { scratchSay("  " + path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) }
+    }
+}
+
 /// How many photos the member may choose, set by the shell.
 class ChooseArgs: Decodable {
     let limit: Int
@@ -161,8 +175,10 @@ class PhotosPlugin: Plugin, UIImagePickerControllerDelegate, UINavigationControl
                     answer.give(["outcome": "not_fetched"])
                     return
                 }
+                scratchSay("handed \(url.path) protection \(String(describing: (try? FileManager.default.attributesOfItem(atPath: url.path))?[.protectionKey]))")
+                scratchTree("in the handler")
                 let outcome = self.work.sync { Reduced.read(url) }
-                try? FileManager.default.removeItem(at: url)
+                DispatchQueue.global().asyncAfter(deadline: .now() + 3) { scratchTree("3 s after the handler, never removed by us") }
                 answer.give(outcome)
             }
             // One that iCloud does not hand over holds the others up no

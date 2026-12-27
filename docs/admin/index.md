@@ -12,7 +12,7 @@ its settings. Each says who may do a task, and whether it works in a
 | [Add objects](objects-and-fields.md) | `objects.manage` | Yes |
 | [Add fields](objects-and-fields.md#fields) | `objects.manage`, or **customise** on the object | Yes |
 | [Write validation rules](rules-and-automations.md#validation-rules) | The same | Yes |
-| [Set up quick actions](rules-and-automations.md#quick-actions) | The same | No: the ones a feature brings can be used |
+| [Set up quick actions](rules-and-automations.md#quick-actions) | The same | Yes |
 | [Set up automations](rules-and-automations.md#automations) | The same, and `objects.manage` to write to another object | No |
 | [Change a prepared message](rules-and-automations.md#prepared-messages) | `objects.manage` | Yes |
 | [Turn plugins on or off](plugins.md) | `platform.plugins.manage` | Yes, under **Features** |
@@ -38,6 +38,4 @@ Set it up in a browser; each phone receives the change when it next syncs.
 - There is no screen or API for adding members, roles or workspaces.
 - There is no screen for turning plugins on for a server workspace, or for API
   clients. Both work through the API.
-- **Manage features** in the feature menu opens Settings, which has no such
-  page yet.
 - **Object Manager**, **Query** and **Reports** are in English only.

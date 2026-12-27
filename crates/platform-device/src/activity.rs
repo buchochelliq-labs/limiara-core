@@ -18,7 +18,11 @@
 //!   random token made here. No id, no name, no address and no status.
 //! - **One activity**, for the earliest started of the member's records
 //!   in progress; when that one ends, the next takes its place. A start
-//!   in the future counts as now.
+//!   in the future counts as now. A plugin may also declare the state
+//!   before: a record in it is shown, under its own label and start, only
+//!   while none is in progress. When that record moves on, the activity
+//!   does too, in one step: what is published is replaced, never emptied
+//!   in between.
 //! - **Nothing is shown** once the member turned it off, signed out or
 //!   closed the workspace, the device was wiped, the lease locked, the
 //!   plugin went out of service, or the record is done, deleted, no longer
@@ -48,6 +52,9 @@ const SETTLE: Duration = Duration::from_millis(300);
 /// How long a page waits to read again what a tap was for, when it could
 /// not be read.
 const TAP_RETRY: Duration = Duration::from_millis(300);
+/// How long [`ActivityService::before_leaving`] keeps the member waiting
+/// at most.
+const LEAVING_WAIT: Duration = Duration::from_secs(1);
 /// Declarations a member may have on: far more than plugins declare.
 const MAX_ON: usize = 16;
 
@@ -104,6 +111,10 @@ impl ActivitySettings {
 /// What the OS is handed, and all it is handed: the label, when the
 /// record started, when what is shown stops being known to be true, and
 /// a token that says nothing about what it is for.
+///
+/// One optional second time, about when the member arrives, has its place
+/// here after `since` (ADR 0054, "What comes next"): seconds since the Unix
+/// epoch, `None` when it is not known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Showing {
     /// The declaring plugin's label, in the member's language.
@@ -127,15 +138,17 @@ fn new_token() -> Option<String> {
 }
 
 /// The record to show among `candidates`, which are in order of start:
-/// the earliest started whose declaration the member turned on.
+/// the earliest started whose declaration the member turned on, and only
+/// when there is none, the one last to enter an earlier state.
 pub fn chosen<'a>(
     candidates: &'a [ProgressCandidate],
     settings: &ActivitySettings,
+    now: DateTime<Utc>,
 ) -> Option<&'a ProgressCandidate> {
     candidates
         .iter()
         .filter(|candidate| settings.is_on(&candidate.activity))
-        .min_by(|a, b| (a.since, &a.record).cmp(&(b.since, &b.record)))
+        .min_by(|a, b| a.order(now).cmp(&b.order(now)))
 }
 
 /// When the activity counts from: the record's start, or `now` when the
@@ -159,6 +172,16 @@ pub struct ActivityOffer {
     /// needs to show the same.
     pub object: String,
     pub when_field: String,
+    pub when_values: Vec<String>,
+    pub since_field: String,
+    /// The state before it, under the same switch, when there is one.
+    pub earlier: Option<EarlierState>,
+}
+
+/// The state before a declaration's own, of the same picklist.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EarlierState {
+    pub label: String,
     pub when_values: Vec<String>,
     pub since_field: String,
 }
@@ -206,7 +229,11 @@ struct Shown {
     activity: String,
     object: String,
     record: String,
+    /// Whether it is shown in its declaration's earlier state.
+    earlier: bool,
     token: String,
+    /// The start the record holds.
+    start: DateTime<Utc>,
     /// What the OS counts from: the record's start, or the moment it was
     /// first shown when its start was after that.
     since: i64,
@@ -231,6 +258,8 @@ struct Inner {
     /// `None` until the app knows what is open; then exactly what the OS
     /// should show: an activity, or nothing.
     showing: tokio::sync::watch::Sender<Option<Option<Showing>>>,
+    /// What the OS was last handed, and answered: `None` before the first.
+    handed: tokio::sync::watch::Sender<Option<Option<Showing>>>,
     /// Reads of the engine hold it; closing a workspace waits for them, so
     /// none touches the workspace's files after they are closed or deleted.
     gate: tokio::sync::RwLock<()>,
@@ -292,6 +321,7 @@ impl ActivityService {
         Self(Arc::new(Inner {
             state: Mutex::new(State::default()),
             showing: tokio::sync::watch::channel(None).0,
+            handed: tokio::sync::watch::channel(None).0,
             gate: tokio::sync::RwLock::new(()),
             order: tokio::sync::Mutex::new(()),
             asked: AtomicBool::new(false),
@@ -436,6 +466,28 @@ impl ActivityService {
         self.0.showing.send_if_modified(|current| current.is_some());
     }
 
+    /// The app is about to open another app over itself. The OS starts an
+    /// activity only for an app in front, so what a change just made true
+    /// is read and handed over first, rather than when the member next
+    /// comes back. It waits until the OS answered, whatever it answered,
+    /// and never longer than [`LEAVING_WAIT`]: what the member asked for
+    /// opens either way. With everything off it does nothing.
+    pub async fn before_leaving(&self) {
+        if self.settings().on.is_empty() {
+            return;
+        }
+        let mut handed = self.0.handed.subscribe();
+        // Too slow, or the app is closing: it is handed when the app next
+        // comes in front.
+        let _ = tokio::time::timeout(LEAVING_WAIT, async {
+            if self.refresh().await {
+                let showing = self.showing();
+                let _ = handed.wait_for(|handed| *handed == showing).await;
+            }
+        })
+        .await;
+    }
+
     /// Reads, as the member, what the phone should show now. With no
     /// workspace open the answer is left as it is: [`Self::closed`] and
     /// [`Self::settle`] make it "nothing". A locked lease makes it
@@ -473,7 +525,7 @@ impl ActivityService {
                 state.offers = answer.offers;
                 // The setting as it is now: it may have changed meanwhile.
                 (
-                    chosen(&answer.candidates, &state.settings).cloned(),
+                    chosen(&answer.candidates, &state.settings, now).cloned(),
                     stale_at,
                 )
             }
@@ -493,7 +545,9 @@ impl ActivityService {
     }
 
     /// What the OS is handed for `candidate`: the same token while the
-    /// same record is shown, a new one for another.
+    /// same record is shown in the same state, a new one for another. So a
+    /// member who took the earlier state off the lock screen is shown the
+    /// record again once it is in progress.
     fn show(
         &self,
         state: &mut State,
@@ -501,23 +555,33 @@ impl ActivityService {
         now: DateTime<Utc>,
         stale_at: Option<DateTime<Utc>>,
     ) -> Option<Showing> {
-        let label = progress_texts(
+        let texts = progress_texts(
             &self.manifests(),
             &candidate.activity,
             state.settings.language(),
-        )?
-        .label;
+        )?;
+        let label = if candidate.earlier {
+            texts.earlier?
+        } else {
+            texts.label
+        };
         let since = clamped(candidate.since, now);
         let (token, since) = match &state.shown {
             Some(shown)
                 if shown.activity == candidate.activity
                     && shown.object == candidate.object
-                    && shown.record == candidate.record =>
+                    && shown.record == candidate.record
+                    && shown.earlier == candidate.earlier =>
             {
                 // A start still in the future keeps the moment it was
                 // first shown: the count does not start again each time
-                // this is read.
-                (shown.token.clone(), since.min(shown.since))
+                // this is read. One that was changed is counted anew.
+                let since = if shown.start == candidate.since {
+                    since.min(shown.since)
+                } else {
+                    since
+                };
+                (shown.token.clone(), since)
             }
             _ => (new_token()?, since),
         };
@@ -525,7 +589,9 @@ impl ActivityService {
             activity: candidate.activity.clone(),
             object: candidate.object.clone(),
             record: candidate.record.clone(),
+            earlier: candidate.earlier,
             token: token.clone(),
+            start: candidate.since,
             since,
         });
         Some(Showing {
@@ -580,6 +646,13 @@ impl ActivityService {
                         when_field: offer.when_field.clone(),
                         when_values: offer.when_values.clone(),
                         since_field: offer.since_field.clone(),
+                        earlier: offer.earlier.as_ref().zip(texts.earlier).map(
+                            |(earlier, label)| EarlierState {
+                                label,
+                                when_values: earlier.when_values.clone(),
+                                since_field: earlier.since_field.clone(),
+                            },
+                        ),
                     })
                 })
                 .collect()
@@ -708,6 +781,11 @@ impl ActivityHandle {
         }
     }
 
+    /// The OS was handed `showing` and answered, whether or not it shows it.
+    pub fn handed(&self, showing: Option<Showing>) {
+        self.service.0.handed.send_replace(Some(showing));
+    }
+
     /// The member tapped the activity.
     pub fn tapped(&self) {
         self.service.tapped();
@@ -727,8 +805,34 @@ mod tests {
             activity: activity.to_owned(),
             object: "example.work:task".to_owned(),
             record: record.to_owned(),
+            earlier: false,
             since,
         }
+    }
+
+    #[test]
+    fn a_record_in_progress_is_chosen_first_then_the_one_last_in_an_earlier_state() {
+        let now = Utc::now();
+        let on = ActivitySettings::default()
+            .turned("example.work:task_in_progress", true)
+            .turned("example.work:other", true);
+        let before = |record: &str, count| ProgressCandidate {
+            earlier: true,
+            ..candidate("example.work:other", record, now - hours(count))
+        };
+        let candidates = [
+            candidate("example.work:task_in_progress", "tsk3", now - hours(1)),
+            before("tsk1", 26),
+            before("tsk2", 0),
+        ];
+        let picked = |some: &[ProgressCandidate]| chosen(some, &on, now).map(|c| c.record.clone());
+        assert_eq!(picked(&candidates).as_deref(), Some("tsk3"));
+        // One left in the earlier state yesterday does not hide today's.
+        assert_eq!(picked(&candidates[1..]).as_deref(), Some("tsk2"));
+        // A start in the future counts as now: it is no later than one
+        // that is now.
+        let future = [before("tsk5", -3), before("tsk4", 0), before("tsk6", 1)];
+        assert_eq!(picked(&future).as_deref(), Some("tsk4"));
     }
 
     #[test]
@@ -740,20 +844,21 @@ mod tests {
             candidate("example.work:task_in_progress", "tsk2", now - hours(2)),
         ];
         let off = ActivitySettings::default();
-        assert!(chosen(&candidates, &off).is_none());
+        assert!(chosen(&candidates, &off, now).is_none());
         let on = off.turned("example.work:task_in_progress", true);
         assert_eq!(
-            chosen(&candidates, &on).map(|c| c.record.as_str()),
+            chosen(&candidates, &on, now).map(|c| c.record.as_str()),
             Some("tsk2")
         );
         let both = on.clone().turned("example.work:other", true);
         assert_eq!(
-            chosen(&candidates, &both).map(|c| c.record.as_str()),
+            chosen(&candidates, &both, now).map(|c| c.record.as_str()),
             Some("tsk1")
         );
         assert!(chosen(
             &candidates,
-            &on.turned("example.work:task_in_progress", false)
+            &on.turned("example.work:task_in_progress", false),
+            now
         )
         .is_none());
     }

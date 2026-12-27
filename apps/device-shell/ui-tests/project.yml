@@ -1,4 +1,4 @@
-# The app's own screens, driven from outside (ADR 0055, slice 3): run by
+# The app's own screens, driven from outside: run by
 # scripts/test-device-ios.sh, which generates the project under target/ios.
 # There is no app target: the tests start the installed app by its
 # identifier.

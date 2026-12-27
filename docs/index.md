@@ -29,6 +29,7 @@ features:
 
 ### I want to use it
 
+- [Using Limiara](guide/using/index.md): the guide, from an empty app to your first finished visit
 - [What Limiara does today](product/overview.md), and what it does not do yet
 - [Jobs, visits and Today](product/field-service.md)
 - [Leads and opportunities](product/sales.md)

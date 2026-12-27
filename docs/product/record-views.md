@@ -3,6 +3,9 @@
 **Status:** experimental. Board: [ADR 0037 §3](../adr/0037-sales-pipeline.md).
 Calendar: issue #357, part of the field service work (#355).
 
+To learn the views step by step, read
+[Calendar, tables and boards](../guide/using/calendar-tables-boards.md).
+
 Every object home, at `/o/{object}`, lists its records as a **Table**. Two
 more views are offered when the object's fields allow them, and each
 member's choice is remembered per object on that device:
@@ -25,12 +28,11 @@ each with its type, who deleted it and the day it is kept until. It is in the
 menu beside Settings, and in More on a phone. The member can search by name,
 filter by type (`?type={object}`) or to their own deletions, and sort.
 
-**Restore** is on the records the member may bring back, and **Select**
-restores several, in the order that puts links between them back. A record
-whose master is also deleted offers **Restore both**. What could not be
-restored stays selected, with the reason. A restore of several goes on while
-the member opens other pages, until they switch workspace or sign out. On a phone the page works from the
-device's own copy, offline too.
+[Undo a mistake](../guide/using/undo-and-recycle-bin.md#you-deleted-something) shows
+how to restore. A restore of several puts links between the records back in order.
+What could not be restored stays selected, with the reason, and the restore goes on
+while the member opens other pages, until they switch workspace or sign out. On a
+phone the page works from the device's own copy, offline too.
 
 Members who may modify every record (`records.modify_all`) can also remove
 records before their day, except on a synced phone:
@@ -66,7 +68,7 @@ never from the object's name:
 | Navigate | The record has an address in a field the member can read | Opens directions to it in Maps, from wherever the member is. Only opening the link sends the address. |
 | Done | The object's path field has exactly one active positive closing value, the record is not closed, and the member may change the field | Saves that value as an ordinary record update. When a rule needs more values to close, the record form opens with the value set, as the path's closing values do. |
 | Reschedule | The object declares a schedule field (`calendar_start`, [ADR 0041 §4](../adr/0041-field-service.md)) the member may change, and its end field (`calendar_end`) too when it declares one | Opens a date (and time) dialog and saves it as an ordinary record update; a declared end moves by as much as the start, in the same save, so the record keeps its length. |
-| Delete | The member may delete the object's records | Asks first, saying it can be restored for 15 days, then moves the record to the recycle bin. |
+| Delete | The member may delete the object's records | Asks first, saying how long it can be restored (15 days; in a workspace kept only on a device, until the day the recycle bin shows), then moves the record to the recycle bin. |
 
 Every write goes through the objects API as the member, with the record's
 version: permissions, sharing, field-level security, validation, history

@@ -21,6 +21,25 @@ fn field(name: &str) -> String {
     format!("{PLUGIN}:{name}")
 }
 
+/// The plugin with `name` of its visit readable only with a permission no
+/// one here has.
+fn hiding(name: &str) -> Manifest {
+    let mut manifest = field_service();
+    let permission = format!("platform.fieldservice.{name}.read");
+    manifest.permissions.push(plugin_contract::PermissionDecl {
+        id: permission.clone(),
+        description: "Read one of a visit's times".to_owned(),
+    });
+    manifest
+        .objects
+        .iter_mut()
+        .find(|object| object.name == "visit")
+        .and_then(|object| object.fields.iter_mut().find(|field| field.name == name))
+        .expect("the field")
+        .read_permission = Some(permission);
+    manifest
+}
+
 async fn shown(member: &ObjectService, plugins: &[&Manifest]) -> ProgressAnswer {
     member
         .progress_candidates(plugins)
@@ -97,6 +116,14 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         )
     );
     assert_eq!(offer.when_values, ["in_progress"]);
+    let earlier = offer.earlier.as_ref().expect("the state before");
+    assert_eq!(
+        (earlier.when_values.as_slice(), earlier.since_field.as_str()),
+        (
+            &["on_the_way".to_owned()][..],
+            "platform.fieldservice:set_off_at"
+        )
+    );
     // A member who cannot read visits is shown nothing at all.
     assert_eq!(shown(&nobody, &plugins).await, ProgressAnswer::default());
 
@@ -185,26 +212,171 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     office_deletes(&office, &started).await;
     assert_eq!(records(&shown(&ana, &plugins).await), [&later.public_id]);
 
-    // A start Ana may not read gives nothing, and no declaration either.
-    let mut hiding = field_service();
-    hiding.permissions.push(plugin_contract::PermissionDecl {
-        id: "platform.fieldservice.started_at.read".to_owned(),
-        description: "Read when a visit started".to_owned(),
-    });
-    hiding
-        .objects
-        .iter_mut()
-        .find(|object| object.name == "visit")
-        .and_then(|object| {
-            object
-                .fields
-                .iter_mut()
-                .find(|field| field.name == "started_at")
-        })
-        .expect("started at")
-        .read_permission = Some("platform.fieldservice.started_at.read".to_owned());
+    // On the way: after what is in progress, however long ago she set off,
+    // and counted from when she did, not from an earlier start.
+    let leaving = ana
+        .create_record(
+            VISIT,
+            &body(json!({
+                "name": "Leaving",
+                field("job"): job.public_id,
+                field("status"): "on_the_way",
+                field("scheduled_start"): now.to_rfc3339(),
+                field("set_off_at"): (now - chrono::Duration::hours(6)).to_rfc3339(),
+            })),
+            context(),
+        )
+        .await
+        .expect("on the way");
+    let answer = shown(&ana, &plugins).await;
+    assert_eq!(records(&answer), [&later.public_id, &leaving.public_id]);
+    assert!(!answer.candidates[0].earlier && answer.candidates[1].earlier);
+    assert_eq!(
+        answer.candidates[1].since.timestamp(),
+        (now - chrono::Duration::hours(6)).timestamp()
+    );
+    // Set off to another since: that one is the one she is on the way to. One
+    // left on the way for a day does not hide it.
+    let on_the_way = |name: &str, minutes_ago: i64| {
+        let ana = ana.clone();
+        let values = json!({
+            "name": name,
+            field("job"): job.public_id,
+            field("status"): "on_the_way",
+            field("scheduled_start"): now.to_rfc3339(),
+            field("set_off_at"): (now - chrono::Duration::minutes(minutes_ago)).to_rfc3339(),
+        });
+        async move {
+            ana.create_record(VISIT, &body(values), context())
+                .await
+                .expect("on the way")
+        }
+    };
+    let newer = on_the_way("Newer", 60).await;
+    assert_eq!(
+        records(&shown(&ana, &plugins).await),
+        [&later.public_id, &newer.public_id, &leaving.public_id]
+    );
+    // More of them than one answer holds hide neither what is in progress,
+    // whether it was made before them or after, nor the last set off to.
+    let mut forgotten = Vec::new();
+    for index in 0..i64::from(progress_activities::MAX_PROGRESS_RECORDS) + 1 {
+        forgotten.push(on_the_way("Forgotten", 26 * 60 + index).await);
+    }
+    let last = on_the_way("Last", 1).await;
+    let working = visit(&ana, "Working", "in_progress", 1).await;
+    let answer = shown(&ana, &plugins).await;
+    let working_now: Vec<&str> = answer
+        .candidates
+        .iter()
+        .filter(|candidate| !candidate.earlier)
+        .map(|candidate| candidate.record.as_str())
+        .collect();
+    assert_eq!(working_now.len(), 2, "{working_now:?}");
+    assert!(working_now.contains(&later.public_id.as_str()));
+    assert!(working_now.contains(&working.public_id.as_str()));
+    assert_eq!(
+        records(&answer)[2..5],
+        [&last.public_id, &newer.public_id, &leaving.public_id]
+    );
+    for record in forgotten.iter().chain([&last, &newer, &working]) {
+        office_deletes(&office, record).await;
+    }
+
+    // Reassigned on the way: Ben has not set off, so nothing says he has,
+    // and an edit does not say so either. His own setting off does.
+    let handed = on_the_way("Handed over", 30).await;
+    let handed = office
+        .change_owner(VISIT, &handed.public_id, ben_id, handed.version, context())
+        .await
+        .expect("reassigned on the way");
+    assert_eq!(handed.values.get(&field("set_off_at")), None);
+    let handed = ben
+        .update_record(
+            VISIT,
+            &handed.public_id,
+            handed.version,
+            &body(json!({field("completion_notes"): "Bring the ladder"})),
+            context(),
+        )
+        .await
+        .expect("a note");
+    assert_eq!(handed.values.get(&field("set_off_at")), None);
+    assert_eq!(records(&shown(&ben, &plugins).await), [&bens.public_id]);
+    let mut handed = handed;
+    for status in ["scheduled", "on_the_way"] {
+        handed = ben
+            .update_record(
+                VISIT,
+                &handed.public_id,
+                handed.version,
+                &body(json!({field("status"): status})),
+                context(),
+            )
+            .await
+            .expect("moved");
+    }
+    assert_eq!(
+        records(&shown(&ben, &plugins).await),
+        [&bens.public_id, &handed.public_id]
+    );
+    office_deletes(&office, &handed).await;
+
+    // When she set off hidden from her: that state is left out, and the
+    // visit in progress is not.
+    let hidden = hiding("set_off_at");
     installer
-        .install_plugin_objects(&hiding, context())
+        .install_plugin_objects(&hidden, context())
+        .await
+        .expect("set off at hidden");
+    let answer = shown(&ana, &plugins).await;
+    assert_eq!(records(&answer), [&later.public_id]);
+    assert_eq!(answer.offers[0].earlier, None);
+    installer
+        .install_plugin_objects(&manifest, context())
+        .await
+        .expect("set off at shown");
+    // Put back: gone.
+    let leaving = ana
+        .update_record(
+            VISIT,
+            &leaving.public_id,
+            leaving.version,
+            &body(json!({field("status"): "scheduled"})),
+            context(),
+        )
+        .await
+        .expect("put back");
+    assert_eq!(records(&shown(&ana, &plugins).await), [&later.public_id]);
+    office_deletes(&office, &leaving).await;
+
+    // An automation the workspace deleted is not added back by an upgrade:
+    // only one whose fields arrive with the upgrade is.
+    let gone = office
+        .automations(VISIT)
+        .await
+        .expect("automations")
+        .into_iter()
+        .find(|automation| automation.name == "set_off_at_on_the_way")
+        .expect("the automation");
+    office
+        .delete_automation(VISIT, &gone.name, gone.version, context())
+        .await
+        .expect("deleted");
+    installer
+        .install_plugin_objects(&manifest, context())
+        .await
+        .expect("installed again");
+    assert!(office
+        .automations(VISIT)
+        .await
+        .expect("automations")
+        .iter()
+        .all(|automation| automation.name != "set_off_at_on_the_way"));
+
+    // A start Ana may not read gives nothing, and no declaration either.
+    installer
+        .install_plugin_objects(&hiding("started_at"), context())
         .await
         .expect("started at hidden");
     assert_eq!(shown(&ana, &plugins).await, ProgressAnswer::default());
@@ -235,12 +407,17 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     // The texts are the plugin's, by language, English when it has none.
     let texts = progress_texts(&plugins, ACTIVITY, "pt").expect("texts");
     assert_eq!(texts.label, "Visita em curso");
-    assert_eq!(texts.setting, "Mostrar a visita em curso no ecrã bloqueado");
+    assert_eq!(texts.earlier.as_deref(), Some("A caminho"));
+    assert_eq!(
+        texts.setting,
+        "Mostrar no ecrã bloqueado a visita para onde vai ou em que está a trabalhar"
+    );
     let english = progress_texts(&plugins, ACTIVITY, "de").expect("texts");
     assert_eq!(english.label, "Visit in progress");
+    assert_eq!(english.earlier.as_deref(), Some("On the way"));
     assert_eq!(
         english.setting,
-        "Show the visit in progress on the lock screen"
+        "Show on the lock screen the visit you are on the way to or working on"
     );
     assert!(progress_texts(&plugins, "platform.fieldservice:nothing", "en").is_none());
 }

@@ -3,6 +3,9 @@
 **Status:** experimental. Design: [ADR 0033 §3 and §4](../adr/0033-activities.md).
 Plugin: `platform.activities`, in `plugins/activities`.
 
+To learn it step by step, read
+[Notes, dictation, tasks and logged calls](../guide/using/notes-and-tasks.md).
+
 Activities record the work done on a record: tasks to do, calls and emails
 that happened, and meetings. Each one can point at the record it is about
 and at the person it involved. The Activities plugin ships two objects and
