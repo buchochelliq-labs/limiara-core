@@ -1921,6 +1921,11 @@ impl Controller {
             .wipe(workspace)
             .await
             .map_err(|_| "The device's storage is unavailable.".to_owned())?;
+        // Said outright: databases never bring back a workspace they wiped.
+        files
+            .create(workspace)
+            .await
+            .map_err(|_| "The device's storage is unavailable.".to_owned())?;
         self.activate(stored, files, Some(tokens)).await
     }
 

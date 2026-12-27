@@ -121,8 +121,8 @@ async fn a_wipe_deletes_the_files_and_destroys_the_key() {
     assert!(!std::path::Path::new(&wal).exists());
     assert!(!keys.holds(tenant).await);
 
-    // The workspace starts empty, with a new key.
-    let pool = databases.pool(tenant).await.expect("fresh pool");
+    // Made again, the workspace starts empty, with a new key.
+    let pool = databases.create(tenant).await.expect("fresh pool");
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM notes")
         .fetch_one(&pool)
         .await
@@ -171,7 +171,7 @@ impl DatabaseKeys for SlowKeys {
 }
 
 #[tokio::test]
-async fn a_workspace_opened_during_a_wipe_waits_for_it() {
+async fn a_workspace_made_during_a_wipe_waits_for_it() {
     let directory = tempfile::tempdir().expect("dir");
     let keys = Arc::new(SlowKeys(MemoryKeys::new()));
     let tenant = Uuid::now_v7();
@@ -185,7 +185,7 @@ async fn a_workspace_opened_during_a_wipe_waits_for_it() {
     };
     // Mid-wipe: the files are gone and the keystore is destroying the key.
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    let pool = databases.pool(tenant).await.expect("pool after the wipe");
+    let pool = databases.create(tenant).await.expect("made after the wipe");
     wiping.await.expect("join").expect("wipe");
 
     // The pool opened after the wipe, under a new key that the keystore
@@ -200,4 +200,50 @@ async fn a_workspace_opened_during_a_wipe_waits_for_it() {
         .expect("count");
     assert_eq!(count, 0, "the old workspace survived the wipe");
     databases.close_all().await;
+}
+
+/// A keystore that answers only when told to, as one that is stuck does.
+#[derive(Default)]
+struct HeldKeys {
+    keys: MemoryKeys,
+    asked: tokio::sync::Notify,
+    go: tokio::sync::Notify,
+}
+
+#[async_trait]
+impl DatabaseKeys for HeldKeys {
+    async fn key(&self, tenant_id: Uuid) -> Result<DatabaseKey, KeyError> {
+        self.asked.notify_one();
+        self.go.notified().await;
+        self.keys.key(tenant_id).await
+    }
+
+    async fn destroy(&self, tenant_id: Uuid) -> Result<(), KeyError> {
+        self.keys.destroy(tenant_id).await
+    }
+}
+
+/// A wipe does not wait for ever behind an opening that is stuck, and that
+/// opening makes no file once it goes on.
+#[tokio::test]
+async fn an_opening_a_wipe_did_not_wait_for_makes_no_file() {
+    let directory = tempfile::tempdir().expect("dir");
+    let keys = Arc::new(HeldKeys::default());
+    let tenant = Uuid::now_v7();
+    let short = std::time::Duration::from_millis(50);
+    let databases = Arc::new(
+        SqliteTenantDatabases::new(directory.path(), NOTES)
+            .with_keys(keys.clone())
+            .waiting_at_most(short, short),
+    );
+    let opening = {
+        let databases = databases.clone();
+        tokio::spawn(async move { databases.create(tenant).await.map(|_| ()) })
+    };
+    keys.asked.notified().await;
+    databases.wipe(tenant).await.expect("wipe");
+    keys.go.notify_one();
+    let ended = opening.await.expect("task");
+    assert!(matches!(ended, Err(SqliteStoreError::Missing)), "{ended:?}");
+    assert!(!databases.path_for(tenant).exists(), "the file came back");
 }
