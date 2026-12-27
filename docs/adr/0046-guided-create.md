@@ -725,10 +725,10 @@ the engine contract (§4.3) gets a second trait beside `AddressSource`, for a
 source that lists places:
 
 - **It says who it is and which steps it has**, in order, from a closed set:
-  town, area and street today. Portugal's list has door numbers and full
-  postcodes, so it joins the set with a number step, and a street or number row may
-  then bring its own full postcode. Neither is built; the file's first bytes hold a
-  format version for the day it needs them. The page draws the steps it is told of
+  town, area, street, and for a list that has them number and postcode. A row
+  may bring its own full postcode, and a number or a street that has several leads to
+  the postcode step, where the member picks. A list without numbers has the first three
+  and answers as before. The page draws the steps it is told of
   and never asks which source or country it is.
 - **It answers one question:** the rows of a step, under the row picked before
   it, that fit the text typed, one page at a time, with how many there are. A
@@ -903,8 +903,10 @@ the screens and decided:
 - **Street names are the source's.** A missing word is never guessed.
 
 Built: the format's second version and its reader (`crates/place-pack`), and the builder
-(`crates/place-pack-pt`), with its comparison of the two sources. Not built: the number
-step in the contract, the shell and the page.
+(`crates/place-pack-pt`), with its comparison of the two sources, and the number and
+postcode steps in the contract, the shell and the page, tried in a browser with the list
+built from the copy. No code of the shell or the page names the country: they go by the
+steps a list has, and by whether it says that its areas are parishes.
 
 **The steps.** Município, freguesia, rua, número. A town is a municipality (308), and an
 area is a parish. Each parish is also found in the first box, with its municipality under
@@ -912,15 +914,17 @@ it ("Estoril", in Cascais). A municipality with one area goes straight to its st
 
 The town on the address is the municipality. The source's own postal locality is often a
 village in it, and is only a name the area is found by. Two pairs of municipalities share a
-name (Lagoa and Calheta), and each street of theirs says its district or island, for the
-region of the address.
+name (Lagoa and Calheta), and each street of theirs says its district or island, which becomes the
+region of the address. A town whose name is the only one leaves the region empty, as in Great
+Britain.
 
 **Merged parishes.** Many parishes were merged in 2013, and people still use the old
 names. A merged one is split into the old ones where the source's own postal localities
 tell them apart: at least two localities, each with 20 addresses and 2% of the parish,
 and each made of words of its official name. 493 of 634 are split; the others stay
 whole. An area is found by its short name, its official name, the old names in it and the
-localities its addresses are written with, and shows the short one.
+localities its addresses are written with, and shows the short one, with the name it was
+found by under it ("Found as …").
 
 **Names, read and never completed.** The source writes capitals, short forms and few small
 words: "R FLORES".
@@ -953,13 +957,17 @@ and units, and the file does not.
 | What the member has | Postcode |
 | --- | --- |
 | A number that is listed | the number's own |
-| A number with two postcodes, on this street or on one of its name in another area of the town | both are rows, marked as not certain, and the member picks (one row in ten in the copy) |
-| A number that is not listed, on a street with one postcode | the street's, and the page says to check it |
-| A number that is not listed, on a street with several | the maps, as for Great Britain, or typed |
+| A number with two postcodes, on this street or on one of its name in another area of the town | one row that says so and leads to its postcodes, for the member to pick (one row in ten in the copy) |
+| A number that is not listed, or none, on a street with one postcode and the only one of its name in the town | the street's, and the page says to check it |
+| A number that is not listed, or none, on any other street | the member picks from the street's postcodes, or leaves it empty. The maps are asked too when a number is typed, unless two streets there cannot be told apart, and only one of the street's own postcodes is taken from them |
 | No street | one of the postcodes of the area's addresses without a street, or typed |
 
 - **No street** is a choice under the streets, since many country addresses have none. The member then
-  types the place or the house's name.
+  types the place or the house's name. At first eight streets are shown, so that the choice
+  is in sight.
+- **None of several is picked for the member**, and the postcode can always be left empty.
+- **The names of streets on the maps** are compared without joining words for a list with
+  numbers, so that "Rua de São Bento" on the maps is the list's "Rua São Bento".
 - **The maps are asked** for the whole address when the list cannot give its postcode, for a street,
   area or place the list does not have ("Chiado"), and for a postcode typed first, always
   as the table for Great Britain says. The confirmation map, positions and directions stay
@@ -998,14 +1006,14 @@ dados.gov.pt under CC BY 4.0, which allows storing, changing and passing on with
   engine becomes a dependency of the build.
 - **No new library.** The GML is read with `quick-xml`, which was already in the lock file.
 
-**The credits.** The lists say "Moradas: INE · Limites: DGT". The file's statements name both offices
+**The credits.** The page says "Places: INE · DGT" under each list. The file's statements name both offices
 and their data, link the licence, say what we changed (addresses placed in parishes,
 abbreviations written out, accents restored, spellings joined, records left out), and say
 that neither office endorses it. They are in Portuguese and in English. The wording is
 ours and has had no legal advice.
 
 **The file.** Version 2 adds to the tables of version 1: how a postcode is written, words read
-alike, official and other names of areas, and, for each area, its postcodes and door numbers
+alike, what areas are called, official and other names of areas, and, for each area, its postcodes and door numbers
 as small differences in as few bytes as they need. A list with none of that is still
 written as version 1, to the byte, so Great Britain's file and digest do not change, and both
 versions are read. Every number is read once when the file opens, so a damaged file is one

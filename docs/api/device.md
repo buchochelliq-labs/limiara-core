@@ -270,8 +270,9 @@ lookup turned off.
 
 - `GET /api/device/address-lookup` also answers `lists`: `null`, or `{"country",
   "steps", "credit", "statements", "licence", "minChars"}` for the list of the country in
-  use, chosen as for suggestions. `steps` is in order, from `town`, `area` and
-  `street`. `credit` stands under each list and `statements` in Settings. It is there
+  use, chosen as for suggestions. `steps` is in order, from `town`, `area`,
+  `street`, and for a list that has them `number` and `postcode`. `areas` is there, as `"parish"`,
+  when the areas are parishes and the towns municipalities. `credit` stands under each list and `statements` in Settings. It is there
   whatever `available` and `on` say.
 - `GET /api/device/address-lookup/list?step=&under=&text=&skip=` answers `{"rows",
   "total"}`, 50 rows from `skip` on: the rows of `step` under the row whose id is `under`,
@@ -286,6 +287,18 @@ lookup turned off.
   "twice"}`: `region` is where the town is when the list has another of its name,
   `district` the first part of the postcode, `shared` says the town has another
   street of that name, and `twice` that one of them is in the same district.
+- A row may also have `foundBy`, the other name that the text found it by, and `kind`,
+  `"municipality"` or `"parish"`.
+- **With numbers,** a street has its `place` and leads to `number`. A key with nothing to say is
+  left out:
+  - A street's `place` also has `area` and `postcodes`, all of its own.
+  - A row of `number` has a `place` with the `number` and its `postcode`. A number with several
+    has none, and leads to `postcode`. The numbers are those that begin with `text`; they are
+    suggestions, and any other may be typed.
+  - The rows of `postcode` are those of what `under` names: a number, a street (for a number it
+    does not list, or none), or a town or area (for its addresses without a street, with an empty
+    `street`). They include those of a street of the same name elsewhere in the town, and
+    `line` says the area when they are not all in one. Each has a `place` with its `postcode`.
 - **Error codes:** `address_lookup.no_list` (`404`),
   `address_lookup.list_invalid` (`400`) and `address_lookup.list_changed`
   (`409`): the id is from another release of the list, so the member picks again.
@@ -305,11 +318,9 @@ To add a country, build its file with a program of its own, as
 `crates/place-pack-gb` does, and add it to
 `apps/device-shell/src-tauri/place-lists.json`.
 
-Portugal's program is `crates/place-pack-pt`. Its list is in no app: it waits for the
-statistics office's own files and for a number step
-([ADR 0046](../adr/0046-guided-create.md) §4.5). The reader answers a street's door
-numbers and postcodes, and an area's postcodes for addresses without a street, for a
-list that has them; no route asks for them yet.
+Portugal's program is `crates/place-pack-pt`, whose list has numbers and postcodes. It is in
+no app: it waits for the statistics office's own files
+([ADR 0046](../adr/0046-guided-create.md) §4.5).
 
 ### Adding an address engine
 
