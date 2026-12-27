@@ -953,10 +953,11 @@ function TodayCard({card, client, lookups, unanswered, memory, onNavigate, onMis
   const deviceMap = useContext(DeviceMapContext);
   const listed = state.status === 'ready' && state.shown.presentation === 'list' ? state.shown : undefined;
   const mappable = deviceMap !== null && (listed?.map !== undefined || next?.journey !== undefined);
-  const [hasMap, setHasMap] = useState(false);
+  /** Whether the device draws maps; undefined until it says, and in a browser. */
+  const [hasMap, setHasMap] = useState<boolean>();
   const [mapOpen, setMapOpen] = useState(false);
   useEffect(() => {
-    if (!deviceMap || !mappable) { setHasMap(false); return; }
+    if (!deviceMap || !mappable) { setHasMap(undefined); return; }
     const controller = new AbortController();
     void deviceMap.available(controller.signal).then(available => { if (!controller.signal.aborted) setHasMap(available); });
     return () => controller.abort();
@@ -984,12 +985,12 @@ function TodayCard({card, client, lookups, unanswered, memory, onNavigate, onMis
       <p id={errorId} role="status">{t('today.card.failed')}</p>
       <Button size="small" variant="secondary" aria-describedby={errorId} onClick={retry}>{t('common.try_again')}</Button>
     </div>}
-    {state.status === 'ready' && !locked && <CardBodyView map={hasMap ? deviceMap : null} card={card} shown={state.shown} client={client} work={work} onNavigate={onNavigate} onChanged={changed} />}
+    {state.status === 'ready' && !locked && <CardBodyView map={hasMap === undefined ? undefined : hasMap ? deviceMap : null} card={card} shown={state.shown} client={client} work={work} onNavigate={onNavigate} onChanged={changed} />}
     {mapOpen && deviceMap && listed?.map && <TodayMap client={deviceMap} map={listed.map} records={listed.records} locked={locked} describe={lookups.describe} onNavigate={onNavigate} onChanged={changed} onClose={() => setMapOpen(false)} />}
   </section>;
 }
 
-function CardBodyView({map, card, shown, client, work, onNavigate, onChanged}: {map: DeviceMapClient | null; card: AppCardContribution; shown: ShownCard; client: DashboardCardsClient; work: NextWork; onNavigate: Navigate; onChanged: () => void}) {
+function CardBodyView({map, card, shown, client, work, onNavigate, onChanged}: {/** The device's maps, `null` where it has none; undefined in a browser. */ map: DeviceMapClient | null | undefined; card: AppCardContribution; shown: ShownCard; client: DashboardCardsClient; work: NextWork; onNavigate: Navigate; onChanged: () => void}) {
   const t = useT();
   switch (shown.presentation) {
     case 'count':
@@ -1095,7 +1096,7 @@ function periodText(period: {start: string; end: string}, t: ReturnType<typeof u
  * ticks run as the member through the engine, which refuses what they may
  * not do; the card then reads its record again.
  */
-function NextRecord({record, actions, checklist, journey, map, client, work, onNavigate, onChanged}: {record: ShownRecord; actions: CardAction[]; checklist?: CardChecklist; journey?: CardJourney; map: DeviceMapClient | null; client: DashboardCardsClient; work: NextWork; onNavigate: Navigate; onChanged: () => void}) {
+function NextRecord({record, actions, checklist, journey, map, client, work, onNavigate, onChanged}: {record: ShownRecord; actions: CardAction[]; checklist?: CardChecklist; journey?: CardJourney; map: DeviceMapClient | null | undefined; client: DashboardCardsClient; work: NextWork; onNavigate: Navigate; onChanged: () => void}) {
   const t = useT();
   const newTabId = useId();
   const formId = useId();
@@ -1200,7 +1201,7 @@ function NextRecord({record, actions, checklist, journey, map, client, work, onN
     }
   };
   // The way to the record, on its own screen, while it is open and the record says it is one.
-  const way = journey && map && work.way?.record === record.id && work.way.action === journey.action ? work.way : null;
+  const way = journey && map !== undefined && work.way?.record === record.id && work.way.action === journey.action ? work.way : null;
   const ways = work.memory;
   useEffect(() => { if (!journey) ways.delete(record.id); }, [journey, ways, record.id]);
   // Closed, focus goes to what opens it again when what it opened from is gone.
@@ -1254,7 +1255,7 @@ function NextRecord({record, actions, checklist, journey, map, client, work, onN
         </div>;
       })}
     </div>}
-    {journey && map && <JourneyOpener journey={journey} record={record.id} ways={ways} onOpen={() => work.setWay({record: record.id, action: journey.action, message: false})} />}
+    {journey && map !== undefined && <JourneyOpener journey={journey} record={record.id} ways={ways} map={map !== null} onOpen={() => work.setWay({record: record.id, action: journey.action, message: false})} />}
     {(directions || maps || call || offered.length > 0) && <div className={`today-next__actions${offered.length > 0 ? ' today-next__actions--quick' : ''}`}>
       {(directions || call) && <div className="today-next__go">
         {directions && <DirectionsLink address={record.address} label={t(offered.length > 0 ? 'today.card.navigate' : 'today.card.directions')} className="ui-button ui-button--primary ui-button--medium today-action today-action--navigate" />}
@@ -1269,7 +1270,7 @@ function NextRecord({record, actions, checklist, journey, map, client, work, onN
     </div>}
     {!way && failure(failureId)}
     {!way && <PreparedMessageNotice messages={messages} record={record.id} className="today-next__message" />}
-    {way && journey && map && <Journey client={map} journey={journey} record={record} period={record.period ? periodText(record.period, t) : ''} ways={ways} left={way.left} message={way.message}
+    {way && journey && map !== undefined && <Journey map={map} journey={journey} record={record} period={record.period ? periodText(record.period, t) : ''} ways={ways} left={way.left} message={way.message}
       start={offered.find(action => action.fields.length === 0 && action.confirm !== true && action.name !== journey.undo?.name)} busy={busy}
       failure={<>{failure()}{messages.outcome?.state !== 'ready' && <PreparedMessageNotice messages={messages} record={record.id} className="today-next__message" />}</>}
       onStart={action => { void run(action, true); }} onUndo={action => { void run(action, true); }}

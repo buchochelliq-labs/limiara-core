@@ -1150,6 +1150,15 @@ Android are not offered.
     found by the same code (§8): the visit's own, else its job's. A visit's
     own address that the member may not read ends the search, so there is no
     route and nothing is asked of Apple.
+  - *Which maps* draw it is the shell's to choose, in one place as it starts.
+    MapKit is the first engine and the only one yet; it is known to its own
+    plugin and the adapter that starts it. The rest of the shell asks one
+    trait (`Surface`) for a map, a route and its time, distance or reason,
+    and the page is told only what the engine's company is called. The line
+    is drawn by the engine and never handed over, since it begins where the
+    phone is. On a device with no engine the screen opens without a map: the
+    message, Start navigation, Start and Not going work, and nothing is asked
+    or said to be wrong. A browser does not open it.
   - *One route* is asked for when the screen opens, or when the member
     asks again: at most six for one showing of the map, all to the same
     record, twenty in an hour whatever is shown, and twenty seconds each.

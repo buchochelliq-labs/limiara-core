@@ -2,8 +2,8 @@
 //! iPhone app only.
 //!
 //! - `GET /api/device/navigation` answers `{"available", "apps"}`: whether
-//!   this device opens directions, and in which of Apple Maps, Google Maps
-//!   and Waze, the ones it has.
+//!   this device opens directions, and the `{"id", "name"}` of the ones it
+//!   has of Apple Maps, Google Maps and Waze.
 //! - `POST /api/device/navigation` with `{"app", "to"}` opens turn-by-turn
 //!   directions there, and answers `{"opened": bool}`: whether the phone
 //!   took the link. `to` is `{"latitude", "longitude"}` or `{"address"}`.
@@ -81,10 +81,16 @@ impl Navigation {
                 // The platform calls block until the phone answers.
                 let apps = tokio::task::spawn_blocking(move || navigator.apps()).await;
                 match apps {
-                    Ok(Ok(apps)) => crate::json_response(
-                        StatusCode::OK,
-                        &json!({"available": !apps.is_empty(), "apps": apps}),
-                    ),
+                    Ok(Ok(apps)) => {
+                        let apps: Vec<_> = apps
+                            .iter()
+                            .map(|app| json!({"id": app, "name": app.name()}))
+                            .collect();
+                        crate::json_response(
+                            StatusCode::OK,
+                            &json!({"available": !apps.is_empty(), "apps": apps}),
+                        )
+                    }
                     _ => {
                         eprintln!("the directions apps could not be read");
                         crate::json_response(StatusCode::OK, &json!({"available": false}))
@@ -170,7 +176,11 @@ mod tests {
         let navigation = Navigation::new(Some(phone.clone()));
         assert_eq!(
             call(&navigation, Method::GET, "").await,
-            (200, json!({"available": true, "apps": ["apple", "waze"]}))
+            (
+                200,
+                json!({"available": true, "apps": [
+                {"id": "apple", "name": "Apple Maps"}, {"id": "waze", "name": "Waze"}]})
+            )
         );
         let asked = r#"{"app":"waze","to":{"latitude":38.7,"longitude":-9.1}}"#;
         assert_eq!(

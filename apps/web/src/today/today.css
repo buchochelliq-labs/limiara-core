@@ -330,6 +330,9 @@
 @media (orientation: landscape) and (max-height: 32rem) {
   .today-map.today-way { grid-template: auto auto minmax(160px, 1fr) / minmax(0, 1fr) minmax(0, 1fr); }
 }
+/* With no maps to draw with, the details take the map's place. */
+.today-map.today-way.today-way--no-map { grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr); }
+.today-way--no-map .today-map__sheet { grid-area: 3 / 1; }
 .today-way__undo { display: grid; gap: var(--space-3); }
 .today-way__undo p { margin: 0; }
 .today-next__way .ui-button { max-width: 100%; white-space: normal; }

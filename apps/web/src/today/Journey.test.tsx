@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {DeviceMapError, type DeviceMapClient, type MapAnswer, type MapMissing, type MapRoute, type MapUnread} from '../device/map';
+import {DeviceMapError, type DeviceMapClient, type MapAnswer, type MapMissing, type MapRoute, type MapUnread, type MapWays} from '../device/map';
 import {DeviceMapContext} from '../device/mapContext';
 import {createDeviceSessionClient} from '../device/session';
 import {NavigationContext, readNavigationApp, type NavigationApp, type NavigationClient, type NavigationTarget} from '../device/navigation';
@@ -44,7 +44,7 @@ function phone(options: {available?: boolean; missing?: MapMissing | 'none'; app
   const base = (map: number): MapAnswer => ({map, change: 1, read: 0, unread: null, placed: state.missing ? [] : ['a'], unplaced: state.missing ? ['a'] : [], approximate: options.approximate ? ['a'] : [], missing: state.missing && state.missing !== 'none' ? {a: state.missing} : {}, pictureMissing: false, tapped: null, position: null});
   const map = {
     available: vi.fn(async () => options.available ?? true),
-    waysAllowed: vi.fn(async (): Promise<boolean | null> => yes),
+    ways: vi.fn(async (): Promise<MapWays | null> => (options.available === false ? null : {allowed: yes, company: 'Mapmakers'})),
     allowWays: vi.fn(async (allowed: boolean) => { yes = allowed; }),
     show: vi.fn(async () => base(maps = Math.max(maps, 1))),
     view: vi.fn(async () => undefined),
@@ -54,8 +54,8 @@ function phone(options: {available?: boolean; missing?: MapMissing | 'none'; app
     hide: vi.fn(async () => undefined),
   } satisfies DeviceMapClient;
   const navigation = {
-    apps: vi.fn(async (): Promise<NavigationApp[]> => options.apps ?? ['apple', 'google', 'waze']),
-    open: vi.fn(async (_app: NavigationApp, _to: NavigationTarget) => true),
+    apps: vi.fn(async (): Promise<NavigationApp[]> => options.apps ?? [{id: 'apple', name: 'Apple Maps'}, {id: 'google', name: 'Google Maps'}, {id: 'waze', name: 'Waze'}]),
+    open: vi.fn(async (_app: string, _to: NavigationTarget) => true),
   } satisfies NavigationClient;
   return {
     map, navigation, state,
@@ -153,7 +153,7 @@ describe('the way to the next record', () => {
     const device = phone();
     await mount(device, body('travelling'));
     await press('Show the route');
-    expect(text()).toContain('this phone sends where it is and this address to Apple');
+    expect(text()).toContain('this phone sends where it is and this address to Mapmakers');
     expect(device.map.route).not.toHaveBeenCalled();
     await press('Show the route', screen() ?? document);
     // The shell keeps the yes, for this member and workspace: the page keeps none.
@@ -181,7 +181,7 @@ describe('the way to the next record', () => {
     // Taken back on another page of the app, since this one read it.
     device.state.answer = async () => ({outcome: 'not_allowed'});
     await press('Show the route');
-    expect(text()).toContain('this phone sends where it is and this address to Apple');
+    expect(text()).toContain('this phone sends where it is and this address to Mapmakers');
     expect(device.map.route).toHaveBeenCalledTimes(2);
   });
 
@@ -221,7 +221,7 @@ describe('the way to the next record', () => {
     // Nor beside the question, nor while the next one is worked out.
     device.state.answer = async () => ({outcome: 'not_allowed'});
     await press('Show the route');
-    expect(text()).toContain('this phone sends where it is and this address to Apple');
+    expect(text()).toContain('this phone sends where it is and this address to Mapmakers');
     expect(text()).not.toMatch(/About \d/);
     device.state.answer = () => new Promise<MapRoute>(() => undefined);
     await press('Show the route', screen() ?? document);
@@ -352,11 +352,37 @@ describe('the way to the next record', () => {
     expect(cards.prepareMessage).not.toHaveBeenCalled();
   });
 
-  it('is offered only where the phone has a map', async () => {
-    await mount(phone({available: false}), body('travelling'));
-    expect(button('Show the route')).toBeUndefined();
-    act(() => root?.unmount());
-    container?.remove();
+  it('opens without a map on a device that has none, with the message, navigation and the next step', async () => {
+    agreed();
+    const device = phone({available: false});
+    const {cards} = await mount(device, body('planned'), {go: body('travelling', {version: 4}), start: body('started', {version: 5})});
+    await press('Set off');
+    expect(messageHost.open).toHaveBeenCalledTimes(1);
+    await show('hidden');
+    await show('visible');
+    expect(text()).toContain('Av. da Liberdade 210');
+    expect(text()).toContain('On the way since');
+    // No map, no question, and nothing said to be wrong, with a signal or without.
+    for (const signal of [true, false]) {
+      online.mockReturnValue(signal);
+      await act(async () => { window.dispatchEvent(new Event(signal ? 'online' : 'offline')); });
+      expect(screen()?.querySelector('.today-map__slot, [role="alert"], .today-map__notice, .today-map__lookup')).toBeNull();
+    }
+    for (const asked of [device.map.show, device.map.route, device.map.allowWays]) expect(asked).not.toHaveBeenCalled();
+    await press('Start navigation');
+    await press('Open Apple Maps');
+    expect(device.navigation.open).toHaveBeenCalledWith('apple', {address: 'Av. da Liberdade 210, Lisboa, PT'});
+    await press('Send message again');
+    expect(messageHost.open).toHaveBeenCalledTimes(2);
+    await press('Back');
+    await press('On the way');
+    expect(screen()).not.toBeNull();
+    await press('Start', screen() ?? document);
+    expect(cards.runAction).toHaveBeenLastCalledWith(stop, 'a', 'start', 4, {});
+    expect(screen()).toBeNull();
+  });
+
+  it('is not offered in a browser', async () => {
     await mount(null, body('planned'), {go: body('travelling')});
     await press('Set off');
     expect(screen()).toBeNull();
@@ -505,7 +531,7 @@ describe('the screen at large text', () => {
 
 describe('directions', () => {
   it('ask once which app to use, only among those installed, and remember it', async () => {
-    const device = phone({apps: ['apple', 'waze']});
+    const device = phone({apps: [{id: 'apple', name: 'Apple Maps'}, {id: 'waze', name: 'Waze'}]});
     await mount(device, body('planned'));
     await press('Navigate');
     const dialog = document.querySelector('.ui-modal') as HTMLElement;
@@ -521,13 +547,13 @@ describe('directions', () => {
 
   it('ask again when the chosen app is gone, and nothing when there is only one', async () => {
     window.localStorage.setItem('limiara.navigation.app.v1', 'waze');
-    const device = phone({apps: ['apple', 'google']});
+    const device = phone({apps: [{id: 'apple', name: 'Apple Maps'}, {id: 'google', name: 'Google Maps'}]});
     await mount(device, body('planned'));
     await press('Navigate');
     expect(document.querySelector('.ui-modal')).not.toBeNull();
     expect(device.navigation.open).not.toHaveBeenCalled();
     await press('Close');
-    device.navigation.apps.mockResolvedValue(['apple']);
+    device.navigation.apps.mockResolvedValue([{id: 'apple', name: 'Apple Maps'}]);
     await press('Navigate');
     expect(device.navigation.open).toHaveBeenCalledWith('apple', expect.anything());
   });

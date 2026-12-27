@@ -26,7 +26,7 @@ const chosen = () => choices().find(item => item.querySelector('input')?.checked
 describe('Settings, Navigation app', () => {
   it('shows and changes the app kept on this phone, or asks again', async () => {
     writeNavigationApp('waze');
-    await mount(['apple', 'waze']);
+    await mount([{id: 'apple', name: 'Apple Maps'}, {id: 'waze', name: 'Waze'}]);
     expect(choices().map(item => item.textContent)).toEqual(['Apple Maps', 'Waze', 'Ask me next time']);
     expect(chosen()).toBe('Waze');
     await act(async () => { choices()[0]?.querySelector('input')?.click(); });
@@ -38,18 +38,18 @@ describe('Settings, Navigation app', () => {
 
   it('says that the member is asked when the kept app is gone', async () => {
     writeNavigationApp('google');
-    await mount(['apple', 'waze']);
+    await mount([{id: 'apple', name: 'Apple Maps'}, {id: 'waze', name: 'Waze'}]);
     expect(chosen()).toBe('Ask me next time');
   });
 
   it('takes back the yes to sending where the phone is, and gives it again', async () => {
-    let allowed: boolean | null = true;
-    const map = {waysAllowed: vi.fn(async () => allowed), allowWays: vi.fn(async (next: boolean) => { allowed = next; })};
-    await mount(['apple'], map);
+    let allowed = true;
+    const map = {ways: vi.fn(async () => ({allowed, company: 'Mapmakers'})), allowWays: vi.fn(async (next: boolean) => { allowed = next; })};
+    await mount([{id: 'apple', name: 'Apple Maps'}], map);
     const ways = () => container.querySelector<HTMLInputElement>('input[role="switch"]');
     const flip = () => act(async () => { ways()?.click(); await new Promise(resolve => setTimeout(resolve, 10)); });
     expect(ways()?.checked).toBe(true);
-    expect(container.textContent?.replace(/[\u2066-\u2069]/g, '')).toContain('sends where it is and the address to Apple');
+    expect(container.textContent?.replace(/[\u2066-\u2069]/g, '')).toContain('sends where it is and the address to Mapmakers');
     await flip();
     expect(map.allowWays).toHaveBeenCalledWith(false);
     expect(ways()?.checked).toBe(false);
@@ -70,7 +70,7 @@ describe('Settings, Navigation app', () => {
   });
 
   it('offers no such yes where the phone draws no map', async () => {
-    await mount(['apple', 'waze'], {waysAllowed: async () => null});
+    await mount([{id: 'apple', name: 'Apple Maps'}, {id: 'waze', name: 'Waze'}], {ways: async () => null});
     expect(container.querySelector('input[role="switch"]')).toBeNull();
   });
 });

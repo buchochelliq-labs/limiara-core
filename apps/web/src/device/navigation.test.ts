@@ -10,8 +10,9 @@ afterEach(() => { window.localStorage.clear(); vi.restoreAllMocks(); });
 
 describe('the phone\'s directions apps', () => {
   it('are those the shell names, and none where it opens no directions', async () => {
-    expect(await client(async () => json({available: true, apps: ['waze', 'apple', 'elsewhere']})).apps()).toEqual(['apple', 'waze']);
-    expect(await client(async () => json({available: false, apps: ['apple']})).apps()).toEqual([]);
+    const apps = [{id: 'pathfinder', name: 'Pathfinder'}, {id: 'waze', name: 'Waze'}];
+    expect(await client(async () => json({available: true, apps: [...apps, 'apple', {id: 'no name'}, {id: 'x', name: ' '}]})).apps()).toEqual(apps);
+    expect(await client(async () => json({available: false, apps})).apps()).toEqual([]);
     expect(await client(async () => json({}, 404)).apps()).toEqual([]);
     expect(await client(async () => { throw new Error('off'); }).apps()).toEqual([]);
   });
@@ -26,11 +27,11 @@ describe('the phone\'s directions apps', () => {
     expect(await client(async () => json({}, 503)).open('apple', to)).toBe(false);
   });
 
-  it('remember the member\'s choice on this phone, and only one there is', () => {
+  it('remember the member\'s choice on this phone, by its id', () => {
     expect(readNavigationApp()).toBeNull();
     expect(writeNavigationApp('waze')).toBe(true);
     expect(readNavigationApp()).toBe('waze');
-    window.localStorage.setItem(NAVIGATION_APP_KEY, 'elsewhere');
+    window.localStorage.setItem(NAVIGATION_APP_KEY, 'Not an id');
     expect(readNavigationApp()).toBeNull();
     writeNavigationApp('google');
     writeNavigationApp(null);

@@ -36,11 +36,12 @@ describe('the phone\'s map client', () => {
   });
 
   it('reads and keeps the member’s yes in the shell', async () => {
-    const allowed = (body: unknown, status = 200) => createDeviceMapClient((async () => json(body, status)) as unknown as typeof fetch).waysAllowed();
-    expect(await allowed({available: true, ways_allowed: true})).toBe(true);
-    expect(await allowed({available: true})).toBe(false);
-    // Without a map, or an answer, there is nothing to allow.
-    expect(await allowed({available: false, ways_allowed: true})).toBeNull();
+    const allowed = (body: unknown, status = 200) => createDeviceMapClient((async () => json(body, status)) as unknown as typeof fetch).ways();
+    expect(await allowed({available: true, ways_allowed: true, company: 'Mapmakers'})).toEqual({allowed: true, company: 'Mapmakers'});
+    expect(await allowed({available: true, company: 'Mapmakers'})).toEqual({allowed: false, company: 'Mapmakers'});
+    // Without a map, an answer, or who it is sent to, there is nothing to allow.
+    expect(await allowed({available: true, ways_allowed: true})).toBeNull();
+    expect(await allowed({available: false, ways_allowed: true, company: 'Mapmakers'})).toBeNull();
     expect(await allowed({}, 503)).toBeNull();
     const fetcher = vi.fn(async (_path: string, _init: RequestInit) => new Response(null, {status: 204}));
     await createDeviceMapClient(fetcher as unknown as typeof fetch).allowWays(false);

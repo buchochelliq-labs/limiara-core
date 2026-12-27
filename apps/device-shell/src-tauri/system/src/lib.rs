@@ -510,6 +510,17 @@ pub enum DirectionsApp {
     Waze,
 }
 
+impl DirectionsApp {
+    /// Its own name, the same in every language.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Apple => "Apple Maps",
+            Self::Google => "Google Maps",
+            Self::Waze => "Waze",
+        }
+    }
+}
+
 /// Where to: a place on the map, or an address in words. Nothing else of a
 /// record can be given.
 #[derive(Clone, PartialEq, Deserialize)]

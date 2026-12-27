@@ -1,11 +1,10 @@
 import {useContext, useEffect, useId, useState, type RefObject} from 'react';
 import {Alert, Skeleton} from '../components/ui';
+import type {MapWays} from '../device/map';
 import {DeviceMapContext} from '../device/mapContext';
 import {NavigationContext, readNavigationApp, writeNavigationApp, type NavigationApp} from '../device/navigation';
 import {useT} from '../i18n';
 import {NavigationAppChoice} from '../objects/Directions';
-import {AddressLookupContext} from '../workspace/AddressFinder';
-import {addressLookupProviders} from '../workspace/addressLookup';
 import '../workspace/addToContacts.css';
 
 export const navigationSettingsRoute = '/settings/navigation';
@@ -23,17 +22,17 @@ export function useNavigationApps(): NavigationApp[] | undefined {
   return apps;
 }
 
-/** The member's yes to the phone sending where it is for a route: `null` where it draws no map, undefined while it loads. */
-export function useWaysAllowed(): [boolean | null | undefined, (allowed: boolean | null) => void] {
+/** The member's yes to the phone sending where it is for a route, and to whom: `null` where it draws no map, undefined while it loads. */
+export function useWays(): [MapWays | null | undefined, (ways: MapWays | null) => void] {
   const client = useContext(DeviceMapContext);
-  const [allowed, setAllowed] = useState<boolean | null>();
+  const [ways, setWays] = useState<MapWays | null>();
   useEffect(() => {
-    if (!client) { setAllowed(null); return; }
+    if (!client) { setWays(null); return; }
     const controller = new AbortController();
-    void client.waysAllowed(controller.signal).then(next => { if (!controller.signal.aborted) setAllowed(next); });
+    void client.ways(controller.signal).then(next => { if (!controller.signal.aborted) setWays(next); });
     return () => controller.abort();
   }, [client]);
-  return [allowed, setAllowed];
+  return [ways, setWays];
 }
 
 /**
@@ -47,22 +46,21 @@ export function NavigationSettingsPage({onNavigate, headingRef}: {onNavigate: (r
   const [chosen, setChosen] = useState(readNavigationApp);
   const [kept, setKept] = useState<boolean | 'for_now' | null>(null);
   const map = useContext(DeviceMapContext);
-  const [ways, setWays] = useWaysAllowed();
+  const [ways, setWays] = useWays();
   const [saving, setSaving] = useState(false);
   const helpId = useId();
-  const company = addressLookupProviders[useContext(AddressLookupContext)?.platform ?? 'ios']?.company ?? '';
   const allow = async (allowed: boolean) => {
-    if (!map || saving) return;
+    if (!map || !ways || saving) return;
     setSaving(true);
     setKept(null);
     try {
       await map.allowWays(allowed);
-      setWays(allowed);
+      setWays({...ways, allowed});
       setKept(true);
     } catch {
       // A no counts at once in the shell, kept or not.
-      const now = await map.waysAllowed();
-      setKept(!allowed && now === false ? 'for_now' : false);
+      const now = await map.ways();
+      setKept(!allowed && now?.allowed === false ? 'for_now' : false);
       setWays(now);
     } finally {
       setSaving(false);
@@ -77,13 +75,13 @@ export function NavigationSettingsPage({onNavigate, headingRef}: {onNavigate: (r
     </div></header>
     {!apps ? <Skeleton label={t('navigation.settings.loading')} lines={3} />
       : apps.length === 0 ? <Alert variant="info" title={t('navigation.settings.unavailable')} />
-        : <NavigationAppChoice apps={apps} value={chosen && apps.includes(chosen) ? chosen : null} ask onChange={app => { setChosen(app); setKept(writeNavigationApp(app)); }} />}
-    {typeof ways === 'boolean' && <div className="add-to-contacts-settings navigation-ways" aria-busy={saving || undefined}>
+        : <NavigationAppChoice apps={apps} value={apps.find(app => app.id === chosen) ?? null} ask onChange={app => { setChosen(app?.id ?? null); setKept(writeNavigationApp(app?.id ?? null)); }} />}
+    {ways && <div className="add-to-contacts-settings navigation-ways" aria-busy={saving || undefined}>
       <label className="add-to-contacts-settings__switch">
-        <input type="checkbox" role="switch" checked={ways} disabled={saving} aria-describedby={helpId} onChange={event => { void allow(event.target.checked); }} />
+        <input type="checkbox" role="switch" checked={ways.allowed} disabled={saving} aria-describedby={helpId} onChange={event => { void allow(event.target.checked); }} />
         <span>{t('navigation.ways.label')}</span>
       </label>
-      <p id={helpId} className="add-to-contacts-settings__help">{t('navigation.ways.help', {company})}</p>
+      <p id={helpId} className="add-to-contacts-settings__help">{t('navigation.ways.help', {company: ways.company})}</p>
     </div>}
     <div role="status">{kept === true && <p>{t('navigation.settings.kept')}</p>}{(kept === false || kept === 'for_now') && <Alert variant="warning" title={t('navigation.settings.not_kept')}>{kept === 'for_now' && t('navigation.ways.for_now')}</Alert>}</div>
   </div>;

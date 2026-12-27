@@ -1,10 +1,10 @@
 //! The phone's own map under a page of the app (ADR 0041 §10), for the web
 //! shell, and the shell's half of the `device.map` capability.
 //!
-//! - `GET /api/device/map` answers `{"available", "ways_allowed"}`: whether
-//!   this device draws maps (only the iPhone app) and a workspace is open,
-//!   and whether the member said yes to the phone sending where it is for
-//!   the ways they ask for.
+//! - `GET /api/device/map` answers `{"available", "ways_allowed",
+//!   "company"}`: whether this device draws maps (only the iPhone app) and a
+//!   workspace is open, whether the member said yes to the phone sending
+//!   where it is for the ways they ask for, and who its maps send that to.
 //! - `PUT /api/device/map/ways` with `{"allowed"}` keeps that yes, or takes
 //!   it back, for this member and workspace on this device.
 //! - `POST /api/device/map` draws records on it, by object, address field
@@ -94,8 +94,14 @@ pub fn declaration() -> Result<PluginDeclaration, CapabilityError> {
     PluginDeclaration::new(device_maps::NAME, &["device.map"])
 }
 
-/// The phone's native half. An error is only logged, by its code.
+/// The device's maps, whichever engine they are: the phone's native half is
+/// the first. The app picks one as it starts (`phone_maps` in `app`), and
+/// nothing after that knows which. A route is asked for and answered in these
+/// words only, and its line is drawn by the engine: it begins where the phone
+/// is, so it is never answered. An error is only logged, by its code.
 pub trait Surface: Send + Sync {
+    /// The company the engine sends places to, as the member is told.
+    fn company(&self) -> &'static str;
     fn state(&self) -> Result<State, MapsError>;
     fn draw(&self, draw: &Draw) -> Result<(), MapsError>;
     /// Asks the member, if the phone never did, and waits for them.
@@ -314,9 +320,14 @@ impl Maps {
         if (request.method(), path) == (&Method::GET, MAP_PATH) {
             let available = maps.is_open() && self.draws().await;
             let allowed = available && maps.ways_allowed();
+            let company = self
+                .surface
+                .as_ref()
+                .filter(|_| available)
+                .map(|surface| surface.company());
             return crate::json_response(
                 StatusCode::OK,
-                &json!({"available": available, "ways_allowed": allowed}),
+                &json!({"available": available, "ways_allowed": allowed, "company": company}),
             );
         }
         let Some(surface) = &self.surface else {

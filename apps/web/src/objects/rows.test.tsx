@@ -315,7 +315,7 @@ describe('record rows on a phone', () => {
 
   it('gives Navigate the phone\u2019s chosen maps app, on the swipe and in the menu', async () => {
     window.localStorage.setItem('limiara.navigation.app.v1', 'waze');
-    const phone = {apps: async () => ['apple', 'waze'] as NavigationApp[], open: vi.fn(async () => true)};
+    const phone = {apps: async () => [{id: 'apple', name: 'Apple Maps'}, {id: 'waze', name: 'Waze'}] as NavigationApp[], open: vi.fn(async () => true)};
     await act(async () => { root.render(<NavigationContext.Provider value={phone}><DirectionsProvider><ObjectHome client={createRowsFixtureClient()} apiName={ROWS_OBJECT} onNavigate={() => undefined} /></DirectionsProvider></NavigationContext.Provider>); });
     await settle();
     await click(row('Boiler service').querySelector('.record-row__action--navigate'));

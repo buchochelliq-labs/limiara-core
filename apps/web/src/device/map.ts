@@ -78,15 +78,18 @@ export class DeviceMapError extends Error {
   }
 }
 
+/** The member's yes to ways from where they are, and who the phone's maps then send that to, as the shell names it. */
+export type MapWays = {allowed: boolean; company: string};
+
 export type DeviceMapClient = {
   /** Whether this device draws maps; `false` whenever it does not say so. */
   available(signal?: AbortSignal): Promise<boolean>;
   /**
    * Whether this member said yes, in this workspace, to the phone sending
-   * where it is for a way they ask for; `null` when it draws no map or does
-   * not say. The shell keeps the yes, and asks for no way without it.
+   * where it is for a way they ask for, and to whom; `null` when it draws no
+   * map or does not say. The shell keeps the yes, and asks for no way without it.
    */
-  waysAllowed(signal?: AbortSignal): Promise<boolean | null>;
+  ways(signal?: AbortSignal): Promise<MapWays | null>;
   /** Keeps that yes, or takes it back; it fails when it could not be kept. */
   allowWays(allowed: boolean): Promise<void>;
   /**
@@ -141,6 +144,19 @@ function answerFrom(value: unknown): MapAnswer {
   };
 }
 
+/** Stands in where the device has no maps to draw with: it has none, and draws nothing. */
+export const noDeviceMap: DeviceMapClient = {
+  available: async () => false,
+  ways: async () => null,
+  allowWays: async () => { throw new DeviceMapError('failed'); },
+  show: () => new Promise(() => undefined),
+  view: async () => undefined,
+  next: async () => null,
+  position: async () => 'off',
+  route: async () => ({outcome: 'failed'}),
+  hide: async () => undefined,
+};
+
 export function createDeviceMapClient(fetcher: typeof fetch = (...args) => fetch(...args)): DeviceMapClient {
   async function send(path: string, init: RequestInit = {}, json?: unknown): Promise<Response> {
     let response: Response;
@@ -166,10 +182,10 @@ export function createDeviceMapClient(fetcher: typeof fetch = (...args) => fetch
         return false;
       }
     },
-    async waysAllowed(signal) {
+    async ways(signal) {
       try {
-        const {available, ways_allowed: allowed} = record(await read(await send(mapPath, {signal})));
-        return available === true ? allowed === true : null;
+        const {available, ways_allowed: allowed, company} = record(await read(await send(mapPath, {signal})));
+        return available === true && typeof company === 'string' && company !== '' ? {allowed: allowed === true, company: company.slice(0, 100)} : null;
       } catch {
         return null;
       }

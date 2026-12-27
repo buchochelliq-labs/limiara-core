@@ -2,7 +2,7 @@ import React, {createContext, useCallback, useContext, useEffect, useId, useMemo
 import {createPortal} from 'react-dom';
 import {NavigationArrow} from '@phosphor-icons/react';
 import {Button, Modal} from '../components/ui';
-import {NavigationContext, navigationAppNames, readNavigationApp, writeNavigationApp, type NavigationApp, type NavigationTarget} from '../device/navigation';
+import {NavigationContext, readNavigationApp, writeNavigationApp, type NavigationApp, type NavigationTarget} from '../device/navigation';
 import {useT} from '../i18n';
 import {directionsTarget, mapsDirectionsUrl} from './address';
 import './directions.css';
@@ -46,11 +46,13 @@ export function DirectionsProvider({children}: {children: React.ReactNode}) {
   const client = useContext(NavigationContext);
   const [here, setHere] = useState(false);
   const [asking, setAsking] = useState<Asking | null>(null);
+  /** The apps last read: what is offered when they cannot be read again. */
+  const seen = useRef<NavigationApp[]>([]);
   useEffect(() => {
     setHere(false);
     if (!client) return;
     const controller = new AbortController();
-    void client.apps(controller.signal).then(apps => { if (!controller.signal.aborted) setHere(apps.length > 0); });
+    void client.apps(controller.signal).then(apps => { if (!controller.signal.aborted) { seen.current = apps; setHere(apps.length > 0); } });
     return () => controller.abort();
   }, [client]);
 
@@ -63,13 +65,13 @@ export function DirectionsProvider({children}: {children: React.ReactNode}) {
     void (async () => {
       // Read at each press: an app may have been removed since.
       const found = await client.apps();
-      const apps: NavigationApp[] = found.length > 0 ? found : ['apple'];
+      const apps = found.length > 0 ? found : seen.current;
       const kept = readNavigationApp();
-      const only = apps.length === 1 ? apps[0] : undefined;
-      const app = kept && apps.includes(kept) ? kept : only;
-      const failed = app && !await client.open(app, to) ? app : null;
+      const app = apps.find(one => one.id === kept) ?? (apps.length === 1 ? apps[0] : undefined);
+      const failed = app && !await client.open(app.id, to) ? app : null;
       if (app && !failed) return;
-      setAsking({to, apps, chosen: app ?? apps[0] ?? 'apple', failed, busy: false});
+      const chosen = app ?? apps[0];
+      if (chosen) setAsking({to, apps, chosen, failed, busy: false});
     })().finally(() => { starting.current = false; });
   }, [client]);
   const value = useMemo<Directions>(() => ({
@@ -86,8 +88,8 @@ export function DirectionsProvider({children}: {children: React.ReactNode}) {
     if (!client || !asking || asking.busy) return;
     const {chosen, to} = asking;
     setAsking({...asking, busy: true});
-    if (await client.open(chosen, to)) {
-      writeNavigationApp(chosen);
+    if (await client.open(chosen.id, to)) {
+      writeNavigationApp(chosen.id);
       setAsking(null);
     } else {
       setAsking({...asking, failed: chosen, busy: false});
@@ -97,10 +99,10 @@ export function DirectionsProvider({children}: {children: React.ReactNode}) {
     {children}
     {asking && createPortal(<Modal title={t('navigation.with')} onClose={() => setAsking(null)} busy={asking.busy}>
       <form className="navigation-choice" onSubmit={event => { event.preventDefault(); void open(); }}>
-        {asking.failed && <p role="alert">{t('navigation.failed', {app: navigationAppNames[asking.failed]})}</p>}
+        {asking.failed && <p role="alert">{t('navigation.failed', {app: asking.failed.name})}</p>}
         <NavigationAppChoice apps={asking.apps} value={asking.chosen} onChange={chosen => setAsking({...asking, chosen: chosen ?? asking.chosen})} />
         <p className="navigation-choice__note">{t('navigation.note')}</p>
-        <Button type="submit" aria-busy={asking.busy || undefined}>{t('navigation.open', {app: navigationAppNames[asking.chosen]})}</Button>
+        <Button type="submit" aria-busy={asking.busy || undefined}>{t('navigation.open', {app: asking.chosen.name})}</Button>
       </form>
     </Modal>, document.body)}
   </DirectionsContext.Provider>;
@@ -109,13 +111,13 @@ export function DirectionsProvider({children}: {children: React.ReactNode}) {
 /** The phone's directions apps, one of them chosen; with `ask`, also none: the member is asked the next time. */
 export function NavigationAppChoice({apps, value, ask, onChange}: {apps: readonly NavigationApp[]; value: NavigationApp | null; ask?: boolean; onChange: (app: NavigationApp | null) => void}) {
   const t = useT();
-  const row = (app: NavigationApp | null, label: string) => <label key={label} className="navigation-choice__app">
-    <input type="radio" name="navigation-app" checked={value === app} onChange={() => onChange(app)} />
+  const row = (app: NavigationApp | null, label: string) => <label key={app?.id ?? ''} className="navigation-choice__app">
+    <input type="radio" name="navigation-app" checked={value?.id === app?.id} onChange={() => onChange(app)} />
     <span>{label}</span>
   </label>;
   return <fieldset className="navigation-choice__apps">
     <legend className="sr-only">{t('navigation.with')}</legend>
-    {apps.map(app => row(app, navigationAppNames[app]))}
+    {apps.map(app => row(app, app.name))}
     {ask && row(null, t('navigation.ask'))}
   </fieldset>;
 }

@@ -855,6 +855,10 @@ struct PhoneMap(device_maps::Maps<tauri::Wry>);
 
 #[cfg(target_os = "ios")]
 impl crate::maps::Surface for PhoneMap {
+    fn company(&self) -> &'static str {
+        "Apple"
+    }
+
     fn state(&self) -> Result<device_maps::State, device_maps::MapsError> {
         self.0.state()
     }

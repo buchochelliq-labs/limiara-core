@@ -73,6 +73,11 @@ impl Phone {
 }
 
 impl Surface for Phone {
+    /// An engine of nobody's: nothing here may depend on whose it is.
+    fn company(&self) -> &'static str {
+        "Mapmakers"
+    }
+
     fn state(&self) -> Result<State, MapsError> {
         Ok(State {
             available: self.phone,
@@ -274,7 +279,10 @@ async fn a_device_without_the_native_half_has_no_map() {
     open(&shell, "Tuga").await;
     assert_eq!(
         call(&shell, "GET", MAP_PATH, None).await,
-        (200, json!({"available": false, "ways_allowed": false}))
+        (
+            200,
+            json!({"available": false, "ways_allowed": false, "company": null})
+        )
     );
     let (status, refused) = call(&shell, "POST", MAP_PATH, Some(asking("vis_1"))).await;
     assert_eq!(
@@ -358,7 +366,10 @@ async fn the_way_to_a_record_is_answered_as_two_numbers_and_only_with_both_yeses
     allow(&shell, true).await;
     assert_eq!(
         call(&shell, "GET", MAP_PATH, None).await,
-        (200, json!({"available": true, "ways_allowed": true}))
+        (
+            200,
+            json!({"available": true, "ways_allowed": true, "company": "Mapmakers"})
+        )
     );
     let (status, refused) = call(&shell, "PUT", MAP_WAYS_PATH, Some(json!({}))).await;
     assert_eq!(
@@ -491,12 +502,18 @@ async fn the_page_draws_moves_and_ends_a_map() {
     // No workspace open: no map.
     assert_eq!(
         call(&shell, "GET", MAP_PATH, None).await,
-        (200, json!({"available": false, "ways_allowed": false}))
+        (
+            200,
+            json!({"available": false, "ways_allowed": false, "company": null})
+        )
     );
     let workspace = open(&shell, "Tuga").await;
     assert_eq!(
         call(&shell, "GET", MAP_PATH, None).await,
-        (200, json!({"available": true, "ways_allowed": false}))
+        (
+            200,
+            json!({"available": true, "ways_allowed": false, "company": "Mapmakers"})
+        )
     );
     let visit = visit(&shell, workspace).await;
     let (status, shown) = call(&shell, "POST", MAP_PATH, Some(asking(&visit))).await;

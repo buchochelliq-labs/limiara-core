@@ -1,13 +1,11 @@
-import React, {useCallback, useContext, useEffect, useId, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useId, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {CaretLeft} from '@phosphor-icons/react';
 import {Button, Modal} from '../components/ui';
-import type {DeviceMapClient, MapPin, MapRoute, MapRouteMissing} from '../device/map';
+import {noDeviceMap, type DeviceMapClient, type MapPin, type MapRoute, type MapRouteMissing, type MapWays} from '../device/map';
 import {useT, type MessageId} from '../i18n';
 import {addressLines, isMaskedValue, readAddress} from '../objects/address';
 import {DirectionsLink} from '../objects/Directions';
-import {AddressLookupContext} from '../workspace/AddressFinder';
-import {addressLookupProviders} from '../workspace/addressLookup';
 import type {CardAction, CardJourney} from './api';
 import type {ShownRecord} from './format';
 import {LookupOff, mapFailures, useOnline} from './TodayMap';
@@ -68,11 +66,11 @@ export function aboutArrival(t: T, way: Way | undefined, now: number): string | 
 }
 
 /** On the next card, while the member is on the way: opens the route again, with about when they arrive. */
-export function JourneyOpener({journey, record, ways, onOpen}: {journey: CardJourney; record: string; ways: Ways; onOpen: () => void}) {
+export function JourneyOpener({journey, record, ways, map, onOpen}: {journey: CardJourney; record: string; ways: Ways; /** Whether this device draws the route. */ map: boolean; onOpen: () => void}) {
   const t = useT();
   const arrival = aboutArrival(t, wayTo(ways, record, journey), useNow());
   return <div className="today-next__way">
-    <Button variant="secondary" size="medium" className="today-action" aria-haspopup="dialog" onClick={onOpen}>{t('today.way.open')}</Button>
+    <Button variant="secondary" size="medium" className="today-action" aria-haspopup="dialog" onClick={onOpen}>{t(map ? 'today.way.open' : 'today.way.title')}</Button>
     {arrival && <p>{arrival}</p>}
   </div>;
 }
@@ -89,10 +87,12 @@ type Asked = {status: 'asking'} | {status: 'none'; why: MapRouteMissing} | {stat
  * whole screen: the phone's map with the route on it, about when they
  * arrive, and what to do on the way. The route is asked for once each time
  * the screen opens, or when the member asks again; the phone alone knows
- * where it starts. Without one, navigation still opens from the address.
+ * where it starts. Without one, or on a device with no maps to draw with,
+ * navigation still opens from the address and the rest is as it is.
  */
-export function Journey({client, journey, record, period, ways, left, message, start, busy, failure, onStart, onUndo, onMessage, onChanged, onClose}: {
-  client: DeviceMapClient;
+export function Journey({map: drawing, journey, record, period, ways, left, message, start, busy, failure, onStart, onUndo, onMessage, onChanged, onClose}: {
+  /** The device's maps, whichever they are; `null` where it has none. */
+  map: DeviceMapClient | null;
   journey: CardJourney;
   record: ShownRecord;
   period: string;
@@ -113,6 +113,7 @@ export function Journey({client, journey, record, period, ways, left, message, s
   onClose: () => void;
 }) {
   const t = useT();
+  const client = drawing ?? noDeviceMap;
   const online = useOnline();
   const back = useBack(message);
   const now = useNow();
@@ -122,11 +123,12 @@ export function Journey({client, journey, record, period, ways, left, message, s
   const titleRef = useRef<HTMLHeadingElement>(null);
   const [asked, setAsked] = useState<Asked | null>(null);
   /** The member's yes to the phone sending where it is, as the shell keeps it; undefined until it says. */
-  const [agreed, setAgreed] = useState<boolean>();
+  const [yes, setYes] = useState<MapWays | null>();
+  const agreed = yes?.allowed;
   const [notKept, setNotKept] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
-    void client.waysAllowed(controller.signal).then(allowed => { if (!controller.signal.aborted) setAgreed(allowed === true); });
+    void client.ways(controller.signal).then(ways => { if (!controller.signal.aborted) setYes(ways); });
     return () => controller.abort();
   }, [client]);
   const [undoing, setUndoing] = useState(false);
@@ -183,7 +185,7 @@ export function Journey({client, journey, record, period, ways, left, message, s
       } else if (found.outcome === 'not_allowed') {
         // Taken back since: the member is asked again.
         setAsked(null);
-        setAgreed(false);
+        setYes(current => current && {...current, allowed: false});
       } else {
         setAsked({status: 'none', why: found.outcome});
       }
@@ -195,7 +197,7 @@ export function Journey({client, journey, record, period, ways, left, message, s
     setNotKept(false);
     try {
       await client.allowWays(true);
-      if (alive.current) { wanted.current = {again: 0, wants: true}; setWants(true); setAgreed(true); }
+      if (alive.current) { wanted.current = {again: 0, wants: true}; setWants(true); setYes(current => current && {...current, allowed: true}); }
     } catch {
       if (alive.current) setNotKept(true);
     }
@@ -211,6 +213,7 @@ export function Journey({client, journey, record, period, ways, left, message, s
   const notice = ((): {text: string; action?: React.ReactNode} | null => {
     if (masked) return {text: t('today.map.hidden_address')};
     if (!address) return {text: t('today.map.no_address')};
+    if (!drawing) return null;
     if (!online && !found) return {text: t(known ? 'today.way.no_signal_since' : 'today.way.no_signal')};
     if (lookup) return null;
     if (missing === 'looking') return {text: t('today.map.looking')};
@@ -223,14 +226,13 @@ export function Journey({client, journey, record, period, ways, left, message, s
   // One from before is shown only without a signal, where the notice says that it is.
   const arrival = found || (!online && address && !masked) ? known : null;
   const consent = agreed === false && placed && !notice && !lookup;
-  const company = addressLookupProviders[useContext(AddressLookupContext)?.platform ?? 'ios']?.company ?? '';
   const street = found && ready?.approximate.has(record.id) === true;
   const far = found && distance(t, found.metres);
   /** A route was found and is not shown any more: the arrival passed, the address changed, or the map was drawn again without the line. */
   const gone = asked?.status === 'found' && placed && !notice && !lookup && (!found || asked.map !== map);
   const press = (work: () => void) => () => { if (busy === null) work(); };
 
-  return createPortal(<div ref={layerRef} className="today-map today-way" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}
+  return createPortal(<div ref={layerRef} className={`today-map today-way${drawing ? '' : ' today-way--no-map'}`} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}
     onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()} onContextMenu={event => event.stopPropagation()}>
     <header className="today-map__header today-way__header">
       <Button size="medium" variant="secondary" onClick={onClose}><CaretLeft aria-hidden="true" />{t('today.way.back')}</Button>
@@ -241,13 +243,13 @@ export function Journey({client, journey, record, period, ways, left, message, s
       {notice && <div className="today-map__notice today-way__notice"><p>{notice.text}</p>{notice.action}</div>}
       {!notice && placed && ready?.pictureMissing && <p className="today-map__notice">{t('today.way.picture_missing')}</p>}
     </div>
-    <div ref={slotRef} className="today-map__slot">
+    {drawing && <div ref={slotRef} className="today-map__slot">
       {state.status === 'loading' && <div className="today-map__message"><p>{t('today.map.loading')}</p></div>}
       {state.status === 'error' && <div className="today-map__message">
         <p role="alert">{t(mapFailures[state.reason])}</p>
         <Button size="small" variant="secondary" onClick={retry}>{t('common.try_again')}</Button>
       </div>}
-    </div>
+    </div>}
     <div className="today-map__sheet today-way__sheet">
       <p className="today-map__line">{[period, t('today.map.next')].filter(Boolean).join(' \u00b7 ')}</p>
       <h3 className="today-map__heading">{name}</h3>
@@ -260,7 +262,7 @@ export function Journey({client, journey, record, period, ways, left, message, s
       {street && <p className="today-map__where">{t('today.way.to_street')}</p>}
       <p className="sr-only" role="status">{found && `${t('today.way.found', {time: clock(t, way?.arrivesAt ?? found.at), duration: duration(t, found.seconds), distance: far ?? ''})}${street ? ` ${t('today.way.to_street')}` : ''}`}</p>
       {lookup && <LookupOff onTurnedOn={() => { lookAgain(); ask(); }} />}
-      {consent && <div className="today-map__lookup"><p>{t('today.way.consent', {company})}</p>
+      {consent && <div className="today-map__lookup"><p>{t('today.way.consent', {company: yes?.company ?? ''})}</p>
         {notKept && <p role="alert">{t('navigation.settings.not_kept')}</p>}
         <Button size="medium" variant="secondary" onClick={() => { void agree(); }}>{t('today.way.open')}</Button></div>}
       {gone && <Button size="medium" variant="secondary" onClick={ask}>{t('today.way.open')}</Button>}

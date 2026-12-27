@@ -107,11 +107,11 @@ async function widen() {
 describe('Settings, Navigation app', () => {
   const link = () => container.querySelector('a[href="/settings/navigation"]');
   const settings = (apps: NavigationApp[], allowed: boolean | null) => <NavigationContext.Provider value={{apps: async () => apps, open: async () => true}}>
-    <DeviceMapContext.Provider value={{waysAllowed: async () => allowed} as unknown as DeviceMapClient}>{shell()}</DeviceMapContext.Provider></NavigationContext.Provider>;
+    <DeviceMapContext.Provider value={{ways: async () => (allowed === null ? null : {allowed, company: 'Mapmakers'})} as unknown as DeviceMapClient}>{shell()}</DeviceMapContext.Provider></NavigationContext.Provider>;
   it.each([
-    [['apple', 'waze'], null, true], [['apple'], null, false], [['apple'], false, false],
+    [[{id: 'apple', name: 'Apple Maps'}, {id: 'waze', name: 'Waze'}], null, true], [[{id: 'apple', name: 'Apple Maps'}], null, false], [[{id: 'apple', name: 'Apple Maps'}], false, false],
     // Only one app, but a yes that the member may want to take back.
-    [['apple'], true, true],
+    [[{id: 'apple', name: 'Apple Maps'}], true, true],
   ] as [NavigationApp[], boolean | null, boolean][])('with %j and a yes of %s, listed: %s', async (apps, allowed, listed) => {
     await render(settings(apps, allowed));
     expect(link() !== null).toBe(listed);
