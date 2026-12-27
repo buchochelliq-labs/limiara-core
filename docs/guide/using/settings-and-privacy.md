@@ -11,7 +11,9 @@ A workspace on your phone stays on your phone, except when:
 | When you | What goes | To |
 | --- | --- | --- |
 | Type in **Find the address**, or tap a suggestion | What you typed, and the suggestion | Apple |
-| Tap **Navigate**, **Directions** or **Open in Maps** | The address or its map position | Apple Maps |
+| Tap **Navigate** or **Directions** | The address or its map position | The maps app you chose |
+| Tap **Open in Maps** | The address or its map position | Apple Maps |
+| Ask for the route after **On my way** | Where your phone is, and the visit's address or its map position | Apple |
 | Open the **Map** of today's visits | The area the map shows | Apple |
 | Have **Map positions** on, and open the map or use **Ask when I arrive** | The addresses of your visits, today's and later ones | Apple |
 | Send the **On my way** message | The message | Your customer, from your phone |
@@ -40,13 +42,17 @@ You can still type addresses yourself.
 
 **Map positions** in the same place is off until you turn it on. The phone then
 sends the saved addresses of your visits, today's and later ones, to Apple, to
-show them on the map and to ask when you arrive, even when the map is closed.
+show them on the map and to ask when you arrive, even when the map is closed. The
+route after **On my way** needs it too.
 Names, phone numbers and notes are not sent. What it finds stays on the phone for
 7 days at most.
 
 ## Your position
 
-- Limiara does not store your position or send it to anyone.
+- Limiara does not receive or store your position, and nobody can follow you.
+- **Show routes from where I am** lets the phone send its position to Apple when you
+  ask for a route, once each time. The app asks you before the first one. To take it
+  back, go to **Settings**, then **Navigation app**.
 - **Ask when I arrive** is off until you turn it on. The iPhone watches for the
   addresses, and tells the app only that you reached one.
 - **Show where I am** puts you on the map while you look at it.

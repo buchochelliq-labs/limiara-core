@@ -33,7 +33,7 @@ use crate::assistant::DeviceAssistantSettings;
 use crate::capabilities::{LocalServices, PluginDeclaration, PluginGrant};
 use crate::energy_share::{EnergyDays, EnergySharing, EnergySharingError, EnergySharingStatus};
 use crate::feed::{ClearReason, FeedTap};
-use crate::maps::MapService;
+use crate::maps::{MapError, MapService};
 use crate::reminders::{ReminderService, ReminderSettings, ReminderSettingsError};
 use crate::{
     device_databases, Bridge, DatabaseKey, DatabaseKeys, DeviceHost, KeyError, Member, Workspace,
@@ -132,6 +132,11 @@ pub struct StoredSession {
     /// signs in next starts with none.
     #[serde(default, skip_serializing_if = "ReminderSettings::is_default")]
     pub reminders: ReminderSettings,
+    /// The member's yes that this phone sends where it is to its maps, for
+    /// each way they ask for (ADR 0041 §10): no until they say it. It goes
+    /// with the session, so whoever signs in next is asked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ways_from_here: bool,
 }
 
 impl fmt::Debug for StoredSession {
@@ -222,6 +227,11 @@ pub struct LocalWorkspace {
     /// none until they turn one on. Not in a backup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reminders: Option<ReminderSettings>,
+    /// Its owner's yes that this phone sends where it is to its maps, for
+    /// each way they ask for (ADR 0041 §10): no until they say it. Not in a
+    /// backup.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ways_from_here: bool,
     /// When the member last saved a backup of it from the export sheet, or
     /// when the backup it was restored from was made. Not in a backup's
     /// manifest, which says when it was made itself.
@@ -1525,6 +1535,61 @@ impl Controller {
         Ok(())
     }
 
+    /// Keeps the member's yes, or no, that this phone sends where it is to
+    /// its maps for each way they ask for, with the stored session or the
+    /// local workspace's entry, never in the workspace. A no counts at once,
+    /// also when it could not be kept.
+    pub async fn allow_ways(&self, allowed: bool) -> Result<(), MapError> {
+        let not_saved = |error: &dyn std::fmt::Display| {
+            tracing::warn!(%error, "the choice about ways was not kept");
+            MapError::NotSaved
+        };
+        let maps = self.local.maps();
+        let sink = self
+            .active
+            .lock()
+            .await
+            .as_ref()
+            .map(|active| active.sink.clone());
+        if let Some(sink) = sink {
+            let mut stored = sink.stored.lock().await;
+            if sink.closed.load(Ordering::SeqCst) {
+                return Err(MapError::NoWorkspace);
+            }
+            if !allowed {
+                maps.set_ways_allowed(false);
+            }
+            let before = std::mem::replace(&mut stored.ways_from_here, allowed);
+            if let Err(error) = self.services.vault.save(&stored).await {
+                stored.ways_from_here = before;
+                return Err(not_saved(&error));
+            }
+            maps.set_ways_allowed(allowed);
+        } else {
+            let open = self.local_open.lock().await;
+            let Some((id, _)) = open.as_ref() else {
+                return Err(MapError::NoWorkspace);
+            };
+            if !allowed {
+                maps.set_ways_allowed(false);
+            }
+            let mut workspaces = self
+                .read_local_list()
+                .await
+                .map_err(|error| not_saved(&error))?;
+            let entry = workspaces
+                .iter_mut()
+                .find(|local| local.id == *id)
+                .ok_or(MapError::NoWorkspace)?;
+            entry.ways_from_here = allowed;
+            self.save_local_list(&workspaces)
+                .await
+                .map_err(|error| not_saved(&error))?;
+            maps.set_ways_allowed(allowed);
+        }
+        Ok(())
+    }
+
     /// The app came in front of the member on an unlocked phone, for the
     /// reminders: what a launch behind a locked phone could not open is
     /// tried again ([`Self::arrival_foreground`]); then, with no workspace
@@ -1909,6 +1974,7 @@ impl Controller {
             arrival: ArrivalSettings::default(),
             activity: ActivitySettings::default(),
             reminders: ReminderSettings::default(),
+            ways_from_here: false,
         };
         if let Err(error) = self.services.vault.save(&stored).await {
             // A device the app cannot keep a token for is signed out again.
@@ -1946,6 +2012,7 @@ impl Controller {
         self.local
             .reminders()
             .set_settings(stored.reminders.clone());
+        self.local.maps().set_ways_allowed(stored.ways_from_here);
         self.energy_reset(stored.energy.on || stored.energy.deletion_pending);
         self.local.positions().kept_in(workspace, files.clone());
         let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(files.clone()));
@@ -3123,6 +3190,7 @@ impl Controller {
             arrival: None,
             activity: None,
             reminders: None,
+            ways_from_here: false,
             exported_at: None,
             last_backup_earlier_key: false,
         };
@@ -3532,6 +3600,7 @@ impl Controller {
         self.local
             .reminders()
             .set_settings(workspace.reminders.clone().unwrap_or_default());
+        self.local.maps().set_ways_allowed(workspace.ways_from_here);
         // Not `Ready`, so the assistant stays signed out.
         self.set_bridge(Some(Bridge::new(host)));
         self.start_emptying_recycle_bins();
@@ -4077,6 +4146,7 @@ impl Controller {
                 arrival: None,
                 activity: None,
                 reminders: None,
+                ways_from_here: false,
                 exported_at: None,
                 last_backup_earlier_key: false,
                 ..workspace.clone()
@@ -4953,6 +5023,7 @@ mod tests {
                 arrival: Default::default(),
                 activity: Default::default(),
                 reminders: Default::default(),
+                ways_from_here: false,
             })
             .await
             .expect("saved");
