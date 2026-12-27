@@ -20,7 +20,6 @@
 //! for one record's address as that member reads it, and whether the record
 //! is one of the coming days' that is not finished, or a finished one of today.
 
-use crate::dashboard_cards::namespace;
 use crate::model::{FieldType, ObjectDefinition};
 use crate::record_paths::{Described, Readable, Reads};
 use crate::service::ObjectService;
@@ -223,16 +222,13 @@ fn schedule(plugins: &[&Manifest], object: &str) -> Option<Schedule> {
 }
 
 /// The searches that may end at `path` for a record of `object`: the
-/// addresses its plugin declares before it, in order, then `path`. A field
-/// of the record's own needs no declaration.
+/// addresses its plugin's maps and arrival prompts declare before it, in
+/// order, then `path`. None for an address neither declares.
 fn searched(
     plugins: &[&Manifest],
     object: &ObjectDefinition,
     path: &AddressPath,
 ) -> Vec<Vec<AddressPath>> {
-    if path.through.is_none() {
-        return vec![vec![path.clone()]];
-    }
     let Some((plugin, short)) = object.api_name.split_once(':') else {
         return Vec::new();
     };
@@ -250,33 +246,19 @@ fn searched(
                 .collect()
         });
     let cards = manifest.dashboard_cards.iter().filter_map(|card| {
-        let fallback = AddressPath::declared(plugin, card.address_fallback.as_deref()?);
-        if !is_from(card, &object.api_name) {
-            return None;
-        }
-        let own = match &card.map {
-            Some(map) => AddressPath::declared(plugin, &map.address),
-            None => AddressPath::own(own_address(object)?),
-        };
-        Some(vec![own, fallback])
+        let map = card.map.as_ref()?;
+        let paths = std::iter::once(&map.address).chain(&card.address_fallback);
+        is_from(card, &object.api_name).then(|| {
+            paths
+                .map(|path| AddressPath::declared(plugin, path))
+                .collect()
+        })
     });
     let ends_there = |paths: Vec<AddressPath>| {
         let at = paths.iter().position(|declared| declared == path)?;
         Some(paths[..=at].to_vec())
     };
     prompts.chain(cards).filter_map(ends_there).collect()
-}
-
-/// The address field a record of `object` has first: its own plugin's
-/// before any added since.
-pub(crate) fn own_address(object: &ObjectDefinition) -> Option<&str> {
-    let plugin = namespace(&object.api_name);
-    object
-        .fields
-        .iter()
-        .filter(|field| field.is_active() && field.field_type == FieldType::Address)
-        .map(|field| field.api_name.as_str())
-        .min_by_key(|name| namespace(name) != plugin)
 }
 
 /// Whether a card lists records of `object`.
@@ -417,7 +399,8 @@ impl ObjectService {
     /// when the member cannot read the record or the address, when there is
     /// none, or when `path` is no longer where the record is: an address
     /// that stands in for the record's own does so only while that one is
-    /// empty and the member's to read, and only as the plugin declares it.
+    /// empty and the member's to read. Only an address one of the plugin's
+    /// maps or arrival prompts declares is answered.
     pub async fn record_address(
         &self,
         plugins: &[&Manifest],

@@ -31,7 +31,7 @@ use crate::query::parse::{self, Aggregate, Path, SelectItem};
 use crate::query::{PreparedQuery, QueryColumn, QueryRequest};
 use crate::record_calls::{declared_numbers, RecordCall};
 use crate::record_paths::{Readable, Reads};
-use crate::record_places::{own_address, AddressPath, PlaceAddress};
+use crate::record_places::{AddressPath, PlaceAddress};
 use crate::service::ObjectService;
 use crate::{ObjectAccess, ObjectError, ObjectTx, Report, ReportVisibility};
 use plugin_contract::calls::CallNumberDecl;
@@ -191,31 +191,26 @@ fn fallback(decl: &DashboardCardDecl, plugin: &str) -> Option<AddressPath> {
     Some(AddressPath::declared(plugin, path))
 }
 
-/// The address a `next` card shows of its record: the first address field
-/// the member may read. Another place stands in for it only when it is the
-/// object's first address field of all, its own plugin's before any added
-/// since: with that one hidden from the member, an empty one after it says
-/// nothing of where the record is.
+/// The address a `next` card shows of its record: the object's first address
+/// field, its own plugin's before any added since. Hidden from the member,
+/// it shows none: an address in another field, or the one that stands in for
+/// an empty one, may be another place.
 fn next_address(
     decl: &DashboardCardDecl,
     definition: &ObjectDefinition,
     hidden: &std::collections::BTreeSet<String>,
 ) -> Option<PlaceAddress> {
     let plugin = namespace(&definition.api_name);
-    let fallback = fallback(decl, plugin);
-    let mut addresses: Vec<&str> = definition
+    let own = definition
         .fields
         .iter()
         .filter(|field| field.is_active() && field.field_type == FieldType::Address)
         .map(|field| field.api_name.as_str())
-        .collect();
-    if fallback.is_some() {
-        addresses.sort_by_key(|name| namespace(name) != plugin);
-    }
-    let own = *addresses.iter().find(|name| !hidden.contains(**name))?;
+        .min_by_key(|name| namespace(name) != plugin)
+        .filter(|name| !hidden.contains(*name))?;
     Some(PlaceAddress {
         own: own.to_owned(),
-        fallback: fallback.filter(|_| own_address(definition) == Some(own)),
+        fallback: fallback(decl, plugin),
     })
 }
 
@@ -512,7 +507,7 @@ fn owned_by(object: &ObjectDefinition, plugin: &str) -> bool {
 }
 
 /// The plugin an API name belongs to.
-pub(crate) fn namespace(api_name: &str) -> &str {
+fn namespace(api_name: &str) -> &str {
     api_name.split_once(':').map_or("", |(plugin, _)| plugin)
 }
 

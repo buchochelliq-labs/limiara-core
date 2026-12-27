@@ -497,7 +497,7 @@ pt-PT = "Olá[[ {{record.job.client_name|first_word}}]][[, daqui fala {{member.f
 | Setting | Rule |
 | --- | --- |
 | `to` | 1 to 4 phone fields, tried in order: one of the object's own (`phone`), or one through at most two references (`job.client_phone`, `job.customer.telephone`). A reference is a lookup, a master-detail or a related-to field, which is followed only to the objects its allowlist names. The first the member can read that holds a number is used: an optional `+` and 7 to 15 digits, read up to the first character that is not a digit, a space, `-`, `.`, `(` or `)`, so two numbers in one field are never joined. |
-| `names` | Optional: whose each number of `to` is, one entry for each, in the same order. `name` is a path to their whole name; `first`, optional, one to a person's first name: `names = [{ name = "job.customer.name", first = "job.customer.first_name" }, { name = "job.client_name" }]`. A merge field that names any of these names says the one that goes with the number used, in a workspace's own text too, so a message never greets one person at another's number. |
+| `names` | Optional: whose each number of `to` is, one entry for each, in the same order. `name` is a path to their whole name; `first`, optional, one to a person's first name: `names = [{ name = "job.customer.name", first = "job.customer.first_name" }, { name = "job.client_name" }]`. A merge field that names any of these says the one that goes with the number used, in a workspace's own text too: a `name` their whole name, a `first` how they are called. Any other field of a person with a `first` who does not have that number is left out. So a message never greets one person at another's number. |
 | `template` | A text per language tag, up to 20, `en` among them. Each is one paragraph of plain text, 1 to 500 characters, with at most 12 merge fields. |
 
 Merge fields are <span v-pre>`{{member.first_name}}`</span>, <span v-pre>`{{member.name}}`</span>,
@@ -924,7 +924,7 @@ report = "open_pipeline_by_stage"
 | `through` | For `next`, and for a `list` with a `map`: `{ lookup = "…", fields = ["…"] }`, one of the `FROM` object's lookups to another of the plugin's objects and 1 to 3 of that object's fields, shown on the card, such as a job's client and instructions. They are read as the member, with field-level security: a field or record they may not read is left out. |
 | `through.prefer` | Optional, with `through`: for one of its `fields`, 1 to 4 paths from the looked-up record read before it, the first with a text shown in its place: `prefer = { client_name = ["customer.name"] }`. A member from whom the field itself is hidden sees neither. |
 | `prefer` | For `list`, and only for it: the same for one of the card's own text `fields`, by its API name, with paths from the card's record. |
-| `address_fallback` | For `next`, and for a `list` with a `map`: `<lookup>.<address field>` of another of the plugin's objects, the address shown, and placed on the map, for a record whose own is empty. Never used when the member may not read the record's own (the object's first address field, the plugin's before a workspace's), nor for one that merely lacks coordinates. |
+| `address_fallback` | For `next`, and for a `list` with a `map`: `<lookup>.<address field>` of another of the plugin's objects, the address shown, and placed on the map, for a record whose own is empty. Never used when the member may not read the record's own (for `next`, the object's first address field, the plugin's before a workspace's), nor for one that merely lacks coordinates. |
 | `map` | For `list`, and only for it: an optional map of the card's records on a device that has one (the iPhone app, ADR 0041 §10), `{ address, starts, ends, status }`. Each names a field of the card's `FROM` object, which must be the plugin's own: `address` an address field, `starts` and the optional `ends` date and time fields, and `status` a picklist whose options' outcomes say which records are finished. |
 | `checklist` | For `next`, and only for it: an optional checklist of records under the card's record, `{ object, field, done, required, order, shown_when }`. `object` is one of the plugin's own objects; `field` its lookup to the card's `FROM` object; `done` and the optional `required` its boolean fields; the optional `order` a number field to sort by; the optional `shown_when = { field, values }` a picklist of the card's object and some of its values, outside which the checklist is not shown. |
 | `target` | Optional: where the card's heading links, `{ object = "…" }` (with an optional `view`) or `{ report = "…" }`, named as app items name them. By default, the list of the query's `FROM` object, or the card's report. |
@@ -963,9 +963,9 @@ What the engine does with them:
   (and the device bridge's, over the replica) runs the card through the
   normal query path, so sharing applies: a list shows, and a count counts,
   only records the member can open. A `list` shows at most 10 records,
-  whatever the query's `LIMIT`; a `next` card's record carries the first
-  address field the member can read, so the shell can offer Open in Maps
-  and Directions. A card that does not exist and one the member may not
+  whatever the query's `LIMIT`; a `next` card's record carries the object's
+  first address field, so the shell can offer Open in Maps and Directions,
+  and no address when the member may not read that one. A card that does not exist and one the member may not
   use are both `404 resource.unavailable`.
 - **Compared as the member.** A `count` card with `compare` is offered
   only when both its queries plan for the member, so a comparison over a

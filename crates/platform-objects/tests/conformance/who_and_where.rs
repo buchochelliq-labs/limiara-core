@@ -158,6 +158,23 @@ impl Day {
             .expect(object)
     }
 
+    /// Sets the workspace's own text of On my way.
+    async fn write(&self, text: &str) {
+        let template = self
+            .office
+            .action_message_template(VISIT, "on_my_way")
+            .await
+            .expect("template");
+        let change = UpdateActionMessage {
+            expected_version: template.action.version,
+            body: Some(text.to_owned()),
+        };
+        self.office
+            .update_action_message(VISIT, "on_my_way", change, context())
+            .await
+            .expect("a text");
+    }
+
     async fn person(&self, first: &str, last: &str, telephone: Value) -> Record {
         self.create(
             PERSON,
@@ -313,6 +330,53 @@ pub async fn a_name_goes_with_its_number(store: Arc<dyn ObjectStore>, tenant: Uu
     let card = day.card("next_visit").await;
     assert_eq!(card["record"]["call"]["name"], json!("Maria Silva"));
     assert_eq!(card["record"]["through"][0]["value"], json!("João Pereira"));
+    // Nor in a text of the workspace's own, whichever of the customer's
+    // fields it names: a name is that of whoever has the number, and the
+    // rest of the customer is left out.
+    let first = "record.job.customer.first_name";
+    let last = "record.job.customer.last_name";
+    let full = "record.job.customer.platform.contacts:first_name";
+    let texts = [
+        (
+            format!("Hi {{{{{first}}}}}."),
+            "Hi Maria Silva.",
+            "Hi João.",
+        ),
+        (
+            format!("Hi {{{{{first}|first_word}}}}."),
+            "Hi Maria Silva.",
+            "Hi João.",
+        ),
+        (format!("Hi[[ {{{{{last}}}}}]]."), "Hi.", "Hi Pereira."),
+        (format!("Hi[[ {{{{{full}}}}}]]."), "Hi.", "Hi João."),
+    ];
+    for (text, to_maria, _) in &texts {
+        day.write(text).await;
+        assert_eq!(
+            day.message(&visit).await,
+            PreparedMessage::Ready {
+                to: "+351912345678".into(),
+                body: (*to_maria).into(),
+            },
+            "{text}"
+        );
+    }
+    let joao = day
+        .person("João", "Pereira", json!("+351 914 222 333"))
+        .await;
+    let job = day.job_for(&joao).await;
+    let visit = day.visit(&job, 10, Value::Null).await;
+    for (text, _, to_joao) in &texts {
+        day.write(text).await;
+        assert_eq!(
+            day.message(&visit).await,
+            PreparedMessage::Ready {
+                to: "+351914222333".into(),
+                body: (*to_joao).into(),
+            },
+            "{text}"
+        );
+    }
 }
 
 /// A person is greeted by first name, an organisation by its whole name,
@@ -420,13 +484,13 @@ pub async fn a_private_customer(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert_eq!(day.call(VISIT, &visit).await, None);
 }
 
-/// The visit's own address is hidden, and a second address field, readable
-/// and empty, says nothing of where the visit is.
+/// The visit's own address is hidden, and a second address field, readable,
+/// says nothing of where the visit is, empty or not.
 pub async fn a_second_address_field(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let day = Day::new(store, tenant).await;
     let joao = day.person("João", "Pereira", Value::Null).await;
     let job = day.job_for(&joao).await;
-    day.visit(&job, 9, at("Rua Escondida 5")).await;
+    let visit = day.visit(&job, 9, at("Rua Escondida 5")).await;
     day.office
         .create_field(VISIT, field("parking", FieldType::Address), context())
         .await
@@ -435,6 +499,18 @@ pub async fn a_second_address_field(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert_eq!(card["record"]["address"]["line1"], json!("Rua Escondida 5"));
     day.install(hiding(field_service(), "visit", "address"))
         .await;
+    let card = day.card("next_visit").await;
+    assert!(card["record"].get("address").is_none(), "{card}");
+    day.office
+        .update_record(
+            VISIT,
+            &visit.public_id,
+            visit.version,
+            &body(json!({"custom:parking": at("Rua do Estacionamento 1")})),
+            context(),
+        )
+        .await
+        .expect("parked");
     let card = day.card("next_visit").await;
     assert!(card["record"].get("address").is_none(), "{card}");
 }

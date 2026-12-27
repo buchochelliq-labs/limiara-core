@@ -299,6 +299,22 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert_eq!(site.address["line1"], json!("Rua do Local 1"));
     // Only while the visit's own is empty, and only as the plugin declares.
     assert_eq!(address(&ana, &second, &through, noon(0), 7).await, None);
+    // Nor another address field of its own that no map or prompt declares.
+    office
+        .create_field(
+            VISIT,
+            super::field("parking", FieldType::Address),
+            context(),
+        )
+        .await
+        .expect("parking");
+    let parked = body(json!({"custom:parking": {"line1": "Rua do Estacionamento 1"}}));
+    let second = office
+        .update_record(VISIT, &second.public_id, second.version, &parked, context())
+        .await
+        .expect("parked");
+    let parking = AddressPath::own("custom:parking");
+    assert_eq!(address(&ana, &second, &parking, noon(0), 7).await, None);
     let undeclared = AddressPath {
         through: Some(field("customer")),
         field: field("site_address"),

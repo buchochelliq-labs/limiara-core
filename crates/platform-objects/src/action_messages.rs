@@ -108,14 +108,48 @@ impl ActionMessage {
             .map(String::as_str)
     }
 
-    /// Whether the merge field `path` of `object`'s record names one of the
-    /// people the message may be to, and so whoever it is to.
-    fn names_recipient(&self, object: &ObjectDefinition, path: &str) -> bool {
+    /// Whose the merge field `path` of `object`'s record is, when the number
+    /// used is the one at `place`.
+    fn whose(&self, object: &ObjectDefinition, place: usize, path: &str) -> Whose {
         let path = short_path(object, path);
-        self.names
+        let first = |named: &RecipientNameDecl| Some(short_path(object, named.first.as_ref()?));
+        if self
+            .names
             .iter()
-            .any(|named| short_path(object, &named.name) == path)
+            .any(|named| first(named).as_ref() == Some(&path))
+        {
+            return Whose::RecipientCalled;
+        }
+        let mut names = self.names.iter();
+        if names.any(|named| short_path(object, &named.name) == path) {
+            return Whose::Recipient;
+        }
+        // The record a person's first name is on is that person's.
+        let person = |named: &RecipientNameDecl| Some(first(named)?.rsplit_once('.')?.0.to_owned());
+        let to = self.names.get(place).and_then(person);
+        let mut others = self.names.iter().filter_map(person);
+        let theirs = |person: String| {
+            let rest = path.strip_prefix(&person);
+            rest.is_some_and(|rest| rest.starts_with('.')) && to.as_ref() != Some(&person)
+        };
+        if others.any(theirs) {
+            Whose::SomeoneElse
+        } else {
+            Whose::Record
+        }
     }
+}
+
+/// Whose a merge field is.
+enum Whose {
+    /// Names whoever the message is to.
+    Recipient,
+    /// Says how they are called.
+    RecipientCalled,
+    /// Of someone the message might have been to, and is not.
+    SomeoneElse,
+    /// Of the record, or of anything else it points at.
+    Record,
 }
 
 /// A path with the namespace of `object` left out of its segments, so a
@@ -525,8 +559,9 @@ struct Recipient {
 #[derive(Default)]
 struct Merge {
     values: BTreeMap<String, String>,
-    /// Merge fields that name whoever the message is to.
-    naming: std::collections::BTreeSet<String>,
+    /// Merge fields that name whoever the message is to, and whether each
+    /// says how they are called, not their whole name.
+    naming: BTreeMap<String, bool>,
     recipient: Recipient,
 }
 
@@ -534,8 +569,8 @@ impl Merge {
     /// What a merge field shows. The first word of whoever the message is
     /// to is how they are called.
     fn shown(&self, path: &str, first_word: bool) -> &str {
-        if self.naming.contains(path) {
-            return if first_word {
+        if let Some(called) = self.naming.get(path) {
+            return if first_word || *called {
                 &self.recipient.called
             } else {
                 &self.recipient.name
@@ -650,7 +685,7 @@ impl ObjectService {
             merge.recipient = self.recipient(&mut reads, &record, named).await?;
         }
         for path in template_fields(&parts) {
-            if merge.values.contains_key(path) || merge.naming.contains(path) {
+            if merge.values.contains_key(path) || merge.naming.contains_key(path) {
                 continue;
             }
             let value = match path {
@@ -661,14 +696,21 @@ impl ObjectService {
                     .map(str::to_owned),
                 "workspace.name" => workspace.clone(),
                 other => match other.strip_prefix("record.") {
-                    Some(rest) if message.names_recipient(record.object(), rest) => {
-                        merge.naming.insert(path.to_owned());
-                        continue;
-                    }
-                    Some(rest) => {
-                        self.path_text(&mut reads, &record, rest, true, merges)
-                            .await?
-                    }
+                    Some(rest) => match message.whose(record.object(), place, rest) {
+                        Whose::Recipient => {
+                            merge.naming.insert(path.to_owned(), false);
+                            continue;
+                        }
+                        Whose::RecipientCalled => {
+                            merge.naming.insert(path.to_owned(), true);
+                            continue;
+                        }
+                        Whose::SomeoneElse => None,
+                        Whose::Record => {
+                            self.path_text(&mut reads, &record, rest, true, merges)
+                                .await?
+                        }
+                    },
                     None => None,
                 },
             };
@@ -1049,7 +1091,7 @@ mod tests {
         let parts = parse_message_template("Hi[[ {{record.client|first_word}}]]. I am on my way.")
             .expect("a template");
         let naming = |name: &str| Merge {
-            naming: ["record.client".to_owned()].into(),
+            naming: [("record.client".to_owned(), false)].into(),
             recipient: Recipient {
                 name: name.to_owned(),
                 called: name.to_owned(),

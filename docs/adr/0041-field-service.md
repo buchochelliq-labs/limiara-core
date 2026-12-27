@@ -896,7 +896,9 @@ per language (see [Plugin objects](../plugins/objects.md#messages)).
   either, and nothing says which: they are greeted by the whole name as
   typed ("Hi Maria Santos", "Hi The Old Bakery"), which is right for both,
   and so is a person saved without a first name. The greeting goes without
-  a name only when there is none. A
+  a name only when there is none. A text that asks for the customer's first
+  name by its own field gets the same answer, and any other field of the
+  customer is left out while the message goes to someone else. A
   namespaced field on a referenced record
   (<span v-pre>`{{record.client.example.loyalty:tier}}`</span>) is read by the
   definitions, not by its dots. The engine has no masked field level yet:
