@@ -78,7 +78,7 @@ export function AddressInput({label, value, required = false, error, locale, def
     const inputId = `${id}-${name}`;
     const needed = format.required.includes(name);
     return <div key={name} className="ui-field object-address__part">
-      <label className="ui-field__label" htmlFor={inputId}>{isDoorPart(name) ? t(doorLabels[name]) : addressMessages[format.labels[name]]}</label>
+      <label className="ui-field__label" htmlFor={inputId}>{isDoorPart(name) ? t(doorLabels[name]) : t(addressMessages[format.labels[name]])}</label>
       <input
         id={inputId}
         className={control}
@@ -102,9 +102,9 @@ export function AddressInput({label, value, required = false, error, locale, def
     <legend>{label}{required && <span aria-hidden="true"> *</span>}</legend>
     {find && <AddressFinder onFound={fill} />}
     <div className="ui-field">
-      <label className="ui-field__label" htmlFor={`${id}-country`}>{addressMessages.country}</label>
+      <label className="ui-field__label" htmlFor={`${id}-country`}>{t(addressMessages.country)}</label>
       <select id={`${id}-country`} className={`${control} ui-field__select`} autoComplete="country" aria-invalid={invalid} aria-describedby={errorId} value={country} onChange={event => { setChosenHere(true); onCountryChosen?.(); emit(withTypedPart(value, 'country', event.target.value)); }}>
-        <option value="">{addressMessages.noCountry}</option>
+        <option value="">{t(addressMessages.noCountry)}</option>
         {countryOptions(locale).map(option => <option key={option.code} value={option.code}>{option.name}</option>)}
       </select>
     </div>
@@ -117,11 +117,11 @@ export function AddressInput({label, value, required = false, error, locale, def
     </div>}
     <span className="sr-only" role="status" aria-live="polite">{referenceCleared && !reference ? t('address.reference.cleared') : ''}</span>
     {position && <fieldset className="object-address-input__position" aria-describedby={`${id}-position-help`}>
-      <legend>{addressMessages.coordinates}</legend>
-      <span className="ui-field__description" id={`${id}-position-help`}>{addressMessages.coordinatesHelp}</span>
+      <legend>{t(addressMessages.coordinates)}</legend>
+      <span className="ui-field__description" id={`${id}-position-help`}>{t(addressMessages.coordinatesHelp)}</span>
       <div className="object-address-input__row">
         {(['latitude', 'longitude'] as const).map(name => <div key={name} className="ui-field object-address__part">
-          <label className="ui-field__label" htmlFor={`${id}-${name}`}>{addressMessages[name]}</label>
+          <label className="ui-field__label" htmlFor={`${id}-${name}`}>{t(addressMessages[name])}</label>
           <input id={`${id}-${name}`} className={control} type="number" step="any" min={name === 'latitude' ? -90 : -180} max={name === 'latitude' ? 90 : 180} inputMode="decimal" aria-invalid={invalid} aria-describedby={errorId} value={draftPart(value, name)} onChange={event => write(name, event.target.value)} />
         </div>)}
       </div>
@@ -163,7 +163,7 @@ const autoComplete: Record<AddressPart, string> = {
 export function AddressDisplay({value, locale, empty}: {value: unknown; locale?: string; empty: ReactNode}) {
   const id = useId();
   const t = useT();
-  if (isMaskedValue(value)) return <span className="object-address--masked" title={addressMessages.hidden}>{value.masked}</span>;
+  if (isMaskedValue(value)) return <span className="object-address--masked" title={t(addressMessages.hidden)}>{value.masked}</span>;
   const address = readAddress(value);
   if (!address) return <>{empty}</>;
   const url = mapsWebUrl(address);
@@ -172,9 +172,9 @@ export function AddressDisplay({value, locale, empty}: {value: unknown; locale?:
     {address.reference_type && address.reference && <span className="object-address__reference">{t('address.reference.value', {type: referenceTypeLabel(t, address.reference_type), reference: address.reference})}</span>}
     {url && <>
       <a className="object-address__maps" href={url} target="_blank" rel="noopener noreferrer" aria-describedby={`${id}-new-tab`}>
-        <MapPin aria-hidden="true" weight="fill" />{addressMessages.openInMaps}
+        <MapPin aria-hidden="true" weight="fill" />{t(addressMessages.openInMaps)}
       </a>
-      <span id={`${id}-new-tab`} hidden>{addressMessages.openInMapsLabel}</span>
+      <span id={`${id}-new-tab`} hidden>{t(addressMessages.openInMapsLabel)}</span>
     </>}
   </div>;
 }
