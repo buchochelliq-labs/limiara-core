@@ -90,9 +90,12 @@ addresses.
 
 Go to **Settings**, then **Lock screen**, and tap **Turn on**. After you tap
 **On my way**, the lock screen shows "On the way" and the time since you set off.
+Once the app has shown you the route, it also shows about when you arrive, such as
+"Arrive about 10:58". That is from when you asked for the route: tap **Show the
+route** again for a new one. When the time has passed, it is taken away.
 After you tap **Start**, it changes to "Visit in progress" and the time since you
 started. It goes away when you tap **Done**, and after eight hours at the latest.
-It needs iOS 16.1 or later. If the app says that Live Activities are turned off,
+It needs iOS 16.1 or later, and iOS 16.2 for the arrival time. If the app says that Live Activities are turned off,
 turn them on for Limiara in the iPhone's Settings.
 
 ## Good to know

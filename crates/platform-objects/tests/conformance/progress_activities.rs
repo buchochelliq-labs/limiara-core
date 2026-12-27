@@ -408,6 +408,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let texts = progress_texts(&plugins, ACTIVITY, "pt").expect("texts");
     assert_eq!(texts.label, "Visita em curso");
     assert_eq!(texts.earlier.as_deref(), Some("A caminho"));
+    assert_eq!(texts.arrival.as_deref(), Some("Chegada cerca das {time}"));
     assert_eq!(
         texts.setting,
         "Mostrar no ecrã bloqueado a visita para onde vai ou em que está a trabalhar"

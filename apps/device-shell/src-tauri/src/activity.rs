@@ -20,7 +20,8 @@
 //!   member to tap the activity: `200` with the object whose list the page
 //!   opens, or `204`.
 //!
-//! The phone is handed a label, a start time and a token, nothing else
+//! The phone is handed a label, a start time, about when the member arrives
+//! while that is known, and a token, nothing else
 //! ([`shown`]). Which record is in progress stays in the shell: the page
 //! learns only an object's name after a tap, and reads records through
 //! the bridge as the member, as ever.
@@ -71,13 +72,20 @@ pub fn declaration() -> Result<PluginDeclaration, CapabilityError> {
     PluginDeclaration::new(device_notices::NAME, &["device.activity", "device.notices"])
 }
 
-/// What the native half is handed: a label, a start time, the time it
-/// goes stale and a token, or nothing.
+/// What the native half is handed: a label, a start time, about when the
+/// member arrives if known, the time it goes stale and a token, or nothing.
 pub fn shown(showing: Option<&Showing>) -> device_notices::Show {
     device_notices::Show {
         activity: showing.map(|showing| device_notices::Shown {
             label: showing.label.clone(),
             since: showing.since,
+            arrival: showing
+                .arrival
+                .as_ref()
+                .map(|arrival| device_notices::Arriving {
+                    text: arrival.text.clone(),
+                    at: arrival.at,
+                }),
             stale_at: showing.stale_at,
             token: showing.token.clone(),
         }),
@@ -391,12 +399,17 @@ impl Activities {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use platform_device::activity::Arriving;
 
     #[test]
     fn the_phone_is_handed_a_label_a_start_a_stale_time_and_a_token() {
         let showing = Showing {
             label: "In progress".into(),
             since: 1_800_000_000,
+            arrival: Some(Arriving {
+                text: "There about {time}".into(),
+                at: 1_800_003_600,
+            }),
             stale_at: Some(1_800_003_600),
             token: "00112233445566778899aabbccddeeff".into(),
         };
@@ -405,6 +418,7 @@ mod tests {
             json!({"activity": {
                 "label": "In progress",
                 "since": 1_800_000_000_i64,
+                "arrival": {"text": "There about {time}", "at": 1_800_003_600_i64},
                 "staleAt": 1_800_003_600_i64,
                 "token": "00112233445566778899aabbccddeeff",
             }})
@@ -412,6 +426,7 @@ mod tests {
         // A workspace on the phone only has no lease: no stale time.
         assert_eq!(
             serde_json::to_value(shown(Some(&Showing {
+                arrival: None,
                 stale_at: None,
                 ..showing
             })))
@@ -419,6 +434,7 @@ mod tests {
             json!({"activity": {
                 "label": "In progress",
                 "since": 1_800_000_000_i64,
+                "arrival": null,
                 "staleAt": null,
                 "token": "00112233445566778899aabbccddeeff",
             }})
@@ -501,13 +517,27 @@ mod tests {
                 assert!(!source.contains(shared), "{shared}");
             }
         }
+        // An arrival is drawn only until it has passed, by the stale date and
+        // by the clock, and nothing else reads it to draw it.
+        let coming = extension
+            .split("private func comingArrival(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("the one place that says so");
+        for needed in ["!pastStaleDate(context)", "arrival.at > Date()"] {
+            assert!(coming.contains(needed), "{needed}");
+        }
+        assert_eq!(coming.matches("context.state.arrival").count(), 1);
+        assert_eq!(extension.matches("context.state.arrival").count(), 2);
+        assert!(extension.contains("context.state.arrival == nil && pastStaleDate(context)"));
         // Every request for an activity is made without a push type.
         assert_eq!(
             plugin.matches(".request(").count(),
             plugin.matches("pushType: nil)").count()
         );
         assert!(plugin.matches(".request(").count() >= 1);
-        // The content state is the three fields, and the attributes hold
+        // An activity an older version of the app started has no arrival, so
+        // it is optional. The content state is these fields, and the attributes hold
         // nothing.
         let fields: Vec<&str> = attributes
             .lines()
@@ -517,8 +547,11 @@ mod tests {
         assert_eq!(
             fields,
             [
+                "public var text: String",
+                "public var at: Date",
                 "public var label: String",
                 "public var since: Date",
+                "public var arrival: Arrival?",
                 "public var token: String"
             ]
         );

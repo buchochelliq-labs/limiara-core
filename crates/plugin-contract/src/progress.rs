@@ -26,6 +26,8 @@
 //! since = "picked_up_at"
 //! [progress_activities.earlier.label]
 //! en = "Task picked up"
+//! [progress_activities.earlier.arrival]
+//! en = "There about {time}"
 //! ```
 //!
 //! It is the same activity, under the same switch: when the record moves on,
@@ -47,11 +49,15 @@
 //! - `earlier` is optional. Its `when` names other values of the same
 //!   picklist, so a record is in one of the two states at a time, and its
 //!   `since` and `label` follow the same rules. It has no `setting`: the
-//!   declaration's own says what both show.
+//!   declaration's own says what both show;
+//! - the earlier state's `arrival` is optional: the words around about when
+//!   the member is there, shown only while the device knows that. It is the
+//!   one text with an argument, `{time}`, given once, which the device
+//!   writes as its member's clock does.
 //!
 //! **The texts are a kind of their own** (ADR 0054 §8), apart from the
 //! labels a workspace may translate or replace: plain text of at most 120
-//! characters that takes no argument, checked whenever the manifest is
+//! characters that takes no argument but that one, checked whenever the manifest is
 //! read, so at install and with each new version. No text has a merge
 //! field, so none can name a record; and nothing but the manifest supplies
 //! one, so a workspace cannot put its own words on a lock screen.
@@ -103,7 +109,14 @@ pub struct EarlierStateDecl {
     pub since: String,
     /// What the lock screen shows, by language. It names no record.
     pub label: BTreeMap<String, String>,
+    /// The words around `{time}`, about when the member arrives, by language:
+    /// shown beside the label while the device knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrival: Option<BTreeMap<String, String>>,
 }
+
+/// What stands for the time in an arrival text.
+pub const ARRIVAL_TIME: &str = "{time}";
 
 /// Why a declared activity in progress is refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +128,14 @@ pub struct ProgressDeclIssue {
 /// Checks texts a lock screen shows: given in `en`, plain, at most 120
 /// characters, and with no argument, so a brace is refused outright.
 fn check_lock_screen_texts(texts: &BTreeMap<String, String>) -> Result<(), &'static str> {
+    check_plain_texts(texts)?;
+    if texts.values().any(|text| text.contains(['{', '}'])) {
+        return Err("an activity in progress's text takes no argument: it holds no brace");
+    }
+    Ok(())
+}
+
+fn check_plain_texts(texts: &BTreeMap<String, String>) -> Result<(), &'static str> {
     check_texts(
         texts,
         MAX_LOCK_SCREEN_TEXT,
@@ -123,9 +144,19 @@ fn check_lock_screen_texts(texts: &BTreeMap<String, String>) -> Result<(), &'sta
             "an activity in progress's language is a tag such as en or pt-PT",
             "an activity in progress's text is 1 to 120 plain characters",
         ),
-    )?;
-    if texts.values().any(|text| text.contains(['{', '}'])) {
-        return Err("an activity in progress's text takes no argument: it holds no brace");
+    )
+}
+
+/// Checks the words around about when the member arrives: as the others, with
+/// the time in them once and no other argument.
+fn check_arrival_texts(texts: &BTreeMap<String, String>) -> Result<(), &'static str> {
+    check_plain_texts(texts)?;
+    let sound = |text: &String| {
+        text.matches(ARRIVAL_TIME).count() == 1
+            && !text.replacen(ARRIVAL_TIME, "", 1).contains(['{', '}'])
+    };
+    if !texts.values().all(sound) {
+        return Err("an activity in progress's arrival holds {time} once, and no other brace");
     }
     Ok(())
 }
@@ -211,6 +242,9 @@ pub fn validate_progress_activities(
                 ));
             }
             state(&earlier.when, &earlier.since, &earlier.label).map_err(issue)?;
+            if let Some(arrival) = &earlier.arrival {
+                check_arrival_texts(arrival).map_err(issue)?;
+            }
             // The last record to enter it is asked for first.
             if !on
                 .fields
@@ -274,6 +308,28 @@ mod tests {
         ] {
             let reason = check_lock_screen_texts(&bad).expect_err("refused");
             assert!(reason.contains(why), "{bad:?}: {reason}");
+        }
+    }
+
+    #[test]
+    fn an_arrival_text_holds_the_time_once_and_nothing_else() {
+        assert_eq!(
+            check_arrival_texts(&texts(&[
+                ("en", "There about {time}"),
+                ("pt-PT", "{time}, mais ou menos")
+            ])),
+            Ok(())
+        );
+        for bad in [
+            texts(&[("en", "There soon")]),
+            texts(&[("en", "{time} or {time}")]),
+            texts(&[("en", "There at {time} for {name}")]),
+            texts(&[("en", "There about {time}}")]),
+            texts(&[("en", "There about {time}"), ("pt-PT", "Em breve")]),
+            texts(&[("pt-PT", "Cerca das {time}")]),
+            texts(&[("en", &format!("{{time}}{}", "x".repeat(120)))]),
+        ] {
+            check_arrival_texts(&bad).expect_err("refused");
         }
     }
 }

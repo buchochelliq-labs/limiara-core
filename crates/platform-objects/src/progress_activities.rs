@@ -300,6 +300,9 @@ pub struct ProgressTexts {
     pub label: String,
     /// What it shows for the state before, when there is one.
     pub earlier: Option<String>,
+    /// The words around `{time}`, about when the member arrives, for that
+    /// state, when the plugin gives them.
+    pub arrival: Option<String>,
     /// What the member's switch on the device says.
     pub setting: String,
 }
@@ -320,6 +323,11 @@ pub fn progress_texts(plugins: &[&Manifest], id: &str, language: &str) -> Option
     Some(ProgressTexts {
         label: text(&decl.label),
         earlier: decl.earlier.as_ref().map(|earlier| text(&earlier.label)),
+        arrival: decl
+            .earlier
+            .as_ref()
+            .and_then(|earlier| earlier.arrival.as_ref())
+            .map(text),
         setting: text(&decl.setting),
     })
 }

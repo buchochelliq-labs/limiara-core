@@ -80,7 +80,7 @@ const whyNot = {
   failed: 'today.way.failed', later: 'today.way.failed', no_pin: 'today.way.no_position', too_many: 'today.way.too_many',
 } as const satisfies Record<Exclude<MapRouteMissing, 'lookup_off' | 'not_allowed'>, MessageId>;
 
-type Asked = {status: 'asking'} | {status: 'none'; why: MapRouteMissing} | {status: 'found'; seconds: number; metres: number; at: number; /** The map it was drawn on, while the line is. */ map?: number};
+type Asked = {status: 'asking'} | {status: 'none'; why: MapRouteMissing} | {status: 'found'; seconds: number; metres: number; at: number; /** Whether the shell says when the member arrives: not for a very long way. */ timed: boolean; /** The map it was drawn on, while the line is. */ map?: number};
 
 /**
  * The way to a record the member is travelling to (ADR 0041 §10), over the
@@ -200,8 +200,8 @@ export function Journey({map: drawing, texts, journey, record, period, ways, lef
         setWants(true);
       } else if (found.outcome === 'found') {
         const at = Date.now();
-        arrives(latest.current.ways, record.id, latest.current.journey, at + found.seconds * 1000);
-        setAsked({status: 'found', seconds: found.seconds, metres: found.metres, at, map});
+        arrives(latest.current.ways, record.id, latest.current.journey, found.arrivesAt);
+        setAsked({status: 'found', seconds: found.seconds, metres: found.metres, at, timed: found.arrivesAt !== undefined, map});
       } else if (found.outcome === 'not_allowed') {
         // Taken back since: the member is asked again.
         setAsked(null);
@@ -226,7 +226,7 @@ export function Journey({map: drawing, texts, journey, record, period, ways, lef
 
   const way = wayTo(ways, record.id, journey);
   const known = aboutArrival(t, way, now);
-  const found = asked?.status === 'found' && known && state.status !== 'error' ? asked : undefined;
+  const found = asked?.status === 'found' && (known || (!asked.timed && way)) && state.status !== 'error' ? asked : undefined;
   const missing = ready?.unplaced.has(record.id) ? ready.missing.get(record.id) ?? 'none' : undefined;
   const lookup = missing === 'off' || missing === 'undecided' || (asked?.status === 'none' && asked.why === 'lookup_off');
   const again = <Button size="small" variant="secondary" onClick={ask}>{t('common.try_again')}</Button>;
@@ -275,13 +275,13 @@ export function Journey({map: drawing, texts, journey, record, period, ways, lef
       <p className="today-map__line">{[period, t('today.map.next')].filter(Boolean).join(' \u00b7 ')}</p>
       <h3 className="today-map__heading">{name}</h3>
       {address && <address className="today-map__address">{addressLines(address).join(', ')}</address>}
-      {arrival ? <dl className="today-way__facts">
-        <div><dt>{t('today.way.arrive')}</dt><dd>{arrival}</dd></div>
+      {arrival || found ? <dl className="today-way__facts">
+        {arrival && <div><dt>{t('today.way.arrive')}</dt><dd>{arrival}</dd></div>}
         {found && <div><dt>{now - found.at < 60_000 ? t('today.way.by_car', {distance: far ?? ''}) : t('today.way.by_car_at', {distance: far ?? '', time: clock(t, found.at)})}</dt><dd>{duration(t, found.seconds)}</dd></div>}
       </dl> : way?.leftAt !== undefined ? <p className="today-map__where">{t('today.way.since', {time: clock(t, way.leftAt)})}</p> : null}
       {asked?.status === 'asking' && <p className="today-map__where">{t('today.way.asking')}</p>}
       {street && <p className="today-map__where">{t('today.way.to_street')}</p>}
-      <p className="sr-only" role="status">{found && `${t('today.way.found', {time: clock(t, way?.arrivesAt ?? found.at), duration: duration(t, found.seconds), distance: far ?? ''})}${street ? ` ${t('today.way.to_street')}` : ''}`}</p>
+      <p className="sr-only" role="status">{found && `${known && way?.arrivesAt !== undefined ? t('today.way.found', {time: clock(t, way.arrivesAt), duration: duration(t, found.seconds), distance: far ?? ''}) : `${duration(t, found.seconds)}. ${t('today.way.by_car', {distance: far ?? ''})}.`}${street ? ` ${t('today.way.to_street')}` : ''}`}</p>
       {lookup && <LookupOff onTurnedOn={() => { lookAgain(); ask(); }} />}
       {consent && <div className="today-map__lookup"><p>{t('today.way.consent', {company: yes?.company ?? ''})}</p>
         {notKept && <p role="alert">{t('navigation.settings.not_kept')}</p>}

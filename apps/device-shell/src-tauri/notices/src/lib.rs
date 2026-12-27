@@ -127,7 +127,17 @@ pub struct NoticeState {
     pub notices: Allowed,
 }
 
-/// Everything the OS is given to show: these four and nothing else.
+/// About when the member arrives, and the words around it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Arriving {
+    /// The words, already in the member's language, with `{time}` where the
+    /// OS writes the time.
+    pub text: String,
+    /// In seconds since the Unix epoch.
+    pub at: i64,
+}
+
+/// Everything the OS is given to show: these five and nothing else.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Shown {
     /// The words, already in the member's language.
@@ -135,9 +145,13 @@ pub struct Shown {
     /// When it started, in seconds since the Unix epoch: the OS counts up
     /// from it.
     pub since: i64,
+    /// About when the member arrives, when that is known. An OS that cannot
+    /// take it away by itself once it has passed is not given it.
+    pub arrival: Option<Arriving>,
     /// When what is shown stops being known to be true, in seconds since
-    /// the Unix epoch: from then on the OS shows neither the words nor the
-    /// time. None when it never does.
+    /// the Unix epoch. With an arrival, from then on the OS shows all but
+    /// that; without one, neither the words nor the time. None when it never
+    /// does.
     #[serde(rename = "staleAt")]
     pub stale_at: Option<i64>,
     /// An opaque token, new for each thing shown. It says nothing of what
@@ -290,11 +304,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_os_is_handed_a_label_a_start_a_stale_time_and_a_token_and_nothing_else() {
+    fn the_os_is_handed_a_label_two_times_a_stale_time_and_a_token_and_nothing_else() {
         let show = Show {
             activity: Some(Shown {
                 label: "In progress".into(),
                 since: 1_800_000_000,
+                arrival: Some(Arriving {
+                    text: "There about {time}".into(),
+                    at: 1_800_003_600,
+                }),
                 stale_at: Some(1_800_003_600),
                 token: "ab12".into(),
             }),
@@ -303,6 +321,7 @@ mod tests {
             serde_json::to_value(&show).expect("json"),
             serde_json::json!({
                 "activity": {"label": "In progress", "since": 1_800_000_000_i64,
+                    "arrival": {"text": "There about {time}", "at": 1_800_003_600_i64},
                     "staleAt": 1_800_003_600_i64, "token": "ab12"},
             })
         );

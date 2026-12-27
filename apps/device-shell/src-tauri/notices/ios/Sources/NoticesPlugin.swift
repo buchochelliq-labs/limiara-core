@@ -7,9 +7,15 @@ import WebKit
 import ActivityKit
 #endif
 
+class ArrivalArgs: Decodable {
+    let text: String
+    let at: Int64
+}
+
 class ShownArgs: Decodable {
     let label: String
     let since: Int64
+    let arrival: ArrivalArgs?
     let staleAt: Int64?
     let token: String
 }
@@ -60,15 +66,16 @@ private func say(_ message: String) {
 /// What the phone shows on its lock screen for the app (ADR 0054).
 ///
 /// The plugin holds no rule about what is in progress. The app hands it a
-/// label, the time it started, the time from which that is no longer
-/// known to be true and an opaque token (`show`), or nothing; the plugin
+/// label, the time it started, about when the member arrives if known, the
+/// time from which that is no longer known to be true and an opaque token (`show`), or nothing; the plugin
 /// makes iOS hold exactly that as one Live Activity, which the app's
 /// widget extension draws. iOS counts the time up by itself, so the
 /// activity is not updated while it runs.
 ///
 /// From iOS 16.2 the activity carries that last time as its stale date:
-/// once it passes, with the app closed too, the extension shows neither
-/// the label nor the time. iOS 16.1 has no stale date.
+/// once it passes, with the app closed too, the extension takes the arrival
+/// away, or, when there is none, the label and the time. iOS 16.1 has no
+/// stale date, so it is given no arrival: nothing would take it away.
 ///
 /// The activity is requested without a push token: only this app, on this
 /// phone, can change or end it. Nothing is kept here between launches,
@@ -400,6 +407,7 @@ class NoticesPlugin: Plugin, UNUserNotificationCenterDelegate {
                 ProgressActivityAttributes.ContentState(
                     label: $0.label,
                     since: Date(timeIntervalSince1970: TimeInterval($0.since)),
+                    arrival: NoticesPlugin.arrival($0.arrival),
                     token: $0.token)
             }
             let stale = args.activity?.staleAt.map {
@@ -416,6 +424,14 @@ class NoticesPlugin: Plugin, UNUserNotificationCenterDelegate {
     }
 
     #if canImport(ActivityKit)
+    /// The arrival, on an iOS that takes it away once it has passed.
+    @available(iOS 16.1, *)
+    private static func arrival(_ args: ArrivalArgs?) -> ProgressActivityAttributes.Arrival? {
+        guard #available(iOS 16.2, *), let args = args else { return nil }
+        return ProgressActivityAttributes.Arrival(
+            text: args.text, at: Date(timeIntervalSince1970: TimeInterval(args.at)))
+    }
+
     /// Whether an activity iOS holds already shows `wanted` and goes stale
     /// at `stale`.
     @available(iOS 16.1, *)
