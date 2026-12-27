@@ -12,7 +12,8 @@ func scratchSay(_ line: String) {
 func scratchTree(_ when: String) {
     scratchSay("TREE " + when)
     let home = URL(fileURLWithPath: NSHomeDirectory())
-    for case let one as URL in FileManager.default.enumerator(at: home, includingPropertiesForKeys: nil) ?? .init() {
+    guard let all = FileManager.default.enumerator(at: home, includingPropertiesForKeys: nil) else { return }
+    for case let one as URL in all {
         let path = one.path
         if path.contains("/tmp/") || ["heic", "heif", "jpg", "jpeg", "png", "webp", "ktx"].contains(one.pathExtension.lowercased()) { scratchSay("  " + path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) }
     }
