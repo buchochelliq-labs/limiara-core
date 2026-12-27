@@ -505,6 +505,15 @@ impl Pack {
             .ok_or(PackError::NoSuchTown)
     }
 
+    /// A town's name.
+    pub fn town_name(&self, town: TownId) -> Result<&str, PackError> {
+        let town = self
+            .towns
+            .get(town.0 as usize)
+            .ok_or(PackError::NoSuchTown)?;
+        Ok(self.text(town.name))
+    }
+
     /// The areas of a town, by name; `text` shortens the list.
     pub fn areas(
         &self,

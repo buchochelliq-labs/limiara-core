@@ -22,6 +22,9 @@ path = "src/main.rs"
 required-features = ["entry-point"]
 
 [build-dependencies]
+flate2 = "1"
+serde_json = "1.0"
+sha2 = "0.10"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
@@ -38,7 +41,9 @@ device-push = { path = "push" }
 device-speech = { path = "speech" }
 device-route-probe = { path = "route-probe" }
 device-system = { path = "system" }
+flate2 = "1"
 http = "1.1"
+place-pack = { path = "../../../crates/place-pack" }
 platform-device = { path = "../../../crates/platform-device" }
 platform-objects = { path = "../../../crates/platform-objects" }
 plugin-contract = { path = "../../../crates/plugin-contract" }
@@ -69,6 +74,7 @@ keyring = { version = "3.6", features = ["windows-native"] }
 keyring = { version = "3.6", features = ["linux-native"] }
 
 [dev-dependencies]
+sha2 = "0.10"
 tempfile = "3"
 
 [features]

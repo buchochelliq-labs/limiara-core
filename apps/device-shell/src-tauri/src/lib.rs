@@ -71,6 +71,7 @@ pub mod message_open;
 pub mod navigation;
 #[cfg(any(mobile, test))]
 pub mod phone;
+pub mod place_lists;
 pub mod probe;
 pub mod reminders;
 pub mod speech;
@@ -509,7 +510,10 @@ impl Shell {
         }
         if matches!(
             path.as_str(),
-            address::LOOKUP_PATH | address::SUGGESTIONS_PATH | address::PLACE_PATH
+            address::LOOKUP_PATH
+                | address::SUGGESTIONS_PATH
+                | address::PLACE_PATH
+                | place_lists::LIST_PATH
         ) {
             let response = self.address.respond(&request).await;
             return secure(no_store(response));

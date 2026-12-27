@@ -11,6 +11,9 @@
 //!   suggestions for what the member typed.
 //! - `GET /api/device/address-lookup/place?text=` answers the address the
 //!   text names, part by part, or `null`.
+//! - `GET /api/device/address-lookup/list` answers the places that are
+//!   picked from a list in the app ([`crate::place_lists`]), which sends
+//!   nothing and has none of the guards below.
 //!
 //! The shell guards every lookup, whatever the web asks (§4.3, §4.4):
 //!
@@ -87,6 +90,7 @@ pub use device_places::{PlacesError, Trouble};
 
 pub use crate::address_engines::{AddressSource, Near};
 use crate::device_region::{DeviceRegion, NoRegion};
+use crate::place_lists::{Lists, LIST_PATH};
 
 /// What the workspace decided about address lookup on this platform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +115,13 @@ pub enum Country {
 pub trait LookupSwitch: Send + Sync {
     /// The decision, with the country only where it is [`Country::Wanted`].
     async fn decision(&self, wanted: Country) -> Decision;
+
+    /// The country whose places are listed on the device
+    /// ([`crate::place_lists`]). Nothing is sent for a list, so it does not
+    /// ask whether lookup is on. `None` when no workspace is open.
+    async fn country(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 /// Lookup stays off, whatever the workspace says: a device with no maps.
@@ -163,6 +174,19 @@ impl WorkspaceSwitch {
         self.region = region;
         self
     }
+
+    /// The country of the time zone the workspace chose or, while it has
+    /// chosen none, the one the device is set to. A chosen zone always
+    /// comes first, one of no country too.
+    async fn country_in(
+        &self,
+        settings: &platform_objects::WorkspaceSettings,
+    ) -> Option<&'static str> {
+        match settings.time_zone {
+            Some(_) => settings.chosen_country(),
+            None => crate::device_region::country(self.region.as_ref()).await,
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -172,15 +196,17 @@ impl LookupSwitch for WorkspaceSwitch {
             None => Decision::Off,
             // On by default; off only when the workspace turned it off.
             Some(settings) if settings.address_lookup.on(self.platform) => Decision::On {
-                // A chosen zone always comes first, one of no country too.
-                country: match settings.time_zone {
-                    _ if wanted == Country::NotRead => None,
-                    Some(_) => settings.chosen_country(),
-                    None => crate::device_region::country(self.region.as_ref()).await,
+                country: match wanted {
+                    Country::NotRead => None,
+                    Country::Wanted => self.country_in(&settings).await,
                 },
             },
             Some(_) => Decision::Off,
         }
+    }
+
+    async fn country(&self) -> Option<&'static str> {
+        self.country_in(&self.settings.settings().await?).await
     }
 }
 
@@ -288,6 +314,8 @@ pub struct Lookups {
     file: Option<PathBuf>,
     /// How long the source may take to answer.
     within: Duration,
+    /// The lists of places in the app.
+    lists: Arc<Lists>,
 }
 
 impl Lookups {
@@ -319,7 +347,22 @@ impl Lookups {
             }),
             file,
             within: ANSWER_WITHIN,
+            lists: Arc::new(Lists::over(&[])),
         }
+    }
+
+    /// The places that are picked from a list on the device.
+    pub fn with_lists(mut self, lists: Lists) -> Self {
+        self.lists = Arc::new(lists);
+        self
+    }
+
+    /// The country to list the places of; not read in an app with no lists.
+    async fn listed_country(&self) -> Option<&'static str> {
+        if self.lists.is_empty() {
+            return None;
+        }
+        self.switch.country().await
     }
 
     /// Waits for the source's `answer`, and drops it when it takes too long.
@@ -415,11 +458,22 @@ impl Lookups {
         }
         let path = request.uri().path();
         let today = Local::now().date_naive();
+        if path == LIST_PATH {
+            return self
+                .lists
+                .respond(request, self.listed_country().await)
+                .await;
+        }
+        let lists = match path {
+            LOOKUP_PATH => self.lists.state(self.listed_country().await).await,
+            _ => Value::Null,
+        };
         let Some(source) = self.source.clone() else {
             return match path {
-                LOOKUP_PATH => {
-                    crate::json_response(StatusCode::OK, &json!({"available": false, "on": false}))
-                }
+                LOOKUP_PATH => crate::json_response(
+                    StatusCode::OK,
+                    &json!({"available": false, "on": false, "lists": lists}),
+                ),
                 _ => unavailable(),
             };
         };
@@ -443,6 +497,7 @@ impl Lookups {
                     "pauseMs": self.limits.pause_ms,
                     "minChars": MIN_CHARS,
                     "remainingToday": self.remaining(today),
+                    "lists": lists,
                 }),
             );
         }
@@ -885,7 +940,10 @@ mod tests {
         // A device with no maps never offers it.
         let none = Arc::new(Lookups::none());
         let (_, body) = answer(&none, LOOKUP_PATH).await;
-        assert_eq!(body, json!({"available": false, "on": false}));
+        assert_eq!(
+            body,
+            json!({"available": false, "on": false, "lists": null})
+        );
         let (status, body) = answer(&none, "/api/device/address-lookup/place?text=Rua%20das").await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body["code"], json!("address_lookup.unavailable"));
@@ -1019,6 +1077,31 @@ mod tests {
         async fn region(&self) -> Option<String> {
             *self.1.lock().expect("reads") += 1;
             self.0.lock().expect("region").map(str::to_owned)
+        }
+    }
+
+    /// The lists of places are of the same country, and are there with the
+    /// maps turned off too: nothing is sent for them.
+    #[tokio::test]
+    async fn the_lists_country_does_not_ask_whether_lookup_is_on() {
+        let settings = Arc::new(Settings(Mutex::new(None)));
+        let region = Arc::new(SetTo(Mutex::new(Some("PT")), Mutex::new(0)));
+        let switch = WorkspaceSwitch::new(settings.clone(), "ios").with_region(region);
+        // No workspace is open.
+        assert_eq!(switch.country().await, None);
+        for (zone, country) in [
+            (None, Some("PT")),
+            (Some("Europe/London"), Some("GB")),
+            (Some("UTC"), None),
+        ] {
+            let mut chosen = platform_objects::WorkspaceSettings {
+                time_zone: zone.map(str::to_owned),
+                ..platform_objects::WorkspaceSettings::default()
+            };
+            chosen.address_lookup.ios = Some(false);
+            *settings.0.lock().expect("settings") = Some(chosen);
+            assert_eq!(switch.decision(Country::Wanted).await, Decision::Off);
+            assert_eq!(switch.country().await, country, "{zone:?}");
         }
     }
 

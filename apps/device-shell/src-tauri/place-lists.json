@@ -1,0 +1,19 @@
+{
+  "about": "The place lists an app build may carry (ADR 0046 §4.5). The files are not in this repository: LIMIARA_PLACE_LISTS names the folder a build takes them from.",
+  "lists": [
+    {
+      "country": "GB",
+      "file": "gb.places",
+      "release": "2026-10",
+      "size": 14492173,
+      "sha256": "8cb45baa11e00d2ec414790acdf67ac0996440463a7a943a7218993bc2bbe0f9",
+      "source": {
+        "name": "OS Open Names",
+        "file": "opname_csv_gb.zip",
+        "licence": "Open Government Licence v3.0",
+        "size": 103312081,
+        "sha256": "81ee5ba2c96d8fe5ddbf83fb4f9928e8740563618c6c5eb9376280b399a74532"
+      }
+    }
+  ]
+}
