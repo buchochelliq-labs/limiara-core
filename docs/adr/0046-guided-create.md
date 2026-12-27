@@ -877,6 +877,143 @@ guess; listing a street's numbers by asking the maps for many points, which is
 the bulk lookup §4.4 rules out; and one trait for both kinds of source, since a
 map cannot list and a list cannot search a text.
 
+Note (2026-12-27): **Portugal, with door numbers and postcodes.** The owner approved
+the screens and decided:
+
+- **It is built now and goes into no app yet.** The statistics office's site has been
+  down, and what we hold is a volunteer's copy of its list. A list ships only when it is
+  built from the office's own files. If the site stays down, the owner is asked again
+  about the copy.
+- **All door numbers are in it, as suggestions.**
+- **Street names are the source's.** A missing word is never guessed.
+
+Built: the format's second version and its reader (`crates/place-pack`), and the builder
+(`crates/place-pack-pt`), with its comparison of the two sources. Not built: the number
+step in the contract, the shell and the page.
+
+**The steps.** Município, freguesia, rua, número. A town is a municipality (308), and an
+area is a parish. Each parish is also found in the first box, with its municipality under
+it ("Estoril", in Cascais). A municipality with one area goes straight to its streets.
+
+The town on the address is the municipality. The source's own postal locality is often a village in it,
+and is only a name the area is found by.
+
+**Merged parishes.** Many parishes were merged in 2013, and people still use the old
+names. A merged one is split into the old ones where the source's own postal localities
+tell them apart: at least two localities, each with 20 addresses and 2% of the parish,
+and each made of words of its official name. 493 of 634 are split; the others stay
+whole. An area is found by its short name, its official name, the old names in it and the
+localities its addresses are written with, and shows the short one.
+
+**Names, read and never completed.** The source writes capitals, short forms and few small
+words: "R FLORES".
+
+- A short form is written out only when it has one meaning ("R" is Rua). One that may mean
+  several things stays.
+- An accent is put back only where the official names of places have it, or where the
+  source's other records do and nearly all agree.
+- "Rua Flores" stays without its "das". Where one record of the street has the small word,
+  that spelling is shown.
+- Several spellings of one street in one area are one row.
+- The search passes over de, da, do, das, dos and e, and takes Dr. and Doutor, S. and São,
+  and 1º and 1 as the same. Those words are in the file, so the reader still knows no
+  language. "Gaia" finds Vila Nova de Gaia by the rule that finds Hull.
+
+**Residents' names are left out.** The source's street field sometimes holds a house's
+name, or a family's. A name that says no kind of way or place is not listed, nor one with
+"família" or "herdeiros", nor a farm with a person's name and only an address or two. What
+follows a street's name and names the house is cut. This is a rule about words and cannot
+be complete: before a list ships, a person reads through the rarest names. The
+address itself stays in the file only as a postcode of its area.
+
+**Numbers are suggestions.** The list is of homes, and few workplaces are in it, so a number
+that is missing proves nothing: the member may type any. It shows digits with up to two letters.
+"Lote 3", kilometres and ranges are typed. **Flats are typed only:** the source has floors
+and units, and the file does not.
+
+**Where the postcode comes from.**
+
+| What the member has | Postcode |
+| --- | --- |
+| A number that is listed | the number's own |
+| A number with two postcodes, on this street or on one of its name in another area of the town | both are rows, marked as not certain, and the member picks |
+| A number that is not listed, on a street with one postcode | the street's, and the page says to check it |
+| A number that is not listed, on a street with several | the maps, as for Great Britain, or typed |
+| No street | one of the postcodes of the area's addresses without a street, or typed |
+
+- **No street** is a choice under the streets, since many country addresses have none. The member then
+  types the place or the house's name.
+- **The maps are asked** for the whole address when the list cannot give its postcode, for a street,
+  area or place the list does not have ("Chiado"), and for a postcode typed first, always
+  as the table for Great Britain says. The confirmation map, positions and directions stay
+  MapKit's on Apple devices.
+
+**The maps' spelling of a street is not offered.** The owner asked for it where the terms allow:
+"Rua das Flores" from Apple for the list's "Rua Flores". The terms as recorded in §4.4
+allow a member to accept an address the maps suggest, shown with its Apple map. They
+do not clearly allow taking a word from Apple to correct a row of our list, shown beside that
+list, and a list corrected that way over time would be a derived database. Asking for it would
+also send an address that the list has already answered. So it is left out until somebody
+qualified has read the terms. A member who searches the maps gets Apple's own address, as
+today, and may always edit the street.
+
+**The sources.** The addresses are the Base Nacional de Moradas of Instituto Nacional de Estatística (INE).
+They do not say their municipality or parish, so each is placed by its position in the
+parish limits of Direção-Geral do Território (DGT), the CAOP 2025. Both are published on
+dados.gov.pt under CC BY 4.0, which allows storing, changing and passing on with credit.
+
+- **The office's own files** are GML, one for each municipality, in the INSPIRE schema for
+  addresses. The program reads them by the schema and has only been tried on made-up ones.
+  It refuses a file that is not as the schema says rather than guess.
+- **The check before shipping.** `place-pack-pt compare OFFICE COPY` pairs the addresses of the
+  two by place and words, and counts what differs in each field. The list
+  is built from the office's files whatever it says; it tells whether what was tried on the
+  copy still holds. The two agreed on every street, number, floor, unit, postcode and place for the
+  44,931 addresses of a council that publishes its part of the office's list. The locality did not: that
+  table has the municipality there. If the office's files do too, merged parishes stay whole
+  until another source tells them apart.
+- **Addresses the office could not place** (520 in the copy) stand together at seven points,
+  whatever town they name. They are left out: their parish would be wrong.
+- **Addresses that name another municipality** than the one they stand in (445 in the copy) are left out
+  and counted, so no street is given a town that its source does not say.
+- **The limits** are GeoPackage files, which are SQLite databases. One query, made with
+  SQLite's own program, turns them into rows of text that the builder reads, so no database
+  engine becomes a dependency of the build.
+- **No new library.** The GML is read with `quick-xml`, which was already in the lock file.
+
+**The credits.** The lists say "Moradas: INE · Limites: DGT". The file's statements name both offices
+and their data, link the licence, say what we changed (addresses placed in parishes,
+abbreviations written out, accents restored, spellings joined, records left out), and say
+that neither office endorses it. They are in Portuguese and in English. The wording is
+ours and has had no legal advice.
+
+**The file.** Version 2 adds to the tables of version 1: how a postcode is written, words read
+alike, official and other names of areas, and, for each area, its postcodes and door numbers
+as small differences in as few bytes as they need. A list with none of that is still
+written as version 1, to the byte, so Great Britain's file and digest do not change, and both
+versions are read. Every number is read once when the file opens, so a damaged file is one
+error then and never one later.
+
+| Measured on the copy | Portugal | With Great Britain |
+| --- | --- | --- |
+| Opened, in memory | 11.0 MB | 25.5 MB |
+| In the app, compressed | 4.6 MB | 10.1 MB of 30 |
+
+It has 366,832 streets in 3,872 areas and 2,430,523 door numbers. On a desktop computer it
+opens in 71 ms, a search for a town takes 11 ms, one for a street in all of Lisbon 5 ms
+and a street's numbers under 0.1 ms. Nothing is measured on an iPhone yet.
+
+- **Building it.**
+
+  ```text
+  sqlite3 -readonly -csv FILE.gpkg "select dtmnfr, freguesia, designacao_simplificada,
+    municipio, distrito_ilha, hex(geom) from TABLE_freguesias" >> limits.csv
+  place-pack-pt build 2026-10 limits.csv FOLDER_OF_GML pt.places
+  ```
+
+- **What is kept in the private store:** the built file, the office's files and the limits. This
+  repository has the credits, the digests and the builder, and its tests use made-up places.
+
 ### 5. Matching, before anything new is made
 
 - **Matching rules decide what counts as a possible duplicate**, as

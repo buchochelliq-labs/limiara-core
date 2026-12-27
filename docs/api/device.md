@@ -300,6 +300,12 @@ To add a country, build its file with a program of its own, as
 `crates/place-pack-gb` does, and add it to
 `apps/device-shell/src-tauri/place-lists.json`.
 
+Portugal's program is `crates/place-pack-pt`. Its list is in no app: it waits for the
+statistics office's own files and for a number step
+([ADR 0046](../adr/0046-guided-create.md) §4.5). The reader answers a street's door
+numbers and postcodes, and an area's postcodes for addresses without a street, for a
+list that has them; no route asks for them yet.
+
 ### Adding an address engine
 
 An engine is one adapter and one entry, both in the shell's
