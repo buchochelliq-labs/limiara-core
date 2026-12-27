@@ -14,17 +14,18 @@
 //!   declaring plugin's own update action, offered on the record now, one
 //!   the member may complete, on a record they may edit. A record that is
 //!   done, cancelled or no longer theirs is therefore never asked about.
-//! - **Only coordinates the member may read.** The first of the prompt's
-//!   address fields that is readable and holds coordinates; a hidden field
-//!   is skipped, and so is a record a lookup points at that the member
-//!   cannot open. A record none of whose addresses holds coordinates is
-//!   answered apart ([`ArrivalAnswer::unplaced`]), with the first address
-//!   it has: a device that may look addresses up can place it.
+//! - **Only the address its card shows.** The first of the prompt's
+//!   address fields that is not empty, as a card and a map read it. When
+//!   the member may not read that one, nothing is asked: the next may be
+//!   another place. One without coordinates is answered apart
+//!   ([`ArrivalAnswer::unplaced`]), with its path: a device that may look
+//!   addresses up can place it.
 //!
 //! Nothing is written, and nothing here knows where the device is.
 
 use crate::model::{FieldType, ObjectDefinition};
 use crate::query::QueryRequest;
+use crate::record_paths::{Described, Readable, Reads};
 use crate::record_places::{coordinates, AddressPath};
 use crate::service::ObjectService;
 use crate::{ObjectError, QuickActionKind, Record};
@@ -32,6 +33,7 @@ use chrono::{DateTime, Utc};
 use plugin_contract::{ArrivalPromptDecl, Manifest};
 use serde_json::Value;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 /// The most records one prompt answers: far more than a member's day
 /// holds, and a bound on what one answer reads.
@@ -70,8 +72,8 @@ pub struct UnplacedArrival {
     pub action: String,
     pub starts: DateTime<Utc>,
     pub ends: Option<DateTime<Utc>>,
-    /// The first of the prompt's addresses that says something the member
-    /// may read.
+    /// The first of the prompt's addresses that is not empty, which the
+    /// member may read.
     pub address: AddressPath,
 }
 
@@ -135,6 +137,8 @@ struct Plan {
     starts: String,
     ends: Option<String>,
     action: String,
+    /// The object as the member reads it.
+    described: Arc<Described>,
 }
 
 impl ObjectService {
@@ -193,6 +197,7 @@ impl ObjectService {
             };
             let hidden = self.hidden_fields(tx.as_mut(), &access, &object).await?;
             tx.commit().await?;
+            let described = Arc::new(Described::hiding(object.clone(), &hidden));
             Plan {
                 id: name(&decl.name),
                 plugin: manifest.id.clone(),
@@ -201,6 +206,7 @@ impl ObjectService {
                 starts: name(&decl.starts),
                 ends: decl.ends.as_deref().map(name),
                 action: decl.action.clone(),
+                described,
             }
         };
         let date_time = |key: &str| {
@@ -232,6 +238,7 @@ impl ObjectService {
             })
             .await?
             .rows;
+        let mut reads = Reads::default();
         let mut candidates = Vec::new();
         for row in rows {
             let Some(id) = row.get("id").and_then(Value::as_str) else {
@@ -242,7 +249,7 @@ impl ObjectService {
             };
             let ends = plan.ends.as_ref().and_then(|ends| instant(row.get(ends)));
             if let Some(candidate) = self
-                .arrival_candidate(&plan, decl, id, starts, ends)
+                .arrival_candidate(&mut reads, &plan, decl, id, starts, ends)
                 .await?
             {
                 candidates.push(candidate);
@@ -255,6 +262,7 @@ impl ObjectService {
     /// has an address they may read.
     async fn arrival_candidate(
         &self,
+        reads: &mut Reads,
         plan: &Plan,
         decl: &ArrivalPromptDecl,
         id: &str,
@@ -272,37 +280,28 @@ impl ObjectService {
         if !rights.edit || !self.arrival_action_runs(plan, &record).await? {
             return Ok(None);
         }
-        let mut place = None;
-        let mut first = None;
-        for path in &decl.address {
-            let own = |short: &str| format!("{}:{short}", plan.plugin);
-            let path = match path.split_once('.') {
-                Some((lookup, field)) => AddressPath {
-                    through: Some(own(lookup)),
-                    field: own(field),
-                },
-                None => AddressPath::own(own(path)),
-            };
-            let address = self
-                .address_at(&plan.object, &plan.hidden, &record, &path)
-                .await?;
-            place = coordinates(address.as_ref());
-            if place.is_some() {
-                first = Some(path);
-                break;
-            }
-            if address.is_some_and(|address| !crate::address::lines(&address).is_empty()) {
-                first = first.or(Some(path));
-            }
-        }
-        let Some(address) = first else {
+        // The address its card shows, and no other: when that one is hidden
+        // from the member, nothing is asked.
+        let paths: Vec<AddressPath> = decl
+            .address
+            .iter()
+            .map(|path| AddressPath::declared(&plan.plugin, path))
+            .collect();
+        let here = Arc::new(Readable {
+            record,
+            described: plan.described.clone(),
+        });
+        let found = self.first_address(reads, &here, &paths).await?;
+        let Some((address, Some(value))) = found else {
             return Ok(None);
         };
+        let place = coordinates(Some(&value));
+        let record = &here.record;
         let due = UnplacedArrival {
             prompt: plan.id.clone(),
             object: plan.object.api_name.clone(),
-            record: record.public_id,
-            name: record.name,
+            record: record.public_id.clone(),
+            name: record.name.clone(),
             version: record.version,
             action: plan.action.clone(),
             starts,

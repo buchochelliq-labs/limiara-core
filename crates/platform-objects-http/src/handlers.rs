@@ -361,6 +361,39 @@ pub async fn dashboard_card<H: ObjectsHost>(
     }
 }
 
+/// `GET .../records/{id}/call`: who the record's Call button dials (ADR
+/// 0041 §8), by what one of `plugins`, those the workspace has, declares
+/// for its object. `declared` says whether one does; `call` is `null` when
+/// the caller can read none of the numbers, without saying why. A record
+/// they cannot read is `404 resource.unavailable`.
+pub async fn record_call<H: ObjectsHost>(
+    state: &H,
+    caller: &Caller,
+    plugins: &[&plugin_contract::Manifest],
+    object: &str,
+    record: &str,
+) -> Response {
+    let numbers = platform_objects::record_calls::declared_numbers(plugins, object);
+    let call = match numbers {
+        Some(numbers) => {
+            let service = match service(state, caller).await {
+                Ok(service) => service,
+                Err(response) => return response,
+            };
+            match service.record_call(numbers, object, record).await {
+                Ok(call) => call,
+                Err(error) => return error_response(error),
+            }
+        }
+        None => None,
+    };
+    (
+        [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+        Json(json!({ "declared": numbers.is_some(), "call": call })),
+    )
+        .into_response()
+}
+
 /// The body of `POST .../apps/{app_id}/cards`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
