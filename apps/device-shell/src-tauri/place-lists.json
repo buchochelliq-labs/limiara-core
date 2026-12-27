@@ -1,0 +1,19 @@
+{
+  "about": "The place lists an app build may carry (ADR 0046 §4.5). The files are not in this repository: TAURI_PLACE_LISTS names the folder a build takes them from.",
+  "lists": [
+    {
+      "country": "GB",
+      "file": "gb.places",
+      "release": "2026-10",
+      "size": 14506206,
+      "sha256": "be1c57ada296311d6df55af96b0c11eb49ad2e03820d9d7d32a97ec4921571f7",
+      "source": {
+        "name": "OS Open Names",
+        "file": "opname_csv_gb.zip",
+        "licence": "Open Government Licence v3.0",
+        "size": 103312081,
+        "sha256": "81ee5ba2c96d8fe5ddbf83fb4f9928e8740563618c6c5eb9376280b399a74532"
+      }
+    }
+  ]
+}

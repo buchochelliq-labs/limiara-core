@@ -2,7 +2,7 @@ import {Fragment, useContext, useEffect, useId, useMemo, useState, type RefObjec
 import {Alert, Button, Select, Skeleton} from '../components/ui';
 import {useLanguage, useT, type MessageId} from '../i18n';
 import {AddressLookupContext} from './AddressFinder';
-import {addressLookupCountries, addressLookupProviders, offeredAddressLookupPlatforms} from './addressLookup';
+import {addressLookupCountries, addressLookupProviders, offeredAddressLookupPlatforms, type PlaceLists} from './addressLookup';
 import './addressLookup.css';
 import {createWorkspaceSettingsClient, WorkspaceSettingsError, type AddressLookupChange, type AddressLookupPlatform, type WorkspaceSettings, type WorkspaceSettingsClient} from './settings';
 
@@ -50,6 +50,8 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
   const [attempt, setAttempt] = useState(0);
   /** Whether this device sends a country now; `null` while it is not known, or lookup is not on here. */
   const [here, setHere] = useState<boolean | null>(null);
+  /** The places this device has in the app itself, for what their licence asks to be shown. */
+  const [places, setPlaces] = useState<PlaceLists | null>(null);
   const adopt = (value: WorkspaceSettings) => {
     setSettings(value);
     setPositions(value.addressLookup.saved_ios === true);
@@ -70,7 +72,12 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
   useEffect(() => {
     const controller = new AbortController();
     setHere(null);
-    if (device && settings) device.state(controller.signal).then(state => { if (!controller.signal.aborted && state.available && state.on) setHere(state.countryUsed); }, () => undefined);
+    setPlaces(null);
+    if (device && settings) device.state(controller.signal).then(state => {
+      if (controller.signal.aborted) return;
+      if (state.available && state.on) setHere(state.countryUsed);
+      setPlaces(state.lists ?? null);
+    }, () => undefined);
     return () => controller.abort();
   }, [device, settings]);
 
@@ -94,7 +101,9 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
   const savedOn = settings.addressLookup.saved_ios === true && settings.addressLookup.ios !== false;
 
   // The country that goes with what is typed (ADR 0046 §4.3): which ones can, where it comes from without a time zone, and whether this device sends one now.
-  const country = <>{offeredAddressLookupPlatforms.filter(platform => settings.addressLookup[platform] !== false && addressLookupCountries[platform] !== 'none').map(platform => {
+  // Before it, what is not sent where the app has a list of places of its own (§4.5).
+  const country = <>{offeredAddressLookupPlatforms.filter(platform => settings.addressLookup[platform] !== false).map(platform => <p key={platform} className="appearance__note-line">{t('address_lookup.settings.listed', {company: addressLookupProviders[platform]?.company ?? ''})}</p>)}
+  {offeredAddressLookupPlatforms.filter(platform => settings.addressLookup[platform] !== false && addressLookupCountries[platform] !== 'none').map(platform => {
     const taken = addressLookupCountries[platform];
     const countries = typeof taken === 'object' ? taken.map(code => names.of(code) ?? code) : undefined;
     return <Fragment key={platform}>
@@ -103,6 +112,12 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
     </Fragment>;
   })}
   {here !== null && <p className="appearance__note-line">{t(here ? 'address_lookup.settings.here_yes' : 'address_lookup.settings.here_no')}</p>}</>;
+
+  const credits = places && <section aria-labelledby={`${name}-places`}>
+    <h2 id={`${name}-places`}>{t('address_lookup.settings.places')}</h2>
+    <p className="appearance__note-line">{t('address_lookup.settings.places_from', {source: places.credit, licence: places.licence})}</p>
+    {places.statements.map(statement => <p key={statement} className="appearance__note-line">{statement}</p>)}
+  </section>;
 
   if (!canManage) {
     return <div className="content-canvas">
@@ -120,6 +135,7 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
       {offeredAddressLookupPlatforms.map(platform => <p key={platform} className="appearance__note-line">{sent(platform)}</p>)}
       {country}
       <p className="appearance__note-line">{positionsSent}</p>
+      {credits}
       <Alert variant="info" title={t('address_lookup.settings.read_only')} />
     </div>;
   }
@@ -169,5 +185,6 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
       <p className="appearance__saved" role="status">{saved ? t('address_lookup.settings.saved') : ''}</p>
       <div className="draft-actions"><Button type="submit" loading={saving}>{t('common.save')}</Button></div>
     </form>
+    {credits}
   </div>;
 }

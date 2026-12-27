@@ -10,7 +10,8 @@ A workspace on your phone stays on your phone, except when:
 
 | When you | What goes | To |
 | --- | --- | --- |
-| Type in **Find the address** or **House number**, or tap a suggestion | What you typed, with a country, or the suggestion you tapped. With a house number, the street and town you picked too | Apple |
+| Type in **Find the address** or **House number or name**, or tap a suggestion | What you typed, with a country, or the suggestion you tapped. With a house number, the street and town you picked too, and sometimes where the town is and the first part of the postcode | Apple |
+| Type a town the app's own list has, or pick a town, area or street from it | Nothing. If you tap **Search the maps**, what you typed and the town you picked, sometimes with where it is | Apple, only after that tap |
 | Tap **Navigate** or **Directions** | The address or its map position | The maps app you chose |
 | Tap **Open in Maps** | The address or its map position | Apple Maps |
 | Ask for the route after **On my way** | Where your phone is, and the visit's address or its map position | Apple |
@@ -38,7 +39,8 @@ They are on from the start. To turn them off:
 1. Go to **Settings**, then **Address lookup**.
 2. Choose **Off** and tap **Save**.
 
-You can still type addresses yourself.
+You can still type addresses yourself. In Great Britain you can also pick the town, area
+and street from the list inside the app. **Address lookup** in Settings says who made it.
 
 The country lets Apple show addresses in your country first. It is the one of the
 time zone chosen for the workspace. If none is chosen, it is the **Region** in

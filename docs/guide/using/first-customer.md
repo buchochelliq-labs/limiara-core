@@ -30,7 +30,7 @@ where you work.
 The next step asks **Where is the work?**
 
 1. In **Find the address**, start typing the street or postcode.
-2. Tap a suggestion. If it is a street, type the **House number** and tap the
+2. Tap a suggestion. If it is a street, type the **House number or name** and tap the
    address that appears. No number? Go on without it.
 3. Check the boxes below, and add the floor or flat.
 
@@ -40,11 +40,26 @@ then tap another address. Addresses you have already saved on that street are li
 
 ![Typing part of a street name, with two suggestions from Apple Maps underneath](./assets/find-the-address.png){width=320}
 
+### Start with the town
+
+In Great Britain you can also find an address one step at a time. The towns, areas
+and streets are inside the app, so this works without a signal.
+
+1. In **Find the address**, type the town and tap it.
+2. Tap the area. Not sure? Tap **All of** and the town's name.
+3. Tap the street. Type a few letters to shorten the list.
+4. Type the **House number or name**. With a signal, tap the address that appears to
+   get its postcode. Without one, add the postcode yourself.
+
+To go back a step, tap a name in the line above the box. If a place is not in the
+list, tap **Search the maps**.
+
 You can also leave **Find the address** empty and type in the boxes yourself.
 
 The suggestions come from Apple Maps. **They are on from the start and the app
 does not ask first.** The street and number you type go to Apple, with the town
 you picked and your country. So does the suggestion you tap. Names, phone numbers and notes do not.
+Picking a town, area and street from the list sends nothing.
 To stop it, see
 [Settings and privacy](settings-and-privacy.md#address-suggestions).
 

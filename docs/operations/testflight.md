@@ -98,6 +98,25 @@ On Linux or WSL, `base64 -w0 AuthKey_XXXXXXXXXX.p8` prints it on one line.
 
 Clear the clipboard afterwards by copying something else. Encode the file exactly as downloaded, without opening and saving it in an editor. The workflow ignores line breaks in the secret, removes a byte-order mark and Windows line endings from the decoded key, and stops with a message if it is not an App Store Connect key (an EC P-256 private key).
 
+### Place lists
+
+The app can offer a country's towns, areas and streets from a list inside it ([ADR 0046](../adr/0046-guided-create.md) §4.5). The files are not in this repository. They are in a private store the owner keeps, and `apps/device-shell/src-tauri/place-lists.json` names each one with its size and SHA-256.
+
+This is optional. Without it a build goes on, the app has no lists, and the run's summary says **No place lists in this build**. To have them, create:
+
+1. In the private store, a GitHub repository, the file `RELEASE/FILE` as `place-lists.json` names them: today `2026-10/gb.places`.
+2. A **fine-grained personal access token** with access to that one repository and the single permission **Contents: Read-only**, with an expiry date.
+3. Two more secrets in the `testflight` environment, and nowhere else:
+
+| Secret | Value |
+| --- | --- |
+| `PLACE_LISTS_REPOSITORY` | The store as `owner/name`. It is a secret so that no log shows it. |
+| `PLACE_LISTS_TOKEN` | The token. |
+
+With only one of the two, with a token that has expired, or with a file that is not the one named, the run fails. After the build the workflow checks that the lists are in the app, and the summary names them. When the token expires, create another and replace the secret.
+
+To build an app with the lists on your own computer, put the files in a folder and give its full path: `TAURI_PLACE_LISTS=/path/to/folder cargo tauri ios build`.
+
 ### Manual signing
 
 Use manual signing only if automatic signing cannot be used, for example because the API key must not have the Admin role. Add all four of these secrets; the workflow rejects a partial set and names each one that is not set. An environment that already has the first three, from before the widget extension existed, must add the fourth, `IOS_ACTIVITY_EXTENSION_PROFILE_BASE64`, before its next run, or remove all three to sign automatically:

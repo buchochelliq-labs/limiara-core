@@ -6,6 +6,8 @@ Built in part (proposed 2026-12-13): slices 1 and 2, with New job and New visit 
 (#394, #457), address lookup on iPhone (#433), and offering people already there by
 email, phone and name. Not built: the steps on ADR 0045's customer model, matching
 rules, workspace changes, Portuguese address data, lookup elsewhere and Sales.
+Finding an address step by step (§4.5, 2026-12-27) is built for Great Britain on
+iPhone, and not yet checked on one.
 Builds on ADR 0045 (the customer model), ADR 0041 (field service: §2 the
 address field, §12 the map provider, §13 location privacy), ADR 0023
 (composite writes), ADR 0036 (record drafts), ADR 0038 (personal data
@@ -698,6 +700,197 @@ it per country, starting with Portugal:
   licensed, and open alternatives exist with their own terms. The source
   is chosen by the operator, recorded with its licence, and updated with
   the app's data releases. It carries no personal data.
+
+Note (2026-12-27): **finding an address step by step, Great Britain first.** The
+owner approved the screens: type a town, pick the area, pick the street, type
+the number, or start from the postcode. Portugal follows when its statistics
+office's site is back. Built on the device: the data's file, its reader and the
+program that builds it (`crates/place-pack`, `crates/place-pack-gb`), the shell's
+part (`place_lists.rs`) and the steps in the address box. What is not built says so.
+
+Decided by the owner (2026-12-27):
+
+- **The list goes inside the app.**
+- **The files are not in this repository or attached to it.** The built file and
+  the survey's original belong in a private store the owner keeps. This
+  repository has the credits, the digests and the builder.
+- **The maps do everything the list does not.** A town the list knows is not sent
+  to Apple. A street or postcode typed first, a number's postcode, and a name an
+  area or street step does not have ("Northern Quarter" in Manchester) are asked
+  of the maps, on Apple devices MapKit.
+
+**A second kind of source.** Apple Maps cannot list a town's areas or an area's
+streets: asked for one letter in a small region, it answers with countries. So
+the engine contract (§4.3) gets a second trait beside `AddressSource`, for a
+source that lists places:
+
+- **It says who it is and which steps it has**, in order, from a closed set:
+  town, area and street today. Portugal's list has door numbers and full
+  postcodes, so it joins the set with a number step, and a street or number row may
+  then bring its own full postcode. Neither is built; the file's first bytes hold a
+  format version for the day it needs them. The page draws the steps it is told of
+  and never asks which source or country it is.
+- **It answers one question:** the rows of a step, under the row picked before
+  it, that fit the text typed, one page at a time, with how many there are. A
+  row is a title, a line under it, an id of the source's own and the step it
+  leads to. An id holds the data's version, so one from older data is refused
+  and the member picks again.
+- **One place chooses it**, by country. The country is the one §4.3 already works
+  out for the hint; the device's Region is read for it only in an app that has lists.
+  No entry means no steps: the box works as it does today.
+- **It may be anywhere.** The shell reads a file on the device. iOS and Android
+  share the code, and only the iPhone's release build carries a list so far. Not
+  built: desktops, and the web, which would ask the server (§4.1) for the same file. A source that asks a company over the network says
+  so and needs the consent of §4.3; one that reads a file has no company, needs
+  none, and is not paced, capped or counted.
+- **Its shared tests** are those of the engines where they apply: rows are inert
+  text within limits, errors have stable codes, and nothing typed is kept.
+
+**How the steps and the maps share the work.**
+
+| Step | Answered by | What leaves the phone |
+| --- | --- | --- |
+| Town, area, street | the list on the phone | nothing |
+| Number typed | Apple Maps, for the postcode only | "84 Heaton Moor Road, Stockport", as in §4.3; with "SK4" too where the town has two streets of that name, and with where the town is when the list has another of its name |
+| Area or street the list does not have | Apple Maps, when **Search the maps** is tapped | the text and the town picked, with where it is when the list has another of its name |
+| Postcode typed first | Apple Maps | the postcode, as today |
+| Street or anything else typed first | Apple Maps | the text, as today |
+
+- **In the first box the list answers first.** While it finds a town for the
+  text, or cannot be read, the maps are not asked, and a last row, **Search the maps for "…"**,
+  asks them when it is tapped. When the list finds none, as for a postcode, most
+  streets and any place it does not cover, the maps are asked at once, as today.
+  Asking both at once would send every town's name to Apple.
+- **In the area and street steps** nothing is sent as the member types. When the
+  list has nothing for the text, **Search the maps for "…" in** the town asks them. A
+  street picked there goes on to its number; a town goes on in the list.
+- **The street is the list's and the number is the member's.** Apple Maps finds
+  number 999 on every street, so a found number proves nothing: the page says to
+  check it with the customer, and **There is no number** stays. From the maps'
+  answer only the postcode is taken, and only when the number and the street are
+  the same as picked and the postcode starts with the code the list has for that
+  street ("SK4"). Otherwise it is left empty, and the page says to add it. In
+  3,149 cases a town has one street name twice in one postcode district: two
+  streets, or one long road through two areas. The source puts over 500 m between
+  about a third of them. The list cannot say which, so there the maps are not
+  asked, the postcode is left empty and the page says to ask the customer for it. The question
+  goes through the pause, rate and cap
+  of §4.3.
+- **A postcode goes straight to its street.** The maps' answer names the street,
+  and the member lands on the number. The list cannot do this: OS Open Names
+  gives a postcode a point and no street, and the nearest road is a guess (SK4
+  4HY gives Moor Top Place and is Heaton Moor Road). One whose answer has no
+  street fills in the town and the postcode, and the street is picked from the
+  list: the postcode stays for a street of its district and is dropped for others.
+  Only the postcode the member tapped counts. The maps also give one for a town or
+  a quarter, that of its middle, and it is not used.
+- **A town the maps name goes on in the list** only when the maps say it is in the
+  list's own country and the list has exactly one of that name. With several, such as Newport, or when the list could not be read to
+  its end, the member picks which from their rows.
+- **With the maps off, or no signal,** the listed steps still work and the
+  postcode is typed. The setting is the maps' alone, and Settings say what the list
+  keeps from being sent.
+
+**What a town is.**
+
+- **In a metropolitan county** a city's name brings the city first, then the
+  boroughs around it, the ones with the most streets first: Manchester, then
+  Wigan, Bolton, Stockport. A borough is one town with everything in it, as
+  people say "Stockport" for all of it, and a borough and the town it is named
+  after are one row. The source leaves these counties out, so the builder has
+  the 36 boroughs in a table. London is the same: London first, meaning all 33
+  boroughs, then each.
+- **A plain town** (Shrewsbury) has the suburbs the source has for it. One with
+  a single area, as most villages have, goes straight to its streets.
+- **Towns inside a borough, and suburbs, are found by their own names too**
+  ("Altrincham", "Brixton"), with where they are on the line under them.
+- **A town with names in two languages** is found by both and shows both, the
+  English one first: Swansea, with Abertawe beside it.
+- **The best match comes first:** the whole name, then names that start with the
+  text or have it as a word of a larger place's own name, by size. So "Hull" gives
+  Kingston upon Hull before Hull Bridge, with no rule for Hull.
+
+**Areas are a guess, towns are not.** The source names a road's town and never
+its suburb. A suburb belongs to the town most roads around it name, and a street
+goes to the nearest area of its own town. Edges are therefore wrong by a street
+or so, and:
+
+- **All of the town** is always the first row of the areas, and **Not here?
+  Search all of the town** always follows the streets of an area. Both list
+  every street of the town, whatever its area.
+- **Streets that name no town** (69,974 of 985,551, mostly country roads) are
+  listed under the nearest place of their district, marked as outside it.
+- **Same names stay apart.** Stockport has seven Station Roads: each row of a
+  whole town shows its area, and two in one area show their postcode district.
+  Two areas or towns of one name show their district, then the postcode
+  district, whichever page of rows they are on. Where a town is stays with it once
+  picked: in the steps, in what the maps are asked and as the address's region.
+- **A road keeps the town the data names for it,** also on the edge of another
+  borough (1,370 roads), and is listed under
+  both, also where the town is itself a borough or London. 96 rows for
+  towns still look like another one, small places some kilometres apart; the name
+  of the nearest town would tell them apart (roadmap).
+- **Not covered:** Northern Ireland, the Isle of Man and the Channel Islands.
+  The file says so, and an address there is searched or typed as today.
+
+**The file.** One read-only file for a country, of our own simple format: sorted
+names once each, then tables of numbers. SQLite was measured with the same data:
+27.9 MB against 14.5 MB on the phone, and 10.9 MB against 5.5 MB compressed. It
+would also run a database engine over a file we treat as untrusted, and its
+bytes change with the library's version. The reader checks everything when it
+opens the file and answers typed errors. It knows no country: what a town is and
+how streets are grouped is in the builder. Coordinates are used to group streets
+and are not in the file.
+
+**Where the file lives: in the app** (decided 2026-12-27).
+
+| | In the app | Downloaded on first use | A pack of its own |
+| --- | --- | --- | --- |
+| Works without signal | from the start | only after the download | only after it is chosen |
+| Size | about 5.5 MB in every app | none until used | none until chosen |
+| Needs a server of ours | no | yes, and it learns who asks | yes |
+| Integrity | the app's own signature, and SHA-256 | a signature and key of our own | the same |
+| Update | with the app | at any time | at any time |
+
+There is no server yet, the first visit to a cellar must work, and street names
+change slowly. When the files of all countries pass 30 MB together, countries
+other than the workspace's move to a download; the format and the contract stay
+as they are.
+
+- **Building it.** `unzip -p opname_csv_gb.zip 'Data/*.csv' | place-pack-gb
+  2026-10 gb.places`. The same source gives the same bytes, in whatever order
+  its files come.
+- **Not in git.** The repository holds a small text entry per country: the
+  source's name, release, size and digest, and the file's SHA-256
+  (`apps/device-shell/src-tauri/place-lists.json`). The file and the source it was
+  made from belong in the private store, the source because the survey's download
+  address names no release and will serve the next one.
+- **Into an app.** A build takes the files from the folder `TAURI_PLACE_LISTS`
+  names, checks size and SHA-256, and fails when they differ. Without it, as in a
+  public checkout, a fork and continuous integration, it builds an app with no lists
+  and the address box works as before. The TestFlight workflow fetches them when its
+  environment has the store's credential, checks that they are in the finished app,
+  and says in its summary when they are not
+  ([runbook](../operations/testflight.md#place-lists)). They are compressed in the
+  app, so it grows by about 5.5 MB; opened, a list takes 14.5 MB of memory.
+- **When it is opened** the app checks the same SHA-256, compiled in. If it is
+  wrong, the steps are not offered and the box works as today.
+- **Updating.** OS Open Names has a release every three months. A person builds
+  the new one, looks at the program's counts, and changes the entry. Saved
+  addresses are text of their own and do not change.
+- **The licence** is the Open Government Licence v3.0, which allows storing and
+  passing on. The lists say "Places: Ordnance Survey", and Settings → Address
+  lookup, on a device whose app has a list, shows the file's own statements. The app
+  has no other page of notices:
+
+  > Contains OS data © Crown copyright and database rights 2026.
+  > Contains Royal Mail data © Royal Mail copyright and database right 2026.
+  > Contains National Statistics data © Crown copyright and database right 2026.
+
+**Considered and left out:** postcodes in the file, which add about 12 MB for a
+guess; listing a street's numbers by asking the maps for many points, which is
+the bulk lookup §4.4 rules out; and one trait for both kinds of source, since a
+map cannot list and a list cannot search a text.
 
 ### 5. Matching, before anything new is made
 

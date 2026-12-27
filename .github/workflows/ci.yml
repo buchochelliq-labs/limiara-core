@@ -56,6 +56,13 @@ jobs:
           name: assistant-harness-export
           path: ${{ runner.temp }}/assistant-harness
           retention-days: 14
+  place-lists:
+    # How a release build gets its place lists, against a store of its own.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/test-place-lists.sh
   migration-numbers:
     # A migration a pull request adds is numbered above the newest on the
     # branch it merges into, and leaves that branch's migrations as they are.

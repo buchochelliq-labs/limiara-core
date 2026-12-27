@@ -156,7 +156,7 @@ describe('Settings → Address lookup', () => {
 
   it.each([[true, 'a country is sent now'], [false, 'no country is sent now']] as const)('says which countries can be sent, and whether this device sends one: %s', async (countryUsed, said) => {
     const {client} = workspace();
-    const device = {state: async () => ({...offState, on: true, countryUsed}), suggest: async () => [], place: async () => null};
+    const device = {state: async () => ({...offState, on: true, countryUsed}), suggest: async () => [], place: async () => null, list: async () => ({rows: [], total: 0})};
     const page = (given: typeof device | null) => <AddressLookupContext.Provider value={given && {client: given}}><AddressLookupSettingsPage workspaceId={workspaceId} canManage client={client} /></AddressLookupContext.Provider>;
     await act(async () => { root.render(page(device)); });
     expect(text(container)).toContain('one of these: Australia, Canada, Germany, Spain, France, United Kingdom, Ireland, Italy, Netherlands, New Zealand, Portugal, and United States.');
@@ -178,6 +178,23 @@ describe('Settings → Address lookup', () => {
     state.settings = {...state.settings, timeZone: 'Europe/Lisbon'};
     await act(async () => { root.render(<AddressLookupSettingsPage workspaceId={workspaceId} canManage={canManage} client={client} />); });
     expect(text(container)).not.toContain(said);
+  });
+
+  it.each([true, false])('shows whose places are in the app, with what their licence asks for, even with the maps off (managing: %s)', async canManage => {
+    const {client} = workspace({ios: false});
+    const lists = {country: 'GB', steps: ['town' as const, 'street' as const], credit: 'Example Survey', statements: ['Contains example data 2026.', 'Contains post data.'], licence: 'Example Licence', minChars: 2};
+    const device = {state: async () => ({...offState, lists}), suggest: async () => [], place: async () => null, list: async () => ({rows: [], total: 0})};
+    const page = (given: typeof device | null) => <AddressLookupContext.Provider value={given && {client: given}}><AddressLookupSettingsPage workspaceId={workspaceId} canManage={canManage} client={client} /></AddressLookupContext.Provider>;
+    await act(async () => { root.render(page(device)); });
+    expect(text(container)).toContain('come from a list by Example Survey, under the Example Licence.');
+    for (const statement of lists.statements) expect(text(container)).toContain(statement);
+    await act(async () => { root.render(page(null)); });
+    expect(text(container)).not.toContain('Places in the app');
+  });
+
+  it.each([true, false])('says on any device what a list in the app keeps from being sent (managing: %s)', async canManage => {
+    await act(async () => { root.render(<AddressLookupSettingsPage workspaceId={workspaceId} canManage={canManage} client={workspace().client} />); });
+    expect(text(container)).toContain('nothing picked from it is sent by itself');
   });
 
   it('has no map positions while lookup is off', async () => {

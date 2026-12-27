@@ -24,7 +24,61 @@ export type AddressLookupState = {
   pauseMs: number;
   /** The fewest characters the shell sends. */
   minChars: number;
+  /** The places here that are picked from a list on the device, step by step; absent where there is no list. */
+  lists?: PlaceLists;
 };
+
+/** What a step picks, in the order they come (ADR 0046 §4.5). */
+export type PlaceStep = 'town' | 'area' | 'street';
+const placeSteps: readonly PlaceStep[] = ['town', 'area', 'street'];
+
+/** A list of places on the device, as the shell describes it. Asking it sends nothing. */
+export type PlaceLists = {
+  /** The country its places are in, ISO 3166-1 alpha-2. */
+  country: string;
+  steps: PlaceStep[];
+  /** Whose data it is ("Ordnance Survey"). */
+  credit: string;
+  /** What the data's licence asks to be shown. */
+  statements: string[];
+  licence: string;
+  /** The fewest characters looked for in the first step. */
+  minChars: number;
+};
+
+/** The parts of an address a list knows. */
+export type ListedPlace = {
+  street: string;
+  locality: string;
+  /** Where the locality is, when the list has another of its name; else empty. */
+  region: string;
+  country: string;
+  /** What its postcodes begin with. */
+  district: string;
+  /** The locality has another street of this name, in another district. */
+  shared: boolean;
+  /** It has another in this very district, or this one goes on in another area: a postcode may be the other's. */
+  twice: boolean;
+};
+
+/** One row of a list. It leads to another step, or it is a street. */
+export type PlaceRow = {
+  title: string;
+  /** Its name in the place's other language, or empty. */
+  other: string;
+  /** Where it is, as much as tells it apart. */
+  line: string;
+  /** It is only near what `line` says. */
+  near: boolean;
+  /** It was found by where it is and not by its own name. */
+  around: boolean;
+  /** Another in this step has its title. */
+  shared: boolean;
+} & ({leads: {id: string; step: PlaceStep}; place: null} | {leads: null; place: ListedPlace});
+
+/** The rows of a step, under the row picked before it. */
+export type PlaceQuestion = {step: PlaceStep; under?: string; text: string; skip: number};
+export type PlaceRows = {rows: PlaceRow[]; total: number};
 
 /** The pause and the fewest characters when the shell does not say (ADR 0046 §4.3). */
 export const defaultPauseMs = 300;
@@ -35,16 +89,20 @@ export const notAvailable: AddressLookupState = {available: false, on: false, pr
 export const addressLookupStatePath = '/api/device/address-lookup';
 export const addressSuggestionsPath = '/api/device/address-lookup/suggestions';
 export const addressPlacePath = '/api/device/address-lookup/place';
+export const addressListPath = '/api/device/address-lookup/list';
 
 /** Reads the device's address lookup state; anything unexpected reads as not available. */
 export async function readAddressLookupState(fetcher: typeof fetch = (...args) => fetch(...args), signal?: AbortSignal): Promise<AddressLookupState> {
   try {
     const response = await fetcher(addressLookupStatePath, {signal, headers: {accept: 'application/json'}});
     if (!response.ok) return notAvailable;
-    const body = await response.json() as {available?: unknown; on?: unknown; provider?: unknown; listsNumbers?: unknown; needsConnection?: unknown; countryUsed?: unknown; pauseMs?: unknown; minChars?: unknown};
+    const body = await response.json() as {available?: unknown; on?: unknown; provider?: unknown; listsNumbers?: unknown; needsConnection?: unknown; countryUsed?: unknown; pauseMs?: unknown; minChars?: unknown; lists?: unknown};
+    const listed = listsFrom(body.lists);
+    const lists = listed && {lists: listed};
     // What is typed goes to whoever the shell names, so one it does not name is not used.
-    if (body.available !== true || typeof body.provider !== 'string' || body.provider === '') return notAvailable;
+    if (body.available !== true || typeof body.provider !== 'string' || body.provider === '') return {...notAvailable, ...lists};
     return {
+      ...lists,
       available: true,
       on: body.on === true,
       provider: body.provider.slice(0, 100),
@@ -88,7 +146,7 @@ type SavedDoor = {line2?: string; building?: string; unit?: string; floor?: stri
 export type FoundPlace = FoundAddress & {street: string; number: string};
 
 /** Why a lookup gave nothing: the shell's codes, or `unavailable` for anything else. */
-export type AddressLookupProblem = 'off' | 'text_invalid' | 'too_fast' | 'daily_limit' | 'failed' | 'unavailable';
+export type AddressLookupProblem = 'off' | 'text_invalid' | 'too_fast' | 'daily_limit' | 'failed' | 'unavailable' | 'list_changed' | 'no_list';
 
 export class AddressLookupError extends Error {
   constructor(readonly problem: AddressLookupProblem) {
@@ -102,9 +160,11 @@ export type AddressLookupClient = {
   state: (signal?: AbortSignal) => Promise<AddressLookupState>;
   suggest: (text: string, signal?: AbortSignal) => Promise<AddressSuggestion[]>;
   place: (text: string, signal?: AbortSignal, id?: string) => Promise<FoundPlace | null>;
+  /** A page of a step of the list of places. */
+  list: (question: PlaceQuestion, signal?: AbortSignal) => Promise<PlaceRows>;
 };
 
-const problems: readonly AddressLookupProblem[] = ['off', 'text_invalid', 'too_fast', 'daily_limit', 'failed', 'unavailable'];
+const problems: readonly AddressLookupProblem[] = ['off', 'text_invalid', 'too_fast', 'daily_limit', 'failed', 'unavailable', 'list_changed', 'no_list'];
 
 /** The most suggestions shown, as the shell's own, and each part's longest, as the address field allows. */
 const MOST_SUGGESTIONS = 100;
@@ -158,10 +218,55 @@ export function placeFrom(body: unknown): FoundPlace | null {
   return found.line1 || found.postcode || found.locality ? found : null;
 }
 
+const isStep = (value: unknown): value is PlaceStep => placeSteps.some(step => step === value);
+
+/** The lists the shell describes, checked as untrusted data; `null` for none, or one with no credit to show. */
+function listsFrom(value: unknown): PlaceLists | null {
+  const lists = value as {country?: unknown; steps?: unknown; credit?: unknown; statements?: unknown; licence?: unknown; minChars?: unknown} | null | undefined;
+  if (!lists || !Array.isArray(lists.steps)) return null;
+  const steps = placeSteps.filter(step => (lists.steps as unknown[]).includes(step));
+  const credit = text(lists.credit, 100);
+  const country = text(lists.country, 8);
+  if (steps.length === 0 || steps[steps.length - 1] !== 'street' || credit === '' || !/^[A-Z]{2}$/.test(country)) return null;
+  const statements = Array.isArray(lists.statements) ? lists.statements.map(line => text(line, 500)).filter(Boolean).slice(0, 10) : [];
+  return {country, steps, credit, statements, licence: text(lists.licence, 200), minChars: whole(lists.minChars, 1, 20) ?? 2};
+}
+
+/** The most rows taken from one answer, as the shell's own. */
+const MOST_ROWS = 200;
+
+/** A page of a list checked as untrusted data. */
+export function placeRowsFrom(body: unknown): PlaceRows {
+  const {rows, total} = (body ?? {}) as {rows?: unknown; total?: unknown};
+  const read: PlaceRow[] = [];
+  for (const item of Array.isArray(rows) ? rows.slice(0, MOST_ROWS) : []) {
+    const row = (item ?? {}) as Record<string, unknown>;
+    const title = text(row.title, LIMITS.title);
+    if (!title) continue;
+    const said = {title, other: text(row.other, LIMITS.title), line: text(row.line, LIMITS.subtitle), near: row.near === true, around: row.around === true, shared: row.shared === true};
+    const id = wholeId(row.id);
+    const place = row.place as Record<string, unknown> | null | undefined;
+    if (id !== undefined && isStep(row.leadsTo)) read.push({...said, leads: {id, step: row.leadsTo}, place: null});
+    else if (place && typeof place === 'object' && text(place.street, LIMITS.street)) {
+      const country = text(place.country, 8);
+      read.push({...said, leads: null, place: {
+        street: text(place.street, LIMITS.street),
+        locality: text(place.locality, LIMITS.locality),
+        region: text(place.region, LIMITS.region),
+        country: /^[A-Z]{2}$/.test(country) ? country : '',
+        district: text(place.district, LIMITS.postcode),
+        shared: place.shared === true,
+        twice: place.twice === true,
+      }});
+    }
+  }
+  return {rows: read, total: whole(total, read.length, 10_000_000) ?? read.length};
+}
+
 /** The device shell's lookup routes; nothing is cached or kept. */
 export function createAddressLookupClient(fetcher: typeof fetch = (...args) => fetch(...args)): AddressLookupClient {
-  const ask = async (path: string, typed: string, signal?: AbortSignal, id?: string): Promise<unknown> => {
-    const response = await fetcher(`${path}?${new URLSearchParams({text: typed, ...(id === undefined ? {} : {id})})}`, {signal, headers: {accept: 'application/json'}});
+  const ask = async (path: string, asked: Record<string, string>, signal?: AbortSignal): Promise<unknown> => {
+    const response = await fetcher(`${path}?${new URLSearchParams(asked)}`, {signal, headers: {accept: 'application/json'}});
     if (response.ok) return response.json();
     let code = '';
     try {
@@ -174,8 +279,9 @@ export function createAddressLookupClient(fetcher: typeof fetch = (...args) => f
   };
   return {
     state: signal => readAddressLookupState(fetcher, signal),
-    suggest: async (typed, signal) => suggestionsFrom(await ask(addressSuggestionsPath, typed, signal)),
-    place: async (typed, signal, id) => placeFrom(await ask(addressPlacePath, typed, signal, id)),
+    suggest: async (typed, signal) => suggestionsFrom(await ask(addressSuggestionsPath, {text: typed}, signal)),
+    place: async (typed, signal, id) => placeFrom(await ask(addressPlacePath, {text: typed, ...(id === undefined ? {} : {id})}, signal)),
+    list: async ({step, under, text: typed, skip}, signal) => placeRowsFrom(await ask(addressListPath, {step, ...(under === undefined ? {} : {under}), text: typed, skip: String(skip)}, signal)),
   };
 }
 

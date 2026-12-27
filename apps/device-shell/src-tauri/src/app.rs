@@ -579,6 +579,7 @@ fn address_lookups(
         crate::address::Limits::from_config(app.config().plugins.0.get(device_places::NAME)),
         Some(directory.join("address-lookups.json")),
     )
+    .with_lists(crate::place_lists::Lists::built_in())
 }
 
 /// One contact from the phone's Contacts, through the contacts plugin.

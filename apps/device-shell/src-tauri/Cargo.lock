@@ -972,9 +972,11 @@ dependencies = [
  "device-route-probe",
  "device-speech",
  "device-system",
+ "flate2",
  "http",
  "keyring",
  "open",
+ "place-pack",
  "platform-device",
  "platform-objects",
  "plugin-contract",
@@ -982,6 +984,7 @@ dependencies = [
  "security-framework 3.7.0",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tempfile",
@@ -3281,6 +3284,15 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
+name = "place-pack"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "thiserror 1.0.69",
+ "unicode-normalization",
+]
 
 [[package]]
 name = "plain"

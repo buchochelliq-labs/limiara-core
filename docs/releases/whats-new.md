@@ -37,6 +37,8 @@ notifications, the lock screen and the map among them.
 - Fill in a customer from your Contacts, and save one to them if your workspace
   allows it.
 - Find an address as you type, and see today's visits on a map.
+- In Great Britain, find an address by picking the town, the area and the street, without a
+  signal too.
 - After **On my way**, see the route and about when you arrive, and get directions
   in Apple Maps, Google Maps or Waze.
 - Get a reminder before the next visit, a question when you arrive, and, on the

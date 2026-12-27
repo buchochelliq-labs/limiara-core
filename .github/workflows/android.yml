@@ -10,6 +10,7 @@ on:
       - crates/platform-sync/**
       - crates/platform-device/**
       - crates/platform-objects-http/**
+      - crates/place-pack/**
       - apps/device-shell/**
       - apps/web/**
       - Cargo.lock
@@ -23,6 +24,7 @@ on:
       - crates/platform-sync/**
       - crates/platform-device/**
       - crates/platform-objects-http/**
+      - crates/place-pack/**
       - apps/device-shell/**
       - apps/web/**
       - Cargo.lock
