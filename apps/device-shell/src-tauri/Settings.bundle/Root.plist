@@ -68,7 +68,7 @@
 			<key>Title</key>
 			<string>Local workspaces</string>
 			<key>FooterText</key>
-			<string>Local workspaces live only on this iPhone, with no backup. Your name is the one a new local workspace starts with; you can change it there.</string>
+			<string>Local workspaces live only on this iPhone. To keep a copy, open one and turn on its backups. Your name is the one a new local workspace starts with; you can change it there.</string>
 		</dict>
 		<dict>
 			<key>Type</key>
