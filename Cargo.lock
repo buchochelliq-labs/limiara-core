@@ -2463,6 +2463,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19f132c84eca552bf34cab8ec81f1c1dcc229b811638f9d283dceabe58c5569e"
 
 [[package]]
+name = "place-pack"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "thiserror 1.0.69",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "place-pack-gb"
+version = "0.1.0"
+dependencies = [
+ "place-pack",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "plain"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
