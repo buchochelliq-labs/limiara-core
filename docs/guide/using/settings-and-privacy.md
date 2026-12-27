@@ -11,7 +11,8 @@ A workspace on your phone stays on your phone, except when:
 | When you | What goes | To |
 | --- | --- | --- |
 | Type in **Find the address**, or tap a suggestion | What you typed, and the suggestion | Apple |
-| Tap **Navigate**, **Directions** or **Open in Maps** | The address or its map position | The maps app you chose |
+| Tap **Navigate** or **Directions** | The address or its map position | The maps app you chose |
+| Tap **Open in Maps** | The address or its map position | Apple Maps |
 | Ask for the route after **On my way** | Where your phone is, and the visit's address or its map position | Apple |
 | Open the **Map** of today's visits | The area the map shows | Apple |
 | Have **Map positions** on, and open the map or use **Ask when I arrive** | The addresses of your visits, today's and later ones | Apple |

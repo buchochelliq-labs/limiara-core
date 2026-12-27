@@ -88,7 +88,8 @@ answers all five over its own data, without the report link.
 Each card loads on its own. A card you may not use is simply not there; a
 card that fails to load says so, with **Try again**; a card with nothing
 to show says that too. On the Next visit card, **Navigate** opens
-directions to the visit in Apple Maps in a new tab on the web; on a phone
+directions to the visit in Apple Maps in a new tab on the web, and in the maps
+app you chose in the iPhone app; on a phone
 the cards stack in one column with full-width buttons.
 
 Under Navigate, the Next visit card offers the visit's quick actions you
@@ -333,8 +334,8 @@ about when you arrive, the minutes and the distance by car.
   message.
 - **Show the route** on the Next visit card opens the screen again.
 - The route needs your permission to use the phone's location, and **Map
-  positions** turned on for the workspace, in Settings → Address lookup. Your phone sends where it is and the
-  visit's address to Apple once for each route. It asks you before the first
+  positions** turned on for the workspace, in Settings → Address lookup. Your
+  phone sends where it is and the visit's address to Apple once for each route. It asks you before the first
   one; take your yes back in Settings → Navigation app. Limiara never
   receives or stores your position, and nobody can follow you on the way.
 - The arrival time is worked out each time the route is shown. It is not

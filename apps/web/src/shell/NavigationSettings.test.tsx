@@ -59,6 +59,14 @@ describe('Settings, Navigation app', () => {
     await flip();
     expect(ways()?.checked).toBe(false);
     expect(container.querySelector('[role="status"]')?.textContent).toContain('could not keep your choice');
+    expect(container.querySelector('[role="status"]')?.textContent).not.toContain('may be on again');
+    // A no counts at once, and may not last when it could not be kept.
+    await flip();
+    expect(ways()?.checked).toBe(true);
+    map.allowWays.mockImplementationOnce(async () => { allowed = false; throw new DeviceMapError('failed'); });
+    await flip();
+    expect(ways()?.checked).toBe(false);
+    expect(container.querySelector('[role="status"]')?.textContent).toContain('it may be on again the next time you open the app');
   });
 
   it('offers no such yes where the phone draws no map', async () => {

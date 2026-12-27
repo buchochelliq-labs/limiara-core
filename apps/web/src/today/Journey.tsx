@@ -204,7 +204,7 @@ export function Journey({client, journey, record, period, ways, left, message, s
 
   const way = wayTo(ways, record.id, journey);
   const known = aboutArrival(t, way, now);
-  const found = asked?.status === 'found' && known ? asked : undefined;
+  const found = asked?.status === 'found' && known && state.status !== 'error' ? asked : undefined;
   const missing = ready?.unplaced.has(record.id) ? ready.missing.get(record.id) ?? 'none' : undefined;
   const lookup = missing === 'off' || missing === 'undecided' || (asked?.status === 'none' && asked.why === 'lookup_off');
   const again = <Button size="small" variant="secondary" onClick={ask}>{t('common.try_again')}</Button>;
@@ -220,8 +220,8 @@ export function Journey({client, journey, record, period, ways, left, message, s
     if (asked?.status === 'none' && asked.why !== 'lookup_off' && asked.why !== 'not_allowed') return {text: t(whyNot[asked.why]), ...(asked.why === 'not_found' || asked.why === 'no_pin' || asked.why === 'too_many' ? {} : {action: again})};
     return null;
   })();
-  // An arrival from before stays only where the notice says that it is.
-  const arrival = found || (!lookup && (!notice || !online)) ? known : null;
+  // One from before is shown only without a signal, where the notice says that it is.
+  const arrival = found || (!online && address && !masked) ? known : null;
   const consent = agreed === false && placed && !notice && !lookup;
   const company = addressLookupProviders[useContext(AddressLookupContext)?.platform ?? 'ios']?.company ?? '';
   const street = found && ready?.approximate.has(record.id) === true;
@@ -239,6 +239,7 @@ export function Journey({client, journey, record, period, ways, left, message, s
     </header>
     <div className="today-map__notices" role="status">
       {notice && <div className="today-map__notice today-way__notice"><p>{notice.text}</p>{notice.action}</div>}
+      {!notice && placed && ready?.pictureMissing && <p className="today-map__notice">{t('today.way.picture_missing')}</p>}
     </div>
     <div ref={slotRef} className="today-map__slot">
       {state.status === 'loading' && <div className="today-map__message"><p>{t('today.map.loading')}</p></div>}

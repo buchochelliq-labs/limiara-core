@@ -525,7 +525,9 @@ position.
   workspace, to the phone sending where it is for a route they ask for.
 - `PUT /api/device/map/ways` with `{"allowed": bool}` keeps that yes, or
   takes it back, with the stored session or the local workspace's entry.
-  `204`, or `500 device.map_not_saved`; a no counts at once either way.
+  `204`, or `500 device.map_not_saved`; a no counts at once either way, ends a
+  route under way, and, when it was not kept, may be a yes again once the
+  app is opened anew.
 - `POST /api/device/map` takes `page` (a word the page makes up for its
   session), `object`, `address` (the address field) and `pins`, up to 50 of
   `{"record", "look", "detail"}` in the order they are numbered: `look` is

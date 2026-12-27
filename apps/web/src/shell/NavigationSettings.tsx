@@ -45,7 +45,7 @@ export function NavigationSettingsPage({onNavigate, headingRef}: {onNavigate: (r
   const t = useT();
   const apps = useNavigationApps();
   const [chosen, setChosen] = useState(readNavigationApp);
-  const [kept, setKept] = useState<boolean | null>(null);
+  const [kept, setKept] = useState<boolean | 'for_now' | null>(null);
   const map = useContext(DeviceMapContext);
   const [ways, setWays] = useWaysAllowed();
   const [saving, setSaving] = useState(false);
@@ -60,9 +60,10 @@ export function NavigationSettingsPage({onNavigate, headingRef}: {onNavigate: (r
       setWays(allowed);
       setKept(true);
     } catch {
-      setKept(false);
       // A no counts at once in the shell, kept or not.
-      setWays(await map.waysAllowed());
+      const now = await map.waysAllowed();
+      setKept(!allowed && now === false ? 'for_now' : false);
+      setWays(now);
     } finally {
       setSaving(false);
     }
@@ -84,6 +85,6 @@ export function NavigationSettingsPage({onNavigate, headingRef}: {onNavigate: (r
       </label>
       <p id={helpId} className="add-to-contacts-settings__help">{t('navigation.ways.help', {company})}</p>
     </div>}
-    <div role="status">{kept === true && <p>{t('navigation.settings.kept')}</p>}{kept === false && <Alert variant="warning" title={t('navigation.settings.not_kept')} />}</div>
+    <div role="status">{kept === true && <p>{t('navigation.settings.kept')}</p>}{(kept === false || kept === 'for_now') && <Alert variant="warning" title={t('navigation.settings.not_kept')}>{kept === 'for_now' && t('navigation.ways.for_now')}</Alert>}</div>
   </div>;
 }

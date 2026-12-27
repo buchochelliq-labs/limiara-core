@@ -61,6 +61,8 @@ function phone(options: {available?: boolean; missing?: MapMissing | 'none'; app
     map, navigation, state,
     /** The phone tells the page that it knows, or no longer knows, what is on the map. */
     tell: async (unread: MapUnread | null) => { await act(async () => { said.next?.resolve({...base(maps), change: change += 1, unread, ...(unread ? {placed: []} : {})}); }); await settle(); },
+    /** The phone could not load the picture of the map, or has it again. */
+    picture: async (pictureMissing: boolean) => { await act(async () => { said.next?.resolve({...base(maps), change: change += 1, pictureMissing}); }); await settle(); },
     /** The phone ended the map, and gives the next one another number. */
     end: async () => { maps += 1; await act(async () => { said.next?.reject(new DeviceMapError('gone')); }); await settle(); },
   };
@@ -214,6 +216,43 @@ describe('the way to the next record', () => {
     device.state.answer = async () => ({outcome: 'denied'});
     await press('Show the route');
     expect(text()).toContain('may not use the phone\u2019s position');
+    expect(text()).not.toMatch(/About \d/);
+    await press('Back');
+    // Nor beside the question, nor while the next one is worked out.
+    device.state.answer = async () => ({outcome: 'not_allowed'});
+    await press('Show the route');
+    expect(text()).toContain('this phone sends where it is and this address to Apple');
+    expect(text()).not.toMatch(/About \d/);
+    device.state.answer = () => new Promise<MapRoute>(() => undefined);
+    await press('Show the route', screen() ?? document);
+    expect(text()).toContain('Working out the route');
+    expect(text()).not.toMatch(/About \d/);
+    await press('Back');
+    // Without a signal it is there, and is said to be from before.
+    online.mockReturnValue(false);
+    await press('Show the route');
+    expect(text()).toContain('The arrival time is from when you last asked');
+    expect(text()).toMatch(/About \d/);
+  });
+
+  it('shows no arrival over a map that failed, and says when its picture is missing', async () => {
+    agreed();
+    const device = phone();
+    await mount(device, body('travelling'));
+    await press('Show the route');
+    expect(text()).toMatch(/About \d/);
+    await device.picture(true);
+    expect(text()).toContain('The map picture could not be loaded');
+    expect(text()).toMatch(/About \d/);
+    await device.picture(false);
+    expect(text()).not.toContain('The map picture could not be loaded');
+    await device.tell('not_available');
+    expect(text()).not.toMatch(/About \d/);
+    expect(text()).not.toContain('5.2 km');
+    // The same for one from before.
+    await press('Back');
+    await press('Show the route');
+    await device.tell('not_available');
     expect(text()).not.toMatch(/About \d/);
   });
 

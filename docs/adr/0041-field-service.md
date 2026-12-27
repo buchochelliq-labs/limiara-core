@@ -1078,6 +1078,9 @@ Android are not offered.
   - *One route* is asked for when the screen opens, or when the member
     asks again: at most six for one showing of the map, all to the same
     record, twenty in an hour whatever is shown, and twenty seconds each.
+    A showing ends when the screen is closed or the phone ends its map, and
+    the next one counts to six anew; the twenty are counted in memory, until
+    the app is closed.
     There is no tracking on the way and no background location. A route
     that is given up because the app went behind is asked for once more
     when it is back.
@@ -1088,7 +1091,9 @@ Android are not offered.
     permission, asked by iOS at that moment. The shell keeps the member's
     yes for them and this workspace, with the arrival prompt's setting and
     like it never in the workspace or a backup, and takes it back in
-    Settings → Navigation app. It reads both before iOS asks, and
+    Settings → Navigation app. A no counts at once and ends a route under
+    way; one the phone could not keep may be a yes again when the app is
+    next opened, and the page says so. It reads both before iOS asks, and
     again after it, right before the phone sends anything; and nothing is
     sent for a map that no longer shows the place. The rule above, that
     the map never moves or widens to the member, does not hold on this
@@ -1098,12 +1103,13 @@ Android are not offered.
     draws begins there; it is held by the map only, and goes with it. The
     answer is how long and how far, or why there is no route. The page,
     the engine, the server, the record and the logs get no position.
-  - *Nor may it be worked out.* How far the phone is from several places
+  - *Rounded and limited, not impossible.* How far the phone is from several places
     says where it is. So the shell rounds both numbers to what the screen
     shows, whole minutes and 100 metres (a kilometre from 100 on), leads
     one showing to one record, and counts routes over an hour. The yes is
     given in the page, as every setting is, so code that ran in the page
-    could give it too: the rounding and the limits are what bounds that.
+    could give it too. The rounding and the limits make working out the
+    position from there coarser and slower, not impossible.
   - *The arrival time* is worked out from each route found, and always said
     with "about". When a later route cannot be shown for want of a signal,
     the screen says that the time is from before. It is kept in memory only, never on the record, and is gone

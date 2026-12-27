@@ -491,7 +491,7 @@ journey = { address = "address", undo = "not_going" }
 | Setting | Rule |
 | --- | --- |
 | `address` | One of the object's own address fields: where the member travels to. |
-| `undo` | Optional: another of the object's quick actions, which takes the journey back. It is offered only while the member may run it, and asked once. |
+| `undo` | Optional: another of the object's quick actions, which takes the journey back in one tap: it asks for no `fields` and prepares no `message`. It is offered only while the member may run it, and asked once. |
 
 The member is on the way for as long as the record holds every value the
 action set, so the action sets at least one. A member who cannot read the

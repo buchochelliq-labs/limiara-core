@@ -45,11 +45,11 @@ marked **On the way**, so for that visit write your own message.
 ## Get directions
 
 - On **Today**, tap **Navigate**.
-- On a page with an address, tap **Open in Maps**.
 - In a list, tap **•••**, then **Directions to Address**.
+- On a page with an address, tap **Open in Maps**. This always opens Apple Maps.
 
-All three do the same: they give the address, or its map position, to a maps app.
-The first time, the iPhone app asks which one: Apple Maps, Google Maps or Waze,
+All three give the address, or its map position, to a maps app. The first time you
+tap **Navigate** or **Directions**, the iPhone app asks which one: Apple Maps, Google Maps or Waze,
 whichever you have. To change it, go to **Settings**, then **Navigation app**. In a
 browser it is always Apple Maps.
 
