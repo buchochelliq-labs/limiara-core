@@ -5378,11 +5378,9 @@ async fn a_backups_manifest_holds_no_other_backups_date() {
         .expect("key")
         .backup_key()
         .expect("derive");
-    let files = platform_storage::sqlite::SqliteTenantDatabases::new(
-        exports.path().join("read"),
-        platform_objects::store::sqlite::SQLITE_MIGRATIONS,
-    )
-    .with_keys(Arc::new(MemoryKeys::new()));
+    // As the app reads one: its files have tables of the device's own too.
+    let files =
+        platform_device::device_databases(exports.path().join("read"), Arc::new(MemoryKeys::new()));
     let manifest = files
         .read_copy_manifest(&second.path, &key.key)
         .await
