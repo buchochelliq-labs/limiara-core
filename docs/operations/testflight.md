@@ -172,7 +172,7 @@ Apple asks every app to say, in a file named `PrivacyInfo.xcprivacy` inside it, 
 | Declared | Value | Why |
 | --- | --- | --- |
 | Tracking | `false`, no tracking domains | The app has no advertising, no analytics and no third-party SDK that tracks. |
-| Collected data types | none | Nothing is collected by the app's publisher: what a member enters goes to the server their own workspace names, or stays on the phone. The account holder answers the App Store's privacy questions for the service as a whole, and should add types here if those answers name any. |
+| Collected data types | none | Nothing is collected by the app's publisher: what a member enters goes to the server their own workspace names, or stays on the phone. The account holder answers the App Store's privacy questions for the service as a whole, and should add types here if those answers name any. For a route a member asks for, MapKit sends the phone's position to Apple. That is not declared: Apple says an app uses this list for data it or its partners can access, and "You are not responsible for disclosing data collected by Apple" for its frameworks, MapKit named ([App privacy details](https://developer.apple.com/app-store/app-privacy-details/), read on 2026-12-27). The app itself gets no position. |
 | User defaults | `CA92.1` | The native plugins keep the app's own settings in its own defaults: the Settings page's values and what the arrival prompt has asked. No App Group shares them. |
 | File timestamps | `C617.1` | Files in the app's own container only: the app's code and its database engine read the size and times of their own files, the energy reports are listed with their creation dates, and the arrival prompt dates a file of its own. |
 

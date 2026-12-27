@@ -65,7 +65,7 @@ describe('Settings → Ask when I arrive (ADR 0041 §13)', () => {
     await press('Turn on');
     // The explanation comes first: nothing was asked of the phone yet.
     expect(client.change).not.toHaveBeenCalled();
-    expect(container.textContent).toContain('Your position stays on this phone.');
+    expect(container.textContent).toContain('To ask you this, your position stays on this phone.');
     expect(container.textContent).toContain('the question names no one and no address');
     const said = (container.textContent ?? '').replace(/[\u2066-\u2069]/g, '');
     expect(said).toContain('sends the saved addresses on the schedule, today’s and later ones, to Apple, even when no map is opened');
@@ -130,6 +130,6 @@ describe('Settings → Ask when I arrive (ADR 0041 §13)', () => {
     }
     expect(container.textContent).toContain('A pergunta à chegada está desativada.');
     await press('Ativar');
-    expect(container.textContent).toContain('A sua localização fica neste telemóvel.');
+    expect(container.textContent).toContain('Para esta pergunta, a sua localização fica neste telemóvel.');
   });
 });

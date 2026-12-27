@@ -1,26 +1,30 @@
 import {arrivalStartedEvent} from '../device/arrival';
 import React, {useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState} from 'react';
-import {ArrowDown, ArrowsOutCardinal, ArrowUp, CaretDown, CaretUp, ChatText, CheckCircle, Circle, Equals, LockSimple, MapPin, MapTrifold, Minus, NavigationArrow, PencilSimple, Phone, Plus, PushPin, SpinnerGap, SquaresFour, Trash, UsersThree} from '@phosphor-icons/react';
+import {ArrowDown, ArrowsOutCardinal, ArrowUp, CaretDown, CaretUp, ChatText, CheckCircle, Circle, Equals, LockSimple, MapPin, MapTrifold, Minus, PencilSimple, Phone, Plus, PushPin, SpinnerGap, SquaresFour, Trash, UsersThree} from '@phosphor-icons/react';
 import {Button, Modal, Select, Skeleton} from '../components/ui';
 import {quote, useLanguage, useT, type MessageId} from '../i18n';
+import {DirectionsLink, useDirections} from '../objects/Directions';
 import {addressLines, mapsDirectionsUrl, mapsWebUrl, readAddress} from '../objects/address';
+import type {DeviceMapClient} from '../device/map';
 import {DeviceMapContext} from '../device/mapContext';
 import {ObjectsApiError, type ObjectDescription, type ObjectSummary, type Report, type ValidationIssue} from '../objects/api';
 import {telHref} from '../objects/callTarget';
 import {issueMessage} from '../objects/issues';
-import {PreparedMessageNotice, usePreparedMessage, type PreparedMessages, type PrepareMessage} from '../objects/PreparedMessage';
+import {messageNotices, PreparedMessageNotice, useMessagesOpen, usePreparedMessage, type PreparedMessages, type PrepareMessage} from '../objects/PreparedMessage';
 import {routeObject} from '../shell/apps';
 import {formatCell} from '../objects/QueryConsole';
 import {ReportChartView} from '../objects/Reports';
 import {personalWidgetId, workspaceCardReport} from '../shell/data';
 import type {AppCardContribution} from '../shell/types';
-import {DashboardCardsError, WorkspaceCardError, type CardAction, type CardChecklist, type CardCompare, type DashboardCardsClient, type WorkspaceCardFailure, type WorkspaceCardsClient} from './api';
+import {DashboardCardsError, WorkspaceCardError, type CardAction, type CardChecklist, type CardCompare, type CardJourney, type DashboardCardsClient, type WorkspaceCardFailure, type WorkspaceCardsClient} from './api';
 import {countTrend, prepareCard, type CardLookups, type ShownCard, type ShownRecord} from './format';
 import {arrangeCards, insertionIndex, layoutOf, movableCards, moveCard, moveCardTo, readCardLayout, setCardHidden, setCardSize, widgetSizes, type ArrangedCard, type CardLayout, type CardLayoutScope, type WidgetRect} from './layout';
 import {createDashboardLayoutClient, createLayoutPersistence, type DashboardLayoutClient} from './layoutStore';
 import {useAppearance} from '../themes/AppearanceProvider';
 import {HeroOrnament} from '../themes/ornaments';
+import {Journey, JourneyOpener} from './Journey';
 import {TodayMap} from './TodayMap';
+import {waysOf, type Ways} from './ways';
 import {WidgetBuilder} from './WidgetBuilder';
 import {MAX_PERSONAL_WIDGETS, WidgetError, type PersonalWidget, type PersonalWidgetInput, type PersonalWidgetsClient, type WidgetFailure} from './widgets';
 import {unansweredOf, type Unanswered} from './unanswered';
@@ -175,6 +179,7 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
   // The scope is compared by value: a new object for the same scope changes nothing.
   const persistence = useMemo(() => (layoutScope ? createLayoutPersistence(layoutScope, layouts ?? createDashboardLayoutClient(layoutScope.workspaceId)) : undefined), [scopeKey, layouts]);
   const unanswered = useMemo<Unanswered>(() => (layoutScope ? unansweredOf(layoutScope.workspaceId, layoutScope.memberId) : new Map()), [scopeKey]);
+  const wayMemory = useMemo<Ways>(() => (layoutScope ? waysOf(layoutScope.workspaceId, layoutScope.memberId) : new Map()), [scopeKey]);
   const editingRef = useRef(editing);
   editingRef.current = editing;
   useEffect(() => {
@@ -480,7 +485,7 @@ export function TodayCards({cards, client, describe, userName, onNavigate, layou
             <div className="today-widget__card" inert={editing}>
               {item.card.available === false
                 ? <UnavailableWidget card={item.card} widgets={widgets} onAnnounce={setAnnouncement} />
-                : <TodayCard card={item.card} client={client} lookups={lookups} unanswered={unanswered} onNavigate={onNavigate} onMissing={onMissing} revision={item.card.personal ? personalRevision : 0} />}
+                : <TodayCard card={item.card} client={client} lookups={lookups} unanswered={unanswered} memory={wayMemory} onNavigate={onNavigate} onMissing={onMissing} revision={item.card.personal ? personalRevision : 0} />}
             </div>
             {editing && <>
               <button type="button" className="today-widget__select" aria-pressed={selected === id} aria-label={t.accessibleName('today.edit.select', {card: label})}
@@ -796,12 +801,19 @@ type Work = {
   failed: Refusal | null;
 };
 
+/** Whose way it is, and what this phone knows of it. */
+type OpenWay = {record: string; action: string; /** Set when the action was run just now. */ left?: number; message: boolean};
+
 /**
  * That work, held by the card and not by what it shows, so that it outlives
  * a lock that takes the content off the screen. It belongs to one record:
  * nothing typed, pressed or refused for one ever reaches another.
  */
 type NextWork = {
+  /** The screen of the way to a record: open once the card says that `action` started it. */
+  way: OpenWay | null;
+  setWay(way: OpenWay | null): void;
+  memory: Ways;
   of(record: string): Work;
   /** Changes the work on `record`; does nothing once the card shows another, or none. */
   update(record: string, change: Partial<Work> | ((work: Work) => Partial<Work>)): void;
@@ -823,7 +835,8 @@ type NextWork = {
   hadFocus: {current: boolean};
 };
 
-function useNextWork(prepare: PrepareMessage | undefined, unanswered: Unanswered): NextWork {
+function useNextWork(prepare: PrepareMessage | undefined, unanswered: Unanswered, memory: Ways): NextWork {
+  const [way, setWay] = useState<OpenWay | null>(null);
   const [work, setWork] = useState<Work | null>(null);
   const [said, say] = useState('');
   const messages = usePreparedMessage(prepare);
@@ -857,10 +870,13 @@ function useNextWork(prepare: PrepareMessage | undefined, unanswered: Unanswered
     };
   });
   const {fresh, ...rest} = fixed;
-  return {...rest, of: record => work?.record === record ? work : fresh(record), unanswered, said, say, messages, hadFocus};
+  return {...rest, of: record => work?.record === record ? work : fresh(record), unanswered, said, say, messages, hadFocus, way, setWay, memory};
 }
 
-function TodayCard({card, client, lookups, unanswered, onNavigate, onMissing, revision = 0}: {card: AppCardContribution; client: DashboardCardsClient; lookups: CardLookups; unanswered: Unanswered; onNavigate: Navigate; onMissing: (id: string) => void; revision?: number}) {
+/** How long to wait before asking again a shell that did not say whether it draws maps. */
+const MAP_AGAIN_MS = [500, 2_000] as const;
+
+function TodayCard({card, client, lookups, unanswered, memory, onNavigate, onMissing, revision = 0}: {card: AppCardContribution; client: DashboardCardsClient; lookups: CardLookups; unanswered: Unanswered; memory: Ways; onNavigate: Navigate; onMissing: (id: string) => void; revision?: number}) {
   const t = useT();
   const {active} = useAppearance();
   const headingId = useId();
@@ -875,7 +891,7 @@ function TodayCard({card, client, lookups, unanswered, onNavigate, onMissing, re
   onScreen.current = state.status === 'ready';
   /** When the reads since the last good one began to fail. */
   const failingSince = useRef<number | undefined>(undefined);
-  const work = useNextWork(client.prepareMessage, unanswered);
+  const work = useNextWork(client.prepareMessage, unanswered, memory);
   const {showing} = work;
   useEffect(() => {
     const controller = new AbortController();
@@ -939,17 +955,36 @@ function TodayCard({card, client, lookups, unanswered, onNavigate, onMissing, re
   // The same records on the phone's map (ADR 0041 §10), where it has one.
   const deviceMap = useContext(DeviceMapContext);
   const listed = state.status === 'ready' && state.shown.presentation === 'list' ? state.shown : undefined;
-  const mappable = deviceMap !== null && listed?.map !== undefined;
-  const [hasMap, setHasMap] = useState(false);
+  const mappable = deviceMap !== null && (listed?.map !== undefined || next?.journey !== undefined);
+  /** Whether the device draws maps; undefined until it says or has kept silent for long, and in a browser. */
+  const [hasMap, setHasMap] = useState<boolean>();
   const [mapOpen, setMapOpen] = useState(false);
   useEffect(() => {
-    if (!deviceMap || !mappable) { setHasMap(false); return; }
+    if (!deviceMap || !mappable) { setHasMap(undefined); return; }
     const controller = new AbortController();
-    void deviceMap.available(controller.signal).then(available => { if (!controller.signal.aborted) setHasMap(available); });
-    return () => controller.abort();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let silent = false;
+    const ask = (tried: number) => {
+      silent = false;
+      void deviceMap.available(controller.signal).then(available => {
+        if (controller.signal.aborted) return;
+        // No answer is not a no: asked again soon, then whenever the app is back in front.
+        const wait = available === null ? MAP_AGAIN_MS[tried] : undefined;
+        if (wait !== undefined) { timer = setTimeout(() => ask(tried + 1), wait); return; }
+        silent = available === null;
+        setHasMap(available === true);
+      });
+    };
+    ask(0);
+    const onShown = () => { if (silent && document.visibilityState === 'visible') ask(MAP_AGAIN_MS.length); };
+    document.addEventListener('visibilitychange', onShown);
+    return () => { controller.abort(); clearTimeout(timer); document.removeEventListener('visibilitychange', onShown); };
   }, [deviceMap, mappable]);
   // Reading the card failed for good, or its records are no longer for a map: it does not open again by itself.
   useEffect(() => { if (mapOpen && state.status !== 'loading' && !mappable) setMapOpen(false); }, [mapOpen, mappable, state.status]);
+  // Locked, its way closes with it: the member opens it again.
+  const {setWay} = work;
+  useEffect(() => { if (locked) setWay(null); }, [locked, setWay]);
   if (missing) return null;
   const title = <h2 id={headingId} className="today-card__title">{card.route ? <ShellLink route={card.route} onNavigate={onNavigate}>{card.label}</ShellLink> : card.label}</h2>;
   return <section className={`today-card today-card--${card.presentation}${ornament === 'none' ? '' : ' today-card--ornament'}`} aria-labelledby={headingId} aria-busy={state.status === 'loading' || undefined} data-card={card.id}>
@@ -968,12 +1003,12 @@ function TodayCard({card, client, lookups, unanswered, onNavigate, onMissing, re
       <p id={errorId} role="status">{t('today.card.failed')}</p>
       <Button size="small" variant="secondary" aria-describedby={errorId} onClick={retry}>{t('common.try_again')}</Button>
     </div>}
-    {state.status === 'ready' && !locked && <CardBodyView card={card} shown={state.shown} client={client} work={work} onNavigate={onNavigate} onChanged={changed} />}
+    {state.status === 'ready' && !locked && <CardBodyView map={hasMap === undefined ? undefined : hasMap ? deviceMap : null} card={card} shown={state.shown} client={client} work={work} onNavigate={onNavigate} onChanged={changed} />}
     {mapOpen && deviceMap && listed?.map && <TodayMap client={deviceMap} map={listed.map} records={listed.records} locked={locked} describe={lookups.describe} onNavigate={onNavigate} onChanged={changed} onClose={() => setMapOpen(false)} />}
   </section>;
 }
 
-function CardBodyView({card, shown, client, work, onNavigate, onChanged}: {card: AppCardContribution; shown: ShownCard; client: DashboardCardsClient; work: NextWork; onNavigate: Navigate; onChanged: () => void}) {
+function CardBodyView({map, card, shown, client, work, onNavigate, onChanged}: {/** The device's maps, `null` where it has none; undefined in a browser. */ map: DeviceMapClient | null | undefined; card: AppCardContribution; shown: ShownCard; client: DashboardCardsClient; work: NextWork; onNavigate: Navigate; onChanged: () => void}) {
   const t = useT();
   switch (shown.presentation) {
     case 'count':
@@ -983,7 +1018,7 @@ function CardBodyView({card, shown, client, work, onNavigate, onChanged}: {card:
       </div>;
     case 'next':
       return <>
-        {shown.record ? <NextRecord key={shown.record.id} record={shown.record} actions={shown.actions} checklist={shown.checklist} client={client} work={work} onNavigate={onNavigate} onChanged={onChanged} /> : <p className="today-card__empty">{t('today.card.empty_next')}</p>}
+        {shown.record ? <NextRecord key={shown.record.id} record={shown.record} actions={shown.actions} checklist={shown.checklist} journey={shown.journey} map={map} client={client} work={work} onNavigate={onNavigate} onChanged={onChanged} /> : <p className="today-card__empty">{t('today.card.empty_next')}</p>}
         <p className="sr-only" aria-live="polite">{work.said}</p>
       </>;
     case 'list':
@@ -1079,7 +1114,7 @@ function periodText(period: {start: string; end: string}, t: ReturnType<typeof u
  * ticks run as the member through the engine, which refuses what they may
  * not do; the card then reads its record again.
  */
-function NextRecord({record, actions, checklist, client, work, onNavigate, onChanged}: {record: ShownRecord; actions: CardAction[]; checklist?: CardChecklist; client: DashboardCardsClient; work: NextWork; onNavigate: Navigate; onChanged: () => void}) {
+function NextRecord({record, actions, checklist, journey, map, client, work, onNavigate, onChanged}: {record: ShownRecord; actions: CardAction[]; checklist?: CardChecklist; journey?: CardJourney; map: DeviceMapClient | null | undefined; client: DashboardCardsClient; work: NextWork; onNavigate: Navigate; onChanged: () => void}) {
   const t = useT();
   const newTabId = useId();
   const formId = useId();
@@ -1121,10 +1156,10 @@ function NextRecord({record, actions, checklist, client, work, onNavigate, onCha
     // A record that changed, or an action no longer offered: show it as it is now.
     if (error instanceof ObjectsApiError && (error.reason === 'conflict' || error.reason === 'missing')) onChanged();
   };
-  const run = async (action: CardAction) => {
+  const run = async (action: CardAction, confirmed = false) => {
     if (!client.runAction || !object || version === undefined) return;
     // One that asks for fields, or confirms, takes a second press.
-    if ((action.fields.length > 0 || action.confirm === true) && open !== action.name) {
+    if (!confirmed && (action.fields.length > 0 || action.confirm === true) && open !== action.name) {
       change({open: action.name, failed: null});
       return;
     }
@@ -1153,10 +1188,15 @@ function NextRecord({record, actions, checklist, client, work, onNavigate, onCha
         work.say(t('today.next.ran', {action: action.label}));
         // The action is saved. One that prepares a message then has it
         // written and opened, in the iPhone app only.
+        let opened = false;
+        const left = Date.now();
         if (action.message) {
           const told = await messages.run(object, record.id, action.name);
           if (told) work.say(told);
+          opened = told === t(messageNotices.ready);
         }
+        // Its way opens once the card, read again, says it is one.
+        work.setWay({record: record.id, action: action.name, left, message: opened});
       });
       onChanged();
     } catch (error) {
@@ -1178,6 +1218,30 @@ function NextRecord({record, actions, checklist, client, work, onNavigate, onCha
       fail(error);
     }
   };
+  // The way's screen follows what the device can do: without a map, it opens for the directions or the message, and not at all for neither.
+  const directionsHere = useDirections().here;
+  const textsHere = useMessagesOpen(journey?.message === true && client.prepareMessage !== undefined);
+  const texts = textsHere === true;
+  const opens = map !== undefined && (map !== null || directionsHere || texts);
+  const {setWay} = work;
+  // It stays on the card, and does not open by itself later.
+  const stays = journey !== undefined && map === null && !opens && (!journey.message || client.prepareMessage === undefined || textsHere === false);
+  useEffect(() => { if (stays) setWay(null); }, [stays, setWay]);
+  // The way to the record, on its own screen, while it is open and the record says it is one.
+  const way = journey && opens && work.way?.record === record.id && work.way.action === journey.action ? work.way : null;
+  const ways = work.memory;
+  useEffect(() => { if (!journey) ways.delete(record.id); }, [journey, ways, record.id]);
+  // Closed, focus goes to what opens it again when what it opened from is gone.
+  const wayOpen = way !== null;
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (wasOpen.current && !wayOpen && document.activeElement === document.body) here.current?.querySelector<HTMLElement>('.today-next__way button, .today-next__name a')?.focus();
+    wasOpen.current = wayOpen;
+  }, [wayOpen]);
+  const failure = (id?: string) => failed && <div className="today-next__failure" id={id} role="alert">
+    <p>{failed.message}</p>
+    {failed.issues.length > 0 && <ul>{failed.issues.map(issue => <li key={`${issue.field}-${issue.code}`}>{issueMessage(issue, t)}</li>)}</ul>}
+  </div>;
   const setValue = (key: string, value: string) => update(record.id, current => ({values: {...current.values, [key]: value}}));
   const ticked = tickable?.items.filter(item => item.done).length ?? 0;
   return <div className="today-next" ref={here}>
@@ -1218,23 +1282,26 @@ function NextRecord({record, actions, checklist, client, work, onNavigate, onCha
         </div>;
       })}
     </div>}
+    {journey && opens && <JourneyOpener journey={journey} record={record.id} ways={ways} map={map !== null} onOpen={() => work.setWay({record: record.id, action: journey.action, message: false})} />}
     {(directions || maps || call || offered.length > 0) && <div className={`today-next__actions${offered.length > 0 ? ' today-next__actions--quick' : ''}`}>
       {(directions || call) && <div className="today-next__go">
-        {directions && <a className="ui-button ui-button--primary ui-button--medium today-action today-action--navigate" href={directions} target="_blank" rel="noopener noreferrer" aria-describedby={newTabId}><span><NavigationArrow aria-hidden="true" weight="fill" />{t(offered.length > 0 ? 'today.card.navigate' : 'today.card.directions')}</span></a>}
+        {directions && <DirectionsLink address={record.address} label={t(offered.length > 0 ? 'today.card.navigate' : 'today.card.directions')} className="ui-button ui-button--primary ui-button--medium today-action today-action--navigate" />}
         {call && <a className="ui-button ui-button--secondary ui-button--medium today-action today-action--call" href={call} aria-label={t.accessibleName('objects.record.call_name', {name: callee})}><span><Phone aria-hidden="true" weight="bold" />{calleeShown ? t('objects.record.call') : t('objects.record.call_name', {name: callee})}</span></a>}
       </div>}
       {maps && offered.length === 0 && <a className="ui-button ui-button--secondary ui-button--medium today-action" href={maps} target="_blank" rel="noopener noreferrer" aria-describedby={newTabId}><span><MapPin aria-hidden="true" />{t('today.card.open_in_maps')}</span></a>}
-      {(directions || maps) && <span id={newTabId} hidden>{t('today.card.new_tab')}</span>}
+      {maps && offered.length === 0 && <span id={newTabId} hidden>{t('today.card.new_tab')}</span>}
       {offered.length > 0 && <div className="today-next__quick">
         {offered.map(action => <Button key={action.name} variant="secondary" size="medium" className="today-action" aria-busy={busy === action.name || undefined} aria-disabled={busy !== null || undefined} aria-describedby={failed ? failureId : undefined} aria-controls={action.fields.length > 0 && open === action.name ? formId : undefined} aria-expanded={action.fields.length > 0 ? open === action.name : undefined} aria-label={open === action.name ? t.accessibleName('today.next.confirm_action', {action: action.label}) : undefined} onClick={() => { if (busy === null) void run(action); }}>{busy === action.name && <SpinnerGap aria-hidden="true" className="ui-spin" weight="bold" />}{open === action.name ? t('today.next.confirm') : action.label}</Button>)}
         {opened && <Button variant="quiet" size="medium" className="today-action today-action--cancel" aria-disabled={busy !== null || undefined} onClick={() => { if (busy === null) change({open: null, failed: null}); }}>{t('common.cancel')}</Button>}
       </div>}
     </div>}
-    {failed && <div className="today-next__failure" id={failureId} role="alert">
-      <p>{failed.message}</p>
-      {failed.issues.length > 0 && <ul>{failed.issues.map(issue => <li key={`${issue.field}-${issue.code}`}>{issueMessage(issue, t)}</li>)}</ul>}
-    </div>}
-    <PreparedMessageNotice messages={messages} record={record.id} className="today-next__message" />
+    {!way && failure(failureId)}
+    {!way && <PreparedMessageNotice messages={messages} record={record.id} className="today-next__message" />}
+    {way && journey && map !== undefined && <Journey key={map ? 'map' : 'no-map'} map={map} texts={texts} journey={journey} record={record} period={record.period ? periodText(record.period, t) : ''} ways={ways} left={way.left} message={way.message}
+      start={offered.find(action => action.fields.length === 0 && action.confirm !== true && action.name !== journey.undo?.name)} busy={busy}
+      failure={<>{failure()}{messages.outcome?.state !== 'ready' && <PreparedMessageNotice messages={messages} record={record.id} className="today-next__message" />}</>}
+      onStart={action => { void run(action, true); }} onUndo={action => { void run(action, true); }}
+      onMessage={() => { void messages.run(journey.object, record.id, journey.action); }} onChanged={onChanged} onClose={() => work.setWay(null)} />}
   </div>;
 }
 

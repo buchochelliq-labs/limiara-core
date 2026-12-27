@@ -499,6 +499,7 @@ impl World {
                 arrival: Default::default(),
                 activity: Default::default(),
                 reminders: Default::default(),
+                ways_from_here: false,
             })
             .await
             .expect("saved");

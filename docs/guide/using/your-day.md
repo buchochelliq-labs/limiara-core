@@ -7,9 +7,9 @@ there.
 
 ## Do a visit
 
-1. **Navigate** gives you directions to the address.
+1. **Navigate** gives you directions to the address, in the maps app you choose.
 2. **On my way** marks the visit and gets a message ready for the customer. You
-   send it yourself. See
+   send it yourself. Then you see the route and about when you arrive. See
    [Calls, messages and directions](calls-messages-directions.md#tell-the-customer-you-are-on-your-way).
 3. **Start** marks the visit as in progress and notes the time. The checklist
    appears.

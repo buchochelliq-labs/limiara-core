@@ -8,6 +8,8 @@ export const mapPath = '/api/device/map';
 export const mapViewPath = '/api/device/map/view';
 export const mapNextPath = '/api/device/map/next';
 export const mapPositionPath = '/api/device/map/position';
+export const mapRoutePath = '/api/device/map/route';
+export const mapWaysPath = '/api/device/map/ways';
 
 /** The most records one map draws, as the shell bounds it. */
 export const MAX_MAP_PINS = 50;
@@ -57,18 +59,40 @@ export type MapAnswer = {
 /** Whether the phone shows the member where they are. Where that is, is never said. */
 export type MapPosition = 'shown' | 'off' | 'denied';
 
+/**
+ * The way by car to a record, once it was asked for: how long and how far,
+ * or why there is none. Where it starts is never said. `later` is one the
+ * phone gave up because the app was not in front, `not_allowed` one the
+ * member did not say yes to, and `too_many` one more than the shell asks for
+ * in a while.
+ */
+export type MapRouteMissing = 'denied' | 'off' | 'imprecise' | 'not_found' | 'failed' | 'later' | 'lookup_off' | 'no_pin' | 'not_allowed' | 'too_many';
+export type MapRoute = {outcome: 'found'; seconds: number; metres: number} | {outcome: MapRouteMissing};
+
 /** Why a request came to nothing: the phone ended the map, or did not do as asked. */
 export type MapFailure = 'gone' | 'failed';
 
 export class DeviceMapError extends Error {
-  constructor(readonly reason: MapFailure) {
+  constructor(readonly reason: MapFailure, readonly code?: unknown) {
     super(reason);
   }
 }
 
+/** The member's yes to ways from where they are, and who the phone's maps then send that to, as the shell names it. */
+export type MapWays = {allowed: boolean; company: string};
+
 export type DeviceMapClient = {
   /** Whether this device draws maps; `false` whenever it does not say so. */
-  available(signal?: AbortSignal): Promise<boolean>;
+  /** Whether this device draws maps; `null` when the shell gave no answer, which is not a no. */
+  available(signal?: AbortSignal): Promise<boolean | null>;
+  /**
+   * Whether this member said yes, in this workspace, to the phone sending
+   * where it is for a way they ask for, and to whom; `null` when it draws no
+   * map or does not say. The shell keeps the yes, and asks for no way without it.
+   */
+  ways(signal?: AbortSignal): Promise<MapWays | null>;
+  /** Keeps that yes, or takes it back; it fails when it could not be kept. */
+  allowWays(allowed: boolean): Promise<void>;
   /**
    * Draws `pins`, or none, in their order. `page` is a word the page makes up
    * for its session with the phone's map: with it again, they take the place
@@ -83,6 +107,8 @@ export type DeviceMapClient = {
   next(map: number, after: number, signal?: AbortSignal): Promise<MapAnswer | null>;
   /** Shows the member where they are, or hides it. The phone asks them first, once. */
   position(map: number, shown: boolean): Promise<MapPosition>;
+  /** Draws the way from where the phone is to `record`'s pin, once. The phone asks the member for their position first, if it has not. */
+  route(map: number, record: string): Promise<MapRoute>;
   /** Ends the map shown with the word `page`, also one still being drawn. */
   hide(page: string): Promise<void>;
 };
@@ -95,6 +121,7 @@ const ids = (value: unknown): string[] => Array.isArray(value) ? value.filter((i
 const unreads: readonly MapUnread[] = ['loading', 'locked', 'not_available', 'failed'];
 
 const missings: readonly MapMissing[] = ['looking', 'not_found', 'waiting', 'off', 'undecided'];
+const routeMissings: readonly MapRouteMissing[] = ['denied', 'off', 'imprecise', 'not_found', 'later'];
 const missingFrom = (value: unknown): Record<string, MapMissing> => Object.fromEntries(Object.entries(record(value)).flatMap(([id, why]) => {
   const known = missings.find(reason => reason === why);
   return known ? [[id, known]] : [];
@@ -118,6 +145,19 @@ function answerFrom(value: unknown): MapAnswer {
   };
 }
 
+/** Stands in where the device has no maps to draw with: it has none, and draws nothing. */
+export const noDeviceMap: DeviceMapClient = {
+  available: async () => false,
+  ways: async () => null,
+  allowWays: async () => { throw new DeviceMapError('failed'); },
+  show: () => new Promise(() => undefined),
+  view: async () => undefined,
+  next: async () => null,
+  position: async () => 'off',
+  route: async () => ({outcome: 'failed'}),
+  hide: async () => undefined,
+};
+
 export function createDeviceMapClient(fetcher: typeof fetch = (...args) => fetch(...args)): DeviceMapClient {
   async function send(path: string, init: RequestInit = {}, json?: unknown): Promise<Response> {
     let response: Response;
@@ -132,7 +172,7 @@ export function createDeviceMapClient(fetcher: typeof fetch = (...args) => fetch
     }
     if (response.ok) return response;
     const code = record(await response.json().catch(() => ({}))).code;
-    throw new DeviceMapError(code === 'device.map_gone' ? 'gone' : 'failed');
+    throw new DeviceMapError(code === 'device.map_gone' ? 'gone' : 'failed', code);
   }
   const read = (response: Response): Promise<unknown> => response.json().catch(() => { throw new DeviceMapError('failed'); });
   return {
@@ -140,8 +180,15 @@ export function createDeviceMapClient(fetcher: typeof fetch = (...args) => fetch
       try {
         return record(await read(await send(mapPath, {signal}))).available === true;
       } catch {
-        return false;
+        return null;
       }
+    },
+    async ways(signal) {
+      const {available, ways_allowed: allowed, company} = record(await read(await send(mapPath, {signal})));
+      return available === true && typeof company === 'string' && company !== '' ? {allowed: allowed === true, company: company.slice(0, 100)} : null;
+    },
+    async allowWays(allowed) {
+      await send(mapWaysPath, {method: 'PUT'}, {allowed});
     },
     async show(page, object, address, pins, {approximate, retry}) {
       return answerFrom(await read(await send(mapPath, {method: 'POST'}, {page, object, address, pins: pins.slice(0, MAX_MAP_PINS), approximate, retry})));
@@ -157,6 +204,22 @@ export function createDeviceMapClient(fetcher: typeof fetch = (...args) => fetch
       const {position} = record(await read(await send(mapPositionPath, {method: 'POST'}, {map, shown})));
       if (position !== 'shown' && position !== 'off' && position !== 'denied') throw new DeviceMapError('failed');
       return position;
+    },
+    async route(map, pin) {
+      let body: Record<string, unknown>;
+      try {
+        body = record(await read(await send(mapRoutePath, {method: 'POST'}, {map, record: pin})));
+      } catch (error) {
+        const code = error instanceof DeviceMapError ? error.code : undefined;
+        if (code === 'device.map_lookup_off') return {outcome: 'lookup_off'};
+        if (code === 'device.map_no_pin') return {outcome: 'no_pin'};
+        if (code === 'device.map_ways_not_allowed') return {outcome: 'not_allowed'};
+        if (code === 'device.map_too_many_routes') return {outcome: 'too_many'};
+        throw error;
+      }
+      const {outcome, seconds, metres} = body;
+      if (outcome === 'found' && count(seconds) && count(metres)) return {outcome, seconds, metres};
+      return {outcome: routeMissings.find(reason => reason === outcome) ?? 'failed'};
     },
     async hide(page) {
       await send(`${mapPath}?page=${encodeURIComponent(page)}`, {method: 'DELETE'});

@@ -473,6 +473,33 @@ What the engine does with them:
 - **On cards.** A `next` card offers the quick actions of its record that
   the member may run there and then (see [Dashboard cards](#dashboard-cards)).
 
+### Journeys
+
+A quick action may say that the member travels to the record once it has
+run. On an iPhone, a `next` card that offers the action then opens the way
+there, with the route on the phone's own map
+([ADR 0041 §10](../adr/0041-field-service.md)):
+
+```toml
+[[objects.quick_actions]]
+name = "on_my_way"
+label = "On my way"
+presets = { status = "on_the_way" }
+journey = { address = "address", undo = "not_going" }
+```
+
+| Setting | Rule |
+| --- | --- |
+| `address` | One of the object's own address fields: where the member travels to. While it is empty, the card's `address_fallback` stands in for it, as it does on the card and its map. |
+| `undo` | Optional: another of the object's quick actions, which takes the journey back in one tap: it asks for no `fields` and prepares no `message`. It is offered only while the member may run it, and asked once. |
+
+The member is on the way for as long as the record holds every value the
+action set, so the action sets at least one. A member who cannot read the
+address field gets no journey, not even to the address that stands in for it. The app
+opens the way's screen where it can draw a map, open directions or open the
+message, with only what it can do. The plugin gets nothing back: no position, no
+route and no arrival time.
+
 ### Messages
 
 A quick action may prepare a text for the member to send from their own
