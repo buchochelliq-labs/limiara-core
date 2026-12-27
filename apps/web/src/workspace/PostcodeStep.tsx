@@ -15,7 +15,7 @@ const MANY = 8;
  * addresses without a street, whose house or place is then typed here
  * (`house`). None is picked for them, and it can be left empty.
  */
-export function PostcodeStep({id, title, subtitle, house, text, places, credit, theirs, onHouse, onText, onChange, onPick, onMore, onRetry}: {
+export function PostcodeStep({id, title, subtitle, house, text, places, credit, theirs, oldLine, onHouse, onText, onChange, onPick, onMore, onRetry}: {
   id: {house: string; status: string; text: string; title: string; row: string};
   title: string;
   subtitle: string;
@@ -26,6 +26,8 @@ export function PostcodeStep({id, title, subtitle, house, text, places, credit, 
   credit: ReactNode;
   /** The member changed the first line since, so the address stays theirs. */
   theirs: boolean;
+  /** What to say of a second line that may be another address's, if anything. */
+  oldLine: string | false;
   onHouse: (typed: string) => void;
   onText: (typed: string) => void;
   onChange: () => void;
@@ -53,7 +55,7 @@ export function PostcodeStep({id, title, subtitle, house, text, places, credit, 
       <Button type="button" variant="quiet" className="address-finder__change" aria-describedby={id.title} onClick={onChange}>{t('address_lookup.number.change')}</Button>
     </div>
     {house !== null && <TextField id={id.house} label={t('address_lookup.steps.house')} value={house} maxLength={MOST_NUMBER_CHARS} autoComplete="off" onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }} onChange={event => onHouse(event.target.value)} />}
-    <Status key="status" id={id.status} danger={failed} said={answered && total > 0 ? t('address_lookup.steps.count_postcodes', {total}) : ''}>{[theirs && t('address_lookup.find.kept'), status].filter(Boolean).join(' ')}</Status>
+    <Status key="status" id={id.status} danger={failed} said={answered && total > 0 ? t('address_lookup.steps.count_postcodes', {total}) : ''}>{[theirs && t('address_lookup.find.kept'), status, oldLine].filter(Boolean).join(' ')}</Status>
     {failed && <Button type="button" variant="secondary" onClick={onRetry}>{t('common.try_again')}</Button>}
     {shortens.current && <TextField id={id.text} label={t('address_lookup.steps.postcode')} placeholder={t('address_lookup.steps.shorten')} value={text} maxLength={20} autoComplete="off" onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }} onChange={event => onText(event.target.value)} />}
     <div className="address-finder__results">

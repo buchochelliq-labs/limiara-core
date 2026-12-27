@@ -6,7 +6,7 @@ import {
 } from './address';
 import {Button} from '../components/ui';
 import {useT, type MessageId} from '../i18n';
-import {AddressFinder} from '../workspace/AddressFinder';
+import {AddressFinder, type AreaLine} from '../workspace/AddressFinder';
 import type {FoundAddress} from '../workspace/addressLookup';
 import {withFoundAddress, type Since} from './foundAddress';
 
@@ -27,6 +27,8 @@ import {withFoundAddress, type Since} from './foundAddress';
  * chosen a country, and is kept with the first part they type. Whether they
  * chose one is kept by the input, or by its owner through `countryChosen`
  * and `onCountryChosen` when the input may be unmounted and shown again.
+ * `areaLine` and `onAreaLine` keep what the finder knows of the second line
+ * in the same way.
  * `position` false leaves the map position out; a position already in the
  * value stays.
  *
@@ -36,7 +38,7 @@ import {withFoundAddress, type Since} from './foundAddress';
  * member to check ({@link withFoundAddress}). `find` false leaves it
  * out, where the owner offers its own.
  */
-export function AddressInput({label, value, required = false, error, locale, defaultCountry, countryChosen: chosenByOwner, onCountryChosen, position = true, find = true, onChange}: {label: string; value: unknown; required?: boolean; error?: string; locale?: string; defaultCountry?: string; countryChosen?: boolean; onCountryChosen?: () => void; position?: boolean; find?: boolean; onChange: (draft: string[]) => void}) {
+export function AddressInput({label, value, required = false, error, locale, defaultCountry, countryChosen: chosenByOwner, onCountryChosen, areaLine, onAreaLine, position = true, find = true, onChange}: {label: string; value: unknown; required?: boolean; error?: string; locale?: string; defaultCountry?: string; countryChosen?: boolean; onCountryChosen?: () => void; areaLine?: AreaLine; onAreaLine?: (line: AreaLine) => void; position?: boolean; find?: boolean; onChange: (draft: string[]) => void}) {
   const id = useId();
   const t = useT();
   const [chosenHere, setChosenHere] = useState(false);
@@ -92,7 +94,7 @@ export function AddressInput({label, value, required = false, error, locale, def
   };
   return <fieldset ref={fields} className="object-address-input" aria-describedby={errorId} data-country={country || undefined}>
     <legend>{label}{required && <span aria-hidden="true"> *</span>}</legend>
-    {find && <AddressFinder address={value} onFound={fill} />}
+    {find && <AddressFinder address={value} onFound={fill} areaLine={areaLine} onAreaLine={onAreaLine} />}
     <div className="ui-field">
       <label className="ui-field__label" htmlFor={`${id}-country`}>{t(addressMessages.country)}</label>
       <select id={`${id}-country`} className={`${control} ui-field__select`} autoComplete="country" aria-invalid={invalid} aria-describedby={errorId} value={country} onChange={event => { setChosenHere(true); onCountryChosen?.(); emit(withTypedPart(value, 'country', event.target.value)); }}>

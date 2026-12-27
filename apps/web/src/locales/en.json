@@ -871,6 +871,7 @@
   "address_lookup.find.none": "No suggestions yet. Keep typing, or type the address in yourself.",
   "address_lookup.find.filled": "Filled in from {provider}. Check it before you go on.",
   "address_lookup.find.kept": "You changed the first address line, so the address stays as you typed it.",
+  "address_lookup.find.second_line": "The second line still says “{text}”. Check it.",
   "address_lookup.find.off": "Address suggestions are off for this workspace. Type the address in yourself.",
   "address_lookup.find.daily_limit": "Today’s address suggestions are used up. Type the address in yourself.",
   "address_lookup.find.failed": "{provider} could not be reached. Try again, or type the address in yourself.",

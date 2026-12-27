@@ -871,6 +871,7 @@
   "address_lookup.find.none": "Ainda sem sugestões. Continue a escrever ou introduza a morada manualmente.",
   "address_lookup.find.filled": "Preenchida a partir do {provider}. Confirme-a antes de continuar.",
   "address_lookup.find.kept": "Alterou a primeira linha da morada, por isso a morada fica como a escreveu.",
+  "address_lookup.find.second_line": "A segunda linha ainda diz “{text}”. Confirme-a.",
   "address_lookup.find.off": "As sugestões de moradas estão desativadas neste espaço de trabalho. Introduza a morada manualmente.",
   "address_lookup.find.daily_limit": "As sugestões de moradas de hoje esgotaram-se. Introduza a morada manualmente.",
   "address_lookup.find.failed": "Não foi possível contactar o {provider}. Tente novamente ou introduza a morada manualmente.",

@@ -973,12 +973,17 @@ and units, and the file does not.
   2026-12-27), since the municipality alone says little of where a house in the country is:
   "Casa da Eira", "Estoril", then the postcode and "Cascais".
   - It is the short name that the list shows, not the official or old one it was found by.
-  - A second line the member typed is never written over, and one they emptied stays empty.
+  - A second line the member typed is never written over, and one they emptied stays empty
+    until they pick another place.
   - It is left out where it has the name of the town, or of what is typed on the first line.
   - A postcode of another parish than the one picked leaves it out. Where no parish was
     picked, it is that of the postcode.
-  - Another address found in the same box takes it away. Once the form is closed it is a second
-    line like any other, and stays until the member changes it.
+  - Another address found takes it away. A guided create remembers which line is its own from
+    step to step and in its draft; a draft from before that opens as it did, and its line counts
+    as the member's.
+  - In a saved record, nothing tells our line from the member's, so it stays. When a found address
+    is in another town and the second line stays, in any country, the page says so and asks the
+    member to check it.
   - Directions send it between the house and the town, and leave it out when the address
     is too long for a maps app. The map position is looked up without it, as without
     any second line.

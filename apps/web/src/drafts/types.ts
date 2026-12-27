@@ -115,6 +115,8 @@ export type GuidedDraft = {
   names: Record<string, string>;
   /** Address fields whose country the member chose, by the wizard's field keys. */
   countries: string[];
+  /** What the address finder knows of the second line of an address (`AreaLine`), by step and field key; absent in older drafts. */
+  areas?: Record<string, {area: string; place: string; emptied: string}>;
 };
 
 /** What stays plain beside the payload, so expiry and clearing work without the key. */

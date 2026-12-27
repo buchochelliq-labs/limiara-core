@@ -23,6 +23,7 @@ import {useFormDraft, type Restored} from '../drafts/useFormDraft';
 import type {DraftDocument, DraftKey, DraftParent, StoredDraft} from '../drafts/types';
 import {editableFields, splitTextListDraft, TEXT_LIST_MAX_CHARS, TEXT_LIST_MAX_VALUES, textListDraft, toApiValue, toDraftValue, withoutUnkeptAddressParts, type DraftValue} from './formValues';
 import {AddressDisplay, AddressInput} from './AddressField';
+import type {AreaLine} from '../workspace/AddressFinder';
 import {GuidedCreateModal} from './GuidedCreate';
 import {useGuidedCreate} from './guidedContext';
 import {fieldIssueMessage, issueMessage} from './issues';
@@ -1105,7 +1106,7 @@ export function RecordForm({client, object, record, presets = {}, only, always, 
 }
 
 /** One field's input on a create or edit form, built from its metadata. */
-export function FieldControl({client, object, field, value, error, related = {}, preset, base, currentName, currentObject, address, onSet, onReference}: {client: ObjectsClient; object: ObjectDescription; field: ObjectField; value: Draft[string] | undefined; error?: string; related?: Record<string, string>; preset?: {value: string; label: string}; base?: ObjectRecord; currentName?: string; currentObject?: string; address?: {defaultCountry?: string; position?: boolean; find?: boolean; countryChosen?: boolean; onCountryChosen?: () => void}; onSet: (value: Draft[string]) => void; onReference: (value: string, name?: string, object?: string) => void}) {
+export function FieldControl({client, object, field, value, error, related = {}, preset, base, currentName, currentObject, address, onSet, onReference}: {client: ObjectsClient; object: ObjectDescription; field: ObjectField; value: Draft[string] | undefined; error?: string; related?: Record<string, string>; preset?: {value: string; label: string}; base?: ObjectRecord; currentName?: string; currentObject?: string; address?: {defaultCountry?: string; position?: boolean; find?: boolean; countryChosen?: boolean; onCountryChosen?: () => void; areaLine?: AreaLine; onAreaLine?: (line: AreaLine) => void}; onSet: (value: Draft[string]) => void; onReference: (value: string, name?: string, object?: string) => void}) {
   const t = useT();
   if (!canEditField(field)) return <TextField label={field.label} value={formatValue(field, toApiValue(field, value ?? ''), related)} readOnly description={t('issue.records.field_not_writable')} error={error} />;
   if (field.type === 'boolean') return <label className="object-checkbox"><input type="checkbox" checked={value === true} onChange={event => onSet(event.target.checked)} />{field.label}{error && <span className="ui-field__error">{error}</span>}</label>;
@@ -1126,7 +1127,7 @@ export function FieldControl({client, object, field, value, error, related = {},
     <textarea id={`field-${field.apiName}`} className="ui-field__control object-textarea" required={field.required} value={String(value ?? '')} aria-invalid={error ? true : undefined} onChange={event => onSet(event.target.value)} />
     {error && <span className="ui-field__error">{error}</span>}
   </div>;
-  if (field.type === 'address') return <AddressInput label={field.label} required={field.required} value={value} error={error} defaultCountry={address?.defaultCountry} countryChosen={address?.countryChosen} onCountryChosen={address?.onCountryChosen} position={address?.position} find={address?.find} onChange={next => onSet(next)} />;
+  if (field.type === 'address') return <AddressInput label={field.label} required={field.required} value={value} error={error} defaultCountry={address?.defaultCountry} countryChosen={address?.countryChosen} onCountryChosen={address?.onCountryChosen} areaLine={address?.areaLine} onAreaLine={address?.onAreaLine} position={address?.position} find={address?.find} onChange={next => onSet(next)} />;
   if (field.type === 'text_list') {
     const tags = splitTextListDraft(value ?? []);
     return <TagInput label={field.label} required={field.required} values={tags.values} text={tags.text} error={error} max={TEXT_LIST_MAX_VALUES} maxLength={TEXT_LIST_MAX_CHARS} description={t('objects.form.text_list', {max: TEXT_LIST_MAX_VALUES, length: TEXT_LIST_MAX_CHARS})} onChange={(next, text) => onSet(textListDraft(next, text))} />;
