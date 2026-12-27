@@ -190,6 +190,41 @@ async fn a_copy_from_an_older_app_gains_the_missing_migrations() {
     assert!(tables(&restored, tenant).await.contains(&"tags".to_owned()));
 }
 
+/// An opening that was cut short leaves an empty file, which holds nothing
+/// to lose: a restore goes on. Anything in the file or its log refuses it.
+#[tokio::test]
+async fn a_restore_goes_on_over_an_empty_file_only() {
+    let key = DatabaseKey::generate();
+    let (directory, backup, tenant) = exported(&[NOTES], &key).await;
+    for (file, log, restores) in [
+        (&b""[..], None, true),
+        (b"", Some(&b""[..]), true),
+        (b"", Some(b"x"), false),
+        (b"x", None, false),
+    ] {
+        let place = directory.path().join(Uuid::now_v7().to_string());
+        std::fs::create_dir(&place).expect("directory");
+        let (restored, _) = databases(&place, &[NOTES]);
+        let path = restored.path_for(tenant);
+        let mut wal = path.clone().into_os_string();
+        wal.push("-wal");
+        std::fs::write(&path, file).expect("file");
+        if let Some(log) = log {
+            std::fs::write(&wal, log).expect("log");
+        }
+        let ended = restored.import_copy(tenant, &backup, &key).await;
+        if restores {
+            ended.expect("restored");
+            assert!(tables(&restored, tenant).await.contains(&"notes".into()));
+        } else {
+            assert!(matches!(ended, Err(SqliteStoreError::Exists)), "{ended:?}");
+            assert_eq!(std::fs::read(&path).expect("file"), file);
+            assert_eq!(std::fs::read(&wal).ok().as_deref(), log);
+        }
+        restored.close_all().await;
+    }
+}
+
 #[tokio::test]
 async fn neither_overwrites_a_file() {
     let directory = tempfile::tempdir().expect("dir");

@@ -1856,6 +1856,9 @@ impl Controller {
         self.starting
             .begin(id)
             .map_err(|error| storage(error.to_string()))?;
+        // An opening left over from deleting this workspace must not destroy
+        // the key made here.
+        self.local_files.starting(id).await;
         if let Err(error) = self.services.local_keys.create(id).await {
             // Not cleared here: the key that is there may be in use.
             let _ = self.starting.end(id);
@@ -1976,8 +1979,8 @@ impl Controller {
         wiped
     }
 
-    /// Clears what is left of the workspace `id` before a sign-in to it is
-    /// stored: signing in starts from an empty replica (ADR 0029 §4). An
+    /// Clears what is left of the workspace `id`, and starts it empty, before
+    /// a sign-in to it is stored (ADR 0029 §4). An
     /// unfinished wipe is finished here, with the session it was for, so its
     /// mark never meets the new one.
     async fn clear_for_sign_in(
@@ -1991,6 +1994,8 @@ impl Controller {
             vault.delete().await.map_err(|error| error.to_string())?;
             self.wiping.end(id).map_err(|error| error.to_string())?;
         }
+        // Said outright: databases never bring back a workspace they wiped.
+        files.create(id).await.map_err(|error| error.to_string())?;
         Ok(())
     }
 
@@ -2132,6 +2137,7 @@ impl Controller {
         }
         if let Err(error) = self.services.vault.save(&stored).await {
             // A device the app cannot keep a token for is signed out again.
+            let _ = files.wipe(id).await;
             let _ = client.sign_out(&tokens.access_token, workspace).await;
             return Err(format!("The sign-in could not be saved: {error}."));
         }
@@ -5385,6 +5391,37 @@ mod tests {
         assert!(controller.active.lock().await.is_none());
         assert_eq!(files_of(directory.path(), workspace), Vec::<String>::new());
         assert!(!keys.holds(workspace), "the key was created again");
+    }
+
+    /// Whoever took the workspace's engine before it closed (a request from
+    /// the web view, the status) may ask it something once the files and
+    /// the key are gone: it gets an error, and neither comes back.
+    async fn nothing_kept_reopens(close: impl AsyncFnOnce(&Arc<Controller>)) {
+        let directory = tempfile::tempdir().expect("dir");
+        let workspace = Uuid::now_v7();
+        let (controller, keys) = offline(directory.path(), workspace).await;
+        let bridge = controller.bridge().expect("open");
+        close(&controller).await;
+        assert_eq!(controller.phase(), Phase::SignedOut);
+        assert_eq!(files_of(directory.path(), workspace), Vec::<String>::new());
+        assert!(bridge.host().engine().lease().await.is_err());
+        assert!(bridge.host().engine().workspace_settings().await.is_err());
+        assert_eq!(files_of(directory.path(), workspace), Vec::<String>::new());
+        assert!(!keys.holds(workspace), "the key was created again");
+    }
+
+    #[tokio::test]
+    async fn no_request_reopens_a_workspace_after_sign_out() {
+        nothing_kept_reopens(async |controller| controller.sign_out().await).await;
+    }
+
+    #[tokio::test]
+    async fn no_request_reopens_a_workspace_after_a_wipe() {
+        nothing_kept_reopens(async |controller| {
+            let generation = controller.generation.load(Ordering::SeqCst);
+            controller.wipe(generation).await;
+        })
+        .await;
     }
 
     #[tokio::test]

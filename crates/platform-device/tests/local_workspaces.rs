@@ -5791,6 +5791,65 @@ async fn a_restore_lists_an_unlisted_workspace_with_data_again() {
     phone.shut_down().await;
 }
 
+/// The phone's keys, whose first answer waits until the test lets it go.
+struct LateKeys {
+    keys: Arc<MemoryLocalKeys>,
+    asked: tokio::sync::Notify,
+    go: tokio::sync::Notify,
+}
+
+#[async_trait]
+impl DatabaseKeys for LateKeys {
+    async fn key(&self, tenant_id: Uuid) -> Result<DatabaseKey, KeyError> {
+        self.asked.notify_one();
+        self.go.notified().await;
+        let found = self.keys.existing(tenant_id).await?;
+        found.ok_or(KeyError::Unavailable)
+    }
+
+    async fn destroy(&self, tenant_id: Uuid) -> Result<(), KeyError> {
+        self.keys.destroy(tenant_id).await
+    }
+}
+
+/// An opening the keystore held up is given up once the workspace is
+/// deleted, and destroys its key. Not the one a restore made meanwhile.
+#[tokio::test]
+async fn an_opening_left_over_from_a_delete_leaves_a_restore_its_key() {
+    let (_exports, backup, recovery, id) = a_backup().await;
+    let phone = Phone::new();
+    let keys = Arc::new(LateKeys {
+        keys: phone.local_keys.clone(),
+        asked: tokio::sync::Notify::new(),
+        go: tokio::sync::Notify::new(),
+    });
+    let short = std::time::Duration::from_millis(50);
+    let left_over = Arc::new(
+        platform_storage::sqlite::SqliteTenantDatabases::new(
+            phone.directory.path().join("local"),
+            &[],
+        )
+        .with_keys(keys.clone())
+        .waiting_at_most(short, short),
+    );
+    let opening = {
+        let left_over = left_over.clone();
+        tokio::spawn(async move { left_over.create(id).await.map(|_| ()) })
+    };
+    keys.asked.notified().await;
+    left_over.wipe(id).await.expect("deleted");
+
+    // As far as the key, before the backup is read.
+    phone
+        .ended_at("after the key", async |controller| {
+            controller.restore_backup(&backup, Some(&recovery)).await
+        })
+        .await;
+    keys.go.notify_one();
+    assert!(opening.await.expect("task").is_err());
+    assert!(phone.local_keys.holds(id), "the new key was destroyed");
+}
+
 /// What an earlier version was ended in the middle of writing: the file
 /// under the workspace's key, with the journal of the open transaction.
 async fn half_restored(phone: &Phone, id: Uuid) {
