@@ -71,8 +71,8 @@ type Filling = {step: 'street' | 'number'; position: number};
 /** An address that only lacks its postcode, of which the list has several; `house` when it has no street. */
 type Undecided = {under: string; address: FoundAddress; subtitle: string; house: boolean};
 
-/** How many of a street's numbers are shown before the member asks for more: any can be typed. */
-const FEW_NUMBERS = 8;
+/** How many numbers, and streets where an address may have none, are shown before the member asks for more: the other ways on stay in sight. */
+const FEW_ROWS = 8;
 
 /**
  * Finds an address with the provider the shell names, beside the fields the member can
@@ -154,11 +154,11 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
   // The town the maps named, where the list has several of its name or could not be read to its end; and the postcode the member looked for, whose street is still to be picked.
   const [several, setSeveral] = useState<{place: string; all: boolean} | null>(null);
   const [carried, setCarried] = useState('');
-  // An address whose postcode the member is picking, and what shortens those; and whether all of a street's numbers are shown.
+  // An address whose postcode the member is picking, and what shortens those; and whether all of a step's rows are shown.
   const [undecided, setUndecided] = useState<Undecided | null>(null);
   const [house, setHouse] = useState('');
   const [code, setCode] = useState('');
-  const [allNumbers, setAllNumbers] = useState(false);
+  const [allRows, setAllRows] = useState(false);
   const [saved, setSaved] = useState<SavedAddress[]>([]);
   const [problem, setProblem] = useState<AddressLookupProblem | null>(null);
   const [filling, setFilling] = useState<Filling | null>(null);
@@ -258,7 +258,7 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
     const now = document.activeElement;
     if (now && now !== document.body && !section.current?.contains(now)) return;
     document.getElementById(target)?.focus();
-  }, [street, undecided, filled, trail, asked, places.rows.length, places.failed]);
+  }, [street, undecided, filled, trail, asked, allRows, places.rows.length, places.failed]);
 
   const rowLine = useRowLine(!crumb, lists?.parishes === true);
   if (!context || !client || !lookup || (!on && !lists)) return null;
@@ -301,11 +301,12 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
     setFilled(null);
     focusNext.current = numberId;
     setTypedNumber('');
-    setAllNumbers(false);
+    setAllRows(false);
     setStreet(picked);
   };
   /** Goes to a step of the list: the one the last of `next` leads to, or the search box. */
   const step = (next: Crumb[], text = '') => {
+    setAllRows(false);
     pending.current?.abort();
     setFilling(null);
     if (!stopped) setProblem(null);
@@ -409,6 +410,7 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
     if (!stopped) setProblem(null);
     focusNext.current = crumb ? trailId : inputId;
     setStreet(null);
+    setAllRows(false);
     setTypedNumber('');
     numbers.clear();
   };
@@ -522,7 +524,7 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
     const settleTyped = (said: string) => settle(atDoor(said), onlyCode, severalCodes ? numbersOf : undefined);
     const hasDigit = /^\p{Nd}/u.test(door.number);
     const notListed = numbersOf !== undefined && number !== '' && !isListed && (places.answered || places.failed);
-    const shownNumbers = allNumbers ? places.rows : places.rows.slice(0, FEW_NUMBERS);
+    const shownNumbers = allRows ? places.rows : places.rows.slice(0, FEW_ROWS);
     const listStatus = places.failed ? t('address_lookup.steps.failed')
       : places.searching && places.rows.length === 0 ? t('address_lookup.steps.loading')
         : notListed && hasDigit ? t('address_lookup.steps.number_not_listed', {number: door.number})
@@ -577,7 +579,7 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
         </ul>
         {credit}
       </div>}
-      {numbersOf !== undefined && places.answered && shownNumbers.length > 0 && shownNumbers.length < places.total && <Button type="button" variant="secondary" loading={places.searching} onClick={() => { focusNext.current = `${id}-row-${shownNumbers.length}`; if (shownNumbers.length < places.rows.length) setAllNumbers(true); else void places.more(); }}>{t('address_lookup.steps.more', {shown: shownNumbers.length, total: places.total})}</Button>}
+      {numbersOf !== undefined && places.answered && shownNumbers.length > 0 && shownNumbers.length < places.total && <Button type="button" variant="secondary" loading={places.searching} onClick={() => { focusNext.current = `${id}-row-${shownNumbers.length}`; if (shownNumbers.length < places.rows.length) setAllRows(true); else void places.more(); }}>{t('address_lookup.steps.more', {shown: shownNumbers.length, total: places.total})}</Button>}
       {list('number', offered)}
       <div className="address-finder__other">
         {asTyped && (numbersOf === undefined || ownPostcode) && <Button type="button" variant="secondary" disabled={filling !== null} onClick={() => close(refine(numbered(street, number)) ? ownPostcode ? 'maps' : twice ? 'twice' : 'typed' : 'kept')}>{t('address_lookup.number.as_typed', {number})}</Button>}
@@ -611,6 +613,7 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
   const parishes = lists?.parishes === true;
   const stepLabel = (step: Crumb['step'], place: string) => t(step === 'street' ? 'address_lookup.steps.street' : parishes ? 'address_lookup.steps.parish' : 'address_lookup.steps.area', {place});
   const mayLackStreet = crumb?.step === 'street' && lists?.steps.includes('postcode') === true;
+  const shownRows = mayLackStreet && !allRows ? places.rows.slice(0, FEW_ROWS) : places.rows;
   const inArea = crumb?.step === 'street' && firstCrumb?.step !== 'street' && !crumb.whole;
   const searchMaps = () => { focusNext.current = filledId; setAsked(wanted); };
   return <section ref={section} className="address-finder" aria-label={t('address_lookup.find.label')}>
@@ -641,14 +644,14 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
     {suggesting ? list('street', streets.found) : listed && lists && (places.rows.length > 0 || offersMaps) && <div className="address-finder__results">
       <ul className="address-finder__list" aria-label={crumb ? stepLabel(crumb.step, crumb.name) : t('address_lookup.steps.town')}>
         {crumb?.step === 'area' && wanted === '' && places.rows.length > 0 && <li><Choice title={t('address_lookup.steps.all_of', {place: crumb.name})} subtitle={t(parishes ? 'address_lookup.steps.unsure_parish' : 'address_lookup.steps.unsure')} leads disabled={filling !== null} onClick={() => wholeTown()} /></li>}
-        {places.rows.map((row, position) => <li key={`${position}:${row.leads?.id ?? row.title}`}>
+        {shownRows.map((row, position) => <li key={`${position}:${row.leads?.id ?? row.title}`}>
           <Choice id={`${id}-row-${position}`} title={rowName(row)} subtitle={rowLine(row)} leads disabled={filling !== null} onClick={() => pick(row)} />
         </li>)}
         {offersMaps && <li><Choice title={t(crumb ? 'address_lookup.steps.maps_in' : 'address_lookup.steps.maps', {text: wanted, place: whichTown})} subtitle={t('address_lookup.steps.maps_sent', {provider})} disabled={filling !== null} onClick={searchMaps} /></li>}
       </ul>
       {places.rows.length > 0 && credit}
     </div>}
-    {listed && places.answered && places.rows.length > 0 && places.rows.length < places.total && <Button type="button" variant="secondary" loading={places.searching} onClick={() => { focusNext.current = `${id}-row-${places.rows.length}`; void places.more(); }}>{t('address_lookup.steps.more', {shown: places.rows.length, total: places.total})}</Button>}
+    {listed && places.answered && shownRows.length > 0 && shownRows.length < places.total && <Button type="button" variant="secondary" loading={places.searching} onClick={() => { focusNext.current = `${id}-row-${shownRows.length}`; if (shownRows.length < places.rows.length) setAllRows(true); else void places.more(); }}>{t('address_lookup.steps.more', {shown: shownRows.length, total: places.total})}</Button>}
     {crumb && listed && firstCrumb && (inArea || mayLackStreet || (crumb.step === 'area' && none)) && <div className="address-finder__other">
       {(inArea || crumb.step === 'area') && <Button type="button" variant="quiet" disabled={filling !== null} onClick={() => wholeTown(filter)}>{t('address_lookup.steps.not_here', {place: firstCrumb.name})}</Button>}
       {mayLackStreet && <Button type="button" variant="quiet" disabled={filling !== null} onClick={withoutStreet}>{t('address_lookup.steps.no_street')}</Button>}

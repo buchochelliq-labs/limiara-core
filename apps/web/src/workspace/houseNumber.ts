@@ -40,15 +40,19 @@ export function onlyPostcode({listed}: PickedStreet): string {
  */
 export function askedPlace({place, listed}: PickedStreet): FoundPlace {
   if (!listed) return place;
-  const district = listed.shared ? listed.district : '';
+  // Those of a street with several may begin in more than one way.
+  const district = listed.shared && (listed.postcodes ?? []).every(code => beginsWith(code, listed.district)) ? listed.district : '';
   return {...place, locality: [`${place.locality} ${district}`.trim(), place.region].filter(Boolean).join(', ')};
 }
+
+/** Whether a postcode is of the district that is the first part of it: "OP1" of "OP1 4NZ", not of "OP11 4NZ". */
+const beginsWith = (postcode: string, district: string) => postcode.toUpperCase().startsWith(district) && !/^[\p{L}\p{N}]/u.test(postcode.slice(district.length));
 
 /** Whether a postcode may be of a listed street: it is one of those the list has for it, or begins as the list says. */
 export function isInDistrict(postcode: string, {listed}: PickedStreet): boolean {
   if (listed?.postcodes) return listed.postcodes.some(code => sameText(code, postcode));
   const district = listed?.district ?? '';
-  return postcode !== '' && (district === '' || postcode.toUpperCase().startsWith(`${district} `));
+  return postcode !== '' && (district === '' || beginsWith(postcode, district));
 }
 
 /** Whether a postcode the maps found may be of a number on a listed street: they name that number and street, it is where the list has it, and no other street there has the name. */

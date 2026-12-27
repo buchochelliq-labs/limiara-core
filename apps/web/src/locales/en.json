@@ -931,7 +931,7 @@
   "address_lookup.steps.count_numbers": "{total, plural, one {# number to choose from.} other {# numbers to choose from.}}",
   "address_lookup.steps.type_number": "Not in the list? Type the number anyway. The list has mostly homes.",
   "address_lookup.steps.no_numbers": "The list has no numbers for this street. Type the number.",
-  "address_lookup.steps.number_not_listed": "Number {number} is not in the list. Check it with the customer.",
+  "address_lookup.steps.number_not_listed": "{number} is not in the list. Check the number with the customer.",
   "address_lookup.steps.use_number": "Use number {number}",
   "address_lookup.steps.several_postcodes": "More than one postcode",
   "address_lookup.steps.to_postcode": "Choose its postcode next",

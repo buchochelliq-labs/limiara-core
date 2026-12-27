@@ -4,7 +4,7 @@ import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it} from 'vitest';
 import {AddressFinder, AddressLookupContext} from '../workspace/AddressFinder';
 import {AddressLookupError, createAddressLookupClient, placeRowsFrom, type AddressLookupState, type AddressSuggestion, type FoundAddress, type FoundPlace, type ListedPlace, type PlaceQuestion, type PlaceRow, type PlaceRows} from '../workspace/addressLookup';
-import {isListedPostcode, listedStreet, onlyPostcode} from '../workspace/houseNumber';
+import {askedPlace, isInDistrict, isListedPostcode, listedStreet, onlyPostcode} from '../workspace/houseNumber';
 import {withFoundAddress} from './foundAddress';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
@@ -143,7 +143,7 @@ describe('a list that has numbers and postcodes', () => {
     await toStreet('Rua Castelo');
     await type(NUMBER, '4');
     await wait(250);
-    expect(status()).toContain('Number 4 is not in the list. Check it with the customer.');
+    expect(status()).toContain('4 is not in the list. Check the number with the customer.');
     expect(rows()).toEqual(['Use number 4Rua Castelo 4, 1000-003 Oldport']);
     await click('Use number 4Rua Castelo 4, 1000-003 Oldport');
     expect(filled.at(-1)).toEqual({line1: 'Rua Castelo 4', postcode: '1000-003', locality: 'Oldport', region: 'Shire', country: 'PT'});
@@ -217,6 +217,9 @@ describe('a list that has numbers and postcodes', () => {
     // One word is not a street's name: nothing is passed over in it.
     const e = listedStreet(listed({street: 'Rua E', postcodes: mill}), 'id');
     expect(isListedPostcode({...answer, street: 'Rua'}, e, '4')).toBe(false);
+    // What stands after the beginning of a postcode is not always a space.
+    const begins = listedStreet({...listed({street: 'Rua E', district: '1000'}), postcodes: undefined});
+    expect([isInDistrict('1000-002', begins), isInDistrict('10001-02', begins)]).toEqual([true, false]);
     // A list without numbers compares as before.
     const plainStreet = listedStreet({...listed({street: 'Rua São Bento', district: '1000'}), area: undefined});
     expect(isListedPostcode(answer, plainStreet, '4')).toBe(false);
@@ -232,6 +235,29 @@ describe('a list that has numbers and postcodes', () => {
     expect(filled.at(-1)).toMatchObject({line1: 'Rua Nova 9', postcode: ''});
     const one = listed({street: 'Rua Nova', postcodes: ['1000-004']});
     expect([onlyPostcode(listedStreet(one, 'id')), onlyPostcode(listedStreet({...one, twice: true}, 'id')), onlyPostcode(listedStreet({...one, shared: true}, 'id'))]).toEqual(['1000-004', '', '']);
+  });
+
+  it('shows a few streets first, so that “no street” is in sight', async () => {
+    list = question => question.step !== 'street' ? fromLists(question) : (() => {
+      const all = Array.from({length: 60}, (_, n) => road(`Rua ${n}`, ['1000-001'])).filter(row => row.title.includes(question.text));
+      return {rows: all.slice(question.skip, question.skip + 50), total: all.length};
+    })();
+    await toBeach();
+    expect(rows()).toHaveLength(8);
+    expect(button('The address has no street')).toBeTruthy();
+    await click('Show more (8 of 60)');
+    expect(document.activeElement?.textContent).toContain('Rua 8');
+    expect(rows()).toHaveLength(50);
+    await click('Show more (50 of 60)');
+    expect(rows()).toHaveLength(60);
+    await click('Oldport');
+    await click('North End');
+    expect(rows()).toHaveLength(8);
+  });
+
+  it('tells the maps what a street’s postcodes begin with only when they all do', () => {
+    const street = (postcodes: string[]) => askedPlace(listedStreet(listed({street: 'Rua Nova', region: '', district: '1000', shared: true, postcodes}), 'id')).locality;
+    expect([street(['1000-001', '1000-002']), street(['1000-001', '1250-002'])]).toEqual(['Oldport 1000', 'Oldport']);
   });
 
   it('takes an address without a street, with a postcode of the place', async () => {
