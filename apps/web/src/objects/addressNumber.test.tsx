@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import {act} from 'react';
+import {act, useState} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {AddressFinder, AddressLookupContext} from '../workspace/AddressFinder';
@@ -7,6 +7,7 @@ import {AddressLookupError, notAvailable, readAddressLookupState, type AddressLo
 import {SavedAddressesContext, type FindSavedAddresses} from '../workspace/savedAddresses';
 import {AddressInput} from './AddressField';
 import {createFixtureObjectsClient, ObjectsApiError, type ObjectDescription, type ObjectsClient} from './api';
+import {withFoundAddress} from './foundAddress';
 import {savedAddressesFrom} from './savedAddresses';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
@@ -46,8 +47,14 @@ const button = (name: string) => [...container.querySelectorAll('button')].find(
 const click = async (name: string) => { const found = button(name); if (!found) throw new Error(`no button ${name} in ${text()}`); await act(async () => { found.focus(); found.click(); }); };
 const rows = () => [...container.querySelectorAll('.address-finder__suggestion')].map(item => item.textContent);
 
+/** The finder over a draft of its own, as a form holds one. */
+function Box() {
+  const [draft, setDraft] = useState<unknown>();
+  return <AddressFinder address={draft} onFound={(address, since) => { filled.push(address); setDraft(withFoundAddress(draft, address, since)); }} />;
+}
+
 async function show(saved: FindSavedAddresses | null = null) {
-  await act(async () => { root.render(<AddressLookupContext.Provider value={{client}}><SavedAddressesContext.Provider value={saved}><AddressFinder onFound={address => filled.push(address)} /><input id="elsewhere" /></SavedAddressesContext.Provider></AddressLookupContext.Provider>); });
+  await act(async () => { root.render(<AddressLookupContext.Provider value={{client}}><SavedAddressesContext.Provider value={saved}><Box /><input id="elsewhere" /></SavedAddressesContext.Provider></AddressLookupContext.Provider>); });
   await wait(0);
 }
 async function pickStreet() {

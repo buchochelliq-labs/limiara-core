@@ -12,7 +12,7 @@ const MOST_SEARCH_CHARS = 200;
 
 /** Whether an address is on `street` in `locality`: its first line names that street, and the towns are the same. */
 function isOn(address: AddressValue, street: string, locality: string): boolean {
-  return isOnStreet(address.line1 ?? '', street)
+  return isOnStreet(address.line1 ?? '', street, address.country ?? '')
     && words(address.locality ?? '').join(' ') === words(locality).join(' ');
 }
 

@@ -47,7 +47,7 @@ export function streetQuery({street, locality}: FoundPlace): string {
 /**
  * A house number with what the member typed after it, apart where the two
  * can be told apart: "73 2.º Dto" is number 73, floor 2.º, flat Dto. What
- * cannot be is the number as typed.
+ * cannot be is the number as typed, without a "n.º" before it.
  */
 export type Door = {number: string; floor: string; unit: string};
 
@@ -55,13 +55,18 @@ const HOUSE = String.raw`\p{Nd}+(?:\s?-?\s?\p{L})?(?:\s?[-/]\s?\p{Nd}+)?`;
 const FLOOR = String.raw`\p{Nd}{1,3}\s?\.?\s?[ºª°](?:\s?andar)?|\p{Nd}{1,3}\s?andar|\p{Nd}{1,3}(?:st|nd|rd|th)\s?floor|r/?c|cave`;
 const SIDE = String.raw`(?:dto|dta|direito|direita|esq|esquerdo|esquerda|fte|frente)\.?`;
 const FLAT = String.raw`(?:flat|apt|apartment|unit|suite|loja|fração|fracção)\.?\s\S+`;
+/** "n.º", "nº" or "no." before a number. */
+const NUMBER_WORD = /^(?:n\.?\s?[ºª°]\.?|no\.?|n\.)\s*(?=\p{Nd})/iu;
 const doors = [
-  new RegExp(String.raw`^(?<number>${HOUSE})[\s,]+(?<floor>${FLOOR})(?:[\s,]+(?<unit>.+))?$`, 'iu'),
+  // What follows "2.º" may touch it: "2.ºDto".
+  new RegExp(String.raw`^(?<number>${HOUSE})[\s,]+(?<floor>${FLOOR})(?:(?:[\s,-]+|(?<=[ºª°]))(?<unit>.+))?$`, 'iu'),
+  new RegExp(String.raw`^(?<number>${HOUSE})[\s,]+(?<floor>\p{Nd}{1,3})[\s,-]*(?<unit>${SIDE})$`, 'iu'),
   new RegExp(String.raw`^(?<number>${HOUSE})[\s,]+(?<unit>${SIDE}|${FLAT})$`, 'iu'),
   new RegExp(String.raw`^(?<unit>${FLAT})[\s,]+(?<number>${HOUSE})$`, 'iu'),
 ];
 
-export function doorOf(typed: string): Door {
+export function doorOf(said: string): Door {
+  const typed = said.replace(NUMBER_WORD, '');
   for (const door of doors) {
     const parts = door.exec(typed)?.groups;
     if (parts?.number) return {number: parts.number, floor: parts.floor ?? '', unit: (parts.unit ?? '').replace(/,$/, '')};
@@ -116,18 +121,24 @@ function placesOf(whole: readonly string[], part: readonly string[]): number[] {
   return whole.flatMap((_, start) => part.every((word, offset) => sameWord(whole[start + offset], word)) ? [start] : []);
 }
 
+/** Where a lone N, S, E or W beside a street's name belongs to that name: "73 N Main St" is not on Main St. */
+const COMPASS_COUNTRIES = ['US', 'CA'];
+const COMPASS = ['n', 's', 'e', 'w'];
+
 /** A word of a house number: it holds a digit, or says "number". */
-const numberish = (word: string) => /\p{Nd}/u.test(word) || ['n', 'no', 'nº', 'º', 'num', 'numero', 'lote', 'lt'].includes(word);
+const numberish = (word: string) => /\p{Nd}/u.test(word) || ['n', 'no', 'nº', 'º', 'num', 'numero', 'lote', 'lt', 'km'].includes(word);
 
 /**
  * What stands around `street` in a line such as "Rua Garrett 73, 2.º Esq",
  * or `null` when the line is of another street: one with more words, such
  * as "Rua Garrett Norte" or "Travessa da Rua Garrett", is another.
  */
-function aroundStreet(line: string, street: string): string[] | null {
+function aroundStreet(line: string, street: string, country: string): string[] | null {
+  const compass = (word: string | undefined) => word !== undefined && COMPASS_COUNTRIES.includes(country) && COMPASS.includes(word);
   const [said, wanted] = [tokens(line), words(street)];
   for (const at of placesOf(said, wanted)) {
     const [before, after] = [said[at - 1], said[at + wanted.length]];
+    if (compass(before) || compass(after)) continue;
     const starts = before === undefined || before === ',' || numberish(before) || (before.length === 1 && numberish(said[at - 2] ?? ''));
     if (starts && (after === undefined || after === ',' || numberish(after))) return [...said.slice(0, at), ...said.slice(at + wanted.length)].filter(word => word !== ',');
   }
@@ -135,8 +146,8 @@ function aroundStreet(line: string, street: string): string[] | null {
 }
 
 /** Whether an address line is on `street`. */
-export function isOnStreet(line: string, street: string): boolean {
-  return aroundStreet(line, street) !== null;
+export function isOnStreet(line: string, street: string, country = ''): boolean {
+  return aroundStreet(line, street, country) !== null;
 }
 
 /** A postcode, with a short region before it or a short province after it, beside a town's name. */
@@ -185,7 +196,7 @@ export function numberSuggestions(suggestions: readonly AddressSuggestion[], {pl
     const named = parts.filter((part, at) => at === 0 || !isTown(part, place.locality));
     const inTown = place.locality === '' || named.length < parts.length || suggestion.subtitle.split(',').some(part => isTown(part, place.locality));
     const line = named.join(',');
-    const rests = [place.street, title].map(street => aroundStreet(line, street)).filter(rest => rest !== null);
+    const rests = [place.street, title].map(street => aroundStreet(line, street, place.country)).filter(rest => rest !== null);
     const holds = (rest: string[]) => wanted.length === 0 ? /\p{Nd}/u.test(rest.join('')) : placesOf(rest, wanted).length > 0;
     const begins = (rest: string[]) => wanted.length > 0 && rest.join('').startsWith(wanted.join(''));
     if (inTown && rests.some(rest => wanted.length > 0 && rest.join(' ') === wanted.join(' '))) exact.push(suggestion);

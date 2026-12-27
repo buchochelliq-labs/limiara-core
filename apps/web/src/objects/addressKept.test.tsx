@@ -8,6 +8,8 @@ import {BrowserDraftDatabase} from '../drafts/browserStore';
 import {DraftsContext, type DraftRuntime} from '../drafts/runtime';
 import {AddressLookupContext} from '../workspace/AddressFinder';
 import type {AddressLookupState, AddressSuggestion, FoundPlace} from '../workspace/addressLookup';
+import {draftPart} from './address';
+import {AddressInput} from './AddressField';
 import {createFixtureObjectsClient, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient} from './api';
 import {guidedCreatesFromApi, type GuidedCreate} from './guided';
 import {GuidedCreateModal} from './GuidedCreate';
@@ -241,5 +243,139 @@ describe('the number refines the street without undoing what the member typed be
     found = () => ({...garrett, line1: 'Rua Augusta', street: 'Rua Augusta', postcode: '1100-048'});
     await click('Rua GarrettLisboa, Portugal');
     expect(await value()).toEqual({...street, line1: 'Rua Augusta', postcode: '1100-048'});
+  });
+});
+
+describe('what the member changes while the finder works is theirs', () => {
+  const next = () => sent.at(-1)?.['ex.places:address'];
+  const value = async () => { await click('Save'); return next(); };
+  /** Look-ups that wait until they are answered, and the numbers suggested. */
+  let pending: {text: string; signal?: AbortSignal; answer: (place: FoundPlace) => void}[];
+  const at73: FoundPlace = {...garrett, line1: 'Rua Garrett 73', number: '73', postcode: '1200-205'};
+  const slow = {client: {...lookup.client, place: (text: string, signal?: AbortSignal) => new Promise<FoundPlace>(resolve => { pending.push({text, signal, answer: resolve}); })}};
+  const answer = async (place: FoundPlace) => { await act(async () => pending.at(-1)?.answer(place)); await wait(); };
+  const open = async (node: React.ReactNode = <RecordForm client={objects()} object={site} onCancel={noop} onSaved={noop} />) => {
+    pending = [];
+    suggest = asked => /7/.test(asked) ? [{title: `Rua Garrett ${/7\d*/.exec(asked)?.[0]}`, subtitle: 'Lisboa, Portugal'}] : [{title: 'Rua Garrett', subtitle: 'Lisboa, Portugal'}];
+    await act(async () => root.render(<AddressLookupContext.Provider value={slow}>{node}</AddressLookupContext.Provider>));
+    await wait(); await wait();
+    await pickStreet();
+  };
+  const tap = async (number: string) => { await type('House number', number); await wait(250); await click(`Rua Garrett ${number}Lisboa, Portugal`); };
+
+  it.each([['73', '73 2.º Dto', {line1: 'Rua Garrett 73', floor: '2.º', unit: 'Dto'}], ['7', '73', {line1: 'Rua Garrett 73'}]])('keeps the number as it goes on being typed after %s is tapped', async (tapped, then, parts) => {
+    await open(); await answer(garrett);
+    await tap(tapped);
+    await type('House number', then);
+    expect(pending.at(-1)?.signal?.aborted).toBe(true);
+    await answer({...at73, line1: `Rua Garrett ${tapped}`, number: tapped});
+    expect(input('House number').value).toBe(then);
+    // Nothing is loading any more: the suggestions can be tapped again.
+    await wait(250);
+    expect(document.querySelectorAll('.address-finder button:disabled')).toHaveLength(0);
+    expect(await value()).toEqual({...typed, ...parts});
+  });
+
+  it('keeps a postcode and a flat typed in the form after the tap, and takes the rest', async () => {
+    await open(); await answer(garrett);
+    await tap('73');
+    await type('Postcode', '1200-999');
+    await type('Flat or unit', 'Loja');
+    await answer(at73);
+    expect(await value()).toEqual({...typed, postcode: '1200-999', unit: 'Loja'});
+  });
+
+  it('keeps the parts typed after a street is tapped, and replaces the others', async () => {
+    await open(<RecordForm client={objects()} object={site} record={record({'ex.places:address': old})} onCancel={noop} onSaved={noop} />);
+    await type('Floor', '5.º');
+    await answer(garrett);
+    expect(await value()).toEqual({...street, line2: 'Back gate', floor: '5.º'});
+  });
+
+  it('takes the address’s country over the one the form guessed, and not over one chosen after the tap', async () => {
+    const input = (key: string) => <AddressInput key={key} label="Address" value={drafts} defaultCountry="US" onChange={next => { drafts = next; void act(async () => root.render(<AddressLookupContext.Provider value={slow}>{input(key)}</AddressLookupContext.Provider>)); }} />;
+    let drafts: string[] = [];
+    await open(input('guessed'));
+    // The guess is kept with the first part typed.
+    await type('Floor', '2');
+    expect(draftPart(drafts, 'country')).toBe('US');
+    await answer(garrett);
+    expect([draftPart(drafts, 'country'), draftPart(drafts, 'floor')]).toEqual(['PT', '2']);
+    drafts = [];
+    await open(input('chosen'));
+    const country = document.querySelector('select') as HTMLSelectElement;
+    await act(async () => { country.value = 'ES'; country.dispatchEvent(new Event('change', {bubbles: true})); });
+    await answer(garrett);
+    expect(draftPart(drafts, 'country')).toBe('ES');
+  });
+
+  it('leaves the whole address alone once its first line is the member’s, and says so', async () => {
+    await open();
+    await type('Address line 1', 'Rua Augusta 5');
+    await answer(garrett);
+    // Not Rua Augusta with Rua Garrett's postcode.
+    expect(await value()).toEqual({line1: 'Rua Augusta 5'});
+    expect(text()).toContain('so the address stays as you typed it');
+    expect(text()).not.toContain('Filled in');
+  });
+
+  it('keeps a first line changed on the number’s step, whatever is typed or chosen there', async () => {
+    await open(); await answer(garrett);
+    await type('Address line 1', 'Rua Garrett, Loja Azul');
+    await type('House number', '73');
+    await wait(250);
+    expect(input('Address line 1').value).toBe('Rua Garrett, Loja Azul');
+    expect(text()).toContain('so the address stays as you typed it');
+    await click('There is no number');
+    expect(text()).toContain('so the address stays as you typed it');
+    expect(await value()).toEqual({...street, line1: 'Rua Garrett, Loja Azul'});
+  });
+
+  it('puts an address tapped in place of a first line changed before the tap', async () => {
+    await open(); await answer(garrett);
+    await type('Address line 1', 'Rua Garret 7');
+    await tap('73');
+    await answer(at73);
+    expect(await value()).toEqual({...typed, postcode: '1200-205'});
+  });
+
+  it('says that a street’s postcode may be another number’s, until there is a number', async () => {
+    const said = 'The postcode is the street’s, and may differ by house number.';
+    await open(); await answer(garrett);
+    expect(document.querySelector('.address-finder [role="status"]')?.textContent).toContain(said);
+    await type('House number', '73');
+    expect(text()).not.toContain(said);
+    await type('House number', '');
+    // Typed in the form instead.
+    await type('Address line 1', 'Rua Garrett 73');
+    expect(text()).toContain(said);
+    await click('There is no number');
+    expect(text()).toContain(said);
+  });
+
+  it('keeps the street and number when the answer has only a town', async () => {
+    await open(); await answer(garrett);
+    await tap('73');
+    await answer({...garrett, line1: '', street: '', number: '', postcode: '1200'});
+    expect(await value()).toEqual(typed);
+  });
+
+  it('takes an address of another town whole, without the old one’s postcode', async () => {
+    await open(); await answer(garrett);
+    await type('Postcode', '1200-999');
+    await tap('73');
+    await answer({...at73, locality: 'Peniche', region: '', postcode: ''});
+    expect(await value()).toEqual({line1: 'Rua Garrett 73', locality: 'Peniche', country: 'PT'});
+  });
+});
+
+describe('starting the place again', () => {
+  it.each(['Type in the address', 'Find an existing one instead'])('%s forgets the street picked', async name => {
+    // Somewhere to search, so that both are offered.
+    await show(guided(journey({kind: 'place', object: 'ex.places:site', objects: ['ex.places:site'], address_field: 'ex.places:address', can_create: true})));
+    await pickStreet();
+    await click(name);
+    expect(text()).not.toContain('House number');
+    expect(input('Find the address').value).toBe('');
   });
 });

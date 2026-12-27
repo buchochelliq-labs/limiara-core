@@ -8,7 +8,7 @@ import {Button} from '../components/ui';
 import {useT, type MessageId} from '../i18n';
 import {AddressFinder} from '../workspace/AddressFinder';
 import type {FoundAddress} from '../workspace/addressLookup';
-import {withFoundAddress, type SameStreet} from './foundAddress';
+import {withFoundAddress, type Since} from './foundAddress';
 
 /**
  * An address in a record form (ADR 0041): the country first, since it
@@ -55,8 +55,8 @@ export function AddressInput({label, value, required = false, error, locale, def
   const write = (name: Exclude<typeof ADDRESS_DRAFT_KEYS[number], 'country' | 'extra'>, text: string) =>
     emit(withTypedPart(fallback ? withDraftPart(value, 'country', fallback) : value, name, text));
   const format = addressFormat(country);
-  const fill = (found: FoundAddress, since?: SameStreet) => {
-    const next = withFoundAddress(value, found, since);
+  const fill = (found: FoundAddress, since?: Since) => {
+    const next = withFoundAddress(value, found, since, countryChosen);
     if (found.country && COUNTRY_CODES.includes(found.country)) {
       setChosenHere(true);
       onCountryChosen?.();
@@ -92,7 +92,7 @@ export function AddressInput({label, value, required = false, error, locale, def
   };
   return <fieldset ref={fields} className="object-address-input" aria-describedby={errorId} data-country={country || undefined}>
     <legend>{label}{required && <span aria-hidden="true"> *</span>}</legend>
-    {find && <AddressFinder onFound={fill} />}
+    {find && <AddressFinder address={value} onFound={fill} />}
     <div className="ui-field">
       <label className="ui-field__label" htmlFor={`${id}-country`}>{addressMessages.country}</label>
       <select id={`${id}-country`} className={`${control} ui-field__select`} autoComplete="country" aria-invalid={invalid} aria-describedby={errorId} value={country} onChange={event => { setChosenHere(true); onCountryChosen?.(); emit(withTypedPart(value, 'country', event.target.value)); }}>

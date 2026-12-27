@@ -3,7 +3,8 @@ import {Button, TextField} from '../components/ui';
 import {useT, type MessageId} from '../i18n';
 import {AddressLookupError, notAvailable, type AddressLookupClient, type AddressLookupProblem, type AddressLookupState, type AddressSuggestion, type FoundAddress} from './addressLookup';
 import {addressOf, doorOf, doorParts, houseNumber, lacksNumber, MOST_NUMBER_CHARS, numberQuery, numberSuggestions, streetQuery, withNumber, type PickedStreet} from './houseNumber';
-import type {SameStreet} from '../objects/foundAddress';
+import {draftPart} from '../objects/address';
+import {isTheirs, type Since} from '../objects/foundAddress';
 import {SavedAddressesContext, type SavedAddress} from './savedAddresses';
 import type {AddressLookupPlatform} from './settings';
 import {useSuggestions} from './useSuggestions';
@@ -42,11 +43,12 @@ export function placeQuery(suggestion: AddressSuggestion): string {
 const online = () => typeof navigator === 'undefined' || navigator.onLine !== false;
 
 /** Where the address that was filled in came from, for the line that says so. */
-type Filled = 'maps' | 'typed' | 'saved';
+type Filled = 'maps' | 'typed' | 'saved' | 'kept';
 const filledMessage: Record<Filled, MessageId> = {
   maps: 'address_lookup.find.filled',
   typed: 'address_lookup.number.filled',
   saved: 'address_lookup.saved.filled',
+  kept: 'address_lookup.find.kept',
 };
 
 /** What is being filled in: a suggestion by its place in the list. */
@@ -78,10 +80,15 @@ type Filling = {step: 'street' | 'number'; position: number};
  *   provider works without a connection. A street picked before that stays,
  *   with the number to use as typed.
  *
- * `onFound` is told of the street filled in before (`since`) when the new
- * address only refines it.
+ * `address` is the draft as it stands. The finder writes over a part only
+ * while it holds what the finder last put there, or what it held at the
+ * tap: `onFound` is told both (`since`), and applies them with
+ * `withFoundAddress`. Once the first line is the member's, the address
+ * stays as it is and the finder says so. While the draft holds the postcode
+ * the maps gave for the street alone, a line says that it may differ by
+ * number.
  */
-export function AddressFinder({onFound}: {onFound: (address: FoundAddress, since?: SameStreet) => void}) {
+export function AddressFinder({address: draft, onFound}: {address: unknown; onFound: (address: FoundAddress, since?: Since) => void}) {
   const context = useContext(AddressLookupContext);
   const findSaved = useContext(SavedAddressesContext);
   const t = useT();
@@ -97,8 +104,10 @@ export function AddressFinder({onFound}: {onFound: (address: FoundAddress, since
   const [problem, setProblem] = useState<AddressLookupProblem | null>(null);
   const [filling, setFilling] = useState<Filling | null>(null);
   const [filled, setFilled] = useState<Filled | null>(null);
-  // What was filled in for the street in hand, which its number refines.
-  const kept = useRef<FoundAddress | null>(null);
+  // What was filled in last for the street in hand, which its number refines; `null` when the member's own line was left alone.
+  const [last, setLast] = useState<FoundAddress | null>(null);
+  // The postcode of the street just filled in with no number.
+  const [streetPostcode, setStreetPostcode] = useState('');
   const pending = useRef<AbortController | null>(null);
   // Where focus goes once what the member used is gone from the page.
   const focusNext = useRef<string | null>(null);
@@ -106,6 +115,9 @@ export function AddressFinder({onFound}: {onFound: (address: FoundAddress, since
   // typed elsewhere in the step fills the address into what they typed.
   const found = useRef(onFound);
   found.current = onFound;
+  // Never undefined, which would say that nobody can have typed since.
+  const latest = useRef(draft ?? []);
+  latest.current = draft ?? [];
   const client = context?.client;
 
   const read = useCallback((signal?: AbortSignal) => {
@@ -166,19 +178,22 @@ export function AddressFinder({onFound}: {onFound: (address: FoundAddress, since
   if (!reachable && !street) return null;
   const provider = lookup.provider ?? '';
 
-  /** Fills in the street in hand, or its number, while the finder stays open. */
-  const refine = (address: FoundAddress) => {
-    found.current(address, kept.current ? {filled: kept.current, tapped: false} : undefined);
-    kept.current = address;
+  /** Hands an address over, unless the first line is the member's since; says whether it did. */
+  const hand = (address: FoundAddress, since: Since) => {
+    if (isTheirs(latest.current, 'line1', since)) return false;
+    found.current(address, since);
+    return true;
   };
-  /** Fills an address in and goes back to an empty search box. */
-  const fill = (address: FoundAddress, from: Filled, since?: 'typed' | 'tapped') => {
+  /** Fills in the number typed for the street in hand. */
+  const refine = (address: FoundAddress) => last !== null && hand(address, {filled: last});
+  /** Goes back to an empty search box, and says what was filled in. */
+  const close = (from: Filled, postcode = '') => {
     pending.current?.abort();
     setFilling(null);
-    found.current(address, since && kept.current ? {filled: kept.current, tapped: since === 'tapped'} : undefined);
-    kept.current = null;
+    setLast(null);
     focusNext.current = filledId;
     setFilled(from);
+    setStreetPostcode(postcode);
     setStreet(null);
     setTyped('');
     setTypedNumber('');
@@ -189,23 +204,26 @@ export function AddressFinder({onFound}: {onFound: (address: FoundAddress, since
     pending.current?.abort();
     const controller = new AbortController();
     pending.current = controller;
+    const held = latest.current;
+    const fill = (address: FoundAddress, from: Filled, filled?: FoundAddress | null) => close(hand(address, {held, ...(filled && {filled})}) ? from : 'kept');
     setFilling(at);
     setProblem(null);
     try {
       const place = await client.place(placeQuery(suggestion), controller.signal, suggestion.id);
       if (controller.signal.aborted) return;
       if (!place) { setProblem('failed'); return; }
-      if (at.step === 'number') {
+      if (at.step === 'number' && street) {
+        // The town alone says nothing of the street and number in hand.
+        if (!place.street) fill({...withNumber(street.place, number), line1: numberSuggestions([suggestion], street, door.number).exact.length > 0 ? withNumber(street.place, number).line1 : suggestion.title}, 'typed', last);
         // The number typed was suggested, but the address leaves it out; or another was, and only its line says which.
-        if (!lacksNumber(place)) fill({...addressOf(place), ...doorParts(door)}, 'maps', 'tapped');
-        else if (street && numberSuggestions([suggestion], street, door.number).exact.length > 0) fill(withNumber(place, number), 'typed', 'tapped');
-        else fill({...addressOf(place), line1: suggestion.title, postcode: '', ...doorParts(door)}, 'maps', 'tapped');
+        else if (!lacksNumber(place)) fill({...addressOf(place), ...doorParts(door)}, 'maps', last);
+        else if (numberSuggestions([suggestion], street, door.number).exact.length > 0) fill(withNumber(place, number), 'typed', last);
+        else fill({...addressOf(place), line1: suggestion.title, postcode: '', ...doorParts(door)}, 'maps', last);
         return;
       }
       if (!lacksNumber(place)) { fill(addressOf(place), 'maps'); return; }
       // The street is filled in at once, for its number to refine.
-      kept.current = null;
-      refine(addressOf(place));
+      setLast(hand(addressOf(place), {held}) ? addressOf(place) : null);
       setFilled(null);
       focusNext.current = numberId;
       setTypedNumber('');
@@ -230,6 +248,8 @@ export function AddressFinder({onFound}: {onFound: (address: FoundAddress, since
   const retype = () => { setFilled(null); if (!stopped) setProblem(null); };
 
   const shownProblem = problem && problem !== 'too_fast' && problem !== 'text_invalid' ? problemMessage[problem] : null;
+  // Said while the draft still holds it: a number may be added in the first line too.
+  const ofStreet = (postcode: string) => postcode !== '' && draftPart(draft, 'postcode') === postcode && t('address_lookup.number.street_postcode');
   const failed = problem === 'failed' || problem === 'unavailable';
   const list = (step: Filling['step'], suggestions: AddressSuggestion[]) => suggestions.length > 0 && <div className="address-finder__results">
     <ul className="address-finder__list" aria-label={t.accessibleName('address_lookup.find.suggestions', {provider})}>
@@ -253,6 +273,7 @@ export function AddressFinder({onFound}: {onFound: (address: FoundAddress, since
       : !reachable ? t('address_lookup.number.offline')
         : searching ? t('address_lookup.find.searching')
           : number !== '' && numbers.answered && here === 0 ? t(unknown, {provider, number: door.number}) : '';
+    const theirs = last === null || isTheirs(draft, 'line1', {filled: last});
     const settled = number !== '' && (unasked || numbers.answered);
     const only = numbers.answered && exact.length === 1 ? exact[0] : undefined;
     return <section ref={section} className="address-finder" aria-label={t('address_lookup.find.label')}>
@@ -279,21 +300,27 @@ export function AddressFinder({onFound}: {onFound: (address: FoundAddress, since
         onChange={event => {
           const next = houseNumber(event.target.value);
           setTypedNumber(event.target.value);
-          if (next !== number) refine(next === '' ? addressOf(street.place) : withNumber(street.place, next));
+          if (next !== number) {
+            // An address asked for under the old number is no longer wanted.
+            pending.current?.abort();
+            setFilling(null);
+            const address = next === '' ? addressOf(street.place) : withNumber(street.place, next);
+            if (refine(address)) setLast(address);
+          }
           retype();
         }}
       />
-      <Status key="status" danger={failed} count={numbers.answered ? offered.length : 0}>{[status, settled && t('address_lookup.number.filled')].filter(Boolean).join(' ')}</Status>
+      <Status key="status" danger={failed} count={numbers.answered ? offered.length : 0}>{[status, theirs ? t('address_lookup.find.kept') : settled && t('address_lookup.number.filled'), ofStreet(street.place.postcode)].filter(Boolean).join(' ')}</Status>
       {list('number', offered)}
       <div className="address-finder__other">
-        {asTyped && <Button type="button" variant="secondary" disabled={filling !== null} onClick={() => fill(withNumber(street.place, number), 'typed', 'typed')}>{t('address_lookup.number.as_typed', {number})}</Button>}
-        <Button type="button" variant="quiet" disabled={filling !== null} onClick={() => fill(addressOf(street.place), 'maps', 'typed')}>{t('address_lookup.number.no_number')}</Button>
+        {asTyped && <Button type="button" variant="secondary" disabled={filling !== null} onClick={() => close(refine(withNumber(street.place, number)) ? 'typed' : 'kept')}>{t('address_lookup.number.as_typed', {number})}</Button>}
+        <Button type="button" variant="quiet" disabled={filling !== null} onClick={() => close(refine(addressOf(street.place)) ? 'maps' : 'kept', street.place.postcode)}>{t('address_lookup.number.no_number')}</Button>
       </div>
       {saved.length > 0 && <div className="address-finder__saved">
         <p id={`${id}-saved`} className="address-finder__heading">{t('address_lookup.saved.title')}</p>
         <div className="address-finder__results">
           <ul className="address-finder__list" aria-labelledby={`${id}-saved`}>
-            {saved.map(entry => <li key={entry.text}><Choice title={entry.text} subtitle={entry.record} disabled={filling !== null} onClick={() => fill(entry.address, 'saved')} /></li>)}
+            {saved.map(entry => <li key={entry.text}><Choice title={entry.text} subtitle={entry.record} disabled={filling !== null} onClick={() => { found.current(entry.address); close('saved'); }} /></li>)}
           </ul>
         </div>
       </div>}
@@ -314,7 +341,7 @@ export function AddressFinder({onFound}: {onFound: (address: FoundAddress, since
       onChange={event => { setTyped(event.target.value); retype(); }}
     />
     <Status key="status" id={filledId} danger={failed} count={streets.answered ? streets.found.length : 0}>{shownProblem ? t(shownProblem, {provider})
-      : filled ? t(filledMessage[filled], {provider})
+      : filled ? [t(filledMessage[filled], {provider}), ofStreet(streetPostcode)].filter(Boolean).join(' ')
         : streets.searching && streets.found.length === 0 ? t('address_lookup.find.searching')
           : none ? t('address_lookup.find.none') : ''}</Status>
     {list('street', streets.found)}

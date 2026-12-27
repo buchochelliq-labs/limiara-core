@@ -37,6 +37,8 @@ describe('a number with its floor and flat', () => {
   it.each([
     ['73 2.º Dto', '73', '2.º', 'Dto'], ['73, 2º esq.', '73', '2º', 'esq.'], ['12A 3.º', '12A', '3.º', ''], ['12-A r/c Esq', '12-A', 'r/c', 'Esq'],
     ['73 1 andar B', '73', '1 andar', 'B'], ['73 Dto', '73', '', 'Dto'], ['10 flat 3', '10', '', 'flat 3'], ['Flat 3, 10', '10', '', 'Flat 3'], ['10 2nd floor', '10', '2nd floor', ''],
+    ['73 2.ºDto', '73', '2.º', 'Dto'], ['73 3º-D', '73', '3º', 'D'], ['73 2 Dto', '73', '2', 'Dto'], ['73, 2Esq.', '73', '2', 'Esq.'],
+    ['n.º 73', '73', '', ''], ['nº73 2.º Dto', '73', '2.º', 'Dto'], ['No. 10', '10', '', ''], ['no. 12A', '12A', '', ''],
   ])('tells %s apart', (typed, number, floor, unit) => expect(doorOf(typed)).toEqual({number, floor, unit}));
 
   it.each(['73', '12A', '12 A', '73-75', '73 2', 'Lote 5', '5 bis', '1.º'])('leaves %s as it is', typed => expect(doorOf(typed)).toEqual({number: typed, floor: '', unit: ''}));
@@ -51,12 +53,28 @@ describe('whether a line is on a street', () => {
   it.each([
     ['Rua Garrett 5', 'Rua Garrett'], ['R. Garrett, 5', 'Rua Garrett'], ['RUA GARRÉTT n.º 5', 'Rua Garrett'], ['Rua Garrett nº 5', 'Rua Garrett'], ['Rua Garrett', 'R. Garrett'],
     ['10a Downing Street', 'Downing St'], ['Edifício Aurora, Rua Garrett 5', 'Rua Garrett'], ['Av. 5 de Outubro 12', 'Avenida 5 de Outubro'], ['Rua A 5', 'Rua A'],
+    ['Estrada Nacional 10 km 5', 'Estrada Nacional 10'],
   ])('%s is on %s', (line, street) => expect(isOnStreet(line, street)).toBe(true));
 
   it.each([
     ['Rua de Almeida Garrett 5', 'Rua Garrett'], ['Rua Augusta 9', 'Rua A'], ['Rua Garrett Norte 5', 'Rua Garrett'], ['Travessa da Rua Garrett 5', 'Rua Garrett'],
     ['Rua Garretts 5', 'Rua Garrett'], ['Garrett Rua 5', 'Rua Garrett'], ['Rua João I 5', 'Rua João'], ['', 'Rua Garrett'], ['Rua Garrett 5', ''],
   ])('%s is not on %s', (line, street) => expect(isOnStreet(line, street)).toBe(false));
+});
+
+describe('a compass letter in North America', () => {
+  const main: FoundPlace = {line1: 'Main St', street: 'Main St', number: '', postcode: '80202', locality: 'Denver', region: 'CO', country: 'US'};
+  const ask = (title: string, place = main) => numberSuggestions([{title, subtitle: `${place.locality}, United States`}], {place, title: place.street}, '73');
+  it.each(['73 N Main St', '73 e Main St', '73 Main St S'])('makes %s another street', title => {
+    expect(ask(title)).toMatchObject({exact: [], here: 0});
+    expect(isOnStreet(title, 'Main St', 'US')).toBe(false);
+  });
+  it('is still part of the street’s own name, and a letter elsewhere', () => {
+    expect(ask('73 N Main St', {...main, street: 'N Main St'}).exact).toHaveLength(1);
+    expect(isOnStreet('73 B Main St', 'Main St', 'US')).toBe(true);
+    expect(isOnStreet('73 E Downing St', 'Downing St', 'GB')).toBe(true);
+    expect(isOnStreet('Rua Garrett N 73', 'Rua Garrett', 'PT')).toBe(true);
+  });
 });
 
 describe('the suggestions for a number', () => {
