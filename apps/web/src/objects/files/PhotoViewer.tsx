@@ -58,7 +58,11 @@ export function PhotoViewer({files, place, photos, start, opener, home, label, b
 
   const caption = photo.caption ?? '';
   const text = typed?.id === photo.id ? typed.text : caption;
-  /** Saves the caption if it was changed, then goes on; if it is refused the member stays, and may leave without it. */
+  /**
+   * Saves the caption if it was changed, then goes on; if it is refused the
+   * member stays, and may leave without it. Nothing more can be typed until
+   * then: it would not be in what is saved, and would go with the screen.
+   */
   const leave = async (then: () => void) => {
     if (running.current) return;
     if (text.trim() !== caption) {
@@ -112,7 +116,7 @@ export function PhotoViewer({files, place, photos, start, opener, home, label, b
       </div>
       <div className="photo-viewer__about">
         {canEdit
-          ? <TextField label={t('files.photos.caption')} value={text} maxLength={FILE_TEXT_MAX} onChange={event => { setRefused(null); setTyped({id: photo.id, text: event.target.value}); }} />
+          ? <TextField label={t('files.photos.caption')} value={text} maxLength={FILE_TEXT_MAX} readOnly={busy} onChange={event => { setRefused(null); setTyped({id: photo.id, text: event.target.value}); }} />
           : caption && <p className="photo-viewer__caption">{caption}</p>}
         {refused && <Alert variant="danger" title={t(refused.what === 'caption' ? 'files.photos.caption_failed' : refused.why)}>
           {refused.what === 'caption' && <p>{t(refused.why)}</p>}
