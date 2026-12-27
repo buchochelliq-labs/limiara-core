@@ -10,7 +10,7 @@ A workspace on your phone stays on your phone, except when:
 
 | When you | What goes | To |
 | --- | --- | --- |
-| Type in **Find the address**, or tap a suggestion | What you typed, and the suggestion | Apple |
+| Type in **Find the address** or **House number**, or tap a suggestion | What you typed, with a country, or the suggestion you tapped. With a house number, the street and town you picked too | Apple |
 | Tap **Navigate** or **Directions** | The address or its map position | The maps app you chose |
 | Tap **Open in Maps** | The address or its map position | Apple Maps |
 | Ask for the route after **On my way** | Where your phone is, and the visit's address or its map position | Apple |
@@ -39,6 +39,19 @@ They are on from the start. To turn them off:
 2. Choose **Off** and tap **Save**.
 
 You can still type addresses yourself.
+
+The country lets Apple show addresses in your country first. It is the one of the
+time zone chosen for the workspace. If none is chosen, it is the **Region** in
+your iPhone's own settings. It never comes from where the phone is, its time
+zone, its network or its SIM. Limiara does not store your Region. A phone with no
+Region sends no country.
+
+If streets from other countries come first, go to **Settings**, then **Time
+zone**, and choose where you work.
+
+This works for twelve countries, Portugal among them. For any other, no country
+is sent. Addresses in the Azores, Madeira or the Canary Islands are found, but do
+not come first: type the town too.
 
 **Map positions** in the same place is off until you turn it on. The phone then
 sends the saved addresses of your visits, today's and later ones, to Apple, to

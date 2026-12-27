@@ -19,6 +19,7 @@
 //!   app's settings change;
 //! - reads the app's settings, which the Settings app shows from the
 //!   app's Settings bundle;
+//! - reads the country chosen as Region in the phone's settings;
 //! - writes the diagnostics the Settings app shows: counts and times,
 //!   never names, ids or anything from a workspace;
 //! - marks the app's actions with MetricKit signposts ([`signpost`],
@@ -751,6 +752,12 @@ mod ios {
         available: bool,
     }
 
+    #[derive(Deserialize)]
+    struct RegionAnswer {
+        #[serde(default)]
+        region: Option<String>,
+    }
+
     /// The plugin's handle. Calls block until the platform answers, so the
     /// app calls them from a thread of its own or a blocking task.
     pub struct System<R: Runtime>(pub(crate) tauri::plugin::PluginHandle<R>);
@@ -819,6 +826,16 @@ mod ios {
         pub fn preferences(&self) -> Result<Preferences, SystemError> {
             self.0
                 .run_mobile_plugin::<Preferences>("preferences", ())
+                .map_err(failed)
+        }
+
+        /// The country chosen as Region in the phone's settings, as iOS
+        /// names it, unchecked; `None` when none is. Not where the phone
+        /// is, nor its language.
+        pub fn region(&self) -> Result<Option<String>, SystemError> {
+            self.0
+                .run_mobile_plugin::<RegionAnswer>("region", ())
+                .map(|answer| answer.region)
                 .map_err(failed)
         }
 

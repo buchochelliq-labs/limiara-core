@@ -19,8 +19,8 @@ pub const NAME: &str = "device-places";
 /// the next one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trouble {
-    /// Nothing was looked up: there is no connection, or the platform holds
-    /// requests back for a while.
+    /// Nothing was looked up: there is no connection, or requests are held
+    /// back or refused for a while because there were too many.
     NotSent,
     /// The maps did not answer, or not in time.
     NoAnswer,
@@ -64,6 +64,22 @@ pub struct Suggestion {
     pub title: String,
     #[serde(default)]
     pub subtitle: String,
+    /// What the provider knows it by, given back when it is picked. MapKit
+    /// has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
+/// A broad region to suggest addresses in first, in degrees: its centre and
+/// how far it spans. The shell decides it, from a country and never from
+/// where a member is; the native half only hands the numbers on.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Region {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub latitude_span: f64,
+    pub longitude_span: f64,
 }
 
 /// One address as the platform found it, part by part. Every part is
@@ -90,6 +106,16 @@ struct Text<'a> {
     text: &'a str,
 }
 
+/// What `suggest` takes. `find` takes no region: with one, MapKit answers a
+/// house number that does not exist as if it did (ADR 0046 §4.3).
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+#[derive(Serialize)]
+struct Fragment<'a> {
+    text: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    region: Option<Region>,
+}
+
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 #[derive(Deserialize)]
 struct Suggestions {
@@ -106,7 +132,9 @@ struct Found {
 
 #[cfg(target_os = "ios")]
 mod mobile {
-    use super::{Found, Place, PlacesError, Suggestion, Suggestions, Text, Trouble};
+    use super::{
+        Found, Fragment, Place, PlacesError, Region, Suggestion, Suggestions, Text, Trouble,
+    };
     use tauri::plugin::mobile::PluginInvokeError;
     use tauri::Runtime;
 
@@ -137,10 +165,15 @@ mod mobile {
     }
 
     impl<R: Runtime> Places<R> {
-        /// Addresses that complete `text`, as MapKit's completer suggests.
-        pub fn suggest(&self, text: &str) -> Result<Vec<Suggestion>, PlacesError> {
+        /// Addresses that complete `text`, as MapKit's completer suggests,
+        /// those in `region` first when there is one.
+        pub fn suggest(
+            &self,
+            text: &str,
+            region: Option<Region>,
+        ) -> Result<Vec<Suggestion>, PlacesError> {
             self.0
-                .run_mobile_plugin::<Suggestions>("suggest", Text { text })
+                .run_mobile_plugin::<Suggestions>("suggest", Fragment { text, region })
                 .map(|found| found.suggestions)
                 .map_err(failed)
         }
@@ -216,6 +249,7 @@ mod tests {
             [Suggestion {
                 title: "Rua das Flores 12".into(),
                 subtitle: "1200-195 Lisboa, Portugal".into(),
+                id: None,
             }]
         );
         // A missing list or part reads as empty, not as a failure.
@@ -223,6 +257,30 @@ mod tests {
         assert!(empty.suggestions.is_empty());
         let partial: Suggestion = serde_json::from_value(json!({"title": "Lisboa"})).expect("part");
         assert_eq!(partial.subtitle, "");
+    }
+
+    /// The names `PlacesPlugin.swift` decodes.
+    #[test]
+    fn a_region_goes_as_four_numbers_or_not_at_all() {
+        let region = Region {
+            latitude: 39.5,
+            longitude: -8.0,
+            latitude_span: 7.0,
+            longitude_span: 4.0,
+        };
+        let sent = |region| {
+            let text = "Rua Garrett 73";
+            serde_json::to_value(Fragment { text, region }).expect("json")
+        };
+        assert_eq!(
+            sent(Some(region)),
+            json!({"text": "Rua Garrett 73", "region": {
+                "latitude": 39.5, "longitude": -8.0, "latitudeSpan": 7.0, "longitudeSpan": 4.0
+            }})
+        );
+        assert_eq!(sent(None), json!({"text": "Rua Garrett 73"}));
+        let find = serde_json::to_value(Text { text: "Rua" }).expect("json");
+        assert_eq!(find, json!({"text": "Rua"}));
     }
 
     #[test]
