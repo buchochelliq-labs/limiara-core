@@ -35,7 +35,12 @@
 //!   to one record in each showing and only so often. The first time the
 //!   phone asks the member for their position; both are read again after
 //!   it. The numbers are no finer than what is shown, and where the way
-//!   starts is never answered.
+//!   starts is never answered. One found also answers `arrives_at`,
+//!   in seconds since the Unix epoch: about when the member arrives, which
+//!   the shell holds in memory.
+//! - `GET /api/device/map/route?record=` answers `{"arrival"}`: `null`, or
+//!   `{"arrives_at"}` as the shell holds it for the record now. The lock
+//!   screen's is the same one ([`platform_device::activity`]).
 //! - `DELETE /api/device/map?page=` ends it, also before its number is
 //!   known, and voids a request to draw it that is still being read.
 //!
@@ -51,12 +56,13 @@ use device_maps::{
     Draw, Locatable, MapsError, Position, Route, RouteOutcome, RouteTo, Shown, State,
 };
 use http::{Method, Request, Response, StatusCode};
+use platform_device::activity::{ActivityService, Arrival};
 use platform_device::app::Controller;
 use platform_device::capabilities::{CapabilityError, PluginDeclaration};
 use platform_device::maps::{
     Drawing, MapError, MapHandle, MapRequest, MapService, MapView, PinLook, PositionEnd,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
@@ -231,6 +237,25 @@ struct RouteAsked {
 #[serde(deny_unknown_fields)]
 struct WaysAsked {
     allowed: bool,
+}
+
+/// What the page is told of a way it asked for.
+#[derive(Debug, Serialize)]
+struct Answered {
+    #[serde(flatten)]
+    route: Route,
+    /// About when the member arrives, for one found.
+    #[serde(flatten)]
+    arrival: Option<Arrival>,
+}
+
+impl Answered {
+    fn none(why: RouteOutcome) -> Self {
+        Self {
+            route: Route::none(why),
+            arrival: None,
+        }
+    }
 }
 
 /// The shell's map routes, and the phone's half when the device has it.
@@ -417,10 +442,21 @@ impl Maps {
                 let Ok(RouteAsked { map, record }) = serde_json::from_slice(body) else {
                     return refused(MapError::Invalid);
                 };
-                match Self::way(surface, maps, map, &record).await {
-                    Ok(route) => crate::json_response(StatusCode::OK, &json!(route)),
+                let activity = controller.local_services().activity();
+                match Self::way(surface, maps, activity, map, &record).await {
+                    Ok(way) => crate::json_response(StatusCode::OK, &json!(way)),
                     Err(error) => refused(error),
                 }
+            }
+            (&Method::GET, MAP_ROUTE_PATH) => {
+                let Some(record) = word(query, "record") else {
+                    return refused(MapError::Invalid);
+                };
+                let activity = controller.local_services().activity();
+                crate::json_response(
+                    StatusCode::OK,
+                    &json!({"arrival": activity.arrival(record).await}),
+                )
             }
             (&Method::PUT, MAP_WAYS_PATH) => {
                 let Ok(WaysAsked { allowed }) = serde_json::from_slice(body) else {
@@ -441,13 +477,15 @@ impl Maps {
     /// The way to `record` on the map `map`, or why there is none. What
     /// allows it is read before the member is asked for their position, and
     /// again after it, right before the phone sends it: the question can
-    /// stay on screen for long.
+    /// stay on screen for long. One found says about when the member
+    /// arrives, which the shell holds from then on for whatever shows it.
     async fn way(
         surface: &Arc<dyn Surface>,
         maps: &MapService,
+        activity: &ActivityService,
         map: u64,
         record: &str,
-    ) -> Result<Route, MapError> {
+    ) -> Result<Answered, MapError> {
         maps.may_route(map, record).await?;
         let native = surface.clone();
         match waited(ASK_WAIT, move || native.locatable()).await {
@@ -455,11 +493,16 @@ impl Maps {
             Some(Locatable { why_not: Some(why) }) => {
                 return maps
                     .is_shown(map)
-                    .then(|| Route::none(why))
+                    .then(|| Answered::none(why))
                     .ok_or(MapError::Gone)
             }
-            None => return Ok(Route::none(RouteOutcome::Failed)),
+            None => return Ok(Answered::none(RouteOutcome::Failed)),
         }
+        // Read before the way is: the arrival is of this address only.
+        let way = maps.leads(map, record).ok_or(MapError::Gone)?;
+        let Some(leads_to) = activity.leads_to(&way).await else {
+            return Ok(Answered::none(RouteOutcome::Later));
+        };
         let to = match maps.route(map, record).await {
             Ok(to) => RouteTo {
                 map: to.map,
@@ -467,7 +510,7 @@ impl Maps {
                 longitude: to.longitude,
             },
             // It had one before the question: it is being read again.
-            Err(MapError::NoPin) => return Ok(Route::none(RouteOutcome::Later)),
+            Err(MapError::NoPin) => return Ok(Answered::none(RouteOutcome::Later)),
             Err(error) => return Err(error),
         };
         let native = surface.clone();
@@ -475,7 +518,16 @@ impl Maps {
         if !maps.is_shown(map) {
             return Err(MapError::Gone);
         }
-        Ok(answered.map_or(Route::none(RouteOutcome::Failed), Route::checked))
+        // The member took their yes back while it was worked out.
+        if !maps.ways_allowed() {
+            return Err(MapError::WaysNotAllowed);
+        }
+        let route = answered.map_or(Route::none(RouteOutcome::Failed), Route::checked);
+        let arrival = match route.seconds {
+            Some(seconds) => Some(activity.arrives(way, leads_to, seconds).await),
+            None => None,
+        };
+        Ok(Answered { route, arrival })
     }
 
     /// Whether the phone says it draws maps; `None` when it does not say

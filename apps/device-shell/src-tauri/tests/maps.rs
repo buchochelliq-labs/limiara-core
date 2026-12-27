@@ -395,13 +395,37 @@ async fn the_way_to_a_record_is_answered_as_two_numbers_and_only_with_both_yeses
     *phone.why_not.lock().expect("answer") = None;
 
     // No finer than what is shown.
+    let before = chrono::Utc::now().timestamp();
+    let (status, found) = route(&shell, &asked).await;
+    let at = found["arrives_at"]
+        .as_i64()
+        .expect("about when they arrive");
+    assert!((before + 1080..before + 1100).contains(&at), "{found}");
     assert_eq!(
-        route(&shell, &asked).await,
+        (status, found),
         (
             200,
-            json!({"outcome": "found", "seconds": 1080, "metres": 12_000})
+            json!({"outcome": "found", "seconds": 1080, "metres": 12_000, "arrives_at": at})
         )
     );
+    // The shell's to hold, and the same whoever reads it.
+    let path = format!(
+        "{MAP_ROUTE_PATH}?record={}",
+        asked["record"].as_str().expect("id")
+    );
+    let held = json!({"arrival": {"arrives_at": at}});
+    assert_eq!(call(&shell, "GET", &path, None).await, (200, held.clone()));
+    assert_eq!(
+        call(
+            &shell,
+            "GET",
+            &format!("{MAP_ROUTE_PATH}?record=vis_other"),
+            None
+        )
+        .await,
+        (200, json!({"arrival": null}))
+    );
+    assert_eq!(call(&shell, "GET", MAP_ROUTE_PATH, None).await.0, 400);
     assert_eq!(
         *phone.ways.lock().expect("ways"),
         [RouteTo {
@@ -418,6 +442,14 @@ async fn the_way_to_a_record_is_answered_as_two_numbers_and_only_with_both_yeses
             (200, json!({"outcome": "failed"}))
         );
     }
+    // Neither says anything of the way there was; the yes taken back does.
+    assert_eq!(call(&shell, "GET", &path, None).await, (200, held));
+    allow(&shell, false).await;
+    assert_eq!(
+        call(&shell, "GET", &path, None).await,
+        (200, json!({"arrival": null}))
+    );
+    allow(&shell, true).await;
     for (body, status, code) in [
         (json!({"map": map}), 400, "device.map_invalid"),
         (
