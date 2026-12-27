@@ -893,13 +893,13 @@ describe('related-to fields (ADR 0033)', () => {
     const task: ObjectDescription = {...project, apiName: 'custom:task', label: 'Task', fields: [regarding]};
     const markup = renderToStaticMarkup(<RecordForm client={createFixtureObjectsClient()} object={task} onCancel={noop} onSaved={noop} />);
     expect(markup).toContain('<legend>Regarding</legend>');
-    expect(markup).toContain('Regarding: object');
+    expect(markup).toContain('Regarding: record type');
     expect(markup).toMatch(/<option value="custom:account"[^>]*>custom:account<\/option><option value="custom:deal"/);
     expect(markup).toContain('Search regarding: custom:account');
     // A preset (related-list New or a create action) shows read-only.
     const preset = renderToStaticMarkup(<RecordForm client={createFixtureObjectsClient()} object={task} presets={{'custom:regarding': {value: 'a1', label: 'Acme'}}} onCancel={noop} onSaved={noop} />);
     expect(plain(preset)).toContain('Set to Acme.');
-    expect(preset).not.toContain('Regarding: object');
+    expect(preset).not.toContain('Regarding: record type');
   });
 });
 
