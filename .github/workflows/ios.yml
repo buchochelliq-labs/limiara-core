@@ -10,4 +10,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sw_vers && true
-      - run: xcrun swiftc -O scratch/counts.swift -o counts && ./counts
+      - run: xcrun swiftc -O scratch/hint.swift -o hint && ./hint
