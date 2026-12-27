@@ -561,7 +561,8 @@ iPhone.
   or it passes.
 - **It goes** when it has passed, the address changes or can no longer be
   read, the visit starts or is put back, the member takes back their yes to
-  routes, or the workspace closes. Setting off again starts without one.
+  routes, the lease runs out, or the workspace closes. Setting off again
+  starts without one.
 - **After it has passed, no arrival is claimed.** The activity goes back to
   "On the way" and the time since. "Late" would be a guess: the phone does
   not know where the member is. While the app runs, it takes the time away
@@ -582,7 +583,7 @@ iPhone.
   is shown it is the arrival's, so an arrival is handed over only when the
   lease outlasts the 12 hours iOS can keep an activity. With less left, the
   lock screen shows no arrival and goes stale with the lease, as before; the
-  card still says it.
+  card still says it, until the lease runs out.
 - **iOS 16.1** has no stale date, so it is given no arrival: nothing would
   take it away.
 - **No route, no signal or no yes:** the activity is as it was, with no empty

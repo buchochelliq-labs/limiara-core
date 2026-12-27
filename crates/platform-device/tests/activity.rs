@@ -681,8 +681,9 @@ async fn an_answer_that_comes_late_is_not_the_time_of_another_way() {
 
 /// iOS is given one moment to draw anew: with the lease running out within
 /// an activity's life, that moment is the lease's and no arrival is shown.
+/// Once it has run out, none is held.
 #[tokio::test]
-async fn a_lease_that_runs_out_soon_keeps_its_place_before_an_arrival() {
+async fn a_lease_keeps_its_place_before_an_arrival_and_takes_it_when_it_runs_out() {
     let phone = Phone::new();
     let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
     let controller = phone.launch();
@@ -692,11 +693,12 @@ async fn a_lease_that_runs_out_soon_keeps_its_place_before_an_arrival() {
     let activity = controller.local_services().activity().clone();
     // The hour's lease has just begun.
     let (engine, files) = replica.engine(&phone, replica.member());
-    engine
-        .with_replica()
-        .record_contact_at(chrono::Utc::now())
-        .await
-        .expect("contact");
+    let engine = engine.with_replica();
+    let contact = |hours| {
+        let at = chrono::Utc::now() - chrono::Duration::hours(hours);
+        engine.record_contact_at(at)
+    };
+    contact(0).await.expect("contact");
     let path = format!(
         "{}/{}",
         visits(replica.session.profile.workspace.id),
@@ -720,6 +722,14 @@ async fn a_lease_that_runs_out_soon_keeps_its_place_before_an_arrival() {
     let shown = activity.showing().flatten().expect("shown");
     assert_eq!((shown.label.as_str(), shown.arrival), ("On the way", None));
     assert!(shown.stale_at.expect("the lease") > at);
+    // Once the lease has run out, the locked workspace answers no arrival,
+    // holds no new one, and has none left when it opens again.
+    contact(2).await.expect("contact two hours ago");
+    assert_eq!(activity.arrival(&replica.visit).await, None, "locked");
+    assert_eq!(asked(&activity, &changed, 900).await, None, "locked");
+    contact(0).await.expect("contact again");
+    assert_eq!(activity.arrival(&replica.visit).await, None, "forgotten");
+    route_to(&activity, &changed, 900).await;
     files.close_all().await;
     controller.sign_out().await;
     assert_eq!(activity.arrival(&replica.visit).await, None);

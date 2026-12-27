@@ -659,7 +659,11 @@ impl ActivityService {
                     stale_at,
                 )
             }
-            Err(ObjectError::Conflict(LEASE_EXPIRED)) => (None, None),
+            // Locked: what was known of its records goes with them.
+            Err(ObjectError::Conflict(LEASE_EXPIRED)) => {
+                state.expected.clear();
+                (None, None)
+            }
             Err(error) => {
                 tracing::debug!(%error, "the activity in progress was not refreshed");
                 return false;
