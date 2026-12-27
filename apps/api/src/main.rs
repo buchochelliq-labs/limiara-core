@@ -738,7 +738,12 @@ async fn ui(
     // without one. The server serves reports, so report items stay.
     let manifests: Vec<&plugin_contract::Manifest> =
         principal.activation.active_manifests().collect();
-    let apps = platform_objects_http::app_contributions(&state, &caller, &manifests, true).await?;
+    let mut apps =
+        platform_objects_http::app_contributions(&state, &caller, &manifests, true).await?;
+    // Their People and Organisations open where the navigation's do.
+    if !engine_pages && principal.activation.is_active("platform.contacts") {
+        contacts_pages::keep_contacts_pages(&mut apps);
+    }
     // The guided creates they declare (ADR 0046 §8), offered only to members
     // who may create their objects, with only the steps they may use.
     let guided_creates =

@@ -11,7 +11,7 @@ pages appear only in the iPhone app.
 | **Appearance → Workspace default** | The theme members see until they choose one | `workspace.settings.manage` | Yes |
 | **Address lookup** | Suggests addresses as members type. On by default. Only iPhone has it, from Apple Maps | `maps.settings.manage` | Yes |
 | **Add to Contacts** | Lets members save a customer to their iPhone's Contacts. Off by default | `contacts.export.manage` | Yes |
-| **Record drafts** | How long unsaved changes are kept: 7 days, or from 1 to 90 | `objects.manage` | No |
+| **Record drafts** | How long unsaved changes are kept: 7 days, or from 1 to 90 | `objects.manage` | Yes |
 
 With address lookup on, only what is typed in the address box goes to Apple.
 A contact saved to a phone stays there: Limiara cannot remove it.
@@ -24,8 +24,9 @@ Anyone may change these, and nobody can change them for you.
 | --- | --- | --- |
 | **Language** | The language of the app in this browser or device | Everywhere |
 | **Appearance** | Your theme, and light or dark | Everywhere |
+| **Open the app in** | Which app you see first when Limiara starts, when there is more than one to open | Everywhere |
 | **Ask when I arrive** | Asks whether you are starting when you reach a visit | iPhone, off by default |
-| **Lock screen** | Shows the visit in progress on the lock screen | iPhone, off by default |
+| **Lock screen** | Shows the visit you are on the way to or working on, on the lock screen | iPhone, off by default |
 | **Reminders** | Reminds you before the next visit | iPhone, off by default |
 | **Battery use** | Shows what the app costs, and lets you share a daily summary with your administrators | iPhone, sharing off by default |
 

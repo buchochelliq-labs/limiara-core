@@ -16,6 +16,22 @@
 //! en = "Show the task in progress on the lock screen"
 //! ```
 //!
+//! A declaration may also name the one state **before** it, which a record
+//! is in on its way to being in progress, with its own values, start and
+//! words:
+//!
+//! ```toml
+//! [progress_activities.earlier]
+//! when = { field = "status", values = ["picked_up"] }
+//! since = "picked_up_at"
+//! [progress_activities.earlier.label]
+//! en = "Task picked up"
+//! ```
+//!
+//! It is the same activity, under the same switch: when the record moves on,
+//! what is shown moves on with it. A record in progress is always shown
+//! before one in the earlier state.
+//!
 //! A declaration is inert data. It grants nothing and changes no record:
 //! the device reads the records as its member through the object engine,
 //! and shows, for the earliest of the member's own records that `when`
@@ -27,7 +43,11 @@
 //! - `since` is one of its date-and-time fields;
 //! - `label` is what the lock screen shows, and `setting` what the
 //!   member's switch on the device says. Both are given by language, `en`
-//!   always.
+//!   always;
+//! - `earlier` is optional. Its `when` names other values of the same
+//!   picklist, so a record is in one of the two states at a time, and its
+//!   `since` and `label` follow the same rules. It has no `setting`: the
+//!   declaration's own says what both show.
 //!
 //! **The texts are a kind of their own** (ADR 0054 §8), apart from the
 //! labels a workspace may translate or replace: plain text of at most 120
@@ -63,8 +83,26 @@ pub struct ProgressActivityDecl {
     pub since: String,
     /// What the lock screen shows, by language. It names no record.
     pub label: BTreeMap<String, String>,
-    /// What the member's switch on the device says, by language.
+    /// What the member's switch on the device says, by language. It covers
+    /// the earlier state too.
     pub setting: BTreeMap<String, String>,
+    /// The state a record is in just before it is in progress, shown under
+    /// the same switch when none is in progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<EarlierStateDecl>,
+}
+
+/// The state before a declared activity's own.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EarlierStateDecl {
+    /// While the declaration's picklist holds one of these other values,
+    /// the record is in this state.
+    pub when: OfferedWhenDecl,
+    /// Short name of the date-and-time field it has been in it since.
+    pub since: String,
+    /// What the lock screen shows, by language. It names no record.
+    pub label: BTreeMap<String, String>,
 }
 
 /// Why a declared activity in progress is refused.
@@ -147,24 +185,53 @@ pub fn validate_progress_activities(
                 "an activity in progress names one of the plugin's own objects",
             ));
         };
-        check_when(on, &activity.when).map_err(|why| {
-            issue(match why {
+        let state = |when: &OfferedWhenDecl, since: &str, label| {
+            check_when(on, when).map_err(|why| match why {
                 WhenIssue::Field => {
                     "an activity in progress's when names one of its object's single-value picklists"
                 }
                 WhenIssue::Values => {
                     "an activity in progress's when names 1 to 50 of the picklist's values, each once"
                 }
-            })
-        })?;
-        let since = on.fields.iter().find(|field| field.name == activity.since);
-        if since.map(|field| field.field_type) != Some(ObjectFieldType::DateTime) {
-            return Err(issue(
-                "an activity in progress is since one of its object's date-and-time fields",
-            ));
-        }
-        check_lock_screen_texts(&activity.label).map_err(issue)?;
+            })?;
+            let since = on.fields.iter().find(|field| field.name == since);
+            if since.map(|field| field.field_type) != Some(ObjectFieldType::DateTime) {
+                return Err(
+                    "an activity in progress is since one of its object's date-and-time fields",
+                );
+            }
+            check_lock_screen_texts(label)
+        };
+        state(&activity.when, &activity.since, &activity.label).map_err(issue)?;
         check_lock_screen_texts(&activity.setting).map_err(issue)?;
+        if let Some(earlier) = &activity.earlier {
+            if earlier.when.field != activity.when.field {
+                return Err(issue(
+                    "an activity in progress's earlier state is of the same picklist",
+                ));
+            }
+            state(&earlier.when, &earlier.since, &earlier.label).map_err(issue)?;
+            // The last record to enter it is asked for first.
+            if !on
+                .fields
+                .iter()
+                .any(|field| field.name == earlier.since && field.indexed)
+            {
+                return Err(issue(
+                    "an activity in progress's earlier state is since an indexed field",
+                ));
+            }
+            if earlier
+                .when
+                .values
+                .iter()
+                .any(|value| activity.when.values.contains(value))
+            {
+                return Err(issue(
+                    "a record is in one state of an activity in progress: its earlier state names other values",
+                ));
+            }
+        }
     }
     Ok(())
 }

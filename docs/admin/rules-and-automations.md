@@ -3,9 +3,9 @@
 **Who may do this:** `objects.manage`, or **customise** on the object, unless a
 section says otherwise. All of it is on the object's page in **Settings →
 Object Manager**.
-**Phone-only workspace:** validation rules and message texts, yes. Quick
-actions and automations cannot be set up there, but those that a feature
-brings do run.
+**Phone-only workspace:** validation rules, quick actions and message texts,
+yes. Automations cannot be set up there, but those that a feature brings do
+run.
 
 Which one do you need?
 

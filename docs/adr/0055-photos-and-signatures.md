@@ -263,7 +263,11 @@ gives no number of days. So nothing goes at the update:
   count them. Turning the plugin on clears the date, so the member is told,
   with bins they can open, before any time starts.
 - **The delete question says it too:** "It moves to the recycle bin, where
-  it can be restored for 15 days."
+  it can be restored for 15 days." *(Amended 2026-12-25: on a server only. In
+  a workspace kept only on a phone a record goes after 15 days or on the
+  removal date, whichever is later, so the question promises no number of
+  days: "where it can be restored until the day shown there". For the files
+  of a deleted field it says "at least 15 days".)*
 
 A synced phone runs no purge: its server does.
 
@@ -811,7 +815,7 @@ Where capture differs from the text above, or settles what it left open:
 - **The notice stays until the member hides it,** also when the app was closed
   (As decided, 11). It says what it was, when, why, and has a way to the
   record. The workspace's own sealed database keeps for each, in
-  `refused_files` (migration 0084): the image's id, the record's, the field's,
+  `refused_files` (migration 0088): the image's id, the record's, the field's,
   when it was taken and the refusal's code. It holds the last 100. One goes when it
   is hidden or its record is purged, and all go with a wipe. It is told only to
   a member who may read the record and the field, also while the record is in

@@ -15,14 +15,42 @@ use tauri::Runtime;
 /// The plugin's name; Tauri derives the `links` key from it.
 pub const NAME: &str = "device-places";
 
-/// The platform's message when the native half could not be reached or
-/// the lookup failed.
+/// What stood in the way of a lookup, as far as it says something about
+/// the next one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trouble {
+    /// Nothing was looked up: there is no connection, or the platform holds
+    /// requests back for a while.
+    NotSent,
+    /// The maps did not answer, or not in time.
+    NoAnswer,
+    /// Anything else, which another lookup need not meet.
+    Other,
+}
+
+impl Trouble {
+    /// From the code the native half rejects a call with.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    fn from_code(code: Option<&str>) -> Self {
+        match code {
+            Some("not_sent") => Self::NotSent,
+            Some("no_answer") => Self::NoAnswer,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Why a lookup failed, with the platform's message, also when the native
+/// half could not be reached.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlacesError(pub String);
+pub struct PlacesError {
+    pub trouble: Trouble,
+    pub message: String,
+}
 
 impl std::fmt::Display for PlacesError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.0)
+        formatter.write_str(&self.message)
     }
 }
 
@@ -78,8 +106,20 @@ struct Found {
 
 #[cfg(target_os = "ios")]
 mod mobile {
-    use super::{Found, Place, PlacesError, Suggestion, Suggestions, Text};
+    use super::{Found, Place, PlacesError, Suggestion, Suggestions, Text, Trouble};
+    use tauri::plugin::mobile::PluginInvokeError;
     use tauri::Runtime;
+
+    fn failed(error: PluginInvokeError) -> PlacesError {
+        let trouble = match &error {
+            PluginInvokeError::InvokeRejected(answer) => Trouble::from_code(answer.code.as_deref()),
+            _ => Trouble::Other,
+        };
+        PlacesError {
+            trouble,
+            message: error.to_string(),
+        }
+    }
 
     /// The plugin's handle. Calls block until MapKit answers.
     pub struct Places<R: Runtime>(pub(crate) tauri::plugin::PluginHandle<R>);
@@ -102,7 +142,7 @@ mod mobile {
             self.0
                 .run_mobile_plugin::<Suggestions>("suggest", Text { text })
                 .map(|found| found.suggestions)
-                .map_err(|error| PlacesError(error.to_string()))
+                .map_err(failed)
         }
 
         /// The address `text` names, with its parts, or `None` when MapKit
@@ -111,7 +151,7 @@ mod mobile {
             self.0
                 .run_mobile_plugin::<Found>("find", Text { text })
                 .map(|found| found.place)
-                .map_err(|error| PlacesError(error.to_string()))
+                .map_err(failed)
         }
     }
 }
@@ -156,6 +196,14 @@ pub fn init<R: Runtime>() -> TauriPlugin<R, serde_json::Value> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_native_half_says_what_stood_in_the_way() {
+        assert_eq!(Trouble::from_code(Some("not_sent")), Trouble::NotSent);
+        assert_eq!(Trouble::from_code(Some("no_answer")), Trouble::NoAnswer);
+        assert_eq!(Trouble::from_code(Some("odd")), Trouble::Other);
+        assert_eq!(Trouble::from_code(None), Trouble::Other);
+    }
 
     #[test]
     fn suggestions_arrive_as_title_and_subtitle() {

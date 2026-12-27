@@ -17,6 +17,8 @@
 //!   `report = "<dependency id>:<name>"` for a dependency's;
 //! - the reports page: `page = "reports"`.
 //!
+//! An app may say where it comes among the workspace's apps with `order`.
+//!
 //! What the contract can check, it checks here: the plugin's own objects
 //! and reports, that a qualified name names a declared dependency, that a
 //! view suits the plugin's own object, duplicates and limits. Whether a
@@ -38,6 +40,9 @@ pub const MAX_APP_LABEL: usize = 80;
 pub const MAX_APP_DESCRIPTION: usize = 200;
 /// Cards on an app's home.
 pub const MAX_APP_CARDS: usize = 8;
+
+/// The highest `order` an app may name.
+pub const MAX_APP_ORDER: u16 = 1000;
 
 /// The icons an app may name: tokens the shell maps to its own glyphs.
 /// Plugin-provided markup is never drawn.
@@ -70,6 +75,11 @@ pub struct AppDecl {
     pub description: Option<String>,
     /// One of [`APP_ICONS`].
     pub icon: String,
+    /// Where the app comes among the workspace's apps, lowest first, from
+    /// 1 to [`MAX_APP_ORDER`]; the first one opens on start for a member
+    /// who has chosen none. An app without one comes after those with one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u16>,
     /// The app's navigation, in order.
     pub items: Vec<AppItemDecl>,
     /// The cards of the app's Today home, in order (ADR 0041 §5): `name`
@@ -225,6 +235,12 @@ pub fn validate_apps(apps: &[AppDecl], scope: &AppScope<'_>) -> Result<(), AppDe
         }
         if !APP_ICONS.contains(&app.icon.as_str()) {
             return Err(issue("an app's icon must be one the shell knows"));
+        }
+        if app
+            .order
+            .is_some_and(|order| order == 0 || order > MAX_APP_ORDER)
+        {
+            return Err(issue("an app's order must be 1 to 1000"));
         }
         if app.items.is_empty() || app.items.len() > MAX_APP_ITEMS {
             return Err(issue("an app must have 1 to 30 items"));

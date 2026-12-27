@@ -32,8 +32,9 @@ const isSearchIndex = (file) => /(^|[\\/])@localSearchIndex[^\\/]*\.js$/.test(fi
 // 0036), to 8 MB at 92 pages (iOS on Windows), to 9 MB at 95 pages (ADR
 // 0038), to 10 MB at 100 pages (ADRs 0041 and 0042), to 11 MB at 107
 // pages (ADRs 0045 and 0046) and to 12 MB at 112 pages (ADR 0051), each
-// time when page growth alone reached it.
-const TOTAL_BUDGET = 12_000_000;
+// time when page growth alone reached it; then to 13 MB at 145 pages (the
+// user guide: 15 pages, about 0.5 MB, and 15 pictures, about 0.5 MB).
+const TOTAL_BUDGET = 13_000_000;
 if (totalBytes > TOTAL_BUDGET) failures.push(`built output is ${totalBytes} bytes; budget is ${TOTAL_BUDGET}`);
 for (const { file, bytes } of sizes) {
   const budget = isSearchIndex(file) ? SEARCH_INDEX_BUDGET : ASSET_BUDGET;

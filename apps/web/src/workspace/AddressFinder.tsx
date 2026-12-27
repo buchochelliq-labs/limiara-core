@@ -14,6 +14,8 @@ import './addressLookup.css';
 export type AddressLookupContextValue = {
   client: AddressLookupClient;
   platform?: AddressLookupPlatform;
+  /** Turns lookup on for the workspace; absent for a member who may not. */
+  turnOn?: () => Promise<void>;
 };
 
 export const AddressLookupContext = createContext<AddressLookupContextValue | null>(null);

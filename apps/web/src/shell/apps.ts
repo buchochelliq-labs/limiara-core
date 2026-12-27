@@ -70,6 +70,15 @@ export function writeAppChoice(kind: 'default' | 'device', scope: AppPreferenceS
   }
 }
 
+/**
+ * Keeps the one app to open first, as Settings offers it: the member's
+ * default, forgetting a choice for this device only, which would win over it.
+ * Returns whether it was kept; when it was not, the earlier choices stand.
+ */
+export function writeOpeningApp(scope: AppPreferenceScope, appId: string): boolean {
+  return writeAppChoice('default', scope, appId) && writeAppChoice('device', scope, undefined);
+}
+
 export type AppChoices = {device?: string; member?: string};
 
 /**

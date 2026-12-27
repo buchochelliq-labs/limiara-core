@@ -3,7 +3,8 @@ import {CalendarBlank, CheckCircle, DotsThree, NavigationArrow, Phone, Trash} fr
 import {Alert, Badge, Button, Modal, TextField} from '../components/ui';
 import {quote, useT} from '../i18n';
 import {isMaskedValue} from './address';
-import {RECYCLE_BIN_RETENTION_DAYS, formatValue, ObjectsApiError, optionOutcome, readableFields, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient} from './api';
+import {useDeleteHelp} from './deleteHelp';
+import {formatValue, ObjectsApiError, optionOutcome, readableFields, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient} from './api';
 import {inputValue, parseDayKey, parseInstant, valueFromInput} from './calendarRange';
 import {pathFieldOf} from './RecordPath';
 import {movedEnd} from './calendarRange';
@@ -31,8 +32,9 @@ type Open = {id: string; side: RowSide} | null;
 /** What a refused write says to the member; validation details are the server's own. */
 function problemOf(t: Translate, reason: unknown, name: string, deleting: boolean): string {
   if (reason instanceof ObjectsApiError) {
-    if (reason.reason === 'conflict') return t('objects.rows.conflict', {name});
+    // A 409 too, so it is told apart from a list that is out of date first.
     if (deleting && reason.code === 'records.delete_restricted') return t('objects.rows.delete_restricted', {name});
+    if (reason.reason === 'conflict') return t('objects.rows.conflict', {name});
     if (reason.reason === 'invalid') {
       const detail = reason.issues.map(issue => issue.detail).filter(Boolean).join(' ');
       if (detail) return detail;
@@ -64,6 +66,7 @@ function summaryOf(object: ObjectDescription, record: ObjectRecord, skip: string
  */
 export function RecordRows({client, object, records, routeOf, onNavigate, onChanged, onCloseWithForm}: RecordRowsProps) {
   const t = useT();
+  const deleteHelp = useDeleteHelp();
   const [open, setOpen] = useState<Open>(null);
   const [menu, setMenu] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<ObjectRecord | null>(null);
@@ -137,7 +140,7 @@ export function RecordRows({client, object, records, routeOf, onNavigate, onChan
           onMenuChange={value => { setOpen(null); setMenu(value ? record.id : null); }}
           onRun={action => run(record, action)}>
           {confirming?.id === record.id && <div className="object-confirm record-row__confirm" role="alertdialog" aria-labelledby={`record-row-confirm-${record.id}`} aria-describedby={`record-row-confirm-help-${record.id}`}>
-            <p><strong id={`record-row-confirm-${record.id}`}>{t.rich('objects.rows.delete_confirm', {name: quote(record.name)})}</strong> <span id={`record-row-confirm-help-${record.id}`}>{t('objects.rows.delete_help', {days: RECYCLE_BIN_RETENTION_DAYS})}</span></p>
+            <p><strong id={`record-row-confirm-${record.id}`}>{t.rich('objects.rows.delete_confirm', {name: quote(record.name)})}</strong> <span id={`record-row-confirm-help-${record.id}`}>{deleteHelp}</span></p>
             <div className="object-page__actions">
               <Button variant="danger" loading={busy === record.id} onClick={() => void remove(record)} autoFocus>{t('common.delete')}</Button>
               <Button variant="secondary" disabled={busy === record.id} onClick={() => setConfirming(null)}>{t('common.cancel')}</Button>

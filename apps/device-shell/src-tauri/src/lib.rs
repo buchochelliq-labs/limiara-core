@@ -352,6 +352,14 @@ impl Shell {
     /// Where `/api/device/address-lookup` looks addresses up.
     pub fn with_address(mut self, lookups: address::Lookups) -> Self {
         self.address = Arc::new(lookups);
+        // The map and the arrival prompt look addresses up there too, on a
+        // phone with maps of its own (ADR 0046 §4.4).
+        if let Some(positions) = address::Positions::over(&self.address, "ios") {
+            self.controller
+                .local_services()
+                .positions()
+                .set_source(Arc::new(positions));
+        }
         self
     }
 
@@ -530,6 +538,12 @@ impl Shell {
             return secure(no_store(response));
         }
         if path == message_open::MESSAGE_PATH {
+            // Messages opens over the app, and the phone starts an activity
+            // only for an app in front: the change just saved is shown
+            // first (ADR 0054 §4). It never stops Messages from opening.
+            if request.method() == Method::POST {
+                self.activity.before_leaving(&self.controller).await;
+            }
             let response = self.message_open.respond(&request).await;
             return secure(no_store(response));
         }

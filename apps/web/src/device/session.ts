@@ -61,6 +61,10 @@ export type LocalWorkspace = {
   ownerName: string;
   createdAt: string;
   openedAt: string | null;
+  /** When its last backup was made, by hand or on its own; null or absent when the device knows of none. */
+  lastBackupAt?: string | null;
+  /** Whether that backup needs an earlier recovery key than the workspace's current one: a fact, and nothing about either key. */
+  lastBackupEarlierKey?: boolean;
 };
 
 export type LocalWorkspaceList = {
@@ -92,7 +96,7 @@ export type ExportOutcome = {
 };
 
 /** A local workspace restored from a backup, closed and ready to open. */
-export type RestoredWorkspace = {id: string; name: string};
+export type RestoredWorkspace = {id: string; name: string; /** The names of the features that are off because no backup holds them. */ featuresOff: string[]};
 
 export class DeviceSessionError extends Error {
   constructor(readonly code: string, message: string) {
@@ -181,7 +185,7 @@ type ApiStatus = {
   remind_no_backup?: unknown; default_owner_name?: unknown; auto_backup?: unknown; key_sharing?: unknown;
 };
 
-type ApiLocal = {id?: unknown; name?: unknown; owner_name?: unknown; created_at?: unknown; opened_at?: unknown};
+type ApiLocal = {id?: unknown; name?: unknown; owner_name?: unknown; created_at?: unknown; opened_at?: unknown; last_backup_at?: unknown; last_backup_earlier_key?: unknown};
 
 const phases: DevicePhase[] = ['signed_out', 'browser', 'syncing', 'ready', 'demo', 'local', 'signing_out'];
 const holds: SyncHold[] = ['mobile_data', 'power'];
@@ -233,7 +237,7 @@ export function localListFromApi(body: {workspaces?: unknown; can_delete?: unkno
       const id = text(item.id);
       const name = text(item.name);
       if (!id || !name) return [];
-      return [{id, name, ownerName: text(item.owner_name) ?? '', createdAt: text(item.created_at) ?? '', openedAt: text(item.opened_at)}];
+      return [{id, name, ownerName: text(item.owner_name) ?? '', createdAt: text(item.created_at) ?? '', openedAt: text(item.opened_at), lastBackupAt: text(item.last_backup_at), lastBackupEarlierKey: item.last_backup_earlier_key === true}];
     }),
     canDelete: body.can_delete === true,
     canExport: body.can_export === true,
@@ -267,7 +271,8 @@ function restoredFromApi(body: Record<string, unknown>): RestoredWorkspace | nul
   const restored = body.restored as Record<string, unknown> | null | undefined;
   const id = text(restored?.id);
   const name = text(restored?.name);
-  return id && name ? {id, name} : null;
+  const off = Array.isArray(restored?.features_off) ? restored.features_off.filter((item): item is string => typeof item === 'string' && item !== '') : [];
+  return id && name ? {id, name, featuresOff: off} : null;
 }
 
 export function createDeviceSessionClient(fetcher: typeof fetch = fetch): DeviceSessionClient {

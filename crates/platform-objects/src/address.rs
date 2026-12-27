@@ -501,10 +501,35 @@ pub fn text(value: &Value) -> String {
     lines(value).join(", ")
 }
 
+/// The words of `text` for comparing two spellings of one place: small
+/// letters without accents, split at whatever is neither letter nor digit.
+pub fn words(text: &str) -> Vec<String> {
+    let folded: String = text
+        .nfkd()
+        .filter(|character| !unicode_normalization::char::is_combining_mark(*character))
+        .flat_map(char::to_lowercase)
+        .collect();
+    folded
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn words_are_compared_without_accents_or_capitals() {
+        assert_eq!(
+            words("Praça  D. João I, 2.º"),
+            ["praca", "d", "joao", "i", "2", "o"]
+        );
+        assert_eq!(words("2560-496"), ["2560", "496"]);
+        assert!(words(" ,. ").is_empty());
+    }
 
     #[test]
     fn country_codes_are_sorted_and_distinct() {

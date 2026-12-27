@@ -45,6 +45,7 @@ export default {
       {
         text: "Product",
         items: [
+          { text: "Using Limiara", link: "/guide/using/" },
           { text: "What Limiara does", link: "/product/overview" },
           { text: "Jobs, visits and Today", link: "/product/field-service" },
           { text: "What's new", link: "/releases/whats-new" },
@@ -92,9 +93,39 @@ export default {
       }
     ],
     sidebar: {
-      // "Using Limiara", the guide for people who use the app, goes here as a
-      // folder of its own ("guide/using"), before the folders below, with a
-      // first entry in the Product menu above.
+      // For people who use the app. Before "/guide/", which would match it too.
+      "/guide/using/": [
+        {
+          text: "Using Limiara",
+          items: [
+            { text: "About this guide", link: "/guide/using/" },
+            { text: "Start on your iPhone", link: "/guide/using/start-on-your-iphone" },
+            { text: "Your first customer", link: "/guide/using/first-customer" },
+            { text: "A job and its visits", link: "/guide/using/jobs-and-visits" },
+            { text: "Your day", link: "/guide/using/your-day" }
+          ]
+        },
+        {
+          text: "Everyday tasks",
+          items: [
+            { text: "Calls, messages, directions", link: "/guide/using/calls-messages-directions" },
+            { text: "Notes, tasks and calls", link: "/guide/using/notes-and-tasks" },
+            { text: "Calendar, tables and boards", link: "/guide/using/calendar-tables-boards" },
+            { text: "From an enquiry to work", link: "/guide/using/sales" },
+            { text: "Finding things", link: "/guide/using/finding-things" }
+          ]
+        },
+        {
+          text: "Keep it safe",
+          items: [
+            { text: "Undo a mistake", link: "/guide/using/undo-and-recycle-bin" },
+            { text: "Back up and restore", link: "/guide/using/backups" },
+            { text: "Settings and privacy", link: "/guide/using/settings-and-privacy" },
+            { text: "No signal", link: "/guide/using/no-signal" },
+            { text: "Common problems", link: "/guide/using/common-problems" }
+          ]
+        }
+      ],
       "/product/": [
         {
           text: "Product",

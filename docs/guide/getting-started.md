@@ -35,7 +35,9 @@ says, or, if you work on the project, install a
    down. It is shown once. See
    [Recycle bin and backups](../admin/recycle-bin-and-backups.md).
 
-See [what works on which device](../product/overview.md#what-works-on-which-device).
+Then follow [Using Limiara](using/index.md), from your first customer to your first
+finished visit. See also
+[what works on which device](../product/overview.md#what-works-on-which-device).
 
 To look around first, the same screen opens a demonstration workspace. It
 starts afresh each time the app opens.
