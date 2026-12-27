@@ -24,6 +24,8 @@ jobs:
       - run: pnpm test
       - run: pnpm lint
       - run: pnpm build
+      # Nothing a release must not hold: test code, or the photo screens before their slice (ADR 0055).
+      - run: bash scripts/check-ios-release-build.sh web apps/web/dist
   device-shell:
     runs-on: ubuntu-latest
     timeout-minutes: 30

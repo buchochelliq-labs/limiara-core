@@ -14,7 +14,9 @@ import type {CompositeCreate} from './guided';
 export type FieldType =
   | 'text' | 'long_text' | 'email' | 'phone' | 'url' | 'number' | 'currency' | 'percent'
   | 'boolean' | 'date' | 'date_time' | 'picklist' | 'multi_picklist' | 'lookup' | 'formula'
-  | 'master_detail' | 'rollup' | 'related_to' | 'text_list' | 'address';
+  | 'master_detail' | 'rollup' | 'related_to' | 'text_list' | 'address'
+  // Files (ADR 0055): shown in sections of their own, in a development build.
+  | 'photos' | 'signature';
 
 export const fieldTypes: readonly {value: FieldType; label: string}[] = [
   {value: 'text', label: 'Text'},
@@ -1682,6 +1684,19 @@ export function resolveObjectsClient(workspaceId: string): ObjectsClient {
   return import.meta.env.MODE === 'test' ? createFixtureObjectsClient() : createObjectsApiClient(workspaceId);
 }
 
+/** Photos and a signature where only text fits, and what history says of them (ADR 0055 §8): numbers and the signer, never an id. */
+function fileValueText(value: unknown): string {
+  if (Array.isArray(value)) return value.length > 0 ? activeText('files.value.photos', {count: value.length}) : '';
+  if (typeof value !== 'object' || value === null) return '';
+  const said = value as Record<string, unknown>;
+  if (typeof said.signer === 'string') return said.signer;
+  const parts = [['added', 'files.value.added'], ['removed', 'files.value.removed'], ['captions', 'files.value.captions'], ['order', 'files.value.order']] as const;
+  return parts.flatMap(([key, message]) => {
+    const list = said[key];
+    return Array.isArray(list) && list.length > 0 ? [activeText(message, {count: list.length})] : [];
+  }).join(', ');
+}
+
 /** A field value as display text; lookups show the related record's name when the caller can read it. */
 export function formatValue(field: ObjectField, value: unknown, related: Record<string, string> = {}): string {
   if (value === undefined || value === null || value === '') return '';
@@ -1693,6 +1708,7 @@ export function formatValue(field: ObjectField, value: unknown, related: Record<
   if (field.type === 'multi_picklist' && Array.isArray(value)) return value.map(item => field.options.find(option => option.value === item)?.label ?? String(item)).join(', ');
   if (field.type === 'text_list' && Array.isArray(value)) return value.map(String).join(', ');
   if (field.type === 'address') return addressText(value);
+  if (field.type === 'photos' || field.type === 'signature') return fileValueText(value);
   if (field.type === 'currency' && typeof value === 'number') return value.toLocaleString(formatLocale(), {minimumFractionDigits: 2, maximumFractionDigits: 2});
   if (field.type === 'percent' && typeof value === 'number') return activeText('common.percent', {value});
   if (field.type === 'date' && typeof value === 'string') {

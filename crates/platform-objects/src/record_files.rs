@@ -58,6 +58,24 @@ pub struct RecordFile {
     pub removed_at: Option<DateTime<Utc>>,
 }
 
+/// The most refusals a workspace keeps for its members, the last ones.
+pub const REFUSED_FILES_MAX: usize = 100;
+/// No code is longer.
+const REFUSAL_CODE_MAX: usize = 100;
+
+/// An image that could not be saved: which it was, and why. Its bytes are
+/// gone, and nothing here says anything of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedImage {
+    pub id: Uuid,
+    pub record_id: Uuid,
+    pub field_id: Uuid,
+    /// When it was taken, or signed.
+    pub at: DateTime<Utc>,
+    /// The refusal's stable code.
+    pub code: String,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum RecordFileError {
     #[error(transparent)]
@@ -322,6 +340,20 @@ impl RecordFiles {
         attach.attach(tx.as_mut(), file).await.map_err(before)?;
         tx.commit().await.map_err(|error| (error, true))?;
         Ok(file.clone())
+    }
+
+    /// Keeps that an image was refused, for the members to be told of
+    /// ([`crate::ObjectService::refused_files`]). Only the last
+    /// [`REFUSED_FILES_MAX`] stay, and one whose record is purged is not
+    /// kept. Keeping it again changes nothing.
+    pub async fn keep_refusal(&self, refused: &RefusedImage) -> Result<(), ObjectError> {
+        let refused = RefusedImage {
+            code: refused.code.chars().take(REFUSAL_CODE_MAX).collect(),
+            ..refused.clone()
+        };
+        let mut tx = self.store.begin(self.workspace).await?;
+        tx.add_refused_file(&refused, REFUSED_FILES_MAX).await?;
+        tx.commit().await
     }
 
     /// One variant of a file. The caller has checked that the member may
