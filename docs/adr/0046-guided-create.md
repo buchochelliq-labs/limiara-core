@@ -397,7 +397,7 @@ So:
 
 - **Suggestions go with a broad region.** The shell turns the workspace's
   country into a box as wide as the country, from a table of twelve, and
-  the native half passes the numbers on. The boxes come from Natural
+  Apple's adapter passes the numbers on. The boxes come from Natural
   Earth, which is in the public domain. The table and its rules are in the
   shell's `country_region.rs`.
 - **The country is the one of the time zone the workspace chose**, the
@@ -430,6 +430,31 @@ So:
   hold. No new route or index was needed. Nothing of them goes to Apple,
   and a saved map position is not copied. The search index leaves out a
   field with a read permission, so those addresses are not offered.
+
+**The engine contract.** Lookup is built for more than one map provider,
+called an engine, though Apple Maps is the only one now. One place in the
+shell chooses the engine for the platform; no entry means no suggestions,
+and addresses are typed. An engine says who it is and which company
+receives what is typed, and answers neutral suggestions and places. The
+page follows that and one capability, whether the engine knows a street's
+house numbers, and never asks which engine it is. What holds only for
+Apple Maps stays in its adapter: the region, the 15 suggestions and the
+number said back as typed. An engine may take the country instead, or
+ignore it. A shared set of tests is run on every engine. How to add one is in
+[the device docs](../api/device.md#adding-an-address-engine). Android,
+Windows, Linux and the web get their engines later (§4, §10 slice 7).
+Before a second one is used:
+
+- **Consent is per company.** The setting is kept per platform, which is
+  the same thing only while each platform has one engine. A workspace that
+  agreed to one company has not agreed to another. So before a platform can
+  have a second engine, or change the one it has, the setting must record
+  the company agreed to, and lookup stays off for another until an
+  administrator agrees to it.
+- **Desktop apps need a place in the setting.** `ADDRESS_LOOKUP_PLATFORMS`
+  is `ios`, `android` and `web`. Whether the Mac, Windows and Linux apps get
+  names of their own or count as one of these is to be decided when they
+  come. No stored setting changes now.
 
 Rejected, or left for later:
 
