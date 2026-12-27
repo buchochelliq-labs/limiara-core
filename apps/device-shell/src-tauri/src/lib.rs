@@ -56,6 +56,7 @@ pub mod arrival;
 pub mod backup;
 pub mod contact_add;
 pub mod contact_pick;
+pub mod country_region;
 pub mod energy;
 pub mod extend;
 pub mod fixture;

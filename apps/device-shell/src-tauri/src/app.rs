@@ -493,8 +493,9 @@ impl crate::address::AddressSource for PhonePlaces {
     fn suggest(
         &self,
         text: &str,
+        region: Option<device_places::Region>,
     ) -> Result<Vec<device_places::Suggestion>, device_places::PlacesError> {
-        self.0.suggest(text)
+        self.0.suggest(text, region)
     }
 
     fn find(&self, text: &str) -> Result<Option<device_places::Place>, device_places::PlacesError> {

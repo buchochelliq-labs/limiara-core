@@ -6,6 +6,29 @@ class TextArgs: Decodable {
     let text: String
 }
 
+/// A broad region to suggest addresses in first, as the shell gives it.
+struct RegionArgs: Decodable, Equatable {
+    let latitude: Double
+    let longitude: Double
+    let latitudeSpan: Double
+    let longitudeSpan: Double
+
+    /// `nil` for numbers MapKit would refuse.
+    var region: MKCoordinateRegion? {
+        let center = CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+        guard CLLocationCoordinate2DIsValid(center),
+            latitudeSpan > 0, latitudeSpan <= 180, longitudeSpan > 0, longitudeSpan <= 360
+        else { return nil }
+        let span = MKCoordinateSpan(latitudeDelta: latitudeSpan, longitudeDelta: longitudeSpan)
+        return MKCoordinateRegion(center: center, span: span)
+    }
+}
+
+class SuggestArgs: Decodable {
+    let text: String
+    let region: RegionArgs?
+}
+
 /// How long a lookup may take before the shell is told it failed.
 private let answerWithin: TimeInterval = 10
 
@@ -42,7 +65,7 @@ private func code(of error: Error) -> String? {
 }
 
 /// The most suggestions handed back for one fragment.
-private let mostSuggestions = 10
+private let mostSuggestions = 15
 
 /// The answer when nothing is found. Typed, so `resolve` takes it as a
 /// JSON object rather than as an `Encodable` value.
@@ -53,13 +76,25 @@ private let nothing: JsonObject = [:]
 /// with no suggestions.
 private final class Completions: NSObject, MKLocalSearchCompleterDelegate {
     private let completer = MKLocalSearchCompleter()
+    /// Where suggestions are looked for first. A completer keeps one region
+    /// for its life: another needs new `Completions`.
+    let near: RegionArgs?
     private var waiting: Invoke?
     private var round = 0
 
-    override init() {
+    init(near: RegionArgs?) {
+        self.near = near
         super.init()
         completer.delegate = self
         completer.resultTypes = .address
+        if let region = near?.region { completer.region = region }
+    }
+
+    /// Main thread only. Answers what still waits, before this is replaced.
+    func close() {
+        answer(with: [])
+        completer.delegate = nil
+        completer.cancel()
     }
 
     /// Main thread only.
@@ -105,21 +140,29 @@ private final class Completions: NSObject, MKLocalSearchCompleterDelegate {
 /// Address suggestions and lookups from Apple Maps (ADR 0046 §4.2). It
 /// hands back what MapKit answers, as plain parts, and nothing else: the
 /// shell paces and caps lookups, checks every part and composes the
-/// address. It sends only the text the shell passes, and keeps nothing.
+/// address. It sends only the text the shell passes, with the region it gives
+/// for suggestions, and keeps nothing.
 class PlacesPlugin: Plugin {
     private var completions: Completions?
 
-    /// Suggestions that complete what the member typed.
+    /// Suggestions that complete what the member typed, those in the region
+    /// the shell gives first.
     @objc public func suggest(_ invoke: Invoke) throws {
-        let args = try invoke.parseArgs(TextArgs.self)
+        let args = try invoke.parseArgs(SuggestArgs.self)
         DispatchQueue.main.async {
-            let completions = self.completions ?? Completions()
+            var completions = self.completions ?? Completions(near: args.region)
+            if completions.near != args.region {
+                completions.close()
+                completions = Completions(near: args.region)
+            }
             self.completions = completions
             completions.suggest(args.text, invoke)
         }
     }
 
-    /// The address the text names, part by part, or none. The shell waits
+    /// The address the text names, part by part, or none. It takes no region:
+    /// with one, MapKit answers a house number that does not exist as if it
+    /// did. The shell waits
     /// for it, so it is answered once, whatever MapKit does: a search that
     /// takes too long is cancelled.
     @objc public func find(_ invoke: Invoke) throws {
