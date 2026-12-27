@@ -736,6 +736,13 @@ impl SqliteTenantDatabases {
         }
     }
 
+    /// Says that a workspace is about to start again, for whoever makes its
+    /// key before [`import_copy`](Self::import_copy): from now on, an
+    /// opening that a wipe gave up on leaves the key alone.
+    pub async fn starting(&self, tenant_id: Uuid) {
+        self.starts(tenant_id).await;
+    }
+
     /// Counts a start of the workspace, before its key is asked for, and
     /// answers its number.
     async fn starts(&self, tenant_id: Uuid) -> u64 {

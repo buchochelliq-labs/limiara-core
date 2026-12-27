@@ -328,6 +328,45 @@ async fn an_opening_a_wipe_did_not_wait_for_leaves_a_new_workspace_its_key() {
     }
 }
 
+/// A local workspace's key is made before it is restored, which waits for
+/// the opening that is still stuck. The key stays the one that was made.
+#[tokio::test]
+async fn a_key_made_for_a_restore_outlives_an_opening_a_wipe_did_not_wait_for() {
+    let directory = tempfile::tempdir().expect("dir");
+    let tenant = Uuid::now_v7();
+    let copy = directory.path().join("copy");
+    let copy_key = DatabaseKey::generate();
+    let source = SqliteTenantDatabases::new(directory.path().join("source"), NOTES)
+        .with_keys(Arc::new(MemoryKeys::new()));
+    write_note(&source, tenant).await;
+    source
+        .export_copy(tenant, &copy, &copy_key, "{}")
+        .await
+        .expect("copy");
+    source.close_all().await;
+
+    let keys = HeldKeys::holding();
+    let databases = impatient(directory.path(), &keys);
+    let opening = stuck_opening(&databases, &keys, tenant).await;
+    databases.wipe(tenant).await.expect("wipe");
+
+    databases.starting(tenant).await;
+    let made = keys.keys.key(tenant).await.expect("made");
+    let restoring = {
+        let databases = databases.clone();
+        tokio::spawn(async move { databases.import_copy(tenant, &copy, &copy_key).await })
+    };
+    // One thread: the restore waits for the opening once this goes on.
+    tokio::task::yield_now().await;
+    keys.go.notify_one();
+    let ended = opening.await.expect("task");
+    assert!(matches!(ended, Err(SqliteStoreError::Missing)), "{ended:?}");
+    restoring.await.expect("task").expect("restored");
+    let now = keys.keys.key(tenant).await.expect("kept");
+    assert_eq!(made.as_bytes(), now.as_bytes(), "the key was destroyed");
+    databases.close_all().await;
+}
+
 /// Whoever already waited when a wipe ran out of time comes before the
 /// wiped database is closed, and does not get it.
 #[tokio::test]

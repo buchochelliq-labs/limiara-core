@@ -4526,6 +4526,9 @@ impl Controller {
         if replica == Some(id) || workspaces.iter().any(|local| local.id == id) {
             return Err(LocalError::AlreadyHere);
         }
+        // An opening left over from deleting this workspace must not destroy
+        // the key made here.
+        files.starting(id).await;
         // The key first, as when a workspace is created; the restored file
         // is encrypted with it, never with the backup's.
         self.services
