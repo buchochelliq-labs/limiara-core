@@ -315,7 +315,8 @@ impl SqliteTenantDatabases {
         // Every file is tried, and the key destroyed, even when a delete
         // fails: whatever is left of the file is unreadable without it.
         let mut failed = None;
-        for suffix in ["", "-wal", "-shm"] {
+        // A restore that was cut short leaves a rollback journal.
+        for suffix in ["", "-wal", "-shm", "-journal"] {
             let mut file = path.clone().into_os_string();
             file.push(suffix);
             match std::fs::remove_file(&file) {

@@ -679,6 +679,12 @@ Built: every workspace file on a device is encrypted with SQLCipher.
   that opens pools until the key is gone, so a request made during the
   wipe opens a fresh workspace under a new key. The app calls it on
   sign-out and on `auth.device_wipe_required`.
+- *(2026-12-27)* The app may be ended between deleting the files and
+  deleting the stored session. An empty file `<workspace id>.wiping`, made
+  before the first and removed after the last, makes the next launch finish
+  the wipe before it opens anything. Without it, that launch opened an
+  empty replica under a new key. It stays while a file or the session
+  cannot be deleted, so each launch tries again.
 - **Threat model.** This protects a lost or stolen device and a copy of
   the app's files, such as an unencrypted backup. It does not protect
   against code running inside the unlocked app, which holds the key while
@@ -1057,6 +1063,20 @@ Restore refuses in these cases, and keeps nothing:
 The workspace keeps its id, owner and role, so record ids and history are
 unchanged. The restored workspace keeps the backup's key, so its later
 backups need the same recovery key.
+
+*(2026-12-27)* **Ended in the middle.** The phone may end the app at any
+step of a restore, or while a workspace is created. Before the key is
+made, an empty file `<workspace id>.starting` is put beside the databases.
+It goes once the workspace is in the list, and before the workspace is
+first opened. The next launch clears what a mark names and the list does
+not: its key, its file and the mark. A restore of the same backup does so
+too, and starts again.
+
+An unlisted workspace without a mark that has both a file and its key may
+be the only copy of the member's work. Neither the launch nor a restore
+touches it, and the restore answers that the workspace is already there. A
+key without a file, or a file without its key, holds nothing anyone can
+read, and does not stop a restore.
 
 ### Automatic backups
 

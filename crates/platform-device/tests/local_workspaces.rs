@@ -4,9 +4,10 @@
 
 use async_trait::async_trait;
 use platform_device::app::{
-    AppSettings, Browser, Controller, DeviceProfile, LocalError, LocalWorkspace, LocalWorkspaces,
-    LoopbackRedirects, MemoryLocalKeys, MemoryLocalWorkspaces, MemoryVault, Phase, ProfileMember,
-    ProfileWorkspace, Services, SessionVault, SignInError, StoredSession, VaultError,
+    AppSettings, Browser, Controller, DeviceProfile, LocalError, LocalKeyStore, LocalWorkspace,
+    LocalWorkspaces, LoopbackRedirects, MemoryLocalKeys, MemoryLocalWorkspaces, MemoryVault, Phase,
+    ProfileMember, ProfileWorkspace, Services, SessionVault, SignInError, StoredSession,
+    VaultError,
 };
 use platform_device::assistant::errors::AssistantCode;
 use platform_device::assistant::{AssistantRequest, Operation};
@@ -60,8 +61,99 @@ impl DatabaseKeys for HeldKeys {
     }
 }
 
+/// Where a test ends the app: the first call to come to the chosen step
+/// goes no further.
+#[derive(Default)]
+struct Stop {
+    step: Mutex<Option<&'static str>>,
+    reached: tokio::sync::Notify,
+}
+
+impl Stop {
+    async fn at(&self, step: &str) {
+        let stops = {
+            let mut chosen = self.step.lock().expect("step");
+            let stops = *chosen == Some(step);
+            if stops {
+                *chosen = None;
+            }
+            stops
+        };
+        if stops {
+            self.reached.notify_one();
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// One of the phone's keychain entries, where the app may be ended.
+struct Stopping<T>(Arc<T>, Arc<Stop>);
+
+#[async_trait]
+impl SessionVault for Stopping<MemoryVault> {
+    async fn load(&self) -> Result<Option<StoredSession>, VaultError> {
+        self.0.load().await
+    }
+
+    async fn save(&self, session: &StoredSession) -> Result<(), VaultError> {
+        self.0.save(session).await
+    }
+
+    async fn delete(&self) -> Result<(), VaultError> {
+        self.1.at("before the session goes").await;
+        self.0.delete().await?;
+        self.1.at("after the session went").await;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl DatabaseKeys for Stopping<HeldKeys> {
+    async fn key(&self, tenant_id: Uuid) -> Result<DatabaseKey, KeyError> {
+        self.0.key(tenant_id).await
+    }
+
+    async fn destroy(&self, tenant_id: Uuid) -> Result<(), KeyError> {
+        self.1.at("before the key goes").await;
+        self.0.destroy(tenant_id).await
+    }
+}
+
+#[async_trait]
+impl LocalKeyStore for Stopping<MemoryLocalKeys> {
+    async fn create(&self, workspace: Uuid) -> Result<(), KeyError> {
+        self.1.at("before the key").await;
+        self.0.create(workspace).await?;
+        self.1.at("after the key").await;
+        Ok(())
+    }
+
+    async fn existing(&self, workspace: Uuid) -> Result<Option<DatabaseKey>, KeyError> {
+        self.0.existing(workspace).await
+    }
+
+    async fn destroy(&self, workspace: Uuid) -> Result<(), KeyError> {
+        self.0.destroy(workspace).await
+    }
+}
+
+#[async_trait]
+impl LocalWorkspaces for Stopping<FlakyList> {
+    async fn load(&self) -> Result<Vec<LocalWorkspace>, VaultError> {
+        self.0.load().await
+    }
+
+    async fn save(&self, workspaces: &[LocalWorkspace]) -> Result<(), VaultError> {
+        self.1.at("before the list").await;
+        self.0.save(workspaces).await?;
+        self.1.at("after the list").await;
+        Ok(())
+    }
+}
+
 /// What a phone keeps between launches: its files, its keychain entries.
 struct Phone {
+    stop: Arc<Stop>,
     directory: tempfile::TempDir,
     vault: Arc<MemoryVault>,
     keys: Arc<HeldKeys>,
@@ -179,6 +271,7 @@ impl LocalWorkspaces for FlakyList {
 impl Phone {
     fn new() -> Self {
         Self {
+            stop: Arc::default(),
             directory: tempfile::tempdir().expect("dir"),
             vault: Arc::new(MemoryVault::default()),
             keys: Arc::new(HeldKeys::default()),
@@ -208,10 +301,13 @@ impl Phone {
                 platform: "ios".into(),
             },
             Services {
-                vault: self.vault.clone(),
-                keys: self.keys.clone(),
-                local_workspaces: self.local_workspaces.clone(),
-                local_keys: self.local_keys.clone(),
+                vault: Arc::new(Stopping(self.vault.clone(), self.stop.clone())),
+                keys: Arc::new(Stopping(self.keys.clone(), self.stop.clone())),
+                local_workspaces: Arc::new(Stopping(
+                    self.local_workspaces.clone(),
+                    self.stop.clone(),
+                )),
+                local_keys: Arc::new(Stopping(self.local_keys.clone(), self.stop.clone())),
                 backup_keys: self.backup_keys.clone(),
                 backup_folders: self.folders.clone(),
                 browser: Arc::new(NoBrowser),
@@ -5389,4 +5485,229 @@ async fn a_new_recovery_keys_backup_runs_once_and_for_its_own_workspace() {
     assert_eq!(backups_in(folder.path()).len(), 2);
     assert!(!needs_earlier_key(&controller, id).await);
     phone.shut_down().await;
+}
+
+impl Phone {
+    /// `work` on a launched app, which the phone ends at `step`.
+    async fn ended_at<T: Send + 'static>(
+        &self,
+        step: &'static str,
+        work: impl AsyncFnOnce(Arc<Controller>) -> T,
+    ) {
+        let controller = self.launch().await;
+        *self.stop.step.lock().expect("step") = Some(step);
+        tokio::select! {
+            biased;
+            () = self.stop.reached.notified() => {}
+            _ = work(controller) => panic!("never came to: {step}"),
+        }
+        self.shut_down().await;
+    }
+}
+
+/// A backup of a workspace with one note, and its recovery key.
+async fn a_backup() -> (tempfile::TempDir, PathBuf, String, Uuid) {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let made = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create");
+    define_and_save(&controller, made.id).await;
+    let exports = tempfile::tempdir().expect("dir");
+    let backup = controller
+        .export_backup(exports.path())
+        .await
+        .expect("backup");
+    phone.shut_down().await;
+    let recovery = backup.recovery_key.expect("recovery key");
+    (exports, backup.path, recovery, made.id)
+}
+
+/// How many notes the workspace holds, opened as the member would.
+async fn notes(controller: &Controller, workspace: Uuid) -> usize {
+    controller.open_local(workspace).await.expect("opens");
+    let path = format!("/api/v1/workspaces/{workspace}/objects/custom:note/records");
+    let (status, body) = call(controller, "GET", &path, None).await;
+    assert_eq!(status, 200, "{body}");
+    body["data"].as_array().expect("records").len()
+}
+
+/// iOS may end the app at any step of a restore. The next try succeeds,
+/// whether the app was launched in between with the list at hand or not.
+#[tokio::test]
+async fn a_restore_the_phone_ended_can_be_made_again() {
+    let (_exports, backup, recovery, id) = a_backup().await;
+    for step in ["before the key", "after the key", "before the list"] {
+        for list_at_launch in [true, false] {
+            let phone = Phone::new();
+            let restore = async |controller: Arc<Controller>| {
+                controller.restore_backup(&backup, Some(&recovery)).await
+            };
+            phone.ended_at(step, restore).await;
+            let refuse = &phone.local_workspaces.refuse_loads;
+            refuse.store(!list_at_launch, std::sync::atomic::Ordering::SeqCst);
+            let next = phone.launch().await;
+            refuse.store(false, std::sync::atomic::Ordering::SeqCst);
+            if list_at_launch {
+                assert!(phone.local_keys.is_empty(), "{step}: a key is left");
+                assert!(phone.local_files(id).is_empty(), "{step}: a file is left");
+            }
+            next.restore_backup(&backup, Some(&recovery))
+                .await
+                .unwrap_or_else(|error| panic!("{step}, {list_at_launch}: {error}"));
+            assert_eq!(notes(&next, id).await, 1, "{step}");
+            assert_eq!(next.local_workspaces().await.expect("list").len(), 1);
+            phone.shut_down().await;
+        }
+    }
+    // Ended just after it was listed, it is restored, and stays.
+    let phone = Phone::new();
+    let restore = async |controller: Arc<Controller>| {
+        controller.restore_backup(&backup, Some(&recovery)).await
+    };
+    phone.ended_at("after the list", restore).await;
+    for _ in 0..2 {
+        let next = phone.launch().await;
+        assert_eq!(notes(&next, id).await, 1);
+        phone.shut_down().await;
+    }
+}
+
+/// The same between the steps, while the file is being written.
+#[tokio::test]
+async fn a_restore_ended_at_any_moment_can_be_made_again() {
+    let (_exports, backup, recovery, id) = a_backup().await;
+    let mut ended = 0;
+    for moment in 0..40 {
+        let phone = Phone::new();
+        let controller = phone.launch().await;
+        let restore = controller.restore_backup(&backup, Some(&recovery));
+        let within = std::time::Duration::from_millis(moment * 4);
+        let finished = tokio::time::timeout(within, restore).await.is_ok();
+        phone.shut_down().await;
+        let next = phone.launch().await;
+        if next.local_workspaces().await.expect("list").is_empty() {
+            assert!(!finished);
+            ended += 1;
+            next.restore_backup(&backup, Some(&recovery))
+                .await
+                .unwrap_or_else(|error| panic!("after {within:?}: {error}"));
+        }
+        assert_eq!(notes(&next, id).await, 1, "after {within:?}");
+        phone.shut_down().await;
+    }
+    assert!(ended > 0, "no restore was ended");
+}
+
+/// Creating has the same steps. Its workspace has a new id each time, so
+/// nothing is in the way, but what was made is cleared.
+#[tokio::test]
+async fn a_workspace_whose_creation_the_phone_ended_leaves_nothing() {
+    for step in ["before the key", "after the key", "before the list"] {
+        let phone = Phone::new();
+        let create =
+            async |controller: Arc<Controller>| controller.create_local("Notebook", "Ada").await;
+        phone.ended_at(step, create).await;
+        let next = phone.launch().await;
+        assert!(phone.local_keys.is_empty(), "{step}: a key is left");
+        let local = phone.directory.path().join("local");
+        let left = std::fs::read_dir(&local).map_or(0, Iterator::count);
+        assert_eq!(left, 0, "{step}");
+        next.create_local("Notebook", "Ada").await.expect("create");
+        phone.shut_down().await;
+    }
+}
+
+/// A workspace the list has lost may be the only copy of the member's work:
+/// neither a launch nor a restore of an older backup touches it.
+#[tokio::test]
+async fn a_restore_never_replaces_an_unlisted_workspace_with_data() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let made = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create");
+    let exports = tempfile::tempdir().expect("dir");
+    let backup = controller
+        .export_backup(exports.path())
+        .await
+        .expect("backup");
+    define_and_save(&controller, made.id).await;
+    phone.shut_down().await;
+    let list = phone.local_workspaces.inner.load().await.expect("list");
+    phone.local_workspaces.inner.save(&[]).await.expect("lost");
+
+    let next = phone.launch().await;
+    for _ in 0..2 {
+        assert_eq!(
+            next.restore_backup(&backup.path, None).await.err(),
+            Some(LocalError::AlreadyHere)
+        );
+    }
+    phone.shut_down().await;
+    phone
+        .local_workspaces
+        .inner
+        .save(&list)
+        .await
+        .expect("back");
+    let next = phone.launch().await;
+    assert_eq!(notes(&next, made.id).await, 1, "the member's work is gone");
+    phone.shut_down().await;
+}
+
+/// A restore an earlier version of the app was ended in left no mark. With
+/// only a key, or a file without one, there is nothing to lose.
+#[tokio::test]
+async fn a_key_or_a_file_left_alone_does_not_stop_a_restore() {
+    let (_exports, backup, recovery, id) = a_backup().await;
+    for (key, file) in [(true, None), (true, Some(&b""[..])), (false, Some(b"x"))] {
+        let phone = Phone::new();
+        let controller = phone.launch().await;
+        if key {
+            phone.local_keys.create(id).await.expect("key");
+        }
+        if let Some(bytes) = file {
+            let local = phone.directory.path().join("local");
+            std::fs::create_dir_all(&local).expect("directory");
+            std::fs::write(local.join(format!("{id}.sqlite")), bytes).expect("file");
+        }
+        controller
+            .restore_backup(&backup, Some(&recovery))
+            .await
+            .unwrap_or_else(|error| panic!("{key} {file:?}: {error}"));
+        assert_eq!(notes(&controller, id).await, 1);
+        phone.shut_down().await;
+    }
+}
+
+/// The phone may end the app while a sign-out or a wipe deletes the
+/// replica. The next launch finishes it, and never opens an empty one.
+#[tokio::test]
+async fn a_sign_out_the_phone_ended_is_finished_at_the_next_launch() {
+    for step in [
+        "before the key goes",
+        "before the session goes",
+        "after the session went",
+    ] {
+        let phone = Phone::new();
+        let workspace = Uuid::now_v7();
+        phone.vault.save(&stored(workspace)).await.expect("session");
+        phone
+            .ended_at(step, async |controller| controller.sign_out().await)
+            .await;
+        for launch in 0..2 {
+            let next = phone.launch().await;
+            assert_eq!(next.status().await.phase, Phase::SignedOut, "{step}");
+            assert!(phone.vault.load().await.expect("vault").is_none(), "{step}");
+            let left = phone.files_in(phone.directory.path(), workspace);
+            assert!(left.is_empty(), "{step}: {left:?}");
+            assert!(phone.keys.none(), "{step}: a key is left");
+            let told = launch == 0 && step != "after the session went";
+            assert_eq!(next.status().await.notice.is_some(), told, "{step}");
+            phone.shut_down().await;
+        }
+    }
 }
