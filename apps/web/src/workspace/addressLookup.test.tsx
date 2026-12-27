@@ -4,7 +4,7 @@ import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {AddressLookupContext} from './AddressFinder';
 import {AddressLookupSettingsPage} from './AddressLookupSettingsPage';
-import {addressLookupProviders, notAvailable, offeredAddressLookupPlatforms, readAddressLookupState, type AddressLookupState} from './addressLookup';
+import {addressLookupCountries, notAvailable, readAddressLookupState, type AddressLookupState} from './addressLookup';
 import {createWorkspaceSettingsClient, WorkspaceSettingsError, type AddressLookupChange, type AddressLookupSetting, type WorkspaceSettings, type WorkspaceSettingsClient} from './settings';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
@@ -93,7 +93,7 @@ describe('Settings → Address lookup', () => {
     expect(container.querySelector('input[type="radio"]')).toBeNull();
     expect(text(container.querySelector(`label[for="${CSS.escape(select.id)}"]`) as Element)).toBe('Suggestions on iPhone');
     const described = container.querySelector(`#${CSS.escape(select.getAttribute('aria-describedby') ?? '')}`);
-    expect(text(described as Element)).toBe('What is typed in the address box goes to Apple, and so does the suggestion a member taps. With what is typed goes a country, so that addresses there come first: the one of the workspace’s time zone or, while no time zone is chosen, the one picked as Region in the settings of that iPhone. It never comes from where the iPhone is, its own time zone, its network or its SIM. Names, phone numbers, notes and other fields are never sent.');
+    expect(text(described as Element)).toBe('What is typed in the address box goes to Apple, and so does the suggestion a member taps. With a house number go the street and town picked before it. Names, phone numbers, notes and other fields are never sent. With what is typed goes a country, so that addresses there come first: the one of the workspace’s time zone or, while no time zone is chosen, the one picked as Region in the settings of that iPhone. It never comes from where the iPhone is, its own time zone, its network or its SIM.');
     expect([...select.options].map(option => text(option))).toEqual(['Apple Maps (default)', 'Off']);
     // Nothing chosen yet is the default: on.
     expect(select.value).toBe('platform');
@@ -131,8 +131,27 @@ describe('Settings → Address lookup', () => {
     expect(state.settings.addressLookup).toEqual({...stored, saved_ios: false});
   });
 
-  it('offers every platform with an engine, and no other', () => {
-    expect([...offeredAddressLookupPlatforms].sort()).toEqual(Object.keys(addressLookupProviders).sort());
+  it('offers the iPhone only, the one platform with an engine', async () => {
+    const {client} = workspace();
+    await act(async () => { root.render(<AddressLookupSettingsPage workspaceId={workspaceId} canManage client={client} />); });
+    expect([...container.querySelectorAll('label')].map(text).filter(label => label.startsWith('Suggestions on'))).toEqual(['Suggestions on iPhone']);
+  });
+
+  it.each([true, false])('says nothing of a country where the engine takes none (managing: %s)', async canManage => {
+    const {client} = workspace();
+    const taken = addressLookupCountries.ios;
+    addressLookupCountries.ios = 'none';
+    try {
+      await act(async () => { root.render(<AddressLookupSettingsPage workspaceId={workspaceId} canManage={canManage} client={client} />); });
+      expect(text(container)).toContain('goes to Apple');
+      expect(text(container)).not.toMatch(/country|Region|time zone/);
+      act(() => root.unmount());
+      root = createRoot(container);
+      addressLookupCountries.ios = 'any';
+      await act(async () => { root.render(<AddressLookupSettingsPage workspaceId={workspaceId} canManage={canManage} client={client} />); });
+      expect(text(container)).toContain('With what is typed goes a country');
+      expect(text(container)).not.toContain('only when it is one of these');
+    } finally { if (taken) addressLookupCountries.ios = taken; }
   });
 
   it.each([[true, 'a country is sent now'], [false, 'no country is sent now']] as const)('says which countries can be sent, and whether this device sends one: %s', async (countryUsed, said) => {

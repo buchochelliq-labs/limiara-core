@@ -435,6 +435,14 @@ So:
   town on top. Picking one fills in the whole address. A floor and a flat
   typed after the number ("73 2.º Dto") go in their own parts, and only the
   number is looked up.
+- **What the member types stays theirs.** An address found writes over a
+  part only while it holds what the finder last put there, or what it held
+  when the suggestion was tapped. Anything else is the member's. When that
+  is the first line, the whole address stays as it is, so that two addresses
+  are never mixed, and the box says so. Changing the number drops an address
+  still being asked for, and starting the place again forgets its street.
+  While the postcode is the one the maps gave for the street alone, the box
+  says that it may differ by house number.
 - **When the maps do not suggest the number**, the member can use it as
   typed. The postcode is then left empty: a street often has several, and
   the one the maps gave belongs to one stretch of it. When no country went
@@ -477,6 +485,8 @@ Before another one is used:
   lookup stays off for the new one until an administrator agrees to it.
   This holds for a platform's first engine although lookup is on by
   default: a workspace that left the default on agreed to Apple only.
+  A test lists the company agreed to for each platform, and fails when an
+  engine of another one is registered.
 - **Desktop apps need a place in the setting.** `ADDRESS_LOOKUP_PLATFORMS`
   is `ios`, `android` and `web`. Whether the Mac, Windows and Linux apps get
   names of their own or count as one of these is to be decided when they

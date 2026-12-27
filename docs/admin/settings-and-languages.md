@@ -14,8 +14,9 @@ pages appear only in the iPhone app.
 | **Record drafts** | How long unsaved changes are kept: 7 days, or from 1 to 90 | `objects.manage` | Yes |
 
 With address lookup on, what is typed in the address box goes to Apple, and so
-does the suggestion a member taps. With what is typed goes a country, so that
-addresses there come first:
+does the suggestion a member taps. With a house number go the street and town
+picked before it. With what is typed goes a country, so that addresses there come
+first:
 
 - The country of the workspace's **Time zone**, once you choose one.
 - Until then, the country picked as **Region** in the settings of each member's

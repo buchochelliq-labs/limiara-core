@@ -10,7 +10,7 @@ A workspace on your phone stays on your phone, except when:
 
 | When you | What goes | To |
 | --- | --- | --- |
-| Type in **Find the address** or **House number**, or tap a suggestion | What you typed, with a country, or the suggestion you tapped | Apple |
+| Type in **Find the address** or **House number**, or tap a suggestion | What you typed, with a country, or the suggestion you tapped. With a house number, the street and town you picked too | Apple |
 | Tap **Navigate**, **Directions** or **Open in Maps** | The address or its map position | Apple Maps |
 | Open the **Map** of today's visits | The area the map shows | Apple |
 | Have **Map positions** on, and open the map or use **Ask when I arrive** | The addresses of your visits, today's and later ones | Apple |

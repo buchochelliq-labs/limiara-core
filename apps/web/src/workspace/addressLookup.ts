@@ -192,11 +192,11 @@ export const addressLookupProviders: Partial<Record<AddressLookupPlatform, {prov
 };
 
 /**
- * The countries that can be sent for suggestions there first, where the
- * provider takes an area and not every country has one; a provider without
- * an entry takes any country, or none.
+ * The countries that can be sent for suggestions there first: those listed
+ * where the provider takes an area, since not every country has one, `any`,
+ * or `none` where it takes no country. Every provider has an entry.
  */
-export const addressLookupCountries: Partial<Record<AddressLookupPlatform, readonly string[]>> = {
+export const addressLookupCountries: Partial<Record<AddressLookupPlatform, readonly string[] | 'any' | 'none'>> = {
   ios: ['AU', 'CA', 'DE', 'ES', 'FR', 'GB', 'IE', 'IT', 'NL', 'NZ', 'PT', 'US'],
 };
 

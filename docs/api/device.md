@@ -229,7 +229,8 @@ serves it to its own web view only, and plugins cannot reach it.
   `time_zone`; a zone of no single country gives none. While no zone is
   chosen, it is the country the device itself is set to: Region in the
   iPhone's Settings, read by the shell when it is needed, checked against
-  ISO 3166-1 and not stored. The device's position, time zone and language,
+  ISO 3166-1 and not stored. It is read for suggestions and for
+  `countryUsed`, and for nothing else. The device's position, time zone and language,
   its network and its SIM are never used. Nothing is sent for a device with
   no Region, or for a country not in the table when the engine takes only
   regions, as Apple Maps does. A request cannot give a country, and no
@@ -285,12 +286,15 @@ An engine is one adapter and one entry, both in the shell's
 4. Name it in `addressLookupProviders` in
    `apps/web/src/workspace/addressLookup.ts`, which the settings page uses
    on devices that have no such engine. Settings then offer that platform.
-   If the engine takes regions, list its countries in
-   `addressLookupCountries`. The shell's tests compare both with the engines.
+   In `addressLookupCountries`, list the countries of an engine that takes
+   regions, and say `any` for one that takes a country or `none` for one that
+   takes neither, so that Settings say what is sent. The shell's tests compare
+   both with the engines.
 5. Check the engine's terms, and get the consent that ADR 0046 §4.3 ("The
    engine contract") asks for, before it is switched on for anyone. That
    holds for the first engine on a platform too: a workspace that has
-   lookup on has not agreed to a new company.
+   lookup on has not agreed to a new company. The test
+   `every_engines_company_is_one_agreed_to` fails until that is done.
 
 What an engine may count on, and must do:
 
@@ -302,7 +306,11 @@ What an engine may count on, and must do:
   rule, so do not work a country out for it either.
 - A suggestion may have an `id`, up to 512 characters, for an engine that
   finds a place by one. `find` gets it back as it was. It passes through the
-  page, so it holds nothing secret, and is checked like any input.
+  page, so it holds nothing secret. The shell checks its length and
+  characters only: it does not remember which ids it handed out, so one may
+  come back that it never gave, and an engine must treat it as untrusted.
+  Apple Maps drops them. An id must not carry the country it was suggested
+  with, plainly or not: `find` must not know it. Leave out an id that does.
 - Say what stood in the way: `NotSent` for no connection or too many
   requests, which is not counted; `NoAnswer`; or `Other`, such as a
   refused key. The message goes to the log, so it holds no key and nothing

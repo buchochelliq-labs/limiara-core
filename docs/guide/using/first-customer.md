@@ -35,15 +35,16 @@ The next step asks **Where is the work?**
 3. Check the boxes below, and add the floor or flat.
 
 If Apple Maps does not know the number, it stays as you typed it. Add the
-postcode yourself. Addresses you have already saved on that street are listed too.
+postcode yourself. The boxes are yours: what you change there stays, unless you
+then tap another address. Addresses you have already saved on that street are listed too.
 
 ![Typing part of a street name, with two suggestions from Apple Maps underneath](./assets/find-the-address.png){width=320}
 
 You can also leave **Find the address** empty and type in the boxes yourself.
 
 The suggestions come from Apple Maps. **They are on from the start and the app
-does not ask first.** The street and number you type go to Apple, with your
-country. So does the suggestion you tap. Names, phone numbers and notes do not.
+does not ask first.** The street and number you type go to Apple, with the town
+you picked and your country. So does the suggestion you tap. Names, phone numbers and notes do not.
 To stop it, see
 [Settings and privacy](settings-and-privacy.md#address-suggestions).
 

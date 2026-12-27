@@ -84,15 +84,19 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
   const legend = (platform: AddressLookupPlatform) => t(platformLabel[platform]);
   const provider = (platform: AddressLookupPlatform) => addressLookupProviders[platform]?.provider ?? '';
   const choiceLabel = (platform: AddressLookupPlatform, choice: Choice) => choice === 'off' ? t('address_lookup.settings.off') : t('address_lookup.settings.default', {provider: provider(platform)});
-  const sent = (platform: AddressLookupPlatform) => t('address_lookup.settings.sent', {company: addressLookupProviders[platform]?.company ?? '', platform: legend(platform)});
+  const sent = (platform: AddressLookupPlatform) => [
+    t('address_lookup.settings.sent', {company: addressLookupProviders[platform]?.company ?? ''}),
+    addressLookupCountries[platform] !== 'none' && t('address_lookup.settings.sent_country', {platform: legend(platform)}),
+  ].filter(Boolean).join(' ');
 
   const positionsLegend = t('address_lookup.settings.positions', {platform: legend('ios')});
   const positionsSent = t('address_lookup.settings.positions_sent', {company: addressLookupProviders.ios?.company ?? ''});
   const savedOn = settings.addressLookup.saved_ios === true && settings.addressLookup.ios !== false;
 
   // The country that goes with what is typed (ADR 0046 §4.3): which ones can, where it comes from without a time zone, and whether this device sends one now.
-  const country = <>{offeredAddressLookupPlatforms.filter(platform => settings.addressLookup[platform] !== false).map(platform => {
-    const countries = addressLookupCountries[platform]?.map(code => names.of(code) ?? code);
+  const country = <>{offeredAddressLookupPlatforms.filter(platform => settings.addressLookup[platform] !== false && addressLookupCountries[platform] !== 'none').map(platform => {
+    const taken = addressLookupCountries[platform];
+    const countries = typeof taken === 'object' ? taken.map(code => names.of(code) ?? code) : undefined;
     return <Fragment key={platform}>
       {countries && <p className="appearance__note-line">{t('address_lookup.settings.countries', {countries: listed.format(countries)})}</p>}
       {settings.timeZone === null && <p className="appearance__note-line">{t('address_lookup.settings.no_country', {platform: legend(platform)})}</p>}
