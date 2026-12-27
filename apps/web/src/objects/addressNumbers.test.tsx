@@ -4,7 +4,7 @@ import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it} from 'vitest';
 import {AddressFinder, AddressLookupContext} from '../workspace/AddressFinder';
 import {AddressLookupError, createAddressLookupClient, placeRowsFrom, type AddressLookupState, type AddressSuggestion, type FoundAddress, type FoundPlace, type ListedPlace, type PlaceQuestion, type PlaceRow, type PlaceRows} from '../workspace/addressLookup';
-import {askedPlace, isInDistrict, isListedPostcode, listedStreet, onlyPostcode} from '../workspace/houseNumber';
+import {askedPlace, isInDistrict, isListedPostcode, isOnStreet, listedStreet, numberSuggestions, onlyPostcode} from '../workspace/houseNumber';
 import {withFoundAddress} from './foundAddress';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
@@ -167,7 +167,7 @@ describe('a list that has numbers and postcodes', () => {
     expect(filled.at(-1)).toMatchObject({line1: 'Rua São Bento 12', postcode: ''});
     expect(rows()).toEqual([...mill, 'Leave the postcode emptyIf it is not here, or nobody knows it']);
     expect(status()).toContain('Ask the customer which postcode is theirs, and pick it.');
-    expect(document.activeElement).toBe(container.querySelector('[role="status"]')?.closest('[id]') ?? document.activeElement);
+    expect(document.activeElement).toBe(container.querySelector('[role="status"]'));
     await click('1000-002');
     expect(filled.at(-1)).toEqual({line1: 'Rua São Bento 12', postcode: '1000-002', locality: 'Oldport', region: 'Shire', country: 'PT'});
     await toStreet('Rua São Bento');
@@ -175,6 +175,76 @@ describe('a list that has numbers and postcodes', () => {
     await click('Leave the postcode emptyIf it is not here, or nobody knows it');
     expect(filled.at(-1)).toMatchObject({line1: 'Rua São Bento 12', postcode: ''});
     expect(status()).toContain('postcode');
+  });
+
+  it('never takes two numbers for one', async () => {
+    answers['number:Rua Castelo'] = [door('Rua Castelo', '24', '1000-003'), door('Rua Castelo', '12 A', '1000-003')];
+    list = question => question.step === 'number' ? {rows: answers['number:Rua Castelo'] ?? [], total: 2} : fromLists(question);
+    await toStreet('Rua Castelo');
+    await type(NUMBER, '2-4');
+    expect(status()).toContain('2-4 is not in the list.');
+    expect(rows()[0]).toBe('Use number 2-4Rua Castelo 2-4, 1000-003 Oldport');
+    await act(async () => { labelled(NUMBER).dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true})); });
+    // Nothing is picked: the address has what was typed.
+    expect(labelled(NUMBER).value).toBe('2-4');
+    expect(filled.at(-1)).toMatchObject({line1: 'Rua Castelo 2-4', postcode: ''});
+    for (const same of ['12A', '12-a', '12 a']) {
+      await type(NUMBER, same);
+      expect(rows()[0]).toBe('241000-003');
+    }
+    const street = listedStreet(listed({street: 'Rua Castelo', postcodes: ['1000-003']}), 'id');
+    const answer = {line1: '', street: 'Rua Castelo', number: '24', postcode: '1000-003', locality: 'Oldport', region: '', country: 'PT'};
+    expect([isListedPostcode(answer, street, '2-4'), isListedPostcode({...answer, number: '2-4'}, street, '24'), isListedPostcode({...answer, number: '12-A'}, street, '12a')]).toEqual([false, false, true]);
+  });
+
+  it('keeps the letter of a door that is also a joining word', () => {
+    const street = listedStreet(listed({street: 'Rua São Bento', postcodes: mill}), 'id');
+    const exact = (line: string, number: string) => numberSuggestions([{title: line, subtitle: 'Oldport'}], street, number).exact.length;
+    expect([exact('Rua de São Bento 12 E', '12 E'), exact('Rua de São Bento 12 E', '12'), exact('Rua São Bento 12', '12')]).toEqual([1, 0, 1]);
+    const block = listedStreet(listed({street: 'Rua do Bloco E', postcodes: mill}), 'id');
+    expect([isOnStreet('Rua Bloco E', block.place.street, 'PT', true), isOnStreet('Rua do Bloco', block.place.street, 'PT', true), isOnStreet('Rua Bloco 12', block.place.street, 'PT', true)]).toEqual([true, false, false]);
+    expect(isOnStreet('Rua dos Santos e Silva', 'Rua Santos Silva', 'PT', true)).toBe(true);
+  });
+
+  it('keeps the focus while postcodes are shortened, read on and asked again', async () => {
+    const many = Array.from({length: 60}, (_, n) => code(`1000-${100 + n}`));
+    list = question => {
+      if (question.step !== 'postcode') return fromLists(question);
+      const fit = many.filter(row => row.title.startsWith(question.text));
+      return {rows: fit.slice(question.skip, question.skip + 50), total: fit.length};
+    };
+    await toStreet('Rua São Bento');
+    await click('12More than one postcode');
+    await act(async () => labelled('Postcode').focus());
+    await type('Postcode', '1000-15');
+    await type('Postcode', '1000-159');
+    expect(rows()).toHaveLength(2);
+    await type('Postcode', '');
+    expect(document.activeElement).toBe(labelled('Postcode'));
+    await click('Show more (50 of 60)');
+    expect(plain(document.activeElement?.textContent)).toBe('1000-150');
+    const works = list;
+    list = question => question.step === 'postcode' ? new Error('down') : fromLists(question);
+    await type('Postcode', '1000-1');
+    list = works;
+    await click('Try again');
+    expect(document.activeElement).toBe(container.querySelector('[role="status"]'));
+  });
+
+  it('shows the field that shortens the postcodes until they are left', async () => {
+    let few = false;
+    list = question => {
+      if (question.step !== 'postcode') return fromLists(question);
+      const all = Array.from({length: few ? 2 : 9}, (_, n) => code(`1000-10${n}`));
+      return {rows: all, total: all.length};
+    };
+    await toStreet('Rua São Bento');
+    await click('12More than one postcode');
+    await act(async () => labelled('Postcode').focus());
+    few = true;
+    await type('Postcode', '1');
+    await type('Postcode', '');
+    expect(document.activeElement).toBe(labelled('Postcode'));
   });
 
   it('goes back from the postcodes to the number, and the address with it', async () => {
@@ -296,7 +366,8 @@ describe('a list that has numbers and postcodes', () => {
     await toStreet('Rua São Bento');
     list = question => question.step === 'number' ? new Error('down') : fromLists(question);
     await type(NUMBER, '120');
-    expect(container.querySelector('[role="alert"], .address-finder__status--danger, [data-danger]') ?? status()).toBeTruthy();
+    expect(container.querySelector('[role="status"]')?.getAttribute('data-tone')).toBe('danger');
+    expect(status()).toContain('The list of places could not be read.');
     // The number can still be used as typed.
     expect(rows()).toEqual(['Use number 120Choose its postcode next']);
     list = fromLists;

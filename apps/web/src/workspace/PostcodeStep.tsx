@@ -1,4 +1,4 @@
-import type {ReactNode} from 'react';
+import {useRef, type ReactNode} from 'react';
 import {Button, TextField} from '../components/ui';
 import {useT} from '../i18n';
 import type {PlaceRow} from './addressLookup';
@@ -15,7 +15,7 @@ const MANY = 8;
  * addresses without a street, whose house or place is then typed here
  * (`house`). None is picked for them, and it can be left empty.
  */
-export function PostcodeStep({id, title, subtitle, house, text, places, credit, theirs, onHouse, onText, onChange, onPick}: {
+export function PostcodeStep({id, title, subtitle, house, text, places, credit, theirs, onHouse, onText, onChange, onPick, onMore, onRetry}: {
   id: {house: string; status: string; text: string; title: string; row: string};
   title: string;
   subtitle: string;
@@ -30,9 +30,14 @@ export function PostcodeStep({id, title, subtitle, house, text, places, credit, 
   onText: (typed: string) => void;
   onChange: () => void;
   onPick: (row: PlaceRow | null) => void;
+  onMore: () => void;
+  onRetry: () => void;
 }) {
   const t = useT();
   const {rows, total, answered, searching, failed} = places;
+  // Once there it stays, or the member who empties it would lose their place.
+  const shortens = useRef(false);
+  if (total > MANY || text !== '') shortens.current = true;
   const label = t('address_lookup.steps.postcodes');
   const none = answered && total === 0;
   const status = failed ? t('address_lookup.steps.failed')
@@ -49,8 +54,8 @@ export function PostcodeStep({id, title, subtitle, house, text, places, credit, 
     </div>
     {house !== null && <TextField id={id.house} label={t('address_lookup.steps.house')} value={house} maxLength={MOST_NUMBER_CHARS} autoComplete="off" onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }} onChange={event => onHouse(event.target.value)} />}
     <Status key="status" id={id.status} danger={failed} said={answered && total > 0 ? t('address_lookup.steps.count_postcodes', {total}) : ''}>{[theirs && t('address_lookup.find.kept'), status].filter(Boolean).join(' ')}</Status>
-    {failed && <Button type="button" variant="secondary" onClick={places.retry}>{t('common.try_again')}</Button>}
-    {(total > MANY || text !== '') && <TextField id={id.text} label={t('address_lookup.steps.postcode')} placeholder={t('address_lookup.steps.shorten')} value={text} maxLength={20} autoComplete="off" onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }} onChange={event => onText(event.target.value)} />}
+    {failed && <Button type="button" variant="secondary" onClick={onRetry}>{t('common.try_again')}</Button>}
+    {shortens.current && <TextField id={id.text} label={t('address_lookup.steps.postcode')} placeholder={t('address_lookup.steps.shorten')} value={text} maxLength={20} autoComplete="off" onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }} onChange={event => onText(event.target.value)} />}
     <div className="address-finder__results">
       <ul className="address-finder__list" aria-label={label}>
         {rows.map((row, position) => <li key={`${position}:${row.title}`}><Choice id={`${id.row}-${position}`} title={row.title} subtitle={row.line} disabled={false} onClick={() => onPick(row)} /></li>)}
@@ -58,6 +63,6 @@ export function PostcodeStep({id, title, subtitle, house, text, places, credit, 
       </ul>
       {rows.length > 0 && credit}
     </div>
-    {answered && rows.length > 0 && rows.length < total && <Button type="button" variant="secondary" loading={searching} onClick={() => void places.more()}>{t('address_lookup.steps.more', {shown: rows.length, total})}</Button>}
+    {answered && rows.length > 0 && rows.length < total && <Button type="button" variant="secondary" loading={searching} onClick={onMore}>{t('address_lookup.steps.more', {shown: rows.length, total})}</Button>}
   </>;
 }

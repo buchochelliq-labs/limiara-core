@@ -2,7 +2,7 @@ import {createContext, useCallback, useContext, useEffect, useId, useRef, useSta
 import {Button, TextField} from '../components/ui';
 import {useT, type MessageId} from '../i18n';
 import {AddressLookupError, notAvailable, type AddressLookupClient, type AddressLookupProblem, type AddressLookupState, type AddressSuggestion, type FoundAddress, type FoundPlace, type PlaceRow} from './addressLookup';
-import {addressOf, askedPlace, doorOf, doorParts, houseNumber, isInDistrict, isListedPostcode, lacksNumber, listedStreet, onlyPostcode, MOST_NUMBER_CHARS, numberQuery, numberSuggestions, sameText, streetQuery, withNumber, type PickedStreet} from './houseNumber';
+import {addressOf, askedPlace, doorOf, doorParts, houseNumber, isInDistrict, isListedPostcode, lacksNumber, listedStreet, onlyPostcode, MOST_NUMBER_CHARS, numberQuery, numberSuggestions, sameDoor, sameText, streetQuery, withNumber, type PickedStreet} from './houseNumber';
 import {draftPart} from '../objects/address';
 import {Choice, Status} from './finderParts';
 import {PostcodeStep} from './PostcodeStep';
@@ -235,7 +235,7 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
   const listsNumbers = lookup?.listsNumbers ?? false;
   // Only a postcode is wanted for a listed street, and one that may be another's is not.
   // Where the list has the number, or one postcode for all of the street, there is nothing to ask.
-  const isListed = numbersOf !== undefined && places.rows.some(({title}) => sameText(title, door.number));
+  const isListed = numbersOf !== undefined && places.rows.some(({title}) => sameDoor(title, door.number));
   const known = street && numbersOf !== undefined ? isListed || !(places.answered || places.failed) || onlyPostcode(street) !== '' || street.ofPostcode : false;
   const numberText = !street || undecided || street.listed?.twice || known ? null : listsNumbers && !street.listed && number === '' ? streetQuery(street.place) : numberQuery(askedPlace(street), door.number);
   const numbers = useSuggestions({client, query: mayAsk ? numberText : null, pauseMs, onProblem: setProblem});
@@ -488,7 +488,8 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
     return <section ref={section} className="address-finder" aria-label={t('address_lookup.find.label')}>
       {shownTrail}
       <PostcodeStep id={{house: houseId, status: filledId, text: `${id}-code`, title: streetId, row: `${id}-row`}} title={undecided.house ? t('address_lookup.steps.without_street') : address.line1} subtitle={undecided.subtitle}
-        house={undecided.house ? house : null} text={code} places={places} credit={credit} theirs={last === null || isTheirs(draft, 'line1', {filled: last})} onHouse={typeHouse} onText={setCode} onChange={back} onPick={decided} />
+        house={undecided.house ? house : null} text={code} places={places} credit={credit} theirs={last === null || isTheirs(draft, 'line1', {filled: last})} onHouse={typeHouse} onText={setCode} onChange={back} onPick={decided}
+        onMore={() => { focusNext.current = `${id}-row-${places.rows.length}`; void places.more(); }} onRetry={() => { focusNext.current = filledId; places.retry(); }} />
     </section>;
   }
 
@@ -550,7 +551,7 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
         onKeyDown={event => {
           if (event.key !== 'Enter') return;
           event.preventDefault();
-          const row = places.rows.find(({title}) => sameText(title, door.number));
+          const row = places.rows.find(({title}) => sameDoor(title, door.number));
           if (numbersOf !== undefined && places.answered && row && filling === null) pickNumber(row);
           else if (only && filling === null) void choose(only, {step: 'number', position: 0});
         }}

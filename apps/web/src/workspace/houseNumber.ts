@@ -57,12 +57,18 @@ export function isInDistrict(postcode: string, {listed}: PickedStreet): boolean 
 
 /** Whether a postcode the maps found may be of a number on a listed street: they name that number and street, it is where the list has it, and no other street there has the name. */
 export function isListedPostcode(found: FoundPlace, picked: PickedStreet, number: string): boolean {
-  return !picked.listed?.twice && sameText(found.number, number) && isOnStreet(found.street, picked.place.street, picked.place.country, picked.listed?.numbers !== undefined) && isInDistrict(found.postcode, picked);
+  const numbered = picked.listed?.numbers !== undefined;
+  return !picked.listed?.twice && (numbered ? sameDoor : sameText)(found.number, number) && isOnStreet(found.street, picked.place.street, picked.place.country, numbered) && isInDistrict(found.postcode, picked);
 }
 
 /** Two texts with the same letters and digits: "sk4 4hy" and "SK44HY". */
 export function sameText(one: string, other: string): boolean {
   return one !== '' && words(one).join('') === words(other).join('');
+}
+
+/** Two ways of writing one door: "12-A" and "12a". Numbers are never joined: "2-4" is not 24. */
+export function sameDoor(one: string, other: string): boolean {
+  return one !== '' && words(one).join(' ') === words(other).join(' ');
 }
 
 /** Whether a place is a street without a house number, from its parts and never from its text. */
@@ -171,6 +177,25 @@ function placesOf(whole: readonly string[], part: readonly string[]): number[] {
   return whole.flatMap((_, start) => part.every((word, offset) => sameWord(whole[start + offset], word)) ? [start] : []);
 }
 
+/**
+ * As {@link placesOf}, with where each ends, passing over the words of
+ * `whole` that only join two of `part`'s. What stands around it stays, so
+ * the E of number "12 E" does.
+ */
+function loosePlacesOf(whole: readonly string[], part: readonly string[]): [from: number, to: number][] {
+  const [first, ...rest] = part;
+  return whole.flatMap((word, start): [number, number][] => {
+    if (!sameWord(word, first)) return [];
+    let at = start + 1;
+    for (const wanted of rest) {
+      while (!sameWord(whole[at], wanted) && JOINING.includes(whole[at] ?? '')) at += 1;
+      if (!sameWord(whole[at], wanted)) return [];
+      at += 1;
+    }
+    return [[start, at]];
+  });
+}
+
 /** Where a lone N, S, E or W beside a street's name belongs to that name: "73 N Main St" is not on Main St. */
 const COMPASS_COUNTRIES = ['US', 'CA'];
 const COMPASS = ['n', 's', 'e', 'w'];
@@ -178,7 +203,7 @@ const COMPASS = ['n', 's', 'e', 'w'];
 /** A word of a house number: it holds a digit, or says "number". */
 const numberish = (word: string) => /\p{Nd}/u.test(word) || ['n', 'no', 'nº', 'º', 'num', 'numero', 'lote', 'lt', 'km'].includes(word);
 
-/** Words that only join the others of a street's name. */
+/** Words that only join the others of a street's name; the last one of a name joins nothing. */
 const JOINING = ['de', 'da', 'do', 'das', 'dos', 'e'];
 
 /**
@@ -190,15 +215,14 @@ const JOINING = ['de', 'da', 'do', 'das', 'dos', 'e'];
  */
 function aroundStreet(line: string, street: string, country: string, loose = false): string[] | null {
   const compass = (word: string | undefined) => word !== undefined && COMPASS_COUNTRIES.includes(country) && COMPASS.includes(word);
-  const plain = (said: string[]) => loose ? said.filter(word => !JOINING.includes(word)) : said;
-  // One word left tells no street: "Rua E" is not "Rua".
-  if (loose && plain(words(street)).length < 2) return aroundStreet(line, street, country);
-  const [said, wanted] = [plain(tokens(line)), plain(words(street))];
-  for (const at of placesOf(said, wanted)) {
-    const [before, after] = [said[at - 1], said[at + wanted.length]];
+  const [said, name] = [tokens(line), words(street)];
+  const places = loose ? loosePlacesOf(said, name.filter((word, at) => at === name.length - 1 || !JOINING.includes(word)))
+    : placesOf(said, name).map((at): [number, number] => [at, at + name.length]);
+  for (const [at, end] of places) {
+    const [before, after] = [said[at - 1], said[end]];
     if (compass(before) || compass(after)) continue;
     const starts = before === undefined || before === ',' || numberish(before) || (before.length === 1 && numberish(said[at - 2] ?? ''));
-    if (starts && (after === undefined || after === ',' || numberish(after))) return [...said.slice(0, at), ...said.slice(at + wanted.length)].filter(word => word !== ',');
+    if (starts && (after === undefined || after === ',' || numberish(after))) return [...said.slice(0, at), ...said.slice(end)].filter(word => word !== ',');
   }
   return null;
 }
