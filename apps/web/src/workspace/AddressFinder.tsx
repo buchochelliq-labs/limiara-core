@@ -2,10 +2,10 @@ import {createContext, useCallback, useContext, useEffect, useId, useRef, useSta
 import {Button, TextField} from '../components/ui';
 import {useT, type MessageId} from '../i18n';
 import {AddressLookupError, notAvailable, type AddressLookupClient, type AddressLookupProblem, type AddressLookupState, type AddressSuggestion, type FoundAddress, type FoundPlace, type PlaceRow} from './addressLookup';
-import {addressOf, askedPlace, doorOf, doorParts, houseNumber, isListedPostcode, lacksNumber, listedStreet, MOST_NUMBER_CHARS, numberQuery, numberSuggestions, sameText, streetQuery, withNumber, type PickedStreet} from './houseNumber';
+import {addressOf, askedPlace, doorOf, doorParts, houseNumber, isInDistrict, isListedPostcode, lacksNumber, listedStreet, MOST_NUMBER_CHARS, numberQuery, numberSuggestions, sameText, streetQuery, withNumber, type PickedStreet} from './houseNumber';
 import {draftPart} from '../objects/address';
 import {isTheirs, type Since} from '../objects/foundAddress';
-import {rowName, Trail, useRowLine, type Crumb} from './PlaceSteps';
+import {placeOf, rowName, Trail, useRowLine, type Crumb} from './PlaceSteps';
 import {SavedAddressesContext, type SavedAddress} from './savedAddresses';
 import type {AddressLookupPlatform} from './settings';
 import {usePlaceList, type ListQuestion} from './usePlaceList';
@@ -27,7 +27,7 @@ export type AddressLookupContextValue = {
 
 export const AddressLookupContext = createContext<AddressLookupContextValue | null>(null);
 
-const problemMessage: Record<Exclude<AddressLookupProblem, 'too_fast' | 'text_invalid'>, MessageId> = {
+const problemMessage: Record<Exclude<AddressLookupProblem, 'too_fast' | 'text_invalid' | 'no_list'>, MessageId> = {
   list_changed: 'address_lookup.steps.changed',
   off: 'address_lookup.find.off',
   daily_limit: 'address_lookup.find.daily_limit',
@@ -46,7 +46,7 @@ export function placeQuery(suggestion: AddressSuggestion): string {
 const online = () => typeof navigator === 'undefined' || navigator.onLine !== false;
 
 /** Where the address that was filled in came from, for the line that says so. */
-type Filled = 'maps' | 'typed' | 'saved' | 'kept' | 'listed' | 'postcode';
+type Filled = 'maps' | 'typed' | 'saved' | 'kept' | 'listed' | 'postcode' | 'unsure';
 const filledMessage: Record<Filled, MessageId> = {
   maps: 'address_lookup.find.filled',
   typed: 'address_lookup.number.filled',
@@ -54,6 +54,7 @@ const filledMessage: Record<Filled, MessageId> = {
   kept: 'address_lookup.find.kept',
   listed: 'address_lookup.steps.filled_street',
   postcode: 'address_lookup.steps.filled',
+  unsure: 'address_lookup.steps.filled_unsure',
 };
 
 /** What is being filled in: a suggestion by its place in the list. */
@@ -88,10 +89,13 @@ type Filling = {step: 'street' | 'number'; position: number};
  * Where the device has a list of places (ADR 0046 §4.5), a town typed in
  * the box is looked for there first, and its area and street are picked
  * from the list, which sends nothing. The maps are asked at once when the
- * list has no such town, and when the member taps "Search the maps". What
- * they find goes on from the step it is at. A street of the list stays the
+ * list has no such town, and when the member taps "Search the maps"; a
+ * list that could not be read is no reason. What they find goes on from the
+ * step it is at: a town in the list's own country, when the list has one of
+ * its name, or else the member picks which. A postcode they gave for it stays
+ * for a street that can have it. A street of the list stays the
  * list's: of the maps' answer for its number only a postcode is taken, and
- * only one that can be that street's. The list is there with lookup turned
+ * only when it is of that number and can be that street's. The list is there with lookup turned
  * off and offline too. The page goes by the steps and words the shell
  * gives, and knows neither the country nor whose list it is.
  *
@@ -121,6 +125,9 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
   const [filter, setFilter] = useState('');
   // The text the member asked the maps for, though there is a list.
   const [asked, setAsked] = useState<string | null>(null);
+  // The town the maps named, where the list has several of its name; and the postcode they gave with a town and no street.
+  const [several, setSeveral] = useState('');
+  const [carried, setCarried] = useState('');
   const [saved, setSaved] = useState<SavedAddress[]>([]);
   const [problem, setProblem] = useState<AddressLookupProblem | null>(null);
   const [filling, setFilling] = useState<Filling | null>(null);
@@ -177,16 +184,20 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
   const question: ListQuestion | null = !lists || !firstStep || street ? null
     : crumb ? {step: crumb.step, under: crumb.id, text: wanted}
       : text.length >= lists.minChars ? {step: firstStep, text} : null;
-  const places = usePlaceList({client, question, onChanged: () => { setTrail([]); setFilter(''); setProblem('list_changed'); focusNext.current = inputId; }});
-  const town = trail[0]?.name ?? '';
+  const places = usePlaceList({client, question, onChanged: () => { setTrail([]); setFilter(''); setProblem('list_changed'); focusNext.current = inputId; },
+    onGone: () => { setTrail([]); setFilter(''); read(); }});
+  const [firstCrumb] = trail;
+  const town = firstCrumb?.name ?? '';
+  // The town as the maps are told of it: with where it is, when its name is not the only one.
+  const whichTown = firstCrumb ? placeOf(firstCrumb) : '';
   const none = places.answered && places.total === 0;
   // The list answers first: what is in it is not sent unless the member asks for it.
-  const byMaps = asked === wanted || (!crumb && (!lists || !question || none || places.failed));
-  const mapsText = crumb ? `${wanted}, ${town}` : text;
+  const byMaps = asked === wanted || (!crumb && (!lists || !question || none));
+  const mapsText = crumb ? `${wanted}, ${whichTown}`.slice(0, MOST_PLACE_CHARS).trim() : text;
   const streets = useSuggestions({client, query: mayAsk && !street && byMaps && wanted.length >= minChars ? mapsText : null, pauseMs, onProblem: setProblem});
-  // A provider that knows the street's numbers is asked for them before one is typed.
+  // A provider that knows the street's numbers is asked for them before one is typed; not for a street of the list, which nobody was told of.
   const listsNumbers = lookup?.listsNumbers ?? false;
-  const numberText = street && (listsNumbers && number === '' ? streetQuery(askedPlace(street)) : numberQuery(askedPlace(street), door.number));
+  const numberText = street && (listsNumbers && !street.listed && number === '' ? streetQuery(street.place) : numberQuery(askedPlace(street), door.number));
   const numbers = useSuggestions({client, query: mayAsk ? numberText : null, pauseMs, onProblem: setProblem});
 
   const [pickedStreet, pickedTown] = [street?.place.street ?? '', street?.place.locality ?? ''];
@@ -207,7 +218,7 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
     const now = document.activeElement;
     if (now && now !== document.body && !section.current?.contains(now)) return;
     document.getElementById(target)?.focus();
-  }, [street, filled, trail, asked, places.rows.length]);
+  }, [street, filled, trail, asked, places.rows.length, places.failed]);
 
   const rowLine = useRowLine(!crumb);
   if (!context || !client || !lookup || (!on && !lists)) return null;
@@ -236,6 +247,8 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
     setTrail([]);
     setFilter('');
     setAsked(null);
+    setSeveral('');
+    setCarried('');
     setTyped('');
     setTypedNumber('');
     streets.clear();
@@ -257,29 +270,52 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
     setFilled(null);
     setAsked(null);
     setFilter(text);
+    setSeveral('');
+    if (next.length === 0) setCarried('');
     focusNext.current = next.length > 0 ? trailId : inputId;
     setTrail(next);
   };
   /** All of the town in hand, whatever the area. */
   const wholeTown = (text = '') => {
-    const [first] = trail;
-    if (first) step([first, ...(first.step === 'street' ? [] : [{...first, step: 'street' as const, whole: true}])], text);
+    if (firstCrumb) step([firstCrumb, ...(firstCrumb.step === 'street' ? [] : [{...firstCrumb, step: 'street' as const, whole: true}])], text);
   };
+  const crumbOf = (row: PlaceRow & {place: null}): Crumb => ({name: row.title, ...(row.shared && {line: row.line}), ...row.leads});
   const pick = (row: PlaceRow) => {
-    if (row.place) { take(listedStreet(row.place), latest.current); return; }
+    if (row.place) {
+      const picked = listedStreet(row.place);
+      const own = isInDistrict(carried, picked);
+      take(own ? {...picked, place: {...picked.place, postcode: carried}, ofPostcode: true} : picked, latest.current);
+      return;
+    }
     // A place around the one typed is under it, as the list writes it; any other was found by its own name.
     if (!crumb) setStartedAt(row.around ? places.rows.find(({title}) => sameText(title, text))?.title ?? text : '');
-    step([...trail, {name: row.title, ...row.leads}]);
+    step([...trail, crumbOf(row)]);
   };
-  /** The maps named a town and no street: goes on from it where the list has it. */
-  const goneOn = async (place: FoundPlace, signal: AbortSignal): Promise<boolean> => {
-    if (!lists || !firstStep || place.street !== '' || place.locality === '' || (place.line1 !== '' && !sameText(place.line1, place.locality))) return false;
-    if (crumb && sameText(place.locality, town)) { wholeTown(); return true; }
-    const {rows} = await client.list({step: firstStep, text: place.locality, skip: 0}, signal).catch(() => ({rows: []}));
-    const row = rows.find(row => row.leads && (sameText(row.title, place.locality) || sameText(row.other, place.locality)));
-    if (signal.aborted || !row?.leads) return false;
-    setStartedAt('');
-    step([{name: row.title, ...row.leads}]);
+  /** Every town of that very name in the list. */
+  const townsNamed = async (name: string, signal: AbortSignal) => {
+    const named: (PlaceRow & {place: null})[] = [];
+    if (!firstStep) return named;
+    for (let skip = 0; ;) {
+      const {rows, total} = await client.list({step: firstStep, text: name, skip}, signal);
+      for (const row of rows) if (!row.place && (sameText(row.title, name) || sameText(row.other, name))) named.push(row);
+      skip += rows.length;
+      if (rows.length === 0 || skip >= total) return named;
+    }
+  };
+  /** The maps named a town and no street: goes on from it where the list has it, and says whether it did. */
+  const goneOn = async (place: FoundPlace, held: unknown, signal: AbortSignal): Promise<boolean> => {
+    const {line1, street: road, locality, postcode} = place;
+    if (!lists || place.country !== lists.country || road !== '' || locality === '' || (line1 !== '' && !sameText(line1, locality) && !sameText(line1, postcode))) return false;
+    const inHand = crumb !== undefined && sameText(locality, town);
+    const rows = inHand ? [] : await townsNamed(locality, signal).catch(() => []);
+    const [row] = rows;
+    if (signal.aborted || (!inHand && !row)) return false;
+    if (postcode) hand({...addressOf(place), line1: ''}, {held});
+    if (inHand) wholeTown();
+    else if (row && rows.length === 1) { setStartedAt(''); step([crumbOf(row)]); }
+    // Which one the maps meant is not to be guessed.
+    else { step([]); setTyped(locality); setSeveral(locality); }
+    setCarried(postcode);
     return true;
   };
   const choose = async (suggestion: AddressSuggestion, at: Filling) => {
@@ -295,8 +331,8 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
       if (controller.signal.aborted) return;
       if (!place) { setProblem('failed'); return; }
       if (at.step === 'number' && street?.listed) {
-        const sure = isListedPostcode(place, street);
-        fill({...numbered(street, number), ...(sure && {postcode: place.postcode})}, sure ? 'postcode' : 'typed', last);
+        const sure = street.ofPostcode !== true && isListedPostcode(place, street, door.number);
+        fill({...numbered(street, number), ...(sure && {postcode: place.postcode})}, street.ofPostcode ? 'maps' : !sure ? 'typed' : street.listed.twice ? 'unsure' : 'postcode', last);
         return;
       }
       if (at.step === 'number' && street) {
@@ -308,9 +344,10 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
         else fill({...addressOf(place), line1: suggestion.title, postcode: '', ...doorParts(door)}, 'maps', last);
         return;
       }
-      if (await goneOn(place, controller.signal)) return;
+      if (await goneOn(place, held, controller.signal)) return;
       if (controller.signal.aborted) return;
       if (!lacksNumber(place)) { fill(addressOf(place), 'maps'); return; }
+      setCarried('');
       take({place, title: suggestion.title, ofPostcode: sameText(suggestion.title, place.postcode)}, held);
     } catch (reason) {
       if (controller.signal.aborted) return;
@@ -329,9 +366,9 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
     setTypedNumber('');
     numbers.clear();
   };
-  const retype = () => { setFilled(null); setAsked(null); if (!stopped) setProblem(null); };
+  const retype = () => { focusNext.current = null; setFilled(null); setAsked(null); if (!stopped) setProblem(null); };
 
-  const shownProblem = problem && problem !== 'too_fast' && problem !== 'text_invalid' ? problemMessage[problem] : null;
+  const shownProblem = problem && problem !== 'too_fast' && problem !== 'text_invalid' && problem !== 'no_list' ? problemMessage[problem] : null;
   const shownTrail = trail.length > 0 && <Trail id={trailId} start={startedAt || t('address_lookup.steps.search')} crumbs={trail} disabled={filling !== null} onBack={kept => { setStreet(null); setTypedNumber(''); numbers.clear(); step(trail.slice(0, kept)); }} />;
   // Said while the draft still holds it: a number may be added in the first line too.
   const ofStreet = (postcode: string) => postcode !== '' && draftPart(draft, 'postcode') === postcode && t('address_lookup.number.street_postcode');
@@ -370,7 +407,7 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
       <div className="address-finder__street">
         <p id={streetId}>
           <span className="address-finder__title">{street.place.street}</span>
-          {street.place.locality && <span className="address-finder__subtitle">{street.place.locality}</span>}
+          {street.place.locality && <span className="address-finder__subtitle">{[street.place.locality, street.listed && street.place.region].filter(Boolean).join(', ')}</span>}
         </p>
         <Button type="button" variant="quiet" className="address-finder__change" aria-describedby={streetId} onClick={change}>{t('address_lookup.number.change')}</Button>
       </div>
@@ -405,7 +442,7 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
       {list('number', offered)}
       <div className="address-finder__other">
         {asTyped && <Button type="button" variant="secondary" disabled={filling !== null} onClick={() => close(refine(numbered(street, number)) ? ownPostcode ? 'maps' : 'typed' : 'kept')}>{t('address_lookup.number.as_typed', {number})}</Button>}
-        <Button type="button" variant="quiet" disabled={filling !== null} onClick={() => close(refine(addressOf(street.place)) ? street.listed ? 'listed' : 'maps' : 'kept', ownPostcode ? '' : street.place.postcode)}>{t('address_lookup.number.no_number')}</Button>
+        <Button type="button" variant="quiet" disabled={filling !== null} onClick={() => close(refine(addressOf(street.place)) ? street.listed && !ownPostcode ? 'listed' : 'maps' : 'kept', ownPostcode ? '' : street.place.postcode)}>{t('address_lookup.number.no_number')}</Button>
       </div>
       {saved.length > 0 && <div className="address-finder__saved">
         <p id={`${id}-saved`} className="address-finder__heading">{t('address_lookup.saved.title')}</p>
@@ -419,19 +456,19 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
   }
 
   const suggesting = byMaps && mayAsk && wanted.length >= minChars;
-  const listed = question !== null && asked !== wanted && !places.failed;
+  const listed = question !== null && asked !== wanted;
   const missing = listed && none && wanted !== '';
-  const offersMaps = mayAsk && listed && !suggesting && wanted.length >= minChars && (crumb ? none : places.rows.length > 0);
+  const offersMaps = mayAsk && listed && !suggesting && wanted.length >= minChars && (places.failed || (crumb ? none : places.rows.length > 0));
   const nowhere = suggesting && !streets.searching && streets.found.length === 0 && !filled;
   const status = shownProblem ? t(shownProblem, {provider})
     : places.failed && !suggesting ? t('address_lookup.steps.failed')
       : filled ? [t(filledMessage[filled], {provider}), ofStreet(streetPostcode)].filter(Boolean).join(' ')
         : suggesting ? (streets.searching && streets.found.length === 0 ? t('address_lookup.find.searching') : nowhere ? t('address_lookup.find.none') : '')
           : missing ? t(crumb ? 'address_lookup.steps.none' : on && !reachable ? 'address_lookup.steps.none_offline' : 'address_lookup.steps.none_first', {text: wanted})
-            : places.searching && places.rows.length === 0 ? t('address_lookup.steps.loading') : '';
+            : places.searching && places.rows.length === 0 ? t('address_lookup.steps.loading')
+              : listed || crumb ? [several && t('address_lookup.steps.several', {place: several}), carried && t('address_lookup.steps.postcode_kept', {postcode: carried})].filter(Boolean).join(' ') : '';
   const said = suggesting ? (streets.answered && streets.found.length > 0 ? t('address_lookup.find.count', {count: streets.found.length}) : '')
     : listed && places.answered && places.total > 0 ? t('address_lookup.steps.count', {total: places.total}) : '';
-  const [firstCrumb] = trail;
   const inArea = crumb?.step === 'street' && firstCrumb?.step !== 'street' && !crumb.whole;
   const searchMaps = () => { focusNext.current = filledId; setAsked(wanted); };
   return <section ref={section} className="address-finder" aria-label={t('address_lookup.find.label')}>
@@ -446,7 +483,13 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
       autoComplete="off"
       aria-busy={streets.searching || places.searching || undefined}
       onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }}
-      onChange={event => { (crumb ? setFilter : setTyped)(event.target.value); retype(); }}
+      onChange={event => {
+        const now = event.target.value;
+        (crumb ? setFilter : setTyped)(now);
+        // Another town is looked for: the postcode was not of it.
+        if (!crumb && !(several && now.toLowerCase().startsWith(several.toLowerCase()))) { setSeveral(''); setCarried(''); }
+        retype();
+      }}
     />
     <Status key="status" id={filledId} danger={failed || (places.failed && !suggesting)} said={said}>{status}</Status>
     {places.failed && !suggesting && <Button type="button" variant="secondary" onClick={() => { focusNext.current = filledId; places.retry(); }}>{t('common.try_again')}</Button>}
@@ -456,7 +499,7 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
         {places.rows.map((row, position) => <li key={`${position}:${row.leads?.id ?? row.title}`}>
           <Choice id={`${id}-row-${position}`} title={rowName(row)} subtitle={rowLine(row)} leads disabled={filling !== null} onClick={() => pick(row)} />
         </li>)}
-        {offersMaps && <li><Choice title={t(crumb ? 'address_lookup.steps.maps_in' : 'address_lookup.steps.maps', {text: wanted, place: town})} subtitle={t('address_lookup.steps.maps_sent', {provider})} disabled={filling !== null} onClick={searchMaps} /></li>}
+        {offersMaps && <li><Choice title={t(crumb ? 'address_lookup.steps.maps_in' : 'address_lookup.steps.maps', {text: wanted, place: whichTown})} subtitle={t('address_lookup.steps.maps_sent', {provider})} disabled={filling !== null} onClick={searchMaps} /></li>}
       </ul>
       {places.rows.length > 0 && <p className="address-finder__source">{t('address_lookup.steps.credit', {source: lists.credit})}</p>}
     </div>}

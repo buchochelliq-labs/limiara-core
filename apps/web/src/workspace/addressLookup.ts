@@ -34,6 +34,8 @@ const placeSteps: readonly PlaceStep[] = ['town', 'area', 'street'];
 
 /** A list of places on the device, as the shell describes it. Asking it sends nothing. */
 export type PlaceLists = {
+  /** The country its places are in, ISO 3166-1 alpha-2. */
+  country: string;
   steps: PlaceStep[];
   /** Whose data it is ("Ordnance Survey"). */
   credit: string;
@@ -48,11 +50,15 @@ export type PlaceLists = {
 export type ListedPlace = {
   street: string;
   locality: string;
+  /** Where the locality is, when the list has another of its name; else empty. */
+  region: string;
   country: string;
   /** What its postcodes begin with. */
   district: string;
   /** The locality has another street of this name, in another district. */
   shared: boolean;
+  /** It has another in this very district, or this one goes on in another area: a postcode may be the other's. */
+  twice: boolean;
 };
 
 /** One row of a list. It leads to another step, or it is a street. */
@@ -66,6 +72,8 @@ export type PlaceRow = {
   near: boolean;
   /** It was found by where it is and not by its own name. */
   around: boolean;
+  /** Another in this step has its title. */
+  shared: boolean;
 } & ({leads: {id: string; step: PlaceStep}; place: null} | {leads: null; place: ListedPlace});
 
 /** The rows of a step, under the row picked before it. */
@@ -138,7 +146,7 @@ type SavedDoor = {line2?: string; building?: string; unit?: string; floor?: stri
 export type FoundPlace = FoundAddress & {street: string; number: string};
 
 /** Why a lookup gave nothing: the shell's codes, or `unavailable` for anything else. */
-export type AddressLookupProblem = 'off' | 'text_invalid' | 'too_fast' | 'daily_limit' | 'failed' | 'unavailable' | 'list_changed';
+export type AddressLookupProblem = 'off' | 'text_invalid' | 'too_fast' | 'daily_limit' | 'failed' | 'unavailable' | 'list_changed' | 'no_list';
 
 export class AddressLookupError extends Error {
   constructor(readonly problem: AddressLookupProblem) {
@@ -156,7 +164,7 @@ export type AddressLookupClient = {
   list: (question: PlaceQuestion, signal?: AbortSignal) => Promise<PlaceRows>;
 };
 
-const problems: readonly AddressLookupProblem[] = ['off', 'text_invalid', 'too_fast', 'daily_limit', 'failed', 'unavailable', 'list_changed'];
+const problems: readonly AddressLookupProblem[] = ['off', 'text_invalid', 'too_fast', 'daily_limit', 'failed', 'unavailable', 'list_changed', 'no_list'];
 
 /** The most suggestions shown, as the shell's own, and each part's longest, as the address field allows. */
 const MOST_SUGGESTIONS = 100;
@@ -214,13 +222,14 @@ const isStep = (value: unknown): value is PlaceStep => placeSteps.some(step => s
 
 /** The lists the shell describes, checked as untrusted data; `null` for none, or one with no credit to show. */
 function listsFrom(value: unknown): PlaceLists | null {
-  const lists = value as {steps?: unknown; credit?: unknown; statements?: unknown; licence?: unknown; minChars?: unknown} | null | undefined;
+  const lists = value as {country?: unknown; steps?: unknown; credit?: unknown; statements?: unknown; licence?: unknown; minChars?: unknown} | null | undefined;
   if (!lists || !Array.isArray(lists.steps)) return null;
   const steps = placeSteps.filter(step => (lists.steps as unknown[]).includes(step));
   const credit = text(lists.credit, 100);
-  if (steps.length === 0 || steps[steps.length - 1] !== 'street' || credit === '') return null;
+  const country = text(lists.country, 8);
+  if (steps.length === 0 || steps[steps.length - 1] !== 'street' || credit === '' || !/^[A-Z]{2}$/.test(country)) return null;
   const statements = Array.isArray(lists.statements) ? lists.statements.map(line => text(line, 500)).filter(Boolean).slice(0, 10) : [];
-  return {steps, credit, statements, licence: text(lists.licence, 200), minChars: whole(lists.minChars, 1, 20) ?? 2};
+  return {country, steps, credit, statements, licence: text(lists.licence, 200), minChars: whole(lists.minChars, 1, 20) ?? 2};
 }
 
 /** The most rows taken from one answer, as the shell's own. */
@@ -234,7 +243,7 @@ export function placeRowsFrom(body: unknown): PlaceRows {
     const row = (item ?? {}) as Record<string, unknown>;
     const title = text(row.title, LIMITS.title);
     if (!title) continue;
-    const said = {title, other: text(row.other, LIMITS.title), line: text(row.line, LIMITS.subtitle), near: row.near === true, around: row.around === true};
+    const said = {title, other: text(row.other, LIMITS.title), line: text(row.line, LIMITS.subtitle), near: row.near === true, around: row.around === true, shared: row.shared === true};
     const id = wholeId(row.id);
     const place = row.place as Record<string, unknown> | null | undefined;
     if (id !== undefined && isStep(row.leadsTo)) read.push({...said, leads: {id, step: row.leadsTo}, place: null});
@@ -243,9 +252,11 @@ export function placeRowsFrom(body: unknown): PlaceRows {
       read.push({...said, leads: null, place: {
         street: text(place.street, LIMITS.street),
         locality: text(place.locality, LIMITS.locality),
+        region: text(place.region, LIMITS.region),
         country: /^[A-Z]{2}$/.test(country) ? country : '',
         district: text(place.district, LIMITS.postcode),
         shared: place.shared === true,
+        twice: place.twice === true,
       }});
     }
   }

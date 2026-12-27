@@ -15,15 +15,16 @@ const keyOf = (question: ListQuestion) => `${placeOf(question)}${question.text}`
  * The rows for `question` from the list on the device, a page at a time, or
  * none while it is `null`. The rows for the last text stay while the next
  * ones come; those of another step do not. `onChanged` is told when the
- * row picked before is of a list that is no longer there.
+ * row picked before is of a list that is no longer there, and `onGone` when
+ * there is no list at all any more.
  */
-export function usePlaceList({client, question, onChanged}: {client: AddressLookupClient | undefined; question: ListQuestion | null; onChanged: () => void}) {
+export function usePlaceList({client, question, onChanged, onGone}: {client: AddressLookupClient | undefined; question: ListQuestion | null; onChanged: () => void; onGone: () => void}) {
   const [answer, setAnswer] = useState<Answer | null>(null);
   const [searching, setSearching] = useState(false);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const changed = useRef(onChanged);
-  changed.current = onChanged;
+  const told = useRef({onChanged, onGone});
+  told.current = {onChanged, onGone};
   const kept = useRef(answer);
   kept.current = answer;
   const pending = useRef<AbortController | null>(null);
@@ -34,6 +35,7 @@ export function usePlaceList({client, question, onChanged}: {client: AddressLook
   const ask = useCallback(async (now: ListQuestion, before: PlaceRow[], controller: AbortController) => {
     if (!client) return;
     setSearching(true);
+    setFailed(false);
     try {
       const {rows, total} = await client.list({...now, skip: before.length}, controller.signal);
       if (controller.signal.aborted) return;
@@ -41,8 +43,10 @@ export function usePlaceList({client, question, onChanged}: {client: AddressLook
       setFailed(false);
     } catch (reason) {
       if (controller.signal.aborted) return;
-      if (reason instanceof AddressLookupError && reason.problem === 'list_changed') changed.current();
+      const problem = reason instanceof AddressLookupError ? reason.problem : null;
+      if (problem === 'list_changed') told.current.onChanged();
       else setFailed(true);
+      if (problem === 'no_list') told.current.onGone();
     }
     setSearching(false);
   }, [client]);
@@ -60,6 +64,12 @@ export function usePlaceList({client, question, onChanged}: {client: AddressLook
   }, [ask, key, attempt]);
 
   const here = question && answer?.key.startsWith(placeOf(question)) ? answer : null;
+  const more = async () => {
+    if (!question || !here || here.key !== key || searching) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    await ask(question, here.rows, controller);
+  };
   return {
     rows: here?.rows ?? [],
     total: here?.total ?? 0,
@@ -67,12 +77,8 @@ export function usePlaceList({client, question, onChanged}: {client: AddressLook
     answered: here !== null && here.key === key,
     searching,
     failed,
-    retry: () => setAttempt(value => value + 1),
-    more: async () => {
-      if (!question || !here || here.key !== key || searching) return;
-      const controller = new AbortController();
-      pending.current = controller;
-      await ask(question, here.rows, controller);
-    },
+    /** Asks again for what failed: the question, or its next rows. */
+    retry: () => { if (here?.key === key) void more(); else setAttempt(value => value + 1); },
+    more,
   };
 }

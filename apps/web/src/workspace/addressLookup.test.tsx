@@ -182,7 +182,7 @@ describe('Settings → Address lookup', () => {
 
   it.each([true, false])('shows whose places are in the app, with what their licence asks for, even with the maps off (managing: %s)', async canManage => {
     const {client} = workspace({ios: false});
-    const lists = {steps: ['town' as const, 'street' as const], credit: 'Example Survey', statements: ['Contains example data 2026.', 'Contains post data.'], licence: 'Example Licence', minChars: 2};
+    const lists = {country: 'GB', steps: ['town' as const, 'street' as const], credit: 'Example Survey', statements: ['Contains example data 2026.', 'Contains post data.'], licence: 'Example Licence', minChars: 2};
     const device = {state: async () => ({...offState, lists}), suggest: async () => [], place: async () => null, list: async () => ({rows: [], total: 0})};
     const page = (given: typeof device | null) => <AddressLookupContext.Provider value={given && {client: given}}><AddressLookupSettingsPage workspaceId={workspaceId} canManage={canManage} client={client} /></AddressLookupContext.Provider>;
     await act(async () => { root.render(page(device)); });
