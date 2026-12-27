@@ -217,6 +217,20 @@ and the action is offered after that.
   opens only the links the shell builds: the three maps providers,
   `tel:` and `sms:` (§9). It is not a capability a plugin holds.
 
+Note (2026-12-25): **directions on the iPhone, as built** (decided by the
+product owner; not yet tried on an iPhone). Navigate, Directions and Start
+navigation (§10) open turn-by-turn directions by car in the member's app.
+The page passes the shell the coordinates, or else the address on one line
+of at most 200 characters, and an app's name, never a link: the shell
+builds and checks one of three links, `maps.apple.com/?daddr=`,
+`google.com/maps/dir/?api=1` and `waze.com/ul`, with nothing else in it
+(`/api/device/navigation`). The app is asked for the first time only,
+among those installed (`LSApplicationQueriesSchemes` names Google Maps and
+Waze; Apple Maps comes with iOS), kept on the phone and changed in
+Settings → Navigation app. It is asked again when the kept app is gone,
+and never when there is only one. Open in Maps, and every link in a
+browser or on Android and desktop, stay as they were.
+
 ### 4. The calendar view
 
 An object home can show its records as a **calendar**, for any object with
@@ -509,8 +523,9 @@ trip to the client.
 - the **owner is the assigned member**: reassigning a visit is an owner
   change, recorded and audited, which moves the visit to the new member's
   replica;
-- address, filled from the job's site address when the visit is created
-  and editable for this visit;
+- address, this visit's own when it has one; a visit without one is at its
+  job's site address, read when it is shown (§8, "Who a job is for, and
+  where a visit is");
 - status, the path field: scheduled, on the way, in progress; done
   (positive), cancelled (negative);
 - `started_at`, `finished_at` (`date_time`), completion notes, and
@@ -561,11 +576,68 @@ in order of start, with a `next` card on top.
   to My day opens Today in the Jobs app.
 
 - **The next visit card** shows the client, the time, the address and the
-  job's instructions, with **Navigate** (§3) across the card and
-  **On my way** (§9) and **Start** side by side under it. Once started,
+  job's instructions, with **Navigate** (§3) and, when there is a number
+  the member may read, **Call** beside it, and
+  **On my way** (§9) and **Start** side by side under them. Once started,
   the card shows the checklist and **Done**. (Amended with My day part A:
   the three actions were first drawn full width, one under another; side
   by side keeps the card within one phone screen.)
+- **Who a job is for, and where a visit is** (Field Service 0.1.18). New
+  job links the customer picked from Contacts and leaves the job's typed
+  client fields empty, and its first visit has a name and times only. The
+  card, the message of §9 and the map now read both when they are shown,
+  as the member, and copy nothing:
+  - *The client and the number* are the job's customer's, a person or an
+    organisation, before what is typed on the job. So a number corrected in
+    Contacts is the one used, and no second copy of a client's details is
+    kept, exported or left behind when Contacts erases a person. The typed
+    ones serve jobs without a customer and those whose customer has no
+    number the member may read.
+  - *A name goes with its number.* Whoever has the number is the one
+    greeted and the one Call names. When the customer has no number and
+    the job's typed contact has one, the message says "Hi, …" to them, not
+    "Hi João"; Call reads "Call Maria Silva" to a screen reader always,
+    and in print too when she is not the client the card shows. With no
+    name the member may read, Call shows the number.
+  - *One rule for Call* on the Next visit card and at the top of a
+    visit's, a job's and a request's page: `[[record_calls]]` in the
+    manifest names each object's numbers, and whose each is, once, and
+    `GET .../records/{id}/call` answers it as the member. For an object no
+    plugin declares it for, the page does what it did before: the record's
+    own first phone, or else that of the first of up to three records it
+    points to that has one, and it looks no further than those. The phone
+    icon on a row of a list still dials that row's own phone field, and
+    its menu names the field: a list does not ask about each of its
+    records.
+  - *The address* is the visit's own or, while that is empty, the job's
+    site address. Copying it when the visit is made was the first plan; a
+    copy would not reach the visits that already exist, would go stale when
+    the job's address is corrected, and would put the address where a
+    member from whom the job's is hidden could read it. What reading it
+    costs: a visit is not found by searching for its job's address (the job
+    is), and correcting a job's address also changes where its past visits
+    show. A visit that must keep its address has its own typed.
+  - *What the member may not read stays unread.* A visit whose own address
+    is hidden from them shows none, since showing the job's would say that
+    the visit has none, or would be the wrong place; that holds whatever
+    other address fields the workspace added to the visit. A job's client
+    name hidden from them is not shown on a card from the customer either,
+    since the card shows that field. The message, and Call, use the
+    customer's own name, which the member may read in Contacts: hiding the
+    typed name on the job does not hide the customer's. A customer the
+    member may not open, for sharing or permission, gives neither name nor
+    number.
+  - In the engine these are paths, for any plugin: a field, or one through
+    at most two references, a related-to field among them, followed only to
+    the objects its allowlist names. A card declares `prefer` and
+    `address_fallback`, an object's `record_calls` its `numbers`, and a
+    message `to` and `names`; none names Contacts in the platform
+    ([Plugin objects](../plugins/objects.md#dashboard-cards)). One answer
+    reads each object and record once, as its one member, and keeps
+    nothing for the next.
+  - ADR 0045's model replaces the interim customer and gives a visit its
+    own copy of its property's address (its §6); this rule serves until
+    then, and still serves a visit without one.
 - **Done is final.** Done asks for a second press on the card and the
   record page (the manifest's `confirm`), even for a member who may not
   write the completion notes, and a done visit is not reopened: the
@@ -808,7 +880,8 @@ per language (see [Plugin objects](../plugins/objects.md#messages)).
   opened blank. The answer is never cached (`Cache-Control: no-store`).
   The web shell never merges anything.
 - **The number** is the first of the action's phone fields the member can
-  read that holds one: an optional `+` and 7 to 15 digits. Reading stops
+  read that holds one, Field Service's being the job's customer's, then the
+  one typed on the job (§8): an optional `+` and 7 to 15 digits. Reading stops
   at the first character that is not a digit, a space, `-`, `.`, `(` or
   `)`, and at a second `+`, so two numbers typed in one field are never
   joined.
@@ -827,7 +900,19 @@ per language (see [Plugin objects](../plugins/objects.md#messages)).
   it.
 - **Merge fields** are <span v-pre>`{{member.first_name}}`</span>, <span v-pre>`{{member.name}}`</span>,
   <span v-pre>`{{workspace.name}}`</span>, <span v-pre>`{{record.<field>}}`</span> and, one reference away,
-  <span v-pre>`{{record.<reference>.<field>}}`</span>, each optionally `|first_word`. A
+  <span v-pre>`{{record.<reference>.<field>}}`</span>, each optionally `|first_word`. The
+  message says whose each of its numbers is, so
+  <span v-pre>`{{record.job.client_name}}`</span> gives the name of whoever it is going
+  to (§8), in the workspace's own text too. `|first_word` of them is how
+  they are called: a person's first name, as Contacts has it, and an
+  organisation's whole name ("Hi The Grand Hotel"), shortened only when
+  the message would pass its limit. A client typed on a job may be
+  either, and nothing says which: they are greeted by the whole name as
+  typed ("Hi Maria Santos", "Hi The Old Bakery"), which is right for both,
+  and so is a person saved without a first name. The greeting goes without
+  a name only when there is none. A text that asks for the customer's first
+  name by its own field gets the same answer, and any other field of the
+  customer is left out while the message goes to someone else. A
   namespaced field on a referenced record
   (<span v-pre>`{{record.client.example.loyalty:tier}}`</span>) is read by the
   definitions, not by its dots. The engine has no masked field level yet:
@@ -1053,9 +1138,88 @@ Android are not offered.
   map screen shows numbered pins, and the list as any page of the app does.
 - **A workspace on the phone only** has the same map: its grant includes
   `device.map` (ADR 0054 §2).
-- **Limits.** The map shows what the card lists, at most ten records. Only
-  the visit's own address is used; the arrival prompt also falls back to
-  the job's site address, the map does not. The Swift is compiled by CI
+- **On the way** (note of 2026-12-25, decided by the product owner). After
+  On my way, and after Messages (§9), the visit's own screen opens with
+  the route on the map, about when the member arrives, the minutes and the
+  distance by car, and Start navigation, Send message again, Start and Not
+  going. The Next visit card opens it again while the visit is on the way.
+  - *Which record* is the plugin's to say: a quick action declares a
+    `journey`, the address it leads to and the action that takes it back.
+    The shell, the kernel and the Swift know only of a record and its pin.
+  - *Where to* is the address the card, the map and the arrival prompt use,
+    found by the same code (§8): the visit's own, else its job's. A visit's
+    own address that the member may not read ends the search, so there is no
+    route and nothing is asked of Apple.
+  - *Which maps* draw it is the shell's to choose, in one place as it starts.
+    MapKit is the first engine and the only one yet; it is known to its own
+    plugin and the adapter that starts it. The rest of the shell asks one
+    trait (`Surface`) for a map, a route and its time, distance or reason,
+    and the page is told only what the engine's company is called. The line
+    is drawn by the engine and never handed over, since it begins where the
+    phone is. A second engine needs two things first: the member's yes must
+    record the company it was given for, and an engine that does not find the
+    phone itself needs a source of positions.
+  - *What the device can do* decides the screen, never which platform it is.
+    Send message again is there only where the shell opens messages, and
+    Start navigation only where it opens directions. Without a map the screen
+    opens for either of the two, and nothing is asked or said to be wrong;
+    with none of the three, On my way stays on the card. So an iPhone
+    without a map has the screen, and the Android and desktop shells, which
+    can do none of it, do not. A shell gains the screen by gaining an
+    ability. One that did not answer has not said no: the page asks again.
+    Without a map the card is read again as the screen opens and whenever
+    the app is back in front. A browser does not open the screen.
+  - *One route* is asked for when the screen opens, or when the member
+    asks again: at most six for one showing of the map, all to the same
+    record, twenty in an hour whatever is shown, and twenty seconds each.
+    A showing ends when the screen is closed or the phone ends its map, and
+    the next one counts to six anew; the twenty are counted in memory, until
+    the app is closed.
+    There is no tracking on the way and no background location. A route
+    that is given up because the app went behind is asked for once more
+    when it is back.
+  - *What leaves.* MapKit sends where the phone is and where the visit is
+    to Apple. So a route needs the workspace's yes to **Map positions**
+    (`saved_ios`, ADR 0046 §4.4; the yes to the search is not one), also when the address has coordinates, the member's
+    own yes, asked on this screen before the first route, and the location
+    permission, asked by iOS at that moment. The shell keeps the member's
+    yes for them and this workspace, with the arrival prompt's setting and
+    like it never in the workspace or a backup, and takes it back in
+    Settings → Navigation app. A no counts at once and ends a route under
+    way; one the phone could not keep may be a yes again when the app is
+    next opened, and the page says so. It reads both before iOS asks, and
+    again after it, right before the phone sends anything; and nothing is
+    sent for a map that no longer shows the place. The rule above, that
+    the map never moves or widens to the member, does not hold on this
+    screen: the map shows the whole route.
+  - *What stays.* The position is MapKit's own: the Swift asks for a route
+    from "the current location" and never asks where that is. The line it
+    draws begins there; it is held by the map only, and goes with it. The
+    answer is how long and how far, or why there is no route. The page,
+    the engine, the server, the record and the logs get no position.
+  - *Rounded and limited, not impossible.* How far the phone is from several places
+    says where it is. So the shell rounds both numbers to what the screen
+    shows, whole minutes and 100 metres (a kilometre from 100 on), leads
+    one showing to one record, and counts routes over an hour. The yes is
+    given in the page, as every setting is, so code that ran in the page
+    could give it too. The rounding and the limits make working out the
+    position from there coarser and slower, not impossible.
+  - *The arrival time* is worked out from each route found, and always said
+    with "about". When a later route cannot be shown for want of a signal,
+    the screen says that the time is from before. It is kept in memory only, never on the record, and is gone
+    once it has passed, the address changes or the visit is no longer on
+    the way.
+  - *Without a route* (no signal, no permission, Map positions off, no position)
+    one sentence says why, and Start navigation still opens from the
+    address. A position on the street only is said to lead to the street.
+  - *Not going* puts the visit back to Scheduled, after one question. The
+    engine's rules allow it; it sends no message. It is a quick action as
+    any other, so it is also on the visit's own page, on every platform.
+- **Limits.** The map shows what the card lists, at most ten records. A
+  visit without an address of its own is placed at its job's site address
+  (§8); one whose own has no position is never placed at its job's, which may
+  have one. The arrival prompt (§13) asks at that same address and no
+  other, so the phone never watches a place the card does not show. The Swift is compiled by CI
   only, and has not yet run on an iPhone.
 
 ### 11. The map view on the web
@@ -1240,6 +1404,12 @@ written but not yet run on an iPhone).
   language. So "Start job" is the plugin's text, not the shell's or the
   web catalogue's (a change from ADR 0042 §6, which put it in a native
   string catalogue), and no migration was needed.
+- **Where it asks** is the address the visit's card shows (§8): the
+  visit's own or, only while that is empty and the member may read that it
+  is, the job's. A visit whose own address is hidden from the member, or
+  has no coordinates and was not looked up to its door on the phone
+  (ADR 0046 §4.4), is not asked about (Field Service 0.1.18; until then the
+  job's coordinates were used).
 - **Granted per workspace** means the workspace enabled a plugin that
   declares a prompt (ADR 0040 §1). A local workspace has it as a signed-in
   one does ([ADR 0054](0054-notifications-the-phone-writes.md) §2).

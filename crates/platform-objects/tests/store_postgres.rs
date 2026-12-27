@@ -656,6 +656,25 @@ async fn postgres_store_passes_the_record_places_conformance_suite() {
     conformance::record_places::run(store, tenant).await;
 }
 
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_passes_the_job_customer_conformance_suite() {
+    conformance::on_large_stack(job_customer_suite);
+}
+
+async fn job_customer_suite() {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let tenant = Uuid::now_v7();
+    sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'Customer conformance')")
+        .bind(tenant)
+        .execute(&migrator)
+        .await
+        .expect("tenant");
+    let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+    conformance::job_customer::run(store, tenant).await;
+}
+
 #[tokio::test]
 #[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
 async fn postgres_store_keeps_the_earliest_pinned_records_under_the_cap() {
@@ -3470,3 +3489,48 @@ async fn translations_suite() {
         .await
         .is_err());
 }
+
+/// Each rule of who a record is for and where it is, in its own workspace.
+macro_rules! who_and_where {
+    ($($rule:ident),* $(,)?) => {
+        mod who_and_where {
+            use super::*;
+            $(
+                #[test]
+                #[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+                fn $rule() {
+                    conformance::on_large_stack(|| async {
+                        let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+                        let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+                        let tenant = Uuid::now_v7();
+                        sqlx::query(
+                            "INSERT INTO tenants (id, display_name) VALUES ($1, 'Who and where')",
+                        )
+                        .bind(tenant)
+                        .execute(&migrator)
+                        .await
+                        .expect("tenant");
+                        let store: Arc<dyn ObjectStore> = Arc::new(PostgresObjectStore::new(app));
+                        conformance::who_and_where::$rule(store, tenant).await;
+                    });
+                }
+            )*
+        }
+    };
+}
+
+who_and_where!(
+    one_person_everywhere,
+    a_name_goes_with_its_number,
+    how_each_is_greeted,
+    a_private_customer,
+    a_second_address_field,
+    which_address,
+    where_the_way_leads,
+    contacts_suspended,
+    a_third_reference,
+    digits_in_a_text,
+    an_object_taken_out,
+    a_long_text_is_cut,
+    a_day_reads_each_record_once,
+);

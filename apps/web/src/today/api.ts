@@ -9,7 +9,7 @@ import {languageFetch} from '../i18n/request';
 import {within} from '../shell/within';
 import {isLocalRoute} from '../shell/data';
 import type {AppCardPresentation} from '../shell/types';
-import {ObjectsApiError, preparedMessageFromApi, problemError, reportCharts, type PreparedMessage, type QueryColumn, type ReportChart} from '../objects/api';
+import {ObjectsApiError, preparedMessageFromApi, problemError, recordCallFromApi, reportCharts, type PreparedMessage, type QueryColumn, type RecordCall, type ReportChart} from '../objects/api';
 
 export {preparedMessageFromApi, type PreparedMessage} from '../objects/api';
 
@@ -41,6 +41,8 @@ export type CardRecord = {
   version?: number;
   /** For `next`: fields of the record one of its lookups points at, as the member reads them. */
   through?: CardThroughField[];
+  /** For `next`: whom the card's Call dials, as the record's own page does. */
+  call?: RecordCall;
   /** For a `list` with a map: when the record starts and ends, and how far along it is. */
   map?: CardRecordOnMap;
 };
@@ -70,6 +72,24 @@ export type CardActionField = {key: string; label: string; type: string};
  */
 export type CardAction = {name: string; label: string; fields: CardActionField[]; confirm?: boolean; /** Whether the action prepares a message for the member to send from their own phone once it has run (ADR 0041 §9). */ message?: boolean};
 
+/**
+ * The way to a `next` card's record, while the member is on it: an action
+ * its object declares a journey for was run, and the record still says so
+ * (ADR 0041 §10). The engine answers it only on a phone.
+ */
+export type CardJourney = {
+  /** The record's object, and the action that started it. */
+  object: string;
+  action: string;
+  /** The address the member travels to, as a key the card gives, and what it holds, as they read it: the record's own, or the one that stands in for it. */
+  address: string;
+  to?: unknown;
+  /** Whether the action prepares a message, which may be sent again. */
+  message: boolean;
+  /** The action that takes it back, when the member may run it now. */
+  undo?: CardAction;
+};
+
 /** One item of a `next` card's checklist, as the member reads it. */
 export type CardChecklistItem = {id: string; name: string; done: boolean; required: boolean; version: number; editable: boolean};
 
@@ -89,7 +109,7 @@ export type CardReport = {id: string; name: string; chart: ReportChart; labelCol
 export type CardBody =
   | {presentation: 'list'; records: CardRecord[]; map?: CardMap}
   | {presentation: 'count'; count: number; compare?: CardCompare}
-  | {presentation: 'next'; record: CardRecord | null; actions?: CardAction[]; checklist?: CardChecklist}
+  | {presentation: 'next'; record: CardRecord | null; actions?: CardAction[]; checklist?: CardChecklist; journey?: CardJourney}
   | {presentation: 'report'; report: CardReport; columns: QueryColumn[]; rows: Record<string, unknown>[]};
 
 /**
@@ -153,6 +173,7 @@ function throughFromApi(value: unknown): CardThroughField[] {
 function recordFromApi(value: unknown): CardRecord | undefined {
   if (!isRecord(value) || !isKey(value.id)) return undefined;
   const through = throughFromApi(value.through);
+  const call = recordCallFromApi(value.call);
   const fields = Array.isArray(value.fields) ? value.fields.map(fieldFromApi).filter((field): field is CardField => field !== undefined).slice(0, MAX_CARD_FIELDS) : [];
   return {
     id: value.id,
@@ -162,6 +183,7 @@ function recordFromApi(value: unknown): CardRecord | undefined {
     ...(value.address !== undefined && value.address !== null ? {address: value.address} : {}),
     ...(Number.isSafeInteger(value.version) ? {version: value.version as number} : {}),
     ...(through.length ? {through} : {}),
+    ...(call ? {call} : {}),
     ...(isRecord(value.map) ? {map: {starts: value.map.starts ?? null, ends: value.map.ends ?? null, status: value.map.status ?? null}} : {}),
   };
 }
@@ -185,6 +207,13 @@ function actionsFromApi(value: unknown): CardAction[] {
     // An action that confirms always asks for a second press, whatever it asks for.
     return [{name: entry.name, label: entry.label, fields: asked, ...(entry.confirm === true ? {confirm: true} : {}), ...(entry.message === true ? {message: true} : {})}];
   }).slice(0, MAX_CARD_ACTIONS);
+}
+
+/** The way to the record, or `undefined` when there is none or it is not of the documented shape. */
+function journeyFromApi(value: unknown): CardJourney | undefined {
+  if (!isRecord(value) || !isKey(value.object) || !isKey(value.action) || !isKey(value.address)) return undefined;
+  const [undo] = actionsFromApi([value.undo]);
+  return {object: value.object, action: value.action, address: value.address, ...(value.to === undefined || value.to === null ? {} : {to: value.to}), message: value.message === true, ...(undo ? {undo} : {})};
 }
 
 function checklistFromApi(value: unknown): CardChecklist | undefined {
@@ -244,7 +273,8 @@ export function cardBodyFromApi(body: unknown, presentation: AppCardPresentation
       // Actions need the version they are run at; without it none is offered.
       const actions = record.version === undefined ? [] : actionsFromApi(body.actions);
       const checklist = checklistFromApi(body.checklist);
-      return {presentation, record, ...(actions.length ? {actions} : {}), ...(checklist ? {checklist} : {})};
+      const journey = record.version === undefined ? undefined : journeyFromApi(body.journey);
+      return {presentation, record, ...(actions.length ? {actions} : {}), ...(checklist ? {checklist} : {}), ...(journey ? {journey} : {})};
     }
     case 'report': {
       const report = reportFromApi(body.report);

@@ -58,6 +58,7 @@ completion_notes = { label = "Notas de conclusão" }
 on_my_way = { label = "Estou a caminho" }
 start = { label = "Iniciar" }
 done = { label = "Concluir" }
+not_going = { label = "Já não vou" }
 
 [objects.visit.validation_rules.scheduled_end_after_start]
 message = "O fim agendado tem de ser depois do início agendado."

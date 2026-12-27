@@ -12,7 +12,10 @@ use platform_device::app::{
     SessionVault, StoredSession,
 };
 use platform_device::capabilities::PluginDeclaration;
-use platform_device::maps::{Answer, AskedPin, MapHandle, MapRequest, MapService, PinLook, Unread};
+use platform_device::maps::{
+    Answer, AskedPin, MapError, MapHandle, MapRequest, MapService, PinLook, Unread, MAX_ROUTES,
+    MAX_ROUTES_WITHIN,
+};
 use platform_device::positions::{Found, Missing, NotLookedUp, PositionSource, Timing};
 use platform_device::{device_databases, MemoryKeys};
 use platform_objects::store::sqlite::SqliteObjectStore;
@@ -448,6 +451,7 @@ async fn replica(phone: &Phone, server: String) -> Replica {
         arrival: Default::default(),
         activity: Default::default(),
         reminders: Default::default(),
+        ways_from_here: false,
     };
     phone.vault.save(&session).await.expect("saved");
     Replica {
@@ -627,6 +631,194 @@ async fn saved_coordinates_win_and_are_never_looked_up() {
     pinned(&shown, &[id(&looked)]).await;
     assert_eq!(shown.drawing().expect("drawn").pins[0].latitude, 38.9);
     assert_eq!(maps.count(), 1);
+    controller.shut_down().await;
+}
+
+/// A visit with coordinates of its own, and a map that shows it.
+async fn placed(controller: &Controller, workspace: Uuid) -> (Value, u64) {
+    let mut by_hand = door();
+    by_hand["latitude"] = json!(38.9);
+    by_hand["longitude"] = json!(-9.1);
+    let saved = visit(controller, workspace, "Saved", by_hand).await;
+    let map = pinned(&service(controller), &[id(&saved)]).await.map;
+    (saved, map)
+}
+
+/// The way there is asked of the phone's maps only with a yes to looking
+/// saved addresses up, also for a record with coordinates of its own, and
+/// what is handed over is one place (ADR 0041 §10, "On the way").
+#[tokio::test]
+async fn the_way_to_a_record_needs_a_yes_to_address_lookup() {
+    let phone = Phone::new();
+    let maps = knowing();
+    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    let workspace = local(&controller).await;
+    controller.allow_ways(true).await.expect("kept");
+    let (saved, map) = placed(&controller, workspace).await;
+    let other = visit(&controller, workspace, "Other", street()).await;
+    let shown = service(&controller);
+
+    let to = shown.route(map, id(&saved)).await.expect("allowed");
+    assert_eq!((to.map, to.latitude, to.longitude), (map, 38.9, -9.1));
+    assert!(!format!("{to:?}").contains("38"), "{to:?}");
+    // Only a record on the map the page has open.
+    assert_eq!(shown.route(map, id(&other)).await, Err(MapError::NoPin));
+    assert_eq!(shown.route(map + 1, id(&saved)).await, Err(MapError::Gone));
+
+    // Neither the default, nor a no, nor a yes to the search is one, and it
+    // is read each time.
+    for decision in [
+        json!({"saved_ios": null}),
+        json!({"saved_ios": false}),
+        json!({"ios": true, "saved_ios": null}),
+    ] {
+        decide(&controller, workspace, decision.clone()).await;
+        let refused = shown.route(map, id(&saved)).await;
+        assert_eq!(refused, Err(MapError::LookupOff), "{decision}");
+        let refused = shown.may_route(map, id(&saved)).await;
+        assert_eq!(refused, Err(MapError::LookupOff), "{decision}");
+    }
+    lookup(&controller, workspace, Some(true)).await;
+    pinned(&shown, &[id(&saved)]).await;
+    assert_eq!(shown.route(map, id(&saved)).await, Err(MapError::Gone));
+
+    let map = pinned(&shown, &[id(&saved)]).await.map;
+    shown.page_loaded();
+    assert_eq!(shown.route(map, id(&saved)).await, Err(MapError::Gone));
+    controller.shut_down().await;
+}
+
+/// How far the phone is from many places would say where it is: a showing
+/// leads to one record, and all of them together to only so many ways.
+#[tokio::test]
+async fn a_map_leads_to_one_record_and_the_phone_is_asked_only_so_often() {
+    let phone = Phone::new();
+    let maps = knowing();
+    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    let workspace = local(&controller).await;
+    controller.allow_ways(true).await.expect("kept");
+    let (saved, _) = placed(&controller, workspace).await;
+    let other = visit(&controller, workspace, "Other", street()).await;
+    let shown = service(&controller);
+    let both = [id(&saved), id(&other)];
+    let map = pinned(&shown, &both).await.map;
+
+    // Asking whether it may counts for nothing.
+    for _ in 0..2 * MAX_ROUTES_WITHIN {
+        assert_eq!(shown.may_route(map, id(&other)).await, Ok(()));
+    }
+    for _ in 0..MAX_ROUTES {
+        shown.route(map, id(&saved)).await.expect("allowed");
+    }
+    let refused = shown.route(map, id(&other)).await;
+    assert_eq!(refused, Err(MapError::OtherRoute));
+    let refused = shown.route(map, id(&saved)).await;
+    assert_eq!(refused, Err(MapError::TooManyRoutes));
+
+    // Another showing begins again, but not without an end, whatever the
+    // page does: neither loading it again nor opening the workspace again
+    // clears the count.
+    let mut asked = MAX_ROUTES as usize;
+    while asked < MAX_ROUTES_WITHIN {
+        shown.page_loaded();
+        let map = pinned(&shown, &both).await.map;
+        for _ in 0..MAX_ROUTES.min((MAX_ROUTES_WITHIN - asked) as u32) {
+            shown.route(map, id(&other)).await.expect("allowed");
+            asked += 1;
+        }
+    }
+    controller.close_local().await;
+    controller.open_local(workspace).await.expect("opened");
+    let map = pinned(&shown, &both).await.map;
+    let refused = shown.route(map, id(&saved)).await;
+    assert_eq!(refused, Err(MapError::TooManyRoutes));
+    controller.shut_down().await;
+}
+
+/// While the records are read again nothing is known of them, so nothing
+/// leads to one: the member may no longer see it.
+#[tokio::test]
+async fn no_way_leads_to_a_record_that_is_being_read_again() {
+    let phone = Phone::new();
+    let maps = knowing();
+    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    let workspace = local(&controller).await;
+    controller.allow_ways(true).await.expect("kept");
+    let (saved, map) = placed(&controller, workspace).await;
+    let shown = service(&controller);
+    shown.plugins_changed();
+    assert_eq!(shown.route(map, id(&saved)).await, Err(MapError::NoPin));
+    shown.refresh().await;
+    assert!(shown.route(map, id(&saved)).await.is_ok());
+    controller.shut_down().await;
+}
+
+/// The member's yes to sending where the phone is belongs to them and to
+/// one workspace on this phone, and outlives the app until they take it
+/// back.
+#[tokio::test]
+async fn a_way_needs_the_members_own_yes_in_this_workspace() {
+    let phone = Phone::new();
+    let maps = knowing();
+    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    assert_eq!(
+        controller.allow_ways(true).await,
+        Err(MapError::NoWorkspace)
+    );
+    let workspace = local(&controller).await;
+    let (saved, map) = placed(&controller, workspace).await;
+    let shown = service(&controller);
+    let refused = Err(MapError::WaysNotAllowed);
+    assert_eq!(shown.may_route(map, id(&saved)).await, refused);
+    assert_eq!(shown.route(map, id(&saved)).await.map(|_| ()), refused);
+    controller.allow_ways(true).await.expect("kept");
+    assert!(shown.route(map, id(&saved)).await.is_ok());
+
+    // Another workspace on the phone, with another owner, is asked itself.
+    controller.close_local().await;
+    local(&controller).await;
+    assert!(!shown.ways_allowed());
+    controller.close_local().await;
+    controller.open_local(workspace).await.expect("opened");
+    assert!(shown.ways_allowed());
+    controller.shut_down().await;
+
+    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    controller.open_local(workspace).await.expect("opened");
+    assert!(service(&controller).ways_allowed());
+    let map = pinned(&service(&controller), &[id(&saved)]).await.map;
+    controller.allow_ways(false).await.expect("kept");
+    let answer = service(&controller).route(map, id(&saved)).await;
+    assert_eq!(answer.map(|_| ()), refused);
+    controller.close_local().await;
+    controller.open_local(workspace).await.expect("opened");
+    assert!(!service(&controller).ways_allowed());
+    controller.shut_down().await;
+}
+
+/// Signed in, the yes is kept with the session, and goes with it.
+#[tokio::test]
+async fn a_signed_in_members_yes_goes_when_they_sign_out() {
+    let phone = Phone::new();
+    let maps = knowing();
+    replica(&phone, "http://127.0.0.1:1".into()).await;
+    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    controller.resume().await;
+    assert!(!service(&controller).ways_allowed());
+    controller.allow_ways(true).await.expect("kept");
+    controller.shut_down().await;
+
+    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    controller.resume().await;
+    assert!(service(&controller).ways_allowed());
+    controller.sign_out().await;
+    assert!(phone.vault.load().await.expect("read").is_none());
+    assert_eq!(
+        controller.allow_ways(true).await,
+        Err(MapError::NoWorkspace)
+    );
+    local(&controller).await;
+    assert!(!service(&controller).ways_allowed());
     controller.shut_down().await;
 }
 
@@ -1353,6 +1545,10 @@ async fn an_address_hidden_from_the_member_is_neither_sent_nor_kept() {
 /// Puts the visit's address behind a permission nobody has, as a sync of a
 /// changed app would.
 async fn hide_address(replica: &Replica, phone: &Phone) {
+    hide(replica, phone, "visit", "address").await;
+}
+
+async fn hide(replica: &Replica, phone: &Phone, object: &str, name: &str) {
     let mut manifest = field_service();
     let guard = "platform.fieldservice.guarded.read".to_owned();
     manifest.permissions.push(plugin_contract::PermissionDecl {
@@ -1362,13 +1558,8 @@ async fn hide_address(replica: &Replica, phone: &Phone) {
     manifest
         .objects
         .iter_mut()
-        .find(|object| object.name == "visit")
-        .and_then(|object| {
-            object
-                .fields
-                .iter_mut()
-                .find(|field| field.name == "address")
-        })
+        .find(|decl| decl.name == object)
+        .and_then(|object| object.fields.iter_mut().find(|field| field.name == name))
         .expect("the field")
         .read_permission = Some(guard);
     let installer = ObjectCaller::plugin_installer(
@@ -1562,5 +1753,356 @@ async fn the_arrival_prompt_watches_a_looked_up_door_and_no_street() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(arrival.status().watched, 0);
+    controller.shut_down().await;
+}
+
+const SITE: &str = "platform.fieldservice:site_address";
+/// What a card's map gives as its address, for a visit's own or its job's.
+const OWN_OR_JOBS: &str = "platform.fieldservice:address|platform.fieldservice:job>\
+                           platform.fieldservice:site_address";
+/// Where a position looked up at the job's address is kept.
+const JOBS: &str = "platform.fieldservice:job>platform.fieldservice:site_address";
+
+/// A job at `site` and a visit to it with no address of its own.
+async fn visit_to(
+    controller: &Controller,
+    workspace: Uuid,
+    name: &str,
+    site: Value,
+) -> (Value, Value) {
+    let base = format!("/api/v1/workspaces/{workspace}/objects");
+    let job = Some(json!({"name": format!("Job for {name}"), SITE: site}));
+    let (status, job) = call(controller, "POST", &format!("{base}/{JOB}/records"), job).await;
+    assert_eq!(status, 201, "{job}");
+    let visit = json!({
+        "name": name,
+        "platform.fieldservice:job": job["id"],
+        START: Utc::now().to_rfc3339(),
+    });
+    let path = format!("{base}/{VISIT}/records");
+    let (status, visit) = call(controller, "POST", &path, Some(visit)).await;
+    assert_eq!(status, 201, "{visit}");
+    (job, visit)
+}
+
+async fn move_job(controller: &Controller, workspace: Uuid, job: &Value, site: Value) {
+    let path = format!(
+        "/api/v1/workspaces/{workspace}/objects/{JOB}/records/{}",
+        id(job)
+    );
+    let (_, now) = call(controller, "GET", &path, None).await;
+    let body = json!({"expected_version": now["version"], SITE: site});
+    let (status, changed) = call(controller, "PATCH", &path, Some(body)).await;
+    assert_eq!(status, 200, "{changed}");
+}
+
+fn asking_jobs(ids: &[&str]) -> MapRequest {
+    MapRequest {
+        address: OWN_OR_JOBS.to_owned(),
+        ..asking(&Uuid::now_v7().to_string(), ids)
+    }
+}
+
+async fn pinned_at_jobs(maps: &MapService, ids: &[&str]) {
+    let first = maps.show(asking_jobs(ids)).await.expect("shown");
+    told(maps, first, |answer| answer.placed.len() == ids.len()).await;
+}
+
+async fn leave(maps: &MapService) {
+    maps.page_loaded();
+    maps.drained().await;
+}
+
+async fn kept_under(controller: &Controller) -> Vec<String> {
+    let positions = controller.local_services().positions();
+    positions.kept_under().await.expect("open")
+}
+
+/// A visit without an address is at its job's: that one is looked up, kept
+/// as the job's, and gone once the visit is no longer there.
+#[tokio::test]
+async fn a_visit_without_an_address_is_looked_up_at_its_jobs() {
+    let phone = Phone::new();
+    let maps = knowing();
+    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    let workspace = local(&controller).await;
+    let (job, visit) = visit_to(&controller, workspace, "Boiler", door()).await;
+    let card = format!("/api/v1/workspaces/{workspace}/dashboard-cards/{PLUGIN}:todays_visits");
+    let (_, card) = call(&controller, "GET", &card, None).await;
+    assert_eq!(card["map"]["address"], OWN_OR_JOBS, "{card}");
+
+    let shown = service(&controller);
+    pinned_at_jobs(&shown, &[id(&visit)]).await;
+    assert_eq!(shown.drawing().expect("drawn").pins[0].latitude, 38.71);
+    assert_eq!(maps.asked(), ["Rua Garrett 45, 1200-203 Lisboa, PT"]);
+    assert_eq!(kept_under(&controller).await, [JOBS]);
+    leave(&shown).await;
+
+    // The arrival prompt watches the same place, and asks nothing more.
+    controller
+        .change_arrival_settings(|kept| Some(kept.clone().turned(true)))
+        .await
+        .expect("turned on");
+    let arrival = controller.local_services().arrival().clone();
+    arrival.refresh().await;
+    let watch = arrival.watching().expect("known");
+    assert_eq!(watch.circles.len(), 1);
+    assert_eq!(watch.circles[0].latitude, 38.71);
+    assert_eq!((maps.count(), kept(&controller).await), (1, 1));
+    controller
+        .change_arrival_settings(|kept| Some(kept.clone().turned(false)))
+        .await
+        .expect("turned off");
+
+    // The job moves: the old answer goes and the new address is asked.
+    move_job(&controller, workspace, &job, street()).await;
+    keeps(&controller, 0).await;
+    pinned_at_jobs(&shown, &[id(&visit)]).await;
+    assert_eq!(shown.drawing().expect("drawn").pins[0].latitude, 39.13);
+    assert_eq!((maps.count(), kept(&controller).await), (2, 1));
+    leave(&shown).await;
+
+    // The visit gets an address of its own: the job's says nothing of it.
+    change(&controller, workspace, &visit, json!({ADDRESS: door()})).await;
+    keeps(&controller, 0).await;
+    pinned_at_jobs(&shown, &[id(&visit)]).await;
+    assert_eq!(shown.drawing().expect("drawn").pins[0].latitude, 38.71);
+    assert_eq!(kept_under(&controller).await, [ADDRESS]);
+    controller.shut_down().await;
+}
+
+/// The job's address is read again before it is sent, and before the answer
+/// is kept.
+#[tokio::test]
+async fn a_jobs_address_changed_meanwhile_is_neither_sent_nor_kept() {
+    let phone = Phone::new();
+    let maps = knowing();
+    let clock = Clock::now();
+    let (controller, _native) = phone.in_front(&maps, &clock);
+    // What is kept is not gone through while this test runs: that would
+    // delete what should never have been written.
+    controller.local_services().positions().set_timing(Timing {
+        settle: Duration::from_secs(3600),
+        ..clock.timing()
+    });
+    let workspace = local(&controller).await;
+    let (first_job, first) = visit_to(&controller, workspace, "First", street()).await;
+    let (second_job, second) = visit_to(&controller, workspace, "Second", door()).await;
+    let shown = service(&controller);
+    maps.held.store(true, Ordering::SeqCst);
+    shown
+        .show(asking_jobs(&[id(&first), id(&second)]))
+        .await
+        .expect("shown");
+    for _ in 0..200 {
+        if maps.count() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(maps.count(), 1);
+    // The first is being asked about, and the second waits its turn.
+    leave(&shown).await;
+    move_job(&controller, workspace, &first_job, Value::Null).await;
+    move_job(&controller, workspace, &second_job, Value::Null).await;
+    maps.held.store(false, Ordering::SeqCst);
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!(maps.count(), 1, "{:?}", maps.asked());
+    assert_eq!(kept(&controller).await, 0);
+    controller.shut_down().await;
+}
+
+/// Two visits of one job are one lookup, kept for each: when one gets an
+/// address of its own, the other keeps the job's.
+#[tokio::test]
+async fn two_visits_of_one_job_share_its_lookup_and_part() {
+    let phone = Phone::new();
+    let maps = knowing();
+    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    let workspace = local(&controller).await;
+    let (job, first) = visit_to(&controller, workspace, "First", door()).await;
+    let second = json!({
+        "name": "Second",
+        "platform.fieldservice:job": job["id"],
+        START: Utc::now().to_rfc3339(),
+    });
+    let path = format!("/api/v1/workspaces/{workspace}/objects/{VISIT}/records");
+    let (status, second) = call(&controller, "POST", &path, Some(second)).await;
+    assert_eq!(status, 201, "{second}");
+    let shown = service(&controller);
+    pinned_at_jobs(&shown, &[id(&first), id(&second)]).await;
+    keeps(&controller, 2).await;
+    assert_eq!(kept_under(&controller).await, [JOBS, JOBS]);
+    assert_eq!(maps.count(), 1);
+    leave(&shown).await;
+
+    change(&controller, workspace, &first, json!({ADDRESS: street()})).await;
+    keeps(&controller, 1).await;
+    pinned_at_jobs(&shown, &[id(&second)]).await;
+    assert_eq!(shown.drawing().expect("drawn").pins[0].latitude, 38.71);
+    assert_eq!(maps.count(), 1);
+    pinned_at_jobs(&shown, &[id(&first), id(&second)]).await;
+    let drawing = shown.drawing().expect("drawn");
+    let at: Vec<f64> = drawing.pins.iter().map(|pin| pin.latitude).collect();
+    assert_eq!(at, [39.13, 38.71]);
+    assert_eq!(kept_under(&controller).await, [ADDRESS, JOBS]);
+    assert_eq!(maps.count(), 2);
+    controller.shut_down().await;
+}
+
+/// The synced phone's visit, with no address of its own and its job at
+/// `door()`.
+async fn at_its_job(replica: &Replica, phone: &Phone) {
+    let (engine, files) = replica.engine(phone, replica.member());
+    let context = || MutationContext::new(Uuid::now_v7());
+    let visit = engine
+        .get_record(VISIT, &replica.visit, false)
+        .await
+        .expect("the visit");
+    let job = visit.values["platform.fieldservice:job"]
+        .as_str()
+        .expect("its job")
+        .to_owned();
+    let job = engine.get_record(JOB, &job, false).await.expect("the job");
+    for (object, record, values) in [
+        (VISIT, visit, json!({ADDRESS: null})),
+        (JOB, job, json!({SITE: door()})),
+    ] {
+        engine
+            .update_record(
+                object,
+                &record.public_id,
+                record.version,
+                &body(values),
+                context(),
+            )
+            .await
+            .expect("changed");
+    }
+    files.close_all().await;
+}
+
+/// Neither the job's address, once hidden from the member, nor the job's in
+/// place of the visit's own, once that is hidden, is sent or kept.
+#[tokio::test]
+async fn no_hidden_address_is_sent_for_a_visit_at_its_jobs() {
+    for (object, name) in [("job", "site_address"), ("visit", "address")] {
+        for before in [false, true] {
+            let phone = Phone::new();
+            let maps = knowing();
+            let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+            decided(&replica, &phone, true).await;
+            at_its_job(&replica, &phone).await;
+            if before {
+                hide(&replica, &phone, object, name).await;
+            }
+            let (controller, _native) = phone.in_front(&maps, &Clock::now());
+            controller.resume().await;
+            let shown = service(&controller);
+            if !before {
+                pinned_at_jobs(&shown, &[&replica.visit]).await;
+                assert_eq!(kept_under(&controller).await, [JOBS]);
+                hide(&replica, &phone, object, name).await;
+                controller.local_change();
+                keeps(&controller, 0).await;
+            }
+            controller
+                .change_arrival_settings(|kept| Some(kept.clone().turned(true)))
+                .await
+                .expect("turned on");
+            if let Ok(answer) = shown.show(asking_jobs(&[&replica.visit])).await {
+                assert!(answer.placed.is_empty(), "{answer:?}");
+            }
+            tokio::time::sleep(SETTLED).await;
+            assert_eq!(controller.local_services().arrival().status().watched, 0);
+            assert_eq!(
+                (maps.count(), kept(&controller).await),
+                (usize::from(!before), 0),
+                "{object} {name} {before}: {:?}",
+                maps.asked()
+            );
+            controller.shut_down().await;
+        }
+    }
+}
+
+/// The route goes to the job's address while the visit has none, and Apple
+/// is asked for none once the visit's own is hidden from the member, though
+/// the job's is not.
+#[tokio::test]
+async fn the_way_leads_to_the_jobs_address_and_past_no_hidden_one() {
+    let phone = Phone::new();
+    let maps = knowing();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    decided(&replica, &phone, true).await;
+    at_its_job(&replica, &phone).await;
+    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    controller.resume().await;
+    controller.allow_ways(true).await.expect("kept");
+    let shown = service(&controller);
+    let first = shown
+        .show(asking_jobs(&[&replica.visit]))
+        .await
+        .expect("shown");
+    let map = told(&shown, first, |answer| answer.placed.len() == 1)
+        .await
+        .map;
+    let to = shown.route(map, &replica.visit).await.expect("allowed");
+    assert_eq!((to.latitude, to.longitude), (38.71, -9.3));
+    leave(&shown).await;
+
+    hide(&replica, &phone, "visit", "address").await;
+    controller.local_change();
+    keeps(&controller, 0).await;
+    let refused = match shown.show(asking_jobs(&[&replica.visit])).await {
+        Ok(answer) => shown.route(answer.map, &replica.visit).await,
+        Err(error) => Err(error),
+    };
+    assert!(refused.is_err(), "{refused:?}");
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!((maps.count(), kept(&controller).await), (1, 0));
+    controller.shut_down().await;
+}
+
+/// What an earlier build kept for a visit under another key than the
+/// address it is at now is deleted, and never shown.
+#[tokio::test]
+async fn a_position_kept_under_another_key_is_deleted() {
+    let phone = Phone::new();
+    let maps = knowing();
+    let clock = Clock::now();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    decided(&replica, &phone, true).await;
+    at_its_job(&replica, &phone).await;
+    let (controller, _native) = phone.in_front(&maps, &clock);
+    controller.resume().await;
+    pinned_at_jobs(&service(&controller), &[&replica.visit]).await;
+    controller.shut_down().await;
+
+    let files = device_databases(phone.directory.path(), phone.keys.clone());
+    let workspace = replica.session.profile.workspace.id;
+    let pool = files.pool(workspace).await.expect("open");
+    for path in [ADDRESS, OWN_OR_JOBS, "platform.fieldservice:job", ">"] {
+        sqlx::query(
+            "INSERT INTO device_positions (tenant_id, object, record, path, digest, latitude, \
+             longitude, precise, looked_up_at) SELECT tenant_id, object, record, ?1, digest, \
+             1.0, 1.0, 1, looked_up_at FROM device_positions WHERE path = ?2",
+        )
+        .bind(path)
+        .bind(JOBS)
+        .execute(&pool)
+        .await
+        .expect("kept");
+    }
+    files.close_all().await;
+
+    let (controller, _native) = phone.in_front(&maps, &clock);
+    controller.resume().await;
+    keeps(&controller, 1).await;
+    assert_eq!(kept_under(&controller).await, [JOBS]);
+    let shown = service(&controller);
+    pinned_at_jobs(&shown, &[&replica.visit]).await;
+    assert_eq!(shown.drawing().expect("drawn").pins[0].latitude, 38.71);
+    assert_eq!(maps.count(), 1);
     controller.shut_down().await;
 }

@@ -441,7 +441,14 @@ class SystemPlugin: Plugin {
         guard (7...15).contains(at - digitsFrom) else { return false }
         guard bytes[at...].starts(with: separator) else { return false }
         at += separator.count
-        guard at < bytes.count else { return false }
+        return isEncoded(bytes[at...])
+    }
+
+    /// Whether `bytes` are unreserved characters and whole percent-escapes,
+    /// and at least one: nothing in them can add to a link.
+    static func isEncoded(_ bytes: ArraySlice<UInt8>) -> Bool {
+        guard !bytes.isEmpty else { return false }
+        var at = bytes.startIndex
         func hex(_ byte: UInt8) -> Bool {
             return (byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9"))
                 || (byte >= UInt8(ascii: "a") && byte <= UInt8(ascii: "f"))
@@ -454,9 +461,9 @@ class SystemPlugin: Plugin {
                 || byte == UInt8(ascii: "-") || byte == UInt8(ascii: ".")
                 || byte == UInt8(ascii: "_") || byte == UInt8(ascii: "~")
         }
-        while at < bytes.count {
+        while at < bytes.endIndex {
             if bytes[at] == UInt8(ascii: "%") {
-                guard at + 2 < bytes.count, hex(bytes[at + 1]), hex(bytes[at + 2]) else { return false }
+                guard at + 2 < bytes.endIndex, hex(bytes[at + 1]), hex(bytes[at + 2]) else { return false }
                 at += 3
             } else if unreserved(bytes[at]) {
                 at += 1
@@ -473,6 +480,65 @@ class SystemPlugin: Plugin {
     @objc public func openMessage(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(LinkArgs.self)
         guard SystemPlugin.isMessageLink(args.link), let url = URL(string: args.link), url.scheme == "sms" else {
+            invoke.reject("link_refused")
+            return
+        }
+        DispatchQueue.main.async {
+            UIApplication.shared.open(url, options: [:]) { opened in
+                invoke.resolve(["opened": opened])
+            }
+        }
+    }
+
+    /// The links each directions app documents, as what stands before and
+    /// after where to: the same as the shell's.
+    private static let directionsLinks: [(before: String, after: String)] = [
+        ("https://maps.apple.com/?daddr=", "&dirflg=d"),
+        (
+            "https://www.google.com/maps/dir/?api=1&destination=",
+            "&travelmode=driving&dir_action=navigate"
+        ),
+        ("https://waze.com/ul?ll=", "&navigate=yes"),
+        ("https://waze.com/ul?q=", "&navigate=yes"),
+    ]
+
+    /// Whether `link` is one of those links with a place in it and nothing
+    /// else. The shell checked it; this checks it again.
+    static func isDirectionsLink(_ link: String) -> Bool {
+        let bytes = Array(link.utf8)
+        guard bytes.count <= 2048 else { return false }
+        return directionsLinks.contains { shape in
+            let before = Array(shape.before.utf8)
+            let after = Array(shape.after.utf8)
+            guard bytes.count > before.count + after.count,
+                bytes.starts(with: before),
+                bytes.suffix(after.count).elementsEqual(after)
+            else { return false }
+            return isEncoded(bytes[before.count..<(bytes.count - after.count)])
+        }
+    }
+
+    /// The directions apps on this phone. Apple Maps comes with iOS, which
+    /// offers to put it back when it was deleted. The others are asked for
+    /// by the schemes `LSApplicationQueriesSchemes` names, and nothing else.
+    @objc public func directionsApps(_ invoke: Invoke) {
+        DispatchQueue.main.async {
+            var apps = ["apple"]
+            for (app, scheme) in [("google", "comgooglemaps://"), ("waze", "waze://")] {
+                if let url = URL(string: scheme), UIApplication.shared.canOpenURL(url) {
+                    apps.append(app)
+                }
+            }
+            let answer: JsonObject = ["apps": apps]
+            invoke.resolve(answer)
+        }
+    }
+
+    /// Opens directions with the link the shell built, in the app it
+    /// belongs to. Answers whether the phone took it.
+    @objc public func openDirections(_ invoke: Invoke) throws {
+        let args = try invoke.parseArgs(LinkArgs.self)
+        guard SystemPlugin.isDirectionsLink(args.link), let url = URL(string: args.link) else {
             invoke.reject("link_refused")
             return
         }

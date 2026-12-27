@@ -661,6 +661,11 @@ const ROUTES: &[(&str, &str, bool)] = &[
     ),
     (
         "GET",
+        "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/call",
+        true,
+    ),
+    (
+        "GET",
         "/api/v1/workspaces/:workspace_id/apps/:app_id/layout",
         true,
     ),

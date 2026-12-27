@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 pub mod apps;
 pub mod arrival;
+pub mod calls;
 pub mod cards;
 pub mod guided;
 pub mod languages;
@@ -15,6 +16,7 @@ pub mod ui;
 
 pub use apps::{AppDecl, AppItem, AppItemDecl, AppPageDecl, AppViewDecl};
 pub use arrival::ArrivalPromptDecl;
+pub use calls::{CallNumberDecl, RecordCallDecl};
 pub use cards::{CardCompareDecl, CardPresentation, CardRef, CardTargetDecl, DashboardCardDecl};
 pub use guided::{
     CreateOptionDecl, CreateRecordDecl, GuidedCreateDecl, GuidedStepDecl, GuidedStepKind,
@@ -25,10 +27,10 @@ pub use reminders::ReminderDecl;
 pub use reports::{ReportChartDecl, ReportDecl};
 
 pub use objects::{
-    DevicePinChildDecl, DevicePinDecl, ObjectDecl, ObjectDeleteBehaviour, ObjectFieldDecl,
-    ObjectFieldOption, ObjectFieldType, ObjectSharingDecl, ObjectShownForDecl, OfferedWhenDecl,
-    QuickActionDecl, RelatedActionDecl, TimelineDecl, TimelineOpenDecl, TimelineOpenKeyword,
-    ValidationRuleDecl,
+    DevicePinChildDecl, DevicePinDecl, JourneyDecl, ObjectDecl, ObjectDeleteBehaviour,
+    ObjectFieldDecl, ObjectFieldOption, ObjectFieldType, ObjectSharingDecl, ObjectShownForDecl,
+    OfferedWhenDecl, QuickActionDecl, RelatedActionDecl, TimelineDecl, TimelineOpenDecl,
+    TimelineOpenKeyword, ValidationRuleDecl,
 };
 
 use regex::Regex;
@@ -355,6 +357,10 @@ pub struct Manifest {
     /// homes of apps, answered for each member by the kernel.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dashboard_cards: Vec<DashboardCardDecl>,
+    /// Who the Call button of a record of one of the plugin's objects dials
+    /// (ADR 0041 §8), on its page and on a `next` card that shows it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub record_calls: Vec<RecordCallDecl>,
     /// Guided creates the plugin declares (ADR 0046): step-by-step
     /// journeys that make one of its objects and the records around it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -442,6 +448,11 @@ pub enum ManifestError {
     InvalidApp { app: String, reason: &'static str },
     #[error("invalid dashboard card {card}: {reason}")]
     InvalidDashboardCard { card: String, reason: &'static str },
+    #[error("invalid record calls for {object}: {reason}")]
+    InvalidRecordCall {
+        object: String,
+        reason: &'static str,
+    },
     #[error("invalid guided create {guided_create}: {reason}")]
     InvalidGuidedCreate {
         guided_create: String,
@@ -566,6 +577,12 @@ impl Manifest {
         cards::validate_cards(&self.dashboard_cards, &scope).map_err(|issue| {
             ManifestError::InvalidDashboardCard {
                 card: issue.card,
+                reason: issue.reason,
+            }
+        })?;
+        calls::validate_record_calls(&self.record_calls, &scope).map_err(|issue| {
+            ManifestError::InvalidRecordCall {
+                object: issue.object,
                 reason: issue.reason,
             }
         })?;
@@ -3705,6 +3722,232 @@ through = { lookup = "site", fields = ["address", "access"] }
         ))
         .expect("an action that confirms");
         assert!(confirming.objects[0].quick_actions[1].confirm);
+    }
+
+    /// A quick action may say that the member travels to the record's
+    /// address once it has run (ADR 0041 §10, "On the way").
+    #[test]
+    fn a_quick_actions_journey_is_validated_when_the_manifest_is_read() {
+        const GOING: &str = r#"
+[[objects.fields]]
+name = "place"
+label = "Place"
+field_type = "address"
+
+[[objects.quick_actions]]
+name = "go"
+label = "Go"
+presets = { status = "going" }
+offered_when = { field = "status", values = ["planned"] }
+journey = { address = "place", undo = "stay" }
+
+[[objects.quick_actions]]
+name = "stay"
+label = "Stay"
+presets = { status = "planned" }
+offered_when = { field = "status", values = ["going"] }
+confirm = true
+"#;
+        let manifest =
+            |extra: &str| objects_manifest("example.work", &format!("{VISIT_WORK}{extra}"));
+        let parsed = manifest(GOING).expect("a journey");
+        let actions = &parsed.objects[0].quick_actions;
+        let journey = actions[0].journey.as_ref().expect("declared");
+        assert_eq!(journey.address, "place");
+        assert_eq!(journey.undo.as_deref(), Some("stay"));
+        assert!(actions[1].journey.is_none());
+        // An action without one is stored as it always was.
+        let json = serde_json::to_value(&parsed).expect("json");
+        assert!(json["objects"][0]["quick_actions"][1]
+            .get("journey")
+            .is_none());
+        // Taking it back is optional.
+        assert!(manifest(&GOING.replacen(", undo = \"stay\"", "", 1)).is_ok());
+
+        let refused = |from: &str, to: &str| {
+            assert!(GOING.contains(from), "{from}");
+            object_reason(manifest(&GOING.replacen(from, to, 1)))
+        };
+        for other in ["notes", "nowhere"] {
+            assert!(
+                refused("address = \"place\"", &format!("address = \"{other}\""))
+                    .contains("address fields"),
+                "{other}"
+            );
+        }
+        // Another of the object's actions, and never the action itself.
+        for other in ["fly", "go"] {
+            assert!(
+                refused("undo = \"stay\"", &format!("undo = \"{other}\""))
+                    .contains("another of the object's quick actions"),
+                "{other}"
+            );
+        }
+        // It is one tap: it asks for nothing and sends nobody a text.
+        for more in [
+            "fields = [\"notes\"]",
+            "message = { to = [\"phone\"], template = { en = \"No.\" } }",
+        ] {
+            let with_more = format!("{GOING}{more}\n");
+            assert!(
+                object_reason(manifest(&with_more))
+                    .contains("neither asks for fields nor prepares a message"),
+                "{more}"
+            );
+        }
+        // What the action set is what says that the member is on the way.
+        assert!(
+            refused("presets = { status = \"going\" }", "fields = [\"notes\"]")
+                .contains("sets a value")
+        );
+    }
+
+    #[test]
+    fn a_cards_field_paths_are_validated_when_the_manifest_is_read() {
+        const CARDS: &str = r#"
+[[objects.fields]]
+name = "site"
+label = "Site"
+field_type = "lookup"
+reference_object = "example.work:site"
+
+[[objects]]
+name = "site"
+label = "Site"
+plural_label = "Sites"
+key_prefix = "sit"
+
+[[objects.fields]]
+name = "client"
+label = "Client"
+field_type = "text"
+max_length = 255
+
+[[objects.fields]]
+name = "phone"
+label = "Phone"
+field_type = "phone"
+
+[[objects.fields]]
+name = "place"
+label = "Place"
+field_type = "address"
+
+[[objects.fields]]
+name = "parent"
+label = "Parent"
+field_type = "lookup"
+reference_object = "example.work:site"
+
+[[objects.fields]]
+name = "customer"
+label = "Customer"
+field_type = "related_to"
+
+[[dashboard_cards]]
+name = "next_visit"
+label = "Next visit"
+presentation = "next"
+query = "SELECT name FROM example.work:visit WHERE owner = $me"
+through = { lookup = "site", fields = ["client"], prefer = { client = ["customer.name", "parent.client"] } }
+address_fallback = "site.place"
+
+[[dashboard_cards]]
+name = "sites"
+label = "Sites"
+presentation = "list"
+query = "SELECT name, example.work:client, example.work:parent FROM example.work:site"
+fields = ["example.work:client", "example.work:parent"]
+prefer = { "example.work:client" = ["customer.name"] }
+
+[[record_calls]]
+object = "visit"
+numbers = [
+  { phone = "site.customer.telephone", name = "site.customer.name" },
+  { phone = "site.phone", name = "site.client" },
+]
+"#;
+        let manifest =
+            |cards: &str| objects_manifest("example.work", &format!("{VISIT_WORK}{cards}"));
+        let parsed = manifest(CARDS).expect("valid paths");
+        let next = &parsed.dashboard_cards[0];
+        let numbers = &parsed.record_calls[0].numbers;
+        assert_eq!(numbers[0].phone, "site.customer.telephone");
+        assert_eq!(numbers[1].name.as_deref(), Some("site.client"));
+        assert_eq!(next.address_fallback.as_deref(), Some("site.place"));
+        assert_eq!(
+            parsed.dashboard_cards[1].prefer["example.work:client"],
+            ["customer.name"]
+        );
+        let refused = |from: &str, to: &str| {
+            assert!(CARDS.contains(from), "{from}");
+            match manifest(&CARDS.replacen(from, to, 1)) {
+                Err(ManifestError::InvalidDashboardCard { reason, .. }) => reason,
+                other => panic!("expected a card error, got {other:?}"),
+            }
+        };
+        // Whom a record's Call dials: phone fields, with a text for a name.
+        let calls = |from: &str, to: &str| {
+            assert!(CARDS.contains(from), "{from}");
+            match manifest(&CARDS.replacen(from, to, 1)) {
+                Err(ManifestError::InvalidRecordCall { reason, .. }) => reason,
+                other => panic!("expected a call error, got {other:?}"),
+            }
+        };
+        for path in [
+            "site.client",
+            "site.nope",
+            "site",
+            "nope.phone",
+            "site.client.phone",
+            "site.parent.parent.phone",
+            "site.Customer.telephone",
+        ] {
+            let reason = calls("\"site.phone\"", &format!("\"{path}\""));
+            assert!(reason.contains("phone field"), "{path}: {reason}");
+        }
+        for path in ["site.place", "site.parent", "nope", "a.b.c.name"] {
+            let reason = calls("name = \"site.client\"", &format!("name = \"{path}\""));
+            assert!(reason.contains("text field"), "{path}: {reason}");
+        }
+        let one = "{ phone = \"site.phone\", name = \"site.client\" },";
+        assert!(calls(one, &one.repeat(4)).contains("1 to 4"));
+        assert!(
+            calls("object = \"visit\"\nnumbers", "object = \"nope\"\nnumbers")
+                .contains("own objects")
+        );
+        let again =
+            "[[record_calls]]\nobject = \"visit\"\nnumbers = [{ phone = \"site.phone\" }]\n";
+        assert!(calls("[[record_calls]]", &format!("{again}[[record_calls]]")).contains("once"));
+        // The address: one of a looked-up record's address fields, on a
+        // card that shows one.
+        for path in ["place", "site.client", "site.parent.place", "nope.place"] {
+            let reason = refused("\"site.place\"", &format!("\"{path}\""));
+            assert!(reason.contains("falls back"), "{path}: {reason}");
+        }
+        assert!(refused(
+            "prefer = { \"example.work:client\" = [\"customer.name\"] }",
+            "address_fallback = \"parent.place\""
+        )
+        .contains("with a map"));
+        // What is preferred: text, to a text field the card shows.
+        for paths in [
+            "[]",
+            "[\"phone.x\"]",
+            "[\"parent\"]",
+            "[\"place\"]",
+            // With the card's lookup, three references.
+            "[\"parent.parent.client\"]",
+        ] {
+            let reason = refused("[\"customer.name\", \"parent.client\"]", paths);
+            assert!(reason.contains("prefers"), "{paths}: {reason}");
+        }
+        assert!(refused("prefer = { client =", "prefer = { phone =").contains("through fields"));
+        assert!(refused(
+            "prefer = { \"example.work:client\"",
+            "prefer = { \"example.work:parent\""
+        )
+        .contains("a text field it shows"));
     }
 
     #[test]

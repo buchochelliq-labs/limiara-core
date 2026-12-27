@@ -44,6 +44,7 @@ pub mod governance;
 pub mod guided_creates;
 pub mod hierarchy;
 pub mod import;
+pub mod job_customer;
 pub mod jobs;
 pub mod lease;
 pub mod names;
@@ -83,6 +84,7 @@ pub mod sync;
 pub mod text_lists;
 pub mod timeline;
 pub mod translations;
+pub mod who_and_where;
 pub mod workspace_settings;
 
 use platform_objects::service::ListRecords;

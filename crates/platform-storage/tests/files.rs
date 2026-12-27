@@ -817,20 +817,22 @@ async fn a_wipe_and_a_close_end_in_time_while_a_database_is_being_opened() {
     assert!(took < Duration::from_secs(2), "{took:?}");
     assert!(!device.folder().exists());
 
-    // Whoever asks after the wipe never gets a deleted database, neither
-    // the one that was open nor the one whose opening ends now.
+    // Whoever makes them again never gets a deleted database, neither the
+    // one that was open nor the one whose opening ends now.
     let databases = device.databases.clone();
     let after = tokio::spawn(async move {
         let mut pools = Vec::new();
         for workspace in [device.workspace, opened] {
-            pools.push(databases.pool(workspace).await.expect("a new one"));
+            pools.push(databases.create(workspace).await.expect("a new one"));
             assert!(databases.path_for(workspace).exists());
         }
         pools
     });
     tokio::time::sleep(SOON).await;
     busy.end(true).await;
-    opening.await.expect("task").expect("opened");
+    // Whoever was opening the one wiped meanwhile gets nothing.
+    let ended = opening.await.expect("task");
+    assert!(matches!(ended, Err(SqliteStoreError::Missing)), "{ended:?}");
     let after = after.await.expect("task");
     assert!(open.is_closed());
     assert!(after.iter().all(|pool| !pool.is_closed()));

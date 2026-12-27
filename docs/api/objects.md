@@ -1405,6 +1405,16 @@ nothing: running it uses the normal record create and update APIs.
   `409 quick_actions.not_offered`; a stale version
   `409 records.version_conflict`; an unknown or create action
   `404 resource.unavailable`.
+- `GET /objects/{object}/records/{id}/call` says who the record's Call
+  button dials (ADR 0041 §8), read as the caller: `{"declared": true,
+  "call": {"number": "+351912345678", "name": "Maria Silva"}}`. `declared`
+  is `false`, and `call` is `null`, for an object whose plugin declares no
+  `record_calls`, and when that plugin is not enabled; the page then finds
+  a number itself. `call` is also `null` when the caller can read none of
+  the declared numbers, without saying why, and `name` is left out when
+  they can read none that goes with it. It answers `Cache-Control: private,
+  no-store`; a record the caller cannot read is `404
+  resource.unavailable`. A device answers it from what it holds.
 - `GET /objects/{object}/records/{id}/quick-actions/{name}/message?locale=pt-PT`
   writes the message an action prepares (ADR 0041 §9), as the caller, and
   answers `{"status": "ready", "to": "+351912345678", "body": "…"}`, or a
@@ -2389,7 +2399,14 @@ apply: `records` for `list` (at most 10), `count` for `count`, `record`
 (or `null`) for `next`, with the record's first readable address, and
 `report`, `columns` and `rows` for `report`. A card that does not exist,
 one of a plugin that is not enabled, and one the caller may not use are all
-`404 resource.unavailable`. The route needs a signed-in member, like the UI
+`404 resource.unavailable`. In the device apps a `next` answer may also
+carry `journey`, while the record is one the member is travelling to:
+`{"object", "action", "address", "to", "message", "undo"}`, the action that
+started it, the key of the address it leads to (as a map's `address`) and
+the address itself, as the member reads it (the record's own, or the one
+that stands in for it; left out when there is none), whether the action prepares a
+message, and the action that takes it back when the member may run it. The
+server's own answer never has it. The route needs a signed-in member, like the UI
 contributions; API clients are refused. See
 [Dashboard cards](../plugins/objects.md#dashboard-cards) for how plugins
 declare them and the shapes of the answers.

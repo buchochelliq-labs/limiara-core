@@ -489,6 +489,13 @@ answers of MapKit are not yet checked on an iPhone).
   neither a street nor a postcode that names one is not sent, since no
   answer to it could be accepted. Coordinates
   saved on the address always win and nothing is sent.
+- **Which address.** The one the record's card shows (ADR 0041 §8): a
+  visit's own or, only while that is empty and the member may read that it
+  is, its job's. The position is kept under that address's path. Before the
+  text is sent, before the answer is kept and whenever what is kept is gone
+  through, the record is read again by the same rule, so a position kept for
+  the job's address goes when the visit gets its own, when either is hidden
+  from the member, or when the job moves.
 - **What is kept** is a table of the device's own in the workspace's
   encrypted file, not an engine migration: the record, a digest of the
   text looked up, the position and when it was found. It is no record
@@ -529,6 +536,13 @@ answers of MapKit are not yet checked on an iPhone).
   longer than its circle, so an approximate one would ask at the wrong
   place. An address without a house number gets the prompt once a number,
   a pin or the phone's own position is saved.
+- **The route to an address rests on Map positions too** (ADR 0041 §10, "On
+  the way"; decided by the product owner on 2026-12-25), also when the
+  address has coordinates of its own. It sends Apple where the phone is as
+  well, so the setting and the map say so, and each member is asked once
+  on their own phone before the first route: a workspace that turned Map
+  positions on before is covered by that question. Without both, no route
+  is asked for. The yes to the search counts for neither.
 - **A failed lookup** waits 30 seconds, then 2, 10 and 30 minutes. Without
   a connection, when Apple Maps holds requests back, or when it does not
   answer within 10 seconds, the next address would fare no better: all of
