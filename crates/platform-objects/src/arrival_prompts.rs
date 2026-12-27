@@ -16,8 +16,10 @@
 //!   done, cancelled or no longer theirs is therefore never asked about.
 //! - **Only the address its card shows.** The first of the prompt's
 //!   address fields that is not empty, as a card and a map read it. When
-//!   the member may not read that one, or it holds no coordinates, nothing
-//!   is asked: the next may be another place.
+//!   the member may not read that one, nothing is asked: the next may be
+//!   another place. One without coordinates is answered apart
+//!   ([`ArrivalAnswer::unplaced`]), with its path: a device that may look
+//!   addresses up can place it.
 //!
 //! Nothing is written, and nothing here knows where the device is.
 
@@ -58,6 +60,41 @@ pub struct ArrivalCandidate {
     pub longitude: f64,
 }
 
+/// A record a device could ask about if it knew where it is: everything of
+/// an [`ArrivalCandidate`] but the coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnplacedArrival {
+    pub prompt: String,
+    pub object: String,
+    pub record: String,
+    pub name: String,
+    pub version: i64,
+    pub action: String,
+    pub starts: DateTime<Utc>,
+    pub ends: Option<DateTime<Utc>>,
+    /// The first of the prompt's addresses that is not empty, which the
+    /// member may read.
+    pub address: AddressPath,
+}
+
+impl UnplacedArrival {
+    /// The candidate, once a device knows where it is.
+    pub fn at(self, latitude: f64, longitude: f64) -> ArrivalCandidate {
+        ArrivalCandidate {
+            prompt: self.prompt,
+            object: self.object,
+            record: self.record,
+            name: self.name,
+            version: self.version,
+            action: self.action,
+            starts: self.starts,
+            ends: self.ends,
+            latitude,
+            longitude,
+        }
+    }
+}
+
 /// What a device may ask its member about today.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ArrivalAnswer {
@@ -66,6 +103,15 @@ pub struct ArrivalAnswer {
     pub prompts: Vec<String>,
     /// The records, in order of start.
     pub candidates: Vec<ArrivalCandidate>,
+    /// Those with an address but no coordinates, in order of start. Nothing
+    /// is watched for them unless the device places them itself.
+    pub unplaced: Vec<UnplacedArrival>,
+}
+
+/// One record a prompt names.
+enum Due {
+    Placed(ArrivalCandidate),
+    Unplaced(UnplacedArrival),
 }
 
 /// Errors that mean the prompt is not for this member, rather than a fault.
@@ -106,11 +152,16 @@ impl ObjectService {
         for manifest in plugins {
             for decl in &manifest.arrival_prompts {
                 match self.arrival_prompt(manifest, decl).await {
-                    Ok(Some(candidates)) => {
+                    Ok(Some(records)) => {
                         answer
                             .prompts
                             .push(format!("{}:{}", manifest.id, decl.name));
-                        answer.candidates.extend(candidates);
+                        for record in records {
+                            match record {
+                                Due::Placed(record) => answer.candidates.push(record),
+                                Due::Unplaced(record) => answer.unplaced.push(record),
+                            }
+                        }
                     }
                     Ok(None) => {}
                     Err(error) if not_for_member(&error) => {}
@@ -121,6 +172,9 @@ impl ObjectService {
         answer
             .candidates
             .sort_by(|a, b| (a.starts, &a.record).cmp(&(b.starts, &b.record)));
+        answer
+            .unplaced
+            .sort_by(|a, b| (a.starts, &a.record).cmp(&(b.starts, &b.record)));
         Ok(answer)
     }
 
@@ -129,7 +183,7 @@ impl ObjectService {
         &self,
         manifest: &Manifest,
         decl: &ArrivalPromptDecl,
-    ) -> Result<Option<Vec<ArrivalCandidate>>, ObjectError> {
+    ) -> Result<Option<Vec<Due>>, ObjectError> {
         let name = |short: &str| format!("{}:{short}", manifest.id);
         let plan = {
             let mut tx = self.begin().await?;
@@ -204,8 +258,8 @@ impl ObjectService {
         Ok(Some(candidates))
     }
 
-    /// The record `id` as a candidate, when its action would run for the
-    /// member now and it has coordinates they may read.
+    /// The record `id`, when its action would run for the member now and it
+    /// has an address they may read.
     async fn arrival_candidate(
         &self,
         reads: &mut Reads,
@@ -214,7 +268,7 @@ impl ObjectService {
         id: &str,
         starts: DateTime<Utc>,
         ends: Option<DateTime<Utc>>,
-    ) -> Result<Option<ArrivalCandidate>, ObjectError> {
+    ) -> Result<Option<Due>, ObjectError> {
         let (record, rights) = match self
             .get_record_with_rights(&plan.object.api_name, id, false)
             .await
@@ -227,7 +281,7 @@ impl ObjectService {
             return Ok(None);
         }
         // The address its card shows, and no other: when that one is hidden
-        // from the member or has no coordinates, nothing is asked.
+        // from the member, nothing is asked.
         let paths: Vec<AddressPath> = decl
             .address
             .iter()
@@ -238,13 +292,12 @@ impl ObjectService {
             described: plan.described.clone(),
         });
         let found = self.first_address(reads, &here, &paths).await?;
-        let Some((latitude, longitude)) =
-            found.and_then(|(_, address)| coordinates(address.as_ref()))
-        else {
+        let Some((address, Some(value))) = found else {
             return Ok(None);
         };
+        let place = coordinates(Some(&value));
         let record = &here.record;
-        Ok(Some(ArrivalCandidate {
+        let due = UnplacedArrival {
             prompt: plan.id.clone(),
             object: plan.object.api_name.clone(),
             record: record.public_id.clone(),
@@ -253,8 +306,11 @@ impl ObjectService {
             action: plan.action.clone(),
             starts,
             ends,
-            latitude,
-            longitude,
+            address,
+        };
+        Ok(Some(match place {
+            Some((latitude, longitude)) => Due::Placed(due.at(latitude, longitude)),
+            None => Due::Unplaced(due),
         }))
     }
 

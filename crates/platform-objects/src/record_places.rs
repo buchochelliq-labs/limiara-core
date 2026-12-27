@@ -13,14 +13,24 @@
 //!   wins, also one without coordinates: the other may be another place.
 //!   Each place says which of the two it is at;
 //! - coordinates are the ones saved with the address. An address without
-//!   them has no place: nothing is looked up or guessed from its text.
+//!   them has no place here: nothing is looked up or guessed from its text.
+//!
+//! A device that looks the text up itself, for its own member and in its
+//! own memory only (ADR 0046 §4.4), asks [`ObjectService::record_address`]
+//! for one record's address as that member reads it, and whether the record
+//! is one of the coming days' that is not finished, or a finished one of today.
 
-use crate::model::FieldType;
-use crate::record_paths::Reads;
+use crate::dashboard_cards::namespace;
+use crate::model::{FieldType, ObjectDefinition};
+use crate::record_paths::{Described, Readable, Reads};
 use crate::service::ObjectService;
-use crate::ObjectError;
+use crate::{Clock, ObjectError, Record};
+use chrono::{DateTime, Duration, Utc};
+use plugin_contract::{DashboardCardDecl, Manifest};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::Arc;
 
 /// A record the member can open, and where it is if they can read that.
 #[derive(Clone, PartialEq)]
@@ -147,6 +157,210 @@ pub(crate) fn coordinates(value: Option<&Value>) -> Option<(f64, f64)> {
     .then_some((latitude, longitude))
 }
 
+/// One record's address as its member reads it now.
+#[derive(Clone, PartialEq)]
+pub struct RecordAddress {
+    /// The stored address, coordinates included if it has them.
+    pub address: Value,
+    /// Whether the record is not finished and is of today, of the coming
+    /// days asked about, or still going on.
+    pub coming: bool,
+    /// Whether the record is finished and of today, by when it starts: one
+    /// that a map of the day still shows.
+    pub finished_of_today: bool,
+}
+
+impl RecordAddress {
+    /// The coordinates saved with the address.
+    pub fn at(&self) -> Option<(f64, f64)> {
+        coordinates(Some(&self.address))
+    }
+}
+
+/// Says not where, wherever it is logged.
+impl fmt::Debug for RecordAddress {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RecordAddress")
+            .field("coming", &self.coming)
+            .field("finished_of_today", &self.finished_of_today)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The fields that say when a record of an object is and how far along it
+/// is, as a carried plugin's map or arrival prompt declares them.
+#[derive(Default)]
+struct Schedule {
+    starts: String,
+    ends: Option<String>,
+    status: Option<String>,
+}
+
+fn schedule(plugins: &[&Manifest], object: &str) -> Option<Schedule> {
+    let (plugin, short) = object.split_once(':')?;
+    let manifest = plugins.iter().find(|manifest| manifest.id == plugin)?;
+    let name = |field: &String| format!("{plugin}:{field}");
+    let mapped = manifest.dashboard_cards.iter().find_map(|card| {
+        let map = card.map.as_ref()?;
+        is_from(card, object).then(|| Schedule {
+            starts: name(&map.starts),
+            ends: map.ends.as_ref().map(name),
+            status: Some(name(&map.status)),
+        })
+    });
+    mapped.or_else(|| {
+        let prompt = manifest
+            .arrival_prompts
+            .iter()
+            .find(|prompt| prompt.object == short)?;
+        Some(Schedule {
+            starts: name(&prompt.starts),
+            ends: prompt.ends.as_ref().map(name),
+            status: None,
+        })
+    })
+}
+
+/// The searches that may end at `path` for a record of `object`: the
+/// addresses its plugin declares before it, in order, then `path`. A field
+/// of the record's own needs no declaration.
+fn searched(
+    plugins: &[&Manifest],
+    object: &ObjectDefinition,
+    path: &AddressPath,
+) -> Vec<Vec<AddressPath>> {
+    if path.through.is_none() {
+        return vec![vec![path.clone()]];
+    }
+    let Some((plugin, short)) = object.api_name.split_once(':') else {
+        return Vec::new();
+    };
+    let Some(manifest) = plugins.iter().find(|manifest| manifest.id == plugin) else {
+        return Vec::new();
+    };
+    let prompts = manifest
+        .arrival_prompts
+        .iter()
+        .filter(|prompt| prompt.object == short)
+        .map(|prompt| {
+            let paths = prompt.address.iter();
+            paths
+                .map(|path| AddressPath::declared(plugin, path))
+                .collect()
+        });
+    let cards = manifest.dashboard_cards.iter().filter_map(|card| {
+        let fallback = AddressPath::declared(plugin, card.address_fallback.as_deref()?);
+        if !is_from(card, &object.api_name) {
+            return None;
+        }
+        let own = match &card.map {
+            Some(map) => AddressPath::declared(plugin, &map.address),
+            None => AddressPath::own(own_address(object)?),
+        };
+        Some(vec![own, fallback])
+    });
+    let ends_there = |paths: Vec<AddressPath>| {
+        let at = paths.iter().position(|declared| declared == path)?;
+        Some(paths[..=at].to_vec())
+    };
+    prompts.chain(cards).filter_map(ends_there).collect()
+}
+
+/// The address field a record of `object` has first: its own plugin's
+/// before any added since.
+pub(crate) fn own_address(object: &ObjectDefinition) -> Option<&str> {
+    let plugin = namespace(&object.api_name);
+    object
+        .fields
+        .iter()
+        .filter(|field| field.is_active() && field.field_type == FieldType::Address)
+        .map(|field| field.api_name.as_str())
+        .min_by_key(|name| namespace(name) != plugin)
+}
+
+/// Whether a card lists records of `object`.
+fn is_from(card: &DashboardCardDecl, object: &str) -> bool {
+    let query = card.query.as_deref().map(crate::query::parse::parse);
+    matches!(query, Some(Ok(query)) if query.from.segments == [object])
+}
+
+fn instant(value: Option<&Value>) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(value?.as_str()?)
+        .ok()
+        .map(|at| at.with_timezone(&Utc))
+}
+
+/// When a record is, for a device that looks its address up.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum When {
+    /// Not finished, and one of the coming days or still going on.
+    Coming,
+    /// Finished, and started or due to start today.
+    FinishedOfToday,
+    /// Neither, or the member may not read it.
+    Other,
+}
+
+/// When `record` is, `days` from today on being the coming ones. A field the
+/// member may not read decides nothing for them: without the start or the
+/// status, it is neither coming nor of today.
+fn when_is(
+    schedule: &Schedule,
+    definition: &ObjectDefinition,
+    hidden: &BTreeSet<String>,
+    record: &Record,
+    clock: Clock,
+    days: i64,
+) -> When {
+    let read = |key: &str| {
+        let field = definition.field(key).filter(|field| field.is_active())?;
+        (!hidden.contains(key)).then_some((field, record.values.get(key)))
+    };
+    let when = |key: &str| read(key).and_then(|(_, value)| instant(value));
+    let mut finished = false;
+    if let Some(status) = &schedule.status {
+        let Some((field, value)) = read(status) else {
+            return When::Other;
+        };
+        finished = value.and_then(Value::as_str).is_some_and(|value| {
+            field
+                .options
+                .iter()
+                .any(|option| option.value == value && option.outcome.is_closed())
+        });
+    }
+    let Some(starts) = when(&schedule.starts) else {
+        return When::Other;
+    };
+    let ends = schedule.ends.as_deref().and_then(when);
+    let today = clock.today();
+    let before = |days| {
+        let day = today.checked_add_signed(Duration::days(days));
+        starts < clock.start_of(day.unwrap_or(today))
+    };
+    let begun = starts >= clock.start_of(today);
+    if finished {
+        if begun && before(1) {
+            When::FinishedOfToday
+        } else {
+            When::Other
+        }
+    } else if before(days) && (begun || ends.is_some_and(|ends| ends > clock.now)) {
+        When::Coming
+    } else {
+        When::Other
+    }
+}
+
+/// Errors that mean the record is not the member's to see, not a fault.
+fn not_for_member(error: &ObjectError) -> bool {
+    matches!(
+        error,
+        ObjectError::Validation(_) | ObjectError::NotFound | ObjectError::PermissionDenied
+    )
+}
+
 impl ObjectService {
     /// The records `ids` of `object_name` that the member can open, in the
     /// order given, each at the coordinates its address holds: `address` is
@@ -194,6 +408,72 @@ impl ObjectService {
             });
         }
         Ok(places)
+    }
+
+    /// The address at `path` of the record `id`, as the member reads it at
+    /// `now`, and whether the record is one of the `days` from today on that
+    /// is not finished, or a finished one of today, by the schedule the
+    /// object's plugin declares for its map or its arrival prompt. `None`
+    /// when the member cannot read the record or the address, when there is
+    /// none, or when `path` is no longer where the record is: an address
+    /// that stands in for the record's own does so only while that one is
+    /// empty and the member's to read, and only as the plugin declares it.
+    pub async fn record_address(
+        &self,
+        plugins: &[&Manifest],
+        object_name: &str,
+        id: &str,
+        path: &AddressPath,
+        now: DateTime<Utc>,
+        days: i64,
+    ) -> Result<Option<RecordAddress>, ObjectError> {
+        let (object, hidden, zone) = {
+            let mut tx = self.begin().await?;
+            let access = self.access(tx.as_mut()).await?;
+            let Some(object) = tx
+                .object_by_api_name(object_name)
+                .await?
+                .filter(|object| object.is_active() && access.for_object(object.id).read)
+            else {
+                return Ok(None);
+            };
+            let hidden = self.hidden_fields(tx.as_mut(), &access, &object).await?;
+            let zone = tx.workspace_settings().await?.unwrap_or_default().zone();
+            tx.commit().await?;
+            (object, hidden, zone)
+        };
+        let record = match self.get_record(object_name, id, false).await {
+            Ok(record) => record,
+            Err(error) if not_for_member(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let here = Arc::new(Readable {
+            described: Arc::new(Described::hiding(object.clone(), &hidden)),
+            record: record.clone(),
+        });
+        let mut reads = Reads::default();
+        let mut address = None;
+        for paths in searched(plugins, &object, path) {
+            match self.first_address(&mut reads, &here, &paths).await? {
+                Some((found, Some(value))) if found == *path => {
+                    address = Some(value);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let Some(address) = address else {
+            return Ok(None);
+        };
+        let when = schedule(plugins, object_name).map_or(When::Other, |schedule| {
+            let clock = Clock::new(now, zone);
+            when_is(&schedule, &object, &hidden, &record, clock, days)
+        });
+        Ok(Some(RecordAddress {
+            address,
+            coming: when == When::Coming,
+            finished_of_today: when == When::FinishedOfToday,
+        }))
     }
 }
 

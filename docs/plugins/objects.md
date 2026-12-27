@@ -779,8 +779,9 @@ The declaration is inert: it grants nothing, and nothing is asked until a
 member turns the prompt on, on their own phone. The phone asks only about
 the member's own records of today on which the action is offered, at the
 first address path that is not empty, the address a card with the same
-fallback shows. When the member may not read that one, or it has no
-coordinates, nothing is asked. Reading a
+fallback shows. When the member may not read that one, nothing is asked. It
+needs coordinates or, on iPhone, to have been looked up to its door
+(ADR 0046 §4.4). Reading a
 manifest checks that the object, action and fields are the plugin's own,
 that the action asks for no fields, confirmation or message, that each
 text has an `en` entry of plain characters (120 for a question, 40 for an

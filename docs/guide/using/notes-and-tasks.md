@@ -45,7 +45,7 @@ When it is done, open it, tap **Edit** and set **Status** to **Completed**.
 2. In **Subject**, say what it was about. Write the rest in **Description**.
 3. Set **Type** to **Call** and **Status** to **Completed**. Tap **Save**.
 
-If your firm uses a server, some pages have a **Log a call** button that does the
+Some pages, such as an organisation's, have a **Log a call** button that does the
 last step for you.
 
 ## See what happened with a customer

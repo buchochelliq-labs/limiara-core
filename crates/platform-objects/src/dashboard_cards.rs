@@ -31,7 +31,7 @@ use crate::query::parse::{self, Aggregate, Path, SelectItem};
 use crate::query::{PreparedQuery, QueryColumn, QueryRequest};
 use crate::record_calls::{declared_numbers, RecordCall};
 use crate::record_paths::{Readable, Reads};
-use crate::record_places::{AddressPath, PlaceAddress};
+use crate::record_places::{own_address, AddressPath, PlaceAddress};
 use crate::service::ObjectService;
 use crate::{ObjectAccess, ObjectError, ObjectTx, Report, ReportVisibility};
 use plugin_contract::calls::CallNumberDecl;
@@ -215,7 +215,7 @@ fn next_address(
     let own = *addresses.iter().find(|name| !hidden.contains(**name))?;
     Some(PlaceAddress {
         own: own.to_owned(),
-        fallback: fallback.filter(|_| addresses.first() == Some(&own)),
+        fallback: fallback.filter(|_| own_address(definition) == Some(own)),
     })
 }
 
@@ -512,7 +512,7 @@ fn owned_by(object: &ObjectDefinition, plugin: &str) -> bool {
 }
 
 /// The plugin an API name belongs to.
-fn namespace(api_name: &str) -> &str {
+pub(crate) fn namespace(api_name: &str) -> &str {
     api_name.split_once(':').map_or("", |(plugin, _)| plugin)
 }
 

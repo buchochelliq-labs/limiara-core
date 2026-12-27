@@ -316,6 +316,18 @@ async fn address_lookup(store: &Arc<dyn ObjectStore>, tenant: Uuid, admin: &Obje
         (web.address_lookup.ios, web.address_lookup.web),
         (Some(true), Some(false))
     );
+    // Saved addresses are decided apart, and the rest is kept.
+    assert_eq!(web.address_lookup.saved("ios"), None);
+    let web = mapper
+        .update_workspace_settings(lookup(json!({"saved_ios": true}), web.version), context())
+        .await
+        .expect("saved addresses");
+    assert_eq!(
+        (web.address_lookup.ios, web.address_lookup.web),
+        (Some(true), Some(false))
+    );
+    assert_eq!(web.address_lookup.saved("ios"), Some(true));
+    assert_eq!(member.workspace_settings().await.expect("read"), web);
     // Other settings changing keep it.
     let zoned = admin
         .update_workspace_settings(change(Some(AHEAD), web.version), context())
@@ -356,7 +368,7 @@ async fn address_lookup(store: &Arc<dyn ObjectStore>, tenant: Uuid, admin: &Obje
         )
         .await
         .expect("zone back");
-    7
+    8
 }
 
 /// The workspace's default theme (ADR 0047 §8, §9): any member reads it,

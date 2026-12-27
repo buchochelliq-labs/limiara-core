@@ -11,7 +11,7 @@ pages appear only in the iPhone app.
 | **Appearance → Workspace default** | The theme members see until they choose one | `workspace.settings.manage` | Yes |
 | **Address lookup** | Suggests addresses as members type. On by default. Only iPhone has it, from Apple Maps | `maps.settings.manage` | Yes |
 | **Add to Contacts** | Lets members save a customer to their iPhone's Contacts. Off by default | `contacts.export.manage` | Yes |
-| **Record drafts** | How long unsaved changes are kept: 7 days, or from 1 to 90 | `objects.manage` | No |
+| **Record drafts** | How long unsaved changes are kept: 7 days, or from 1 to 90 | `objects.manage` | Yes |
 
 With address lookup on, only what is typed in the address box goes to Apple.
 A contact saved to a phone stays there: Limiara cannot remove it.

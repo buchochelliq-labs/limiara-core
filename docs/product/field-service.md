@@ -241,10 +241,9 @@ see, the status is still saved and the card says no message could be
 prepared; on a synced phone it says so separately when the client's
 details are not on the device. If Messages does not open by itself, the
 card says the message is written and has an **Open Messages** button; if
-the message could not be prepared, **Prepare message** tries again. On a
-server workspace, On my way does the same from the visit's own page. A
-workspace kept on the device does not serve quick actions on a record's page,
-so there it is on Today only. This has not yet been checked on an iPhone. On
+the message could not be prepared, **Prepare message** tries again. On my way
+does the same from the visit's own page, with a server or without one. This has
+not yet been checked on an iPhone. On
 the web, and in the Android and desktop apps, On my way saves the status only.
 
 Only someone who manages the workspace's objects can change the text,
@@ -405,8 +404,9 @@ How it behaves:
 - Pins are numbered in the order of the day. The next visit is solid; the others
   are outlined; Done ones are grey with a tick and Cancelled ones grey with a dash.
 - A visit without an address of its own is shown at its job's site address.
-- A visit whose address has no map position is only in the list. Limiara does not
-  guess where it is, and address lookup does not fill the position in yet.
+- A visit whose address has no map position is only in the list, unless **Map
+  positions** is on: then the iPhone looks the address up, its job's too when the
+  visit is there. Limiara does not guess where it is.
 - **Show where I am** draws the member on the phone's own map. Limiara never
   receives, stores or sends that position, and the map does not move to it.
   **Hide where I am** takes it off again.

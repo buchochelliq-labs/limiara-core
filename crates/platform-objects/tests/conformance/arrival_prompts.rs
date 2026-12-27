@@ -170,6 +170,18 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let mut found = names(&answer);
     found.sort_unstable();
     assert_eq!(found, ["Job's address", "Own address"]);
+    // Those without coordinates are told apart, each with the address its
+    // card shows, which for one that has its own is never the job's.
+    let unplaced: Vec<_> = answer
+        .unplaced
+        .iter()
+        .map(|due| (due.name.as_str(), due.address.key()))
+        .collect();
+    let site = format!("{}>{}", field("job"), field("site_address"));
+    assert_eq!(
+        unplaced,
+        [("Vague", field("address")), ("Nowhere", site.clone())]
+    );
     let by_name = |answer: &ArrivalAnswer, name: &str| {
         answer
             .candidates
@@ -265,7 +277,13 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
             .install_plugin_objects(&hiding, context())
             .await
             .expect("address hidden");
-        assert!(asked(&ana, &plugins).await.candidates.is_empty(), "{name}");
+        let answer = asked(&ana, &plugins).await;
+        assert!(answer.candidates.is_empty(), "{name}");
+        // Nor is it handed to a device that would look it up.
+        for due in &answer.unplaced {
+            assert_ne!(due.address.key(), site, "{name}");
+            assert_ne!(due.address.key(), field(name), "{name}");
+        }
     }
     installer
         .install_plugin_objects(&manifest, context())

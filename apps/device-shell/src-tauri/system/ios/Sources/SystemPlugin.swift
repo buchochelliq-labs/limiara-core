@@ -497,10 +497,10 @@ class SystemPlugin: Plugin {
     @objc public func appearance(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(AppearanceArgs.self)
         DispatchQueue.main.async {
-            if NativeChrome.apply(args) {
-                invoke.resolve()
+            if let code = NativeChrome.apply(args) {
+                invoke.reject(code)
             } else {
-                invoke.reject("appearance_invalid")
+                invoke.resolve()
             }
         }
     }

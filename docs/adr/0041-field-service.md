@@ -1032,7 +1032,9 @@ Android are not offered.
   and coordinates through the engine as the member and hands the plugin a
   number, a label for VoiceOver, a look and a place for each pin: no
   record id, no address, no client. A record whose address is masked,
-  unreadable or without coordinates has no pin, and nothing is looked up.
+  unreadable or without coordinates has no pin. (2026-12-25: on iPhone an
+  address without coordinates is looked up, and one found only by its
+  street is marked approximate: ADR 0046 §4.4.)
 - **One session for the page's life.** The page opens a session with its
   first records, under a word it makes up. The session stays open with no
   records and after a read that failed, so the page always hears what
@@ -1122,8 +1124,8 @@ Android are not offered.
   `device.map` (ADR 0054 §2).
 - **Limits.** The map shows what the card lists, at most ten records. A
   visit without an address of its own is placed at its job's site address
-  (§8); one whose own has no coordinates has no pin, though its job's may
-  have them. The arrival prompt (§13) asks at that same address and no
+  (§8); one whose own has no position is never placed at its job's, which may
+  have one. The arrival prompt (§13) asks at that same address and no
   other, so the phone never watches a place the card does not show. The Swift is compiled by CI
   only, and has not yet run on an iPhone.
 
@@ -1281,6 +1283,8 @@ is not stored. Only the member's own "Start" does anything.
 - **Coordinates** come from the address field. Until geocoding exists
   (open questions), the member can set them on the phone with "Use my
   current location" on the address, or by placing a pin on the map (§10).
+  (2026-12-25: otherwise a position looked up on the phone serves, when it
+  is the address's door and not only its street: ADR 0046 §4.4.)
 - **Native code** registers circles and shows the prompt; which visits are
   watched, and starting one, are decided in Rust through the bridge. The
   plugin declares a local capability, `device.arrival`, granted per
@@ -1309,9 +1313,10 @@ written but not yet run on an iPhone).
   string catalogue), and no migration was needed.
 - **Where it asks** is the address the visit's card shows (§8): the
   visit's own or, only while that is empty and the member may read that it
-  is, the job's. A visit whose own address has no coordinates, or is
-  hidden from the member, is not asked about (Field Service 0.1.18; until
-  then the job's coordinates were used).
+  is, the job's. A visit whose own address is hidden from the member, or
+  has no coordinates and was not looked up to its door on the phone
+  (ADR 0046 §4.4), is not asked about (Field Service 0.1.18; until then the
+  job's coordinates were used).
 - **Granted per workspace** means the workspace enabled a plugin that
   declares a prompt (ADR 0040 §1). A local workspace has it as a signed-in
   one does ([ADR 0054](0054-notifications-the-phone-writes.md) §2).
