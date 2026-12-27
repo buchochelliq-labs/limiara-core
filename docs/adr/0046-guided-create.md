@@ -942,10 +942,13 @@ words: "R FLORES".
 
 **Residents' names are left out.** The source's street field sometimes holds a house's
 name, or a family's. A name that says no kind of way or place is not listed, nor one with
-"família" or "herdeiros", nor a farm with a person's name and only an address or two. What
-follows a street's name and names the house is cut. This is a rule about words and cannot
-be complete: before a list ships, a person reads through the rarest names. The
-address itself stays in the file only as a postcode of its area.
+"família" or "herdeiros", nor a farm with a person's name and only an address or two: a title
+(Dona, Senhor, Dr.) or a common first name anywhere in it, unless it is a saint's. One way of
+writing a street that says so hides it under all, and what is not sure is hidden. What
+follows a street's name and names the house is cut. The rule hides 3,700 names in the copy, with
+9,030 addresses. It is a rule about words and cannot
+be complete, since a surname alone looks like any other word: before a list ships, a person
+reads through the rarest names. The address itself stays in the file only as a postcode of its area.
 
 **Numbers are suggestions.** The list is of homes, and few workplaces are in it, so a number
 that is missing proves nothing: the member may type any. It shows digits with up to two letters.
@@ -967,7 +970,9 @@ and units, and the file does not.
   is in sight.
 - **None of several is picked for the member**, and the postcode can always be left empty.
 - **The names of streets on the maps** are compared without joining words for a list with
-  numbers, so that "Rua de São Bento" on the maps is the list's "Rua São Bento".
+  numbers, so that "Rua de São Bento" on the maps is the list's "Rua São Bento". In the same way
+  "Rua Flores" and "Rua das Flores" in two areas of a town count as one name, and neither has a sure postcode.
+- **A number is compared as a number.** "12-A" is "12 A", and "2-4" is never 24.
 - **The maps are asked** for the whole address when the list cannot give its postcode, for a street,
   area or place the list does not have ("Chiado"), and for a postcode typed first, always
   as the table for Great Britain says. The confirmation map, positions and directions stay
@@ -1024,9 +1029,9 @@ error then and never one later.
 | Opened, in memory | 11.0 MB | 25.5 MB |
 | In the app, compressed | 4.6 MB | 10.1 MB of 30 |
 
-It has 366,832 streets in 3,872 areas and 2,430,523 door numbers. On a desktop computer it
+It has 365,507 streets in 3,872 areas and 2,430,304 door numbers. On a desktop computer it
 opens in 71 ms, a search for a town takes 11 ms, one for a street in all of Lisbon 5 ms
-and a street's numbers under 0.1 ms. Nothing is measured on an iPhone yet.
+and a street's numbers up to 8 ms, since they are compared with every street of its name in the town. Nothing is measured on an iPhone yet.
 
 - **Building it.**
 
