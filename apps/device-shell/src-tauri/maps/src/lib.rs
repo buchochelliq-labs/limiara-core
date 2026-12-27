@@ -350,7 +350,10 @@ mod ios {
         /// Gives up the way being worked out, if any: the member took back
         /// what allowed it.
         pub fn end_way(&self) -> Result<(), MapsError> {
-            self.0.run_mobile_plugin::<()>("endWay", ()).map_err(failed)
+            self.0
+                .run_mobile_plugin::<serde::de::IgnoredAny>("endWay", ())
+                .map(|_| ())
+                .map_err(failed)
         }
     }
 }
