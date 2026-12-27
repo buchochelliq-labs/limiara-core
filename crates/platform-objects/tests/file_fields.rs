@@ -369,7 +369,7 @@ fn no_app_turns_file_fields_on() {
     );
     let release = std::fs::read_to_string(root.join(".github/workflows/testflight.yml"))
         .expect("the release workflow");
-    for word in ["file-fields", "--features", "--mode"] {
+    for word in ["file-fields", "--features", "--mode", "build:development"] {
         assert!(!release.contains(word), "a release names no such build");
     }
 }
