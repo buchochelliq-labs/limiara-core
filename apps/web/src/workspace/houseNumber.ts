@@ -71,6 +71,17 @@ export function sameDoor(one: string, other: string): boolean {
   return one !== '' && words(one).join(' ') === words(other).join(' ');
 }
 
+/**
+ * An address without a street with the area it is in on its second line, by
+ * the name the list shows: empty where that is the town's name too, or
+ * already on the first line. `town` is the one picked, for an address that
+ * does not say it yet.
+ */
+export function withArea(address: FoundAddress, area = '', town = ''): FoundAddress {
+  const said = [address.locality, town, ...address.line1.split(',')].some(name => sameText(name, area));
+  return {...address, line2: said ? '' : area};
+}
+
 /** Whether a place is a street without a house number, from its parts and never from its text. */
 export function lacksNumber(place: FoundPlace): boolean {
   return place.street !== '' && place.number === '';

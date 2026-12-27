@@ -2,7 +2,7 @@ import {createContext, useCallback, useContext, useEffect, useId, useRef, useSta
 import {Button, TextField} from '../components/ui';
 import {useT, type MessageId} from '../i18n';
 import {AddressLookupError, notAvailable, type AddressLookupClient, type AddressLookupProblem, type AddressLookupState, type AddressSuggestion, type FoundAddress, type FoundPlace, type PlaceRow} from './addressLookup';
-import {addressOf, askedPlace, doorOf, doorParts, houseNumber, isInDistrict, isListedPostcode, lacksNumber, listedStreet, onlyPostcode, MOST_NUMBER_CHARS, numberQuery, numberSuggestions, sameDoor, sameText, streetQuery, withNumber, type PickedStreet} from './houseNumber';
+import {addressOf, askedPlace, doorOf, doorParts, houseNumber, isInDistrict, isListedPostcode, lacksNumber, listedStreet, onlyPostcode, MOST_NUMBER_CHARS, numberQuery, numberSuggestions, sameDoor, sameText, streetQuery, withArea, withNumber, type PickedStreet} from './houseNumber';
 import {draftPart} from '../objects/address';
 import {Choice, Status} from './finderParts';
 import {PostcodeStep} from './PostcodeStep';
@@ -68,8 +68,8 @@ const filledMessage: Record<Filled, MessageId> = {
 /** What is being filled in: a suggestion by its place in the list. */
 type Filling = {step: 'street' | 'number'; position: number};
 
-/** An address that only lacks its postcode, of which the list has several; `house` when it has no street. */
-type Undecided = {under: string; address: FoundAddress; subtitle: string; house: boolean};
+/** An address that only lacks its postcode, of which the list has several; `house` when it has no street, and then the `area` picked for it, if any. */
+type Undecided = {under: string; address: FoundAddress; subtitle: string; house: boolean; area?: string};
 
 /** How many numbers, and streets where an address may have none, are shown before the member asks for more: the other ways on stay in sight. */
 const FEW_ROWS = 8;
@@ -119,7 +119,8 @@ const FEW_ROWS = 8;
  * listed is on a street with several, the member picks which, and none is
  * filled in for them. The maps are asked for a number only when the list
  * cannot tell its postcode. An address without a street gets one of the
- * postcodes the list has for such addresses in that place.
+ * postcodes the list has for such addresses in that place, and the area it is
+ * in on its second line, unless the member has something there.
  *
  * The list is there with lookup turned off and offline too. The page goes
  * by the steps and words the shell gives, and knows neither the country nor
@@ -177,6 +178,8 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
   // Never undefined, which would say that nobody can have typed since.
   const latest = useRef(draft ?? []);
   latest.current = draft ?? [];
+  // The area the finder last put on the second line: anything else there is the member's.
+  const ownArea = useRef('');
   const client = context?.client;
 
   const read = useCallback((signal?: AbortSignal) => {
@@ -224,6 +227,8 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
     onGone: () => { if (crumb) { setProblem('no_list'); setTyped(''); focusNext.current = inputId; } setUndecided(null); setStreet(null); setTrail([]); setFilter(''); read(); }});
   const [firstCrumb] = trail;
   const town = firstCrumb?.name ?? '';
+  // The town an area was picked in; one found in the first box does not say its own.
+  const townOfArea = trail.length > 1 ? town : '';
   // The town as the maps are told of it: with where it is, when its name is not the only one.
   const whichTown = firstCrumb ? placeOf(firstCrumb) : '';
   const none = places.answered && places.total === 0;
@@ -268,7 +273,12 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
   /** Hands an address over, unless the first line is the member's since; says whether it did. */
   const hand = (address: FoundAddress, since: Since) => {
     if (isTheirs(latest.current, 'line1', since)) return false;
-    found.current(address, since);
+    const {line2: area = '', ...rest} = address;
+    const now = draftPart(latest.current, 'line2');
+    // One the member emptied stays empty for this address.
+    const free = now === ownArea.current || (now === '' && since.filled === undefined);
+    found.current({...rest, ...(free && now !== area && {line2: area})}, since);
+    if (free) ownArea.current = area;
     return true;
   };
   /** Fills in the number typed for the street in hand. */
@@ -322,7 +332,7 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
   const wholeTown = (text = '') => {
     if (firstCrumb) step([firstCrumb, ...(firstCrumb.step === 'street' ? [] : [{...firstCrumb, step: 'street' as const, whole: true}])], text);
   };
-  const crumbOf = (row: PlaceRow & {place: null}): Crumb => ({name: row.title, ...(row.shared && {line: row.line}), ...row.leads});
+  const crumbOf = (row: PlaceRow & {place: null}): Crumb => ({name: row.title, ...(row.shared && {line: row.line}), ...((crumb?.step === 'area' || row.kind === 'parish') && {area: true}), ...row.leads});
   const pick = (row: PlaceRow) => {
     if (row.place) {
       const picked = listedStreet(row.place, row.leads?.id);
@@ -440,9 +450,10 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
     if (!crumb) return;
     const {locality = '', region = '', country = lists?.country ?? ''} = places.rows.find(row => row.place && !row.near)?.place ?? {};
     const address = {line1: '', postcode: '', locality, region, country};
+    const area = crumb.area && !crumb.whole ? crumb.name : undefined;
     setHouse('');
-    setLast(hand(address, {held: latest.current}) ? address : null);
-    decide({under: crumb.id, address, subtitle: crumb.whole ? whichTown : [placeOf(crumb), trail.length > 1 && whichTown].filter(Boolean).join(', '), house: true});
+    setLast(hand(withArea(address, area, townOfArea), {held: latest.current}) ? address : null);
+    decide({under: crumb.id, address, area, subtitle: crumb.whole ? whichTown : [placeOf(crumb), trail.length > 1 && whichTown].filter(Boolean).join(', '), house: true});
   };
   const retype = () => { setFilled(null); setAsked(null); if (!stopped) setProblem(null); };
 
@@ -469,7 +480,7 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
       setHouse(typed);
       const next = {...address, line1: houseNumber(typed)};
       setUndecided({...undecided, address: next});
-      if (refine(next)) setLast(next);
+      if (refine(withArea(next, undecided.area, townOfArea))) setLast(next);
     };
     const back = () => {
       setUndecided(null);
@@ -483,7 +494,12 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
       // The town of any of them is that of the address.
       const place = row?.place ?? (address.locality === '' ? places.rows[0]?.place : null);
       const own = place && {postcode: row ? place.postcode ?? '' : '', locality: place.locality, region: place.region, country: place.country};
-      close(refine({...address, ...own}) ? own?.postcode ? 'list' : 'listed' : 'kept');
+      // A postcode of another area than the one picked says that one of the two is wrong.
+      const {area} = undecided;
+      const itsArea = row?.place?.area;
+      const sure = area !== undefined && itsArea !== undefined && !sameText(area, itsArea) ? undefined : area ?? itsArea;
+      const whole = {...address, ...own};
+      close(refine(undecided.house ? withArea(whole, sure, townOfArea) : whole) ? own?.postcode ? 'list' : 'listed' : 'kept');
     };
     return <section ref={section} className="address-finder" aria-label={t('address_lookup.find.label')}>
       {shownTrail}

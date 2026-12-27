@@ -298,7 +298,7 @@ lookup turned off.
   - The rows of `postcode` are those of what `under` names: a number, a street (for a number it
     does not list, or none), or a town or area (for its addresses without a street, with an empty
     `street`). They include those of a street of the same name elsewhere in the town, and
-    `line` says the area when they are not all in one. Each has a `place` with its `postcode`.
+    `line` says the area when they are not all in one. Each has a `place` with its `postcode` and `area`.
 - **Error codes:** `address_lookup.no_list` (`404`),
   `address_lookup.list_invalid` (`400`) and `address_lookup.list_changed`
   (`409`): the id is from another release of the list, so the member picks again.

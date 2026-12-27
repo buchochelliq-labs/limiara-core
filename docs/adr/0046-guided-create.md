@@ -969,6 +969,19 @@ and units, and the file does not.
 - **No street** is a choice under the streets, since many country addresses have none. The member then
   types the place or the house's name. At first eight streets are shown, so that the choice
   is in sight.
+- **An address with no street keeps its parish** on the second address line (the owner decided,
+  2026-12-27), since the municipality alone says little of where a house in the country is:
+  "Casa da Eira", "Estoril", then the postcode and "Cascais".
+  - It is the short name that the list shows, not the official or old one it was found by.
+  - A second line the member typed is never written over, and one they emptied stays empty.
+  - It is left out where it has the name of the town, or of what is typed on the first line.
+  - A postcode of another parish than the one picked leaves it out. Where no parish was
+    picked, it is that of the postcode.
+  - Another address found in the same box takes it away. Once the form is closed it is a second
+    line like any other, and stays until the member changes it.
+  - Directions send it between the house and the town, and leave it out when the address
+    is too long for a maps app. The map position is looked up without it, as without
+    any second line.
 - **None of several is picked for the member**, and the postcode can always be left empty.
 - **The names of streets on the maps** are compared without joining words for a list with
   numbers, so that "Rua de São Bento" on the maps is the list's "Rua São Bento". In the same way

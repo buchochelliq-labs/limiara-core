@@ -5,9 +5,10 @@ import type {PlaceKind, PlaceRow, PlaceStep} from './addressLookup';
 /**
  * One place picked on the way to a street (ADR 0046 §4.5): the row's id
  * and the step it leads to. `line` says where it is, when its name is not
- * the only one. `whole` is all of the town, whatever the area.
+ * the only one. `whole` is all of the town, whatever the area; `area` says
+ * that it is an area itself.
  */
-export type Crumb = {name: string; line?: string; id: string; step: PlaceStep; whole?: boolean};
+export type Crumb = {name: string; line?: string; id: string; step: PlaceStep; whole?: boolean; area?: boolean};
 
 /** A row's name, with the one in its other language beside it. */
 export const rowName = ({title, other}: PlaceRow) => other ? `${title} (${other})` : title;
