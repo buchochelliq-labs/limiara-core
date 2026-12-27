@@ -4,7 +4,7 @@ import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {DeviceMenuExit, DeviceMenuSection} from './DeviceMenu';
 import {DeviceGate} from './DeviceGate';
-import {autoBackupProblem, LocalBackups, RestoreBackup, type BackupActions} from './LocalBackups';
+import {autoBackupProblem, backupIsDue, lastBackupEarlierKey, lastBackupOf, LocalBackups, RestoreBackup, type BackupActions} from './LocalBackups';
 import {autoBackupFromApi, DeviceSessionError, type AutoBackupStatus, type DeviceSessionClient, type DeviceStatus, type LocalWorkspaceList} from './session';
 
 /** Text without the marks and tags that isolate a name inside a message. */
@@ -271,7 +271,7 @@ describe('restoring a backup on the sign-in screen', () => {
         tries += 1;
         if (!retry) throw new DeviceSessionError('local.recovery_key_needed', 'enter the recovery key');
         if (key !== KEY) throw new DeviceSessionError('local.backup_unreadable', 'wrong');
-        return {id: 'l1', name: 'Notebook'};
+        return {id: 'l1', name: 'Notebook', featuresOff: ['Themes']};
       }),
     });
     await act(async () => root.render(<RestoreBackup actions={device} onRestored={restored} />));
@@ -291,9 +291,13 @@ describe('restoring a backup on the sign-in screen', () => {
     await type('#device-recovery-key', KEY);
     await submit('form');
     expect(device.restoreBackup).toHaveBeenLastCalledWith(KEY, true);
-    expect(restored).toHaveBeenCalledWith({id: 'l1', name: 'Notebook'});
+    expect(restored).toHaveBeenCalledWith({id: 'l1', name: 'Notebook', featuresOff: ['Themes']});
     expect(plain(container.textContent)).toContain('Restored “Notebook”. Open it from the list.');
+    expect(plain(container.textContent)).toContain('What each device chooses for itself is off: automatic backups, reminders, the question when you arrive and the lock screen. Once the workspace is open, turn them on again in Backups and in Settings.');
+    expect(plain(container.textContent)).toContain('This feature is off too: Themes. If you want it, turn it on in Features.');
     expect(container.querySelector('#device-recovery-key')).toBeNull();
+    // The field that had focus is gone: focus goes to what came of it.
+    expect(document.activeElement).toBe(container.querySelector('[role="status"]'));
   });
 
   it('forgets the picked backup when the member cancels', async () => {
@@ -347,11 +351,11 @@ describe('backups in the app', () => {
     const able: LocalWorkspaceList = {workspaces: [notebook], canDelete: true, canExport: true, unavailable: null};
     await act(async () => root.render(<DeviceGate client={client({...localOpen, autoBackup: backedUp}, able)}><p>workspace</p><DeviceMenuSection /><DeviceMenuExit /></DeviceGate>));
     expect(container.querySelector('.device-menu__summary')?.textContent).toMatch(/local workspace, only on this device · backed up /);
-    expect(container.textContent).not.toContain('There is no backup of this workspace');
+    expect(container.textContent).not.toContain('The app knows of no backup of this workspace');
 
     await act(async () => root.render(<DeviceGate key="off" client={client({...localOpen, autoBackup: off}, able)}><p>workspace</p><DeviceMenuSection /><DeviceMenuExit /></DeviceGate>));
     expect(container.querySelector('.device-menu__summary')?.textContent).not.toContain('backed up');
-    expect(container.textContent).toContain('There is no backup of this workspace');
+    expect(container.textContent).toContain('The app knows of no backup of this workspace');
 
     const gone: AutoBackupStatus = {...off, folderName: 'Backups', failure: {at: '2026-12-07T10:00:00Z', code: 'backup.folder_gone', stopped: true}};
     await act(async () => root.render(<DeviceGate key="gone" client={client({...localOpen, autoBackup: gone}, able)}><p>workspace</p><DeviceMenuSection /><DeviceMenuExit /></DeviceGate>));
@@ -419,5 +423,46 @@ describe('backups in the app', () => {
     for (const text of ['Close workspace', 'Features', 'Backups', 'Delete this workspace…']) {
       expect(button(text)?.disabled, text).toBe(false);
     }
+  });
+});
+
+describe('when the last backup was made', () => {
+  const now = Date.parse('2026-12-25T12:00:00Z');
+  const list = (...workspaces: Partial<LocalWorkspaceList['workspaces'][number]>[]): LocalWorkspaceList => ({workspaces: workspaces.map(item => ({...notebook, ...item})), canDelete: true, canExport: true, unavailable: null});
+  const automatic = (lastBackupAt: string): DeviceStatus => ({...localOpen, localId: 'open', autoBackup: {...off, lastBackupAt}});
+
+  it('is that of the workspace asked about, whatever the order of the list', () => {
+    const locals = list({id: 'other', lastBackupAt: '2026-12-24T09:00:00Z', lastBackupEarlierKey: true}, {id: 'open', lastBackupAt: '2026-12-10T09:00:00Z'}, {id: 'none', lastBackupAt: null});
+    const status = {...localOpen, localId: 'open'};
+    expect(lastBackupOf('open', status, locals, now)).toBe('2026-12-10T09:00:00Z');
+    expect(lastBackupOf('other', status, locals, now)).toBe('2026-12-24T09:00:00Z');
+    expect(lastBackupOf('none', status, locals, now)).toBeNull();
+    expect(lastBackupOf('gone', status, locals, now)).toBeUndefined();
+    expect(['open', 'other', 'none', 'gone'].map(id => lastBackupEarlierKey(id, status, locals, now))).toEqual([false, true, false, false]);
+  });
+
+  it('counts the open workspace’s automatic backup for that one only', () => {
+    const locals = list({id: 'other', lastBackupAt: '2026-12-10T09:00:00Z', lastBackupEarlierKey: true}, {id: 'open', lastBackupAt: '2026-12-10T09:00:00Z', lastBackupEarlierKey: true});
+    const status = automatic('2026-12-24T09:00:00Z');
+    expect(lastBackupOf('open', status, locals, now)).toBe('2026-12-24T09:00:00Z');
+    expect(lastBackupOf('other', status, locals, now)).toBe('2026-12-10T09:00:00Z');
+    expect(lastBackupEarlierKey('open', status, locals, now)).toBe(false);
+    expect(lastBackupEarlierKey('other', status, locals, now)).toBe(true);
+  });
+
+  it('is never a date still to come', () => {
+    expect(lastBackupOf('open', {...localOpen, localId: 'open'}, list({id: 'open', lastBackupAt: '2031-01-01T00:00:00Z'}), now)).toBeNull();
+    expect(lastBackupOf('open', automatic('2031-01-01T00:00:00Z'), list({id: 'open', lastBackupAt: '2026-12-20T09:00:00Z'}), now)).toBe('2026-12-20T09:00:00Z');
+    expect(lastBackupOf('open', automatic('2026-12-20T09:00:00Z'), list({id: 'open', lastBackupAt: '2031-01-01T00:00:00Z'}), now)).toBe('2026-12-20T09:00:00Z');
+  });
+
+  it('is due when there is none, it is a week old, it is still to come or it needs an earlier key', () => {
+    expect(backupIsDue(undefined, now)).toBe(false);
+    expect(backupIsDue(null, now)).toBe(true);
+    expect(backupIsDue('2026-12-24T12:00:00Z', now)).toBe(false);
+    expect(backupIsDue('2026-12-18T12:00:00Z', now)).toBe(true);
+    expect(backupIsDue('2031-01-01T00:00:00Z', now)).toBe(true);
+    expect(backupIsDue('2026-12-24T12:00:00Z', now, true)).toBe(true);
+    expect(backupIsDue(undefined, now, true)).toBe(false);
   });
 });

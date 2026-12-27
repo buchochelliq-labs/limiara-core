@@ -32,6 +32,13 @@ describe('the tab bar order', () => {
     expect(tabLayout(seven, ['a', 'b', 'c', 'd', 'e']).tabs).toHaveLength(4);
   });
 
+  it('keeps the order a member gave the bar when the app gains areas', () => {
+    // All five fitted, in their order; two more arrive, and what no longer fits is in More.
+    const layout = tabLayout(seven, [homeTabId, 'd', 'a', 'b', 'c']);
+    expect(ids(layout.tabs)).toEqual([homeTabId, 'd', 'a', 'b']);
+    expect(ids(layout.rest)).toEqual(['c', 'e', 'f']);
+  });
+
   it('shows every area and no More when four areas or fewer follow home', () => {
     const five = seven.slice(0, 5);
     expect(tabLayout(five)).toEqual({tabs: five, rest: [], more: false});

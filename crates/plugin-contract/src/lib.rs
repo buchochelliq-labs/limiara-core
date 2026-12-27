@@ -2423,6 +2423,17 @@ items = [
         let long = format!("label = \"{}\"", "w".repeat(81));
         assert!(refused(&swap("label = \"Work\"", &long)).contains("label"));
         assert!(refused(&swap("\"tasks\"", "\"<svg>\"")).contains("icon"));
+        // Its place among the workspace's apps, optional and bounded.
+        assert_eq!(parsed.apps[0].order, None);
+        for (order, kept) in [("1", 1), ("1000", 1000)] {
+            let placed = manifest(&format!("{valid}\norder = {order}")).expect("a valid order");
+            assert_eq!(placed.apps[0].order, Some(kept));
+        }
+        for order in ["0", "1001"] {
+            assert!(refused(&format!("{valid}\norder = {order}")).contains("order"));
+        }
+        assert!(manifest(&format!("{valid}\norder = -1")).is_err());
+        assert!(manifest(&format!("{valid}\norder = \"first\"")).is_err());
         // Only the plugin's own objects and reports, or a dependency's.
         assert!(refused(&swap("\"task\" }", "\"project\" }")).contains("does not declare"));
         assert!(
@@ -2480,6 +2491,10 @@ items = [
         );
         assert!(viewing("list").is_ok());
         // Left out of the stored manifest when there are none.
+        assert!(serde_json::to_value(&parsed.apps[0])
+            .expect("json")
+            .get("order")
+            .is_none());
         let none = objects_manifest("example.work", TASK).expect("no apps");
         assert!(serde_json::to_value(&none)
             .expect("json")

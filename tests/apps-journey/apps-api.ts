@@ -16,6 +16,18 @@ const reports = {id: 'reports', kind: 'reports', label: 'Reports', route: '/repo
 
 export const salesApp = {id: 'platform.sales:sales', label: 'Sales', description: 'Leads, opportunities and pipeline', icon: 'sales', items: [lead, opportunities, board, pipeline, reports]};
 
+const jobsObject = (name: string, label: string, view?: string) => ({id: `objects.${name}${view ? `.${view}` : ''}`, kind: 'object', label, route: `/o/${name}${view ? `?view=${view}` : ''}`, object: name, ...(view ? {view} : {})});
+
+/** Field Service's app with Contacts on: the plugin's own items, then its customers. */
+export const jobsApp = {id: 'platform.fieldservice:jobs', label: 'Jobs', description: 'Requests, jobs, visits and the schedule', icon: 'jobs', items: [
+  jobsObject('platform.fieldservice:request', 'Requests'),
+  jobsObject('platform.fieldservice:job', 'Jobs'),
+  jobsObject('platform.fieldservice:visit', 'Visits'),
+  jobsObject('platform.fieldservice:visit', 'Visits', 'calendar'),
+  jobsObject('platform.contacts:person', 'People'),
+  jobsObject('platform.contacts:organisation', 'Organisations'),
+]};
+
 // Opportunities are left out of the workspace's own navigation, so only the
 // Sales app reaches them: a deep link to one switches to Sales.
 const navigation = [
@@ -25,13 +37,15 @@ const navigation = [
   {id: 'reports', label: 'Reports', route: '/reports', icon: 'reports', order: 5000},
 ];
 
-export type Member = 'sales' | 'leads-only' | 'no-apps' | 'nothing' | 'denied';
+export type Member = 'sales' | 'jobs' | 'leads-only' | 'no-apps' | 'nothing' | 'denied';
 
 /** What the contribution endpoint answers for each kind of member. */
 function contributions(member: Member) {
   const base = {permissions: ['contacts.people.read', 'contacts.organisations.read'], revision: `fixture-${member}`};
   switch (member) {
     case 'sales': return {...base, navigation, apps: [salesApp]};
+    // Field Service on: the host sends Jobs first.
+    case 'jobs': return {...base, navigation: [...jobsApp.items.filter(item => !('view' in item)).map(item => ({id: item.id, label: item.label, route: item.route, icon: 'cube', order: 1000})), ...navigation.slice(2)], apps: [jobsApp, salesApp]};
     // Without read on opportunities, the host leaves out their items and the report on them.
     case 'leads-only': return {...base, navigation: navigation.filter(item => !item.id.includes('opportunity')), apps: [{...salesApp, items: [lead, reports]}]};
     // A workspace whose plugins declare no app.

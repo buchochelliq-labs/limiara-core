@@ -391,12 +391,24 @@ check "[.data[].id] == [\"$mary\"]" "the other workspace lists only its own pers
 expect 404 "$(call "$viewer_cookie" GET "$other/contacts/people/$ada")" "a non-member"
 [[ "$(field '.code')" == workspace.not_found ]] || fail "non-member concealed: $(cat "$body")"
 
-log "a workspace that arranged the Contacts pages keeps them"
+log "a workspace that arranged the Contacts pages keeps them, in its navigation and its apps"
+app_routes() {
+  jq -r '[.apps[] | select(.id == "platform.fieldservice:jobs") | .items[]
+    | select((.object // "") | startswith("platform.contacts:")) | .route] | join(" ")' "$body"
+}
+expect 200 "$(call "$member_cookie" POST "$workspace/plugins/platform.fieldservice/enable")" "enable Field Service, whose app lists customers"
+expect 200 "$(call "$member_cookie" GET "$workspace/ui/contributions")" "apps on the engine"
+[[ "$(app_routes)" == "/o/platform.contacts:person /o/platform.contacts:organisation" ]] ||
+  fail "the app opens the engine pages: $(jq -c .apps "$body")"
+engine_revision=$(field '.revision')
 expect 200 "$(call "$member_cookie" PUT "$workspace/extensions/layout?resource=platform.contacts.person" \
   '{"expected_revision":0,"arranged":[],"placements":[]}')" "save a person layout"
 expect 200 "$(call "$member_cookie" GET "$workspace/ui/contributions")" "navigation with a layout"
 [[ "$(nav_route contacts)" == /contacts && "$(nav_route contacts-organisations)" == /contacts/organisations ]] ||
   fail "an arranged workspace keeps the Contacts pages: $(cat "$body")"
+[[ "$(app_routes)" == "/contacts /contacts/organisations" ]] ||
+  fail "so does an app that lists them: $(jq -c .apps "$body")"
+[[ "$(field '.revision')" != "$engine_revision" ]] || fail "the revision moves with the pages"
 # The other workspace arranged nothing.
 expect 200 "$(call "$member_cookie" GET "$other/ui/contributions")" "the other workspace's navigation"
 [[ "$(nav_route contacts)" == /o/platform.contacts:person ]] || fail "the other workspace opens the engine pages: $(cat "$body")"

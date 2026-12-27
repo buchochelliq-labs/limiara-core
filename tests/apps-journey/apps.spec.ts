@@ -81,6 +81,32 @@ test('the switcher works from the keyboard and keeps a default on this device', 
   expect(await page.evaluate(key => window.localStorage.getItem(key), defaultKey)).toBe('all-features');
 });
 
+test('opens in the app the host sends first, lists its customers, and in another once chosen in Settings', async ({page}) => {
+  await stubAppsApi(page, 'jobs');
+  await page.goto('/');
+  await expect(page.locator('.page-header__breadcrumb')).toHaveText('Jobs');
+  if (phone(page)) {
+    // The bar keeps the work; the calendar and the customers are under More.
+    const bar = page.getByRole('navigation', {name: 'Tab bar'});
+    await expect(bar.getByRole('link')).toHaveText(['Today', 'Requests', 'Jobs', 'Visits', 'More']);
+    await bar.getByRole('link', {name: 'More'}).click();
+    const areas = page.getByRole('region', {name: 'Areas'});
+    await expect(areas.getByRole('link')).toHaveText([/calendar/, 'People', 'Organisations']);
+  } else {
+    await expect(page.getByRole('navigation', {name: 'Primary navigation'}).first().getByRole('link', {name: 'People'})).toBeVisible();
+  }
+
+  await page.goto('/settings');
+  await page.getByRole('link', {name: /^Open the app in/}).click();
+  const group = page.getByRole('group', {name: 'App to open first'});
+  await expect(group.getByRole('radio', {name: /Jobs/})).toBeChecked();
+  await expect(group.getByRole('radio', {name: /Jobs/})).toHaveAccessibleName(/Default/);
+  await group.getByRole('radio', {name: 'Sales'}).check();
+  await expect(page.getByText(/Sales\u2069? will open first\./)).toBeVisible();
+  await page.goto('/');
+  await expect(page.locator('.page-header__breadcrumb')).toHaveText('Sales');
+});
+
 test('a member without read on opportunities sees neither them nor their report', async ({page}) => {
   await stubAppsApi(page, 'leads-only');
   await page.goto('/');

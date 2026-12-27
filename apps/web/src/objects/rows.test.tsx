@@ -5,9 +5,10 @@ import {fileURLToPath} from 'node:url';
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {ObjectDescription, ObjectRecord, ObjectsClient} from './api';
+import {ObjectsApiError, type ObjectDescription, type ObjectRecord, type ObjectsClient} from './api';
 import {NavigationContext, type NavigationApp} from '../device/navigation';
 import {DirectionsProvider} from './Directions';
+import {OnlyHereContext} from '../shell/onlyHere';
 import {ObjectHome} from './ObjectPages';
 import {movedEnd} from './calendarRange';
 import {completionOption, rowActionsFor, runsOnFullSwipe, scheduleEndOf, scheduleFieldOf, telHref} from './rowActions';
@@ -323,6 +324,28 @@ describe('record rows on a phone', () => {
     await click(menuItem('Directions to'));
     expect(phone.open).toHaveBeenCalledTimes(2);
     expect(phone.open).toHaveBeenLastCalledWith('waze', {address: 'Rua Augusta 100, Lisboa, 1100-053, PT'});
+  });
+
+  it('says that other records point to it when that is why a delete is refused', async () => {
+    const client = createRowsFixtureClient();
+    // The server answers 409, as it does when the list is out of date.
+    vi.spyOn(client, 'deleteRecord').mockRejectedValueOnce(new ObjectsApiError('conflict', 'records.delete_restricted'));
+    await home(client);
+    await openMenu('Air-con repair');
+    await click(menuItem('Delete'));
+    await click([...row('Air-con repair').querySelectorAll('[role="alertdialog"] button')].find(item => item.textContent === 'Delete'));
+    const said = plain(container.querySelector('.ui-alert')?.textContent);
+    expect(said).toBe('Air-con repair cannot be deleted while other records point to it.');
+  });
+
+  it('promises no number of days before a delete in a workspace kept only on this device', async () => {
+    await act(async () => { root.render(<OnlyHereContext.Provider value><ObjectHome client={createRowsFixtureClient()} apiName={ROWS_OBJECT} onNavigate={() => undefined} /></OnlyHereContext.Provider>); });
+    await settle();
+    await openMenu('Air-con repair');
+    await click(menuItem('Delete'));
+    const dialog = row('Air-con repair').querySelector('[role="alertdialog"]')!;
+    expect(dialog.textContent).toContain('where it can be restored until the day shown there.');
+    expect(dialog.textContent).not.toContain('15 days');
   });
 
   it('asks before deleting, then deletes through the API with the version', async () => {

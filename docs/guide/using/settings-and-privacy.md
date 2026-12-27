@@ -80,6 +80,14 @@ language set for Limiara in the iPhone's Settings.
 
 **Settings**, then **Appearance**, changes the colours and chooses light or dark.
 
+## Open the app in
+
+**Settings**, then **Open the app in**, chooses what you see first: **Jobs**,
+**Sales** or **All features**. It counts from the next time the app starts.
+
+The choice is for this workspace on this phone. A backup does not keep it. You see
+this setting only when there is more than one thing to open.
+
 ## In the iPhone's own Settings
 
 Find **Limiara** in the list of apps. There you allow or refuse location,
@@ -88,8 +96,8 @@ opens your workspace straight away.
 
 ## Good to know
 
-- On a phone with a workspace of your own, you are its administrator. **Settings**
-  also shows **Object Manager**, **Members**, **Query** and others. You do not need
+- On a phone with a workspace of your own, you are its owner. **Settings**
+  also shows **Object Manager**, **Query** and others. You do not need
   them for daily work.
 - A customer you saved to the iPhone's Contacts stays there, even if you delete
   them in Limiara.
