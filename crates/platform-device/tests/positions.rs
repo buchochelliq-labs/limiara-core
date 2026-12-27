@@ -1685,7 +1685,14 @@ async fn a_visit_without_an_address_is_looked_up_at_its_jobs() {
 async fn a_jobs_address_changed_meanwhile_is_neither_sent_nor_kept() {
     let phone = Phone::new();
     let maps = knowing();
-    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    let clock = Clock::now();
+    let (controller, _native) = phone.in_front(&maps, &clock);
+    // What is kept is not gone through while this test runs: that would
+    // delete what should never have been written.
+    controller.local_services().positions().set_timing(Timing {
+        settle: Duration::from_secs(3600),
+        ..clock.timing()
+    });
     let workspace = local(&controller).await;
     let (first_job, first) = visit_to(&controller, workspace, "First", street()).await;
     let (second_job, second) = visit_to(&controller, workspace, "Second", door()).await;
@@ -1710,6 +1717,44 @@ async fn a_jobs_address_changed_meanwhile_is_neither_sent_nor_kept() {
     tokio::time::sleep(SETTLED).await;
     assert_eq!(maps.count(), 1, "{:?}", maps.asked());
     assert_eq!(kept(&controller).await, 0);
+    controller.shut_down().await;
+}
+
+/// Two visits of one job are one lookup, kept for each: when one gets an
+/// address of its own, the other keeps the job's.
+#[tokio::test]
+async fn two_visits_of_one_job_share_its_lookup_and_part() {
+    let phone = Phone::new();
+    let maps = knowing();
+    let (controller, _native) = phone.in_front(&maps, &Clock::now());
+    let workspace = local(&controller).await;
+    let (job, first) = visit_to(&controller, workspace, "First", door()).await;
+    let second = json!({
+        "name": "Second",
+        "platform.fieldservice:job": job["id"],
+        START: Utc::now().to_rfc3339(),
+    });
+    let path = format!("/api/v1/workspaces/{workspace}/objects/{VISIT}/records");
+    let (status, second) = call(&controller, "POST", &path, Some(second)).await;
+    assert_eq!(status, 201, "{second}");
+    let shown = service(&controller);
+    pinned_at_jobs(&shown, &[id(&first), id(&second)]).await;
+    keeps(&controller, 2).await;
+    assert_eq!(kept_under(&controller).await, [JOBS, JOBS]);
+    assert_eq!(maps.count(), 1);
+    leave(&shown).await;
+
+    change(&controller, workspace, &first, json!({ADDRESS: street()})).await;
+    keeps(&controller, 1).await;
+    pinned_at_jobs(&shown, &[id(&second)]).await;
+    assert_eq!(shown.drawing().expect("drawn").pins[0].latitude, 38.71);
+    assert_eq!(maps.count(), 1);
+    pinned_at_jobs(&shown, &[id(&first), id(&second)]).await;
+    let drawing = shown.drawing().expect("drawn");
+    let at: Vec<f64> = drawing.pins.iter().map(|pin| pin.latitude).collect();
+    assert_eq!(at, [39.13, 38.71]);
+    assert_eq!(kept_under(&controller).await, [ADDRESS, JOBS]);
+    assert_eq!(maps.count(), 2);
     controller.shut_down().await;
 }
 
