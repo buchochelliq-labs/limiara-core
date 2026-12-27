@@ -57,7 +57,9 @@ has summary 'No place lists in this build'
 
 echo "half a store is a mistake"
 run 1 PLACE_LISTS_TOKEN=$token -- fetch "$work/half"
+has said 'one of them is not set'
 run 1 PLACE_LISTS_REPOSITORY=$repository -- fetch "$work/half"
+has said 'one of them is not set'
 
 echo "the list is fetched"
 run 0 PLACE_LISTS_TOKEN=$token PLACE_LISTS_REPOSITORY=$repository -- fetch "$work/lists"

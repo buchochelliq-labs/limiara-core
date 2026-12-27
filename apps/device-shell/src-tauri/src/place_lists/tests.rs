@@ -271,10 +271,8 @@ async fn what_is_not_a_question_is_refused() {
 #[tokio::test]
 async fn without_a_list_there_are_no_steps() {
     let bytes = file("1");
-    let mut other = bytes.clone();
-    if let Some(last) = other.last_mut() {
-        *last ^= 1;
-    }
+    // A good list, and not the one the app names.
+    let other = file("2");
     let digest = Pack::digest(&bytes);
     for device in [
         device(None, lists("1")),

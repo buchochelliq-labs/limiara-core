@@ -273,8 +273,8 @@ lookup turned off.
   use, chosen as for suggestions. `steps` is in order, from `town`, `area` and
   `street`. `credit` stands under each list and `statements` in Settings. It is there
   whatever `available` and `on` say.
-- `GET /api/device/address-lookup/list?step=&under=&text=&page=` answers `{"rows",
-  "total"}`, 50 rows a page: the rows of `step` under the row whose id is `under`,
+- `GET /api/device/address-lookup/list?step=&under=&text=&skip=` answers `{"rows",
+  "total"}`, 50 rows from `skip` on: the rows of `step` under the row whose id is `under`,
   that fit `text`. The first step needs `text`.
 - A row is `{"id", "title", "other", "line", "near", "around", "leadsTo", "place"}`.
   `other` is the name in a second language, `line` says where it is, `near` that it
