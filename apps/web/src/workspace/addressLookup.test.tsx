@@ -92,7 +92,7 @@ describe('Settings → Address lookup', () => {
     expect(container.querySelector('input[type="radio"]')).toBeNull();
     expect(text(container.querySelector(`label[for="${CSS.escape(select.id)}"]`) as Element)).toBe('Suggestions on iPhone');
     const described = container.querySelector(`#${CSS.escape(select.getAttribute('aria-describedby') ?? '')}`);
-    expect(text(described as Element)).toBe('The address box sends only what is typed in it to Apple. Names, phone numbers, notes and other fields are never sent.');
+    expect(text(described as Element)).toBe('The address box sends what is typed in it to Apple, with the workspace’s country so that addresses there come first. The country is the one of the workspace’s time zone, never where the phone is. Names, phone numbers, notes and other fields are never sent.');
     expect([...select.options].map(option => text(option))).toEqual(['Apple Maps (default)', 'Off']);
     // Nothing chosen yet is the default: on.
     expect(select.value).toBe('platform');
@@ -128,6 +128,18 @@ describe('Settings → Address lookup', () => {
     await save();
     expect(client.setAddressLookup).toHaveBeenLastCalledWith({saved_ios: false}, 4);
     expect(state.settings.addressLookup).toEqual({...stored, saved_ios: false});
+  });
+
+  it.each([true, false])('says that no country is sent until a time zone is chosen (managing: %s)', async canManage => {
+    const {state, client} = workspace();
+    const said = 'No time zone is chosen for this workspace, so no country is sent';
+    await act(async () => { root.render(<AddressLookupSettingsPage workspaceId={workspaceId} canManage={canManage} client={client} />); });
+    expect(text(container)).toContain(said);
+    act(() => root.unmount());
+    root = createRoot(container);
+    state.settings = {...state.settings, timeZone: 'Europe/Lisbon'};
+    await act(async () => { root.render(<AddressLookupSettingsPage workspaceId={workspaceId} canManage={canManage} client={client} />); });
+    expect(text(container)).not.toContain(said);
   });
 
   it('has no map positions while lookup is off', async () => {

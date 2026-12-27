@@ -59,9 +59,12 @@ export function firstChoice(contact: PickedContact): ContactChoice {
 }
 
 /** An address as the address field's draft takes it. */
-export function addressDraftValue(field: ObjectField, address: ContactAddress): DraftValue {
+export function addressDraftValue(field: ObjectField, address: ContactAddress & Partial<Record<'line2' | 'building' | 'unit' | 'floor', string>>): DraftValue {
   const value: Record<string, string> = {};
-  for (const part of ['line1', 'postcode', 'locality', 'region', 'country'] as const) if (address[part]) value[part] = address[part];
+  for (const part of ['line1', 'line2', 'building', 'unit', 'floor', 'postcode', 'locality', 'region', 'country'] as const) {
+    const text = address[part];
+    if (text) value[part] = text;
+  }
   return toDraftValue(field, value);
 }
 

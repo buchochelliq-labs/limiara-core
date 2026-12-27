@@ -7,7 +7,7 @@ import {guidedCreatesFromApi, type CompositeCreate, type GuidedCreate} from './g
 import {GuidedCreateModal} from './GuidedCreate';
 import {AddressInput} from './AddressField';
 import {AddressLookupContext, type AddressLookupContextValue} from '../workspace/AddressFinder';
-import {AddressLookupError, createAddressLookupClient, placeFrom, suggestionsFrom, type AddressLookupClient, type AddressLookupState, type AddressSuggestion, type FoundAddress} from '../workspace/addressLookup';
+import {AddressLookupError, createAddressLookupClient, placeFrom, suggestionsFrom, type AddressLookupClient, type AddressLookupState, type AddressSuggestion, type FoundPlace} from '../workspace/addressLookup';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -40,11 +40,12 @@ const guided = guidedCreatesFromApi([{
 }])[0] as GuidedCreate;
 
 const on: AddressLookupState = {available: true, on: true, provider: 'Apple Maps', pauseMs: 300, minChars: 3};
-const flores: FoundAddress = {line1: 'Rua das Flores 12', postcode: '1200-195', locality: 'Lisboa', region: 'Lisboa', country: 'PT'};
+const flores: FoundPlace = {line1: 'Rua das Flores 12', street: 'Rua das Flores', number: '12', postcode: '1200-195', locality: 'Lisboa', region: 'Lisboa', country: 'PT'};
 
 let container: HTMLDivElement;
 let root: Root;
 let sent: CompositeCreate[][];
+let engine: Partial<ObjectsClient>;
 
 function objectsClient(): ObjectsClient {
   return {
@@ -59,11 +60,12 @@ function objectsClient(): ObjectsClient {
       sent.push([...operations]);
       return operations.map((operation, index) => ({reference: operation.reference, record: record(`id${index}`, 'Made')}));
     },
+    ...engine,
   };
 }
 
 /** The shell's lookup, answering from what each test sets; it records what was sent. */
-function lookup(state: AddressLookupState, answers: {suggest?: (text: string) => AddressSuggestion[] | Error; place?: (text: string) => FoundAddress | null | Error} = {}) {
+function lookup(state: AddressLookupState, answers: {suggest?: (text: string) => AddressSuggestion[] | Error; place?: (text: string) => FoundPlace | null | Error} = {}) {
   const fake: {state: AddressLookupState; suggested: string[]; placed: string[]; client: AddressLookupClient} = {
     state: {...state},
     suggested: [] as string[],
@@ -126,6 +128,7 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   sent = [];
+  engine = {};
 });
 
 afterEach(async () => {
@@ -139,9 +142,9 @@ describe('the address lookup client', () => {
       {title: 'Rua das Flores', subtitle: ''},
       {title: 'a'.repeat(200), subtitle: 'Lisboa'},
     ]);
-    expect(suggestionsFrom({suggestions: Array.from({length: 15}, (_, n) => ({title: `R ${n}`}))})).toHaveLength(10);
+    expect(suggestionsFrom({suggestions: Array.from({length: 20}, (_, n) => ({title: `R ${n}`}))})).toHaveLength(15);
     expect(suggestionsFrom(null)).toEqual([]);
-    expect(placeFrom({place: {line1: 'Rua das Flores 12', postcode: '1200-195', locality: 'Lisboa', country: 'pt', latitude: 38.7, longitude: -9.1}})).toEqual({line1: 'Rua das Flores 12', postcode: '1200-195', locality: 'Lisboa', region: '', country: 'PT'});
+    expect(placeFrom({place: {line1: 'Rua das Flores 12', street: 'Rua das\u0000 Flores', number: '12', postcode: '1200-195', locality: 'Lisboa', country: 'pt', latitude: 38.7, longitude: -9.1}})).toEqual({line1: 'Rua das Flores 12', street: 'Rua das Flores', number: '12', postcode: '1200-195', locality: 'Lisboa', region: '', country: 'PT'});
     // A country that is not two letters is left for the member to choose; nothing usable is no place.
     expect(placeFrom({place: {locality: 'Lisboa', country: 'Portugal'}})?.country).toBe('');
     expect(placeFrom({place: {region: 'Lisboa'}})).toBeNull();
@@ -210,7 +213,7 @@ describe('finding the address on the place step', () => {
   });
 
   it('keeps what the member types while the picked address is still loading', async () => {
-    let answer: (found: FoundAddress) => void = () => undefined;
+    let answer: (found: FoundPlace) => void = () => undefined;
     const maps = lookup(on);
     maps.client.place = text => { maps.placed.push(text); return new Promise(resolve => { answer = resolve; }); };
     await open({client: maps.client});
@@ -223,6 +226,28 @@ describe('finding the address on the place step', () => {
     await flush();
     expect(input('Address line 1').value).toBe('Rua das Flores 12');
     expect(input('Site name').value).toBe('Home');
+  });
+
+  it('keeps the step open for the number of a street, and fills in an address saved there with its door', async () => {
+    const street: FoundPlace = {...flores, line1: 'Rua das Flores', number: ''};
+    const maps = lookup(on, {suggest: () => [{title: 'Rua das Flores', subtitle: 'Lisboa, Portugal'}], place: () => street});
+    const saved = {...record('s1', 'Loja'), values: {'ex.places:address': {line1: 'Rua das Flores 40', unit: 'Esq', floor: '2.º', postcode: '1200-195', locality: 'Lisboa', country: 'PT'}}};
+    engine = {
+      search: async () => [{object: 'ex.places:site', label: 'Site', pluralLabel: 'Sites', records: [{id: 's1', name: 'Loja', fields: {}}], hasMore: false}],
+      getRecord: async () => saved,
+    };
+    await open({client: maps.client});
+    await type('Find the address', 'Rua das');
+    await wait(350);
+    await click(document.querySelector<HTMLButtonElement>('.address-finder__suggestion') as HTMLButtonElement);
+    await flush();
+    expect(input('House number').value).toBe('');
+    expect(findInput('Address line 1')).toBeNull();
+    // Typing the address is still there.
+    expect(findButton('Type in the address')).toBeDefined();
+    await click(button('Rua das Flores 40, 2.º Esq, 1200-195 LisboaLoja'));
+    await flush();
+    expect([input('Address line 1').value, input('Floor').value, input('Flat or unit').value]).toEqual(['Rua das Flores 40', '2.º', 'Esq']);
   });
 
   it('asks for a place with at most the 200 characters the shell accepts', async () => {

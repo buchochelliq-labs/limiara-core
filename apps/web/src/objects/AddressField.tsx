@@ -61,8 +61,9 @@ export function AddressInput({label, value, required = false, error, locale, def
     for (const name of ['line1', 'postcode', 'locality', 'region'] as const) next = withDraftPart(next, name, found[name] ?? '');
     // A map position kept for the old address is not the new one's: directions would go there.
     for (const name of ['latitude', 'longitude'] as const) next = withDraftPart(next, name, '');
-    // Nor are its building, unit, floor and property reference, or a part carried for it.
-    for (const name of ['building', 'unit', 'floor'] as const) next = withDraftPart(next, name, '');
+    // Nor are its building, unit, floor and property reference, or a part carried for it. An address of the workspace's own brings its door and second line.
+    for (const name of ['building', 'unit', 'floor'] as const) next = withDraftPart(next, name, found[name] ?? '');
+    if (found.line2 !== undefined) next = withDraftPart(next, 'line2', found.line2);
     next = withoutCarried(withoutReference(next));
     if (found.country && COUNTRY_CODES.includes(found.country)) {
       next = withDraftPart(next, 'country', found.country);

@@ -75,6 +75,9 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
   const positionsSent = t('address_lookup.settings.positions_sent', {company: addressLookupProviders.ios?.company ?? ''});
   const savedOn = settings.addressLookup.saved_ios === true && settings.addressLookup.ios !== false;
 
+  // Without a chosen time zone there is no country to look in first (ADR 0046 §4.3).
+  const noCountry = settings.timeZone === null && settings.addressLookup.ios !== false && <p className="appearance__note-line">{t('address_lookup.settings.no_country')}</p>;
+
   if (!canManage) {
     return <div className="content-canvas">
       {header}
@@ -89,6 +92,7 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
         </div>
       </dl>
       {offeredAddressLookupPlatforms.map(platform => <p key={platform} className="appearance__note-line">{sent(platform)}</p>)}
+      {noCountry}
       <p className="appearance__note-line">{positionsSent}</p>
       <Alert variant="info" title={t('address_lookup.settings.read_only')} />
     </div>;
@@ -130,6 +134,7 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
       {offeredAddressLookupPlatforms.map(platform => <Select key={platform} id={`${name}-${platform}`} label={t('address_lookup.settings.legend', {platform: legend(platform)})} description={sent(platform)} value={chosen[platform] ?? 'platform'} onChange={event => { const choice = event.target.value as Choice; setChosen(current => ({...current, [platform]: choice})); setSaved(false); }}>
         {choices.map(choice => <option key={choice} value={choice}>{choiceLabel(platform, choice)}</option>)}
       </Select>)}
+      {noCountry}
       <Select id={`${name}-positions`} label={positionsLegend} description={positionsSent} value={positions && chosen.ios !== 'off' ? 'on' : 'off'} disabled={chosen.ios === 'off'} onChange={event => { setPositions(event.target.value === 'on'); setSaved(false); }}>
         <option value="off">{t('address_lookup.settings.off')}</option>
         <option value="on">{t('address_lookup.settings.positions_on')}</option>

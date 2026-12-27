@@ -62,7 +62,16 @@ export type AddressSuggestion = {title: string; subtitle: string};
  * coordinates are left out: the provider's terms do not let them be
  * stored (ADR 0046 §4.4), and the step stores what it fills in.
  */
-export type FoundAddress = {line1: string; postcode: string; locality: string; region: string; country: string};
+export type FoundAddress = {line1: string; postcode: string; locality: string; region: string; country: string} & SavedDoor;
+
+/** The parts only an address of the workspace's own has: the maps never give them. */
+type SavedDoor = {line2?: string; building?: string; unit?: string; floor?: string};
+
+/**
+ * A place as the shell answers it: the address, with its street and house
+ * number apart. A street without a number has `street` and no `number`.
+ */
+export type FoundPlace = FoundAddress & {street: string; number: string};
 
 /** Why a lookup gave nothing: the shell's codes, or `unavailable` for anything else. */
 export type AddressLookupProblem = 'off' | 'text_invalid' | 'too_fast' | 'daily_limit' | 'failed' | 'unavailable';
@@ -78,14 +87,14 @@ export class AddressLookupError extends Error {
 export type AddressLookupClient = {
   state: (signal?: AbortSignal) => Promise<AddressLookupState>;
   suggest: (text: string, signal?: AbortSignal) => Promise<AddressSuggestion[]>;
-  place: (text: string, signal?: AbortSignal) => Promise<FoundAddress | null>;
+  place: (text: string, signal?: AbortSignal) => Promise<FoundPlace | null>;
 };
 
 const problems: readonly AddressLookupProblem[] = ['off', 'text_invalid', 'too_fast', 'daily_limit', 'failed', 'unavailable'];
 
 /** The most suggestions shown, and each part's longest, as the address field allows. */
-const MOST_SUGGESTIONS = 10;
-const LIMITS = {line1: 200, postcode: 20, locality: 100, region: 100, title: 200, subtitle: 200} as const;
+const MOST_SUGGESTIONS = 15;
+const LIMITS = {line1: 200, street: 200, number: 200, postcode: 20, locality: 100, region: 100, title: 200, subtitle: 200} as const;
 
 /** A part of an answer as text: a string, without control characters, trimmed and cut to `most`. */
 function text(value: unknown, most: number): string {
@@ -108,13 +117,15 @@ export function suggestionsFrom(body: unknown): AddressSuggestion[] {
 }
 
 /** A place answer checked as untrusted data; `null` when it names nothing usable. */
-export function placeFrom(body: unknown): FoundAddress | null {
+export function placeFrom(body: unknown): FoundPlace | null {
   const place = (body as {place?: unknown} | null)?.place as Record<string, unknown> | null | undefined;
   if (!place || typeof place !== 'object') return null;
   // The whole value must be a code: "Portugal" cut to two letters is not one.
   const country = text(place.country, 8).toUpperCase();
-  const found: FoundAddress = {
+  const found: FoundPlace = {
     line1: text(place.line1, LIMITS.line1),
+    street: text(place.street, LIMITS.street),
+    number: text(place.number, LIMITS.number),
     postcode: text(place.postcode, LIMITS.postcode),
     locality: text(place.locality, LIMITS.locality),
     region: text(place.region, LIMITS.region),

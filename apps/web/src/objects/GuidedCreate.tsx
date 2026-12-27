@@ -20,6 +20,8 @@ import {inDeviceShell} from '../device/session';
 import {AddressFinder} from '../workspace/AddressFinder';
 import {VoiceAnswer, type VoiceCheck, type VoiceField} from './VoiceAnswer';
 import type {FoundAddress} from '../workspace/addressLookup';
+import {SavedAddressesContext} from '../workspace/savedAddresses';
+import {savedAddressesFrom} from './savedAddresses';
 
 type Navigate = (route: string) => void;
 type Draft = Record<string, DraftValue>;
@@ -198,6 +200,7 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
   const [main, setMain] = useState<Draft>({});
   const [names, setNames] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const savedAddresses = useMemo(() => savedAddressesFrom(client), [client]);
   const [countriesChosen, setCountriesChosen] = useState<ReadonlySet<string>>(() => new Set());
   const chosen = useMemo(() => ({has: (key: string) => countriesChosen.has(key), add: (key: string) => { change(); setCountriesChosen(current => current.has(key) ? current : new Set(current).add(key)); }}), [countriesChosen]); // A country chosen is kept in the draft too.
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -533,7 +536,7 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
     {autosave.state.kind === 'failed' && autosave.state.reason === 'other_tab' && <Button type="button" size="small" variant="secondary" onClick={() => void autosave.takeOver()}>{t('guided.draft.take_over')}</Button>}
   </div>;
 
-  return <CountriesChosen.Provider value={chosen}><Modal title={title} side onClose={requestClose} busy={saving}>
+  return <SavedAddressesContext.Provider value={savedAddresses}><CountriesChosen.Provider value={chosen}><Modal title={title} side onClose={requestClose} busy={saving}>
     <div className="guided" aria-busy={saving || undefined}>
       {closing === 'discard' && <Alert variant="warning" title={t('guided.discard.title')}>
         <p>{t('guided.discard.detail')}</p>
@@ -575,7 +578,7 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
         {status}
       </>}
     </div>
-  </Modal></CountriesChosen.Provider>;
+  </Modal></CountriesChosen.Provider></SavedAddressesContext.Provider>;
 }
 
 /**
