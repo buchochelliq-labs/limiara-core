@@ -351,6 +351,17 @@ fn two_sources_are_compared_field_by_field() {
     assert_eq!((result.only_first, result.only_second), (1, 1));
     assert_eq!(result.second_elsewhere, 1);
     assert_eq!(result.examples.len(), 3);
+    // What may name a person is counted and never written out.
+    let mut private = base.clone();
+    private[0].street = "HERDEIROS LIMA".into();
+    private[1].house = "CASA LIMA".into();
+    private[2] = address(900.0, "CASAL LIMA", "1", 9_900_001, "OLMEDA");
+    let result = compared(&private);
+    assert_eq!(result.changed_fields[..2], [1, 1]);
+    assert_eq!(result.examples.len(), 3);
+    assert!(!result.examples.concat().contains("LIMA"), "{result:?}");
+
+    let result = compared(&second);
     assert!(result.examples[0].contains("street \"R FLORES\" is \"R FLOR\""));
 }
 

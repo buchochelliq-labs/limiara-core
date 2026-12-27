@@ -4,6 +4,7 @@
 //! The two have no number for an address in common that is known to be the
 //! same, so addresses are paired by where they stand and what they say.
 
+use crate::names;
 use crate::plane::{Point, Zone};
 use crate::source::Address;
 use crate::Texts;
@@ -62,6 +63,22 @@ pub struct Comparer {
     pub first: Records,
     pub second: Records,
     lost: bool,
+}
+
+/// A text for the examples. One that may name a person, or a home by whose
+/// it is, is not written out: only streets of a kind of way, and houses that
+/// are numbers.
+fn said(texts: &Texts, field: usize, n: u32) -> &str {
+    let text = texts.text(n);
+    let shown = match FIELDS[field] {
+        "street" => names::is_way(text),
+        "house" => text.starts_with(|c: char| c.is_ascii_digit()),
+        _ => true,
+    };
+    match shown || text.is_empty() {
+        true => text,
+        false => "(left out)",
+    }
 }
 
 impl Comparer {
@@ -144,7 +161,7 @@ impl Comparer {
                 let pairs = record.fields.iter().zip(&second[n].fields);
                 for (field, (a, b)) in pairs.enumerate().filter(|(_, (a, b))| a != b) {
                     result.changed_fields[field] += 1;
-                    let (a, b) = (self.texts.text(*a), self.texts.text(*b));
+                    let (a, b) = (said(&self.texts, field, *a), said(&self.texts, field, *b));
                     differ.push(format!("{} {a:?} is {b:?}", FIELDS[field]));
                 }
                 if result.examples.len() < examples {
@@ -168,7 +185,10 @@ impl Comparer {
                 None => {
                     result.only_first += 1;
                     if result.examples.len() < examples {
-                        let texts = record.fields.map(|n| self.texts.text(n));
+                        let fields = record.fields.iter().enumerate();
+                        let texts: Vec<&str> = fields
+                            .map(|(field, n)| said(&self.texts, field, *n))
+                            .collect();
                         result
                             .examples
                             .push(format!("only in the first: {texts:?}"));

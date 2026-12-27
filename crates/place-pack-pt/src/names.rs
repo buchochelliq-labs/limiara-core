@@ -162,6 +162,15 @@ pub fn is_a_home(name: &str, first_names: &BTreeSet<String>) -> bool {
     farm && (first_names.contains(&next) || is_in(facts::BEFORE_NAMES, &next))
 }
 
+/// Whether a source's street field is surely a way with nobody's home in it:
+/// not a farm, and with no house's name after it.
+pub fn is_way(name: &str) -> bool {
+    let kind = name.split_whitespace().next().and_then(kind);
+    kind.is_some_and(|kind| !facts::FARMS.contains(&kind))
+        && !is_hidden(name)
+        && street_part(name) == name
+}
+
 /// The first names that `names`, one for each street, put after a title
 /// more often than after a small word, as only a place's is.
 pub fn first_names<'a>(names: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
