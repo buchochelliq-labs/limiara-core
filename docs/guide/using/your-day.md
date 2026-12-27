@@ -47,10 +47,13 @@ the day. Tap one for **Directions** or to open it.
 does not keep or send your position. **Hide where I am** takes you off again.
 
 ::: info An address needs a map position
-Limiara does not find the position from the address yet, even when you chose a
-suggestion. A visit without one is in the list under the map, not on it. To add
-one, open the visit, tap **Edit**, and fill in **Latitude** and **Longitude**
-under **Map position (optional)**. A maps app can give you the two numbers.
+The iPhone can find it from the address. Tap **Turn on map positions** on the
+map. It sends the addresses of your visits, today's and later ones, to Apple.
+**Approximate position** means the street was found, but not the door.
+
+A visit without a position is in the list under the map, not on it. To add one,
+open the visit, tap **Edit**, and fill in **Latitude** and **Longitude** under
+**Map position (optional)**. A maps app can give you the two numbers.
 :::
 
 ## Let the phone help
@@ -95,9 +98,10 @@ turn them on for Limiara in the iPhone's Settings.
 ## Good to know
 
 - None of the three shows a name or an address on the lock screen.
-- **On my way**, **Start** and **Done** are on Today. On the visit's own page, tap
-  its step instead, or the **Mark as** button for the next one. Not both. That does
-  not prepare a message.
+- **On my way**, **Start** and **Done** are on Today and at the top of the visit's
+  own page. Each shows only when it fits: **Done** comes after **Start**.
+- You can also tap a step on the visit's page, or the **Mark as** button for the
+  next one. Not both. That does not prepare a message.
 - Today shows only your visits for today. A visit you did not finish yesterday is
   not here any more. Find it in **Visits calendar** or **Visits**, and finish it or
   move it. Tomorrow's are there too.

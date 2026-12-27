@@ -21,6 +21,10 @@
 //!   those at one place with overlapping windows share a circle; at most
 //!   [`MAX_CIRCLES`] circles, the earliest first. A circle is useless once
 //!   its window ends, and never outlives the offline lease.
+//! - **An address without coordinates** is where the device's own lookup
+//!   says ([`crate::positions`]), but only where that is the address's own
+//!   door. A position somewhere along its street may be further from the
+//!   door than any circle reaches, so nothing is watched there.
 //! - **What a circle carries**: an opaque token, a centre, a radius and its
 //!   window. The token is a keyed digest made on the device, so it names no
 //!   record to anyone who reads it, and it stays the same across launches,
@@ -44,6 +48,7 @@
 //!   memory only, so an entry reported twice is asked once; after a
 //!   restart it remembers nothing and takes the plugin's word.
 
+use crate::positions::{Known, PositionService, Wanted};
 use chrono::{DateTime, Duration as Span, Utc};
 use platform_objects::arrival_prompts::{arrival_texts, ArrivalCandidate};
 use platform_objects::{ObjectError, ObjectService};
@@ -228,11 +233,14 @@ pub struct Place {
 /// The window a candidate is asked about in: from an hour before its start
 /// to its end, or two hours after its start when it has none.
 pub fn window(candidate: &ArrivalCandidate) -> (DateTime<Utc>, DateTime<Utc>) {
-    let ends = candidate
-        .ends
-        .filter(|ends| *ends > candidate.starts)
-        .unwrap_or(candidate.starts + Span::minutes(OPEN_ENDED_MINUTES));
-    (candidate.starts - Span::minutes(LEAD_MINUTES), ends)
+    window_of(candidate.starts, candidate.ends)
+}
+
+fn window_of(starts: DateTime<Utc>, ends: Option<DateTime<Utc>>) -> (DateTime<Utc>, DateTime<Utc>) {
+    let ends = ends
+        .filter(|ends| *ends > starts)
+        .unwrap_or(starts + Span::minutes(OPEN_ENDED_MINUTES));
+    (starts - Span::minutes(LEAD_MINUTES), ends)
 }
 
 /// The distance between two points, in metres.
@@ -633,6 +641,8 @@ struct Inner {
     clock: ArrivalClock,
     /// The carried plugins' manifests, which declare the prompts.
     plugins: Vec<plugin_contract::Manifest>,
+    /// Where addresses without coordinates are.
+    positions: std::sync::OnceLock<PositionService>,
 }
 
 /// The shell's arrival service: one for the app's lifetime.
@@ -674,7 +684,21 @@ impl ArrivalService {
             prompted: tokio::sync::Notify::new(),
             clock,
             plugins,
+            positions: std::sync::OnceLock::new(),
         }))
+    }
+
+    /// Asks `positions` where an address without coordinates is, and reads
+    /// again when that changes.
+    pub(crate) fn attach(&self, positions: &PositionService) {
+        if self.0.positions.set(positions.clone()).is_ok() {
+            let service = Arc::downgrade(&self.0);
+            positions.listen(move || {
+                if let Some(service) = service.upgrade() {
+                    Self(service).ask();
+                }
+            });
+        }
     }
 
     fn now(&self) -> DateTime<Utc> {
@@ -859,8 +883,34 @@ impl ArrivalService {
             Err(ObjectError::PermissionDenied) => None,
             Err(error) => return Err(error),
         };
-        let answer = engine.arrival_candidates(&plugins).await?;
+        let mut answer = engine.arrival_candidates(&plugins).await?;
         let offered = !answer.prompts.is_empty();
+        let positions = self.0.positions.get().filter(|_| settings.asks());
+        if let Some(positions) = positions.filter(|_| !answer.unplaced.is_empty()) {
+            // Nothing is asked about once its window is over.
+            let now = self.now();
+            let mut due: Vec<_> = answer.unplaced;
+            due.retain(|record| window_of(record.starts, record.ends).1 > now);
+            let wanted: Vec<Wanted> = due
+                .iter()
+                .map(|record| Wanted {
+                    object: record.object.clone(),
+                    record: record.record.clone(),
+                    path: record.address.clone(),
+                })
+                .collect();
+            let known = positions.places(engine, &wanted).await;
+            for (record, known) in due.into_iter().zip(known) {
+                if let Some(Known::At {
+                    latitude,
+                    longitude,
+                    precise: true,
+                }) = known
+                {
+                    answer.candidates.push(record.at(latitude, longitude));
+                }
+            }
+        }
         let places = match (&settings.key, settings.on) {
             (Some(key), true) => plan(
                 &answer.candidates,

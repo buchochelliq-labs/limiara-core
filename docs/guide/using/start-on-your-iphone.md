@@ -52,8 +52,8 @@ To open somewhere other than **Jobs**, go to **Settings**, then **Open the app i
   server. It works with no signal.
 - Nobody else can see it, and we cannot get it back for you.
 - **If you lose the phone and have no backup, everything is gone.** A bar at the
-  top says **There is no backup of this workspace** until you turn on automatic
-  backups. You can close the bar, but that does not make a backup. See
+  top says **The app knows of no backup of this workspace** until you make one or
+  turn on automatic backups. You can close the bar, but that does not make a backup. See
   [Back up and restore](backups.md).
 
 ## Keep it locked

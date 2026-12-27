@@ -74,6 +74,20 @@ fn shell_with_keys(
     directory: &std::path::Path,
     backup_keys: Arc<dyn platform_device::backup::BackupKeyStore>,
 ) -> Shell {
+    shell_over(
+        directory,
+        backup_keys,
+        Arc::new(MemoryLocalWorkspaces::default()),
+        Arc::new(platform_device::auto_backup::DirectoryFolders),
+    )
+}
+
+fn shell_over(
+    directory: &std::path::Path,
+    backup_keys: Arc<dyn platform_device::backup::BackupKeyStore>,
+    local_workspaces: Arc<MemoryLocalWorkspaces>,
+    backup_folders: Arc<dyn platform_device::auto_backup::BackupFolders>,
+) -> Shell {
     let assets: HashMap<String, Asset> = HashMap::new();
     let controller = Controller::new(
         directory.join("workspaces"),
@@ -85,10 +99,10 @@ fn shell_with_keys(
         Services {
             vault: Arc::new(MemoryVault::default()),
             keys: Arc::new(MemoryKeys::new()),
-            local_workspaces: Arc::new(MemoryLocalWorkspaces::default()),
+            local_workspaces,
             local_keys: Arc::new(MemoryLocalKeys::default()),
             backup_keys,
-            backup_folders: Arc::new(platform_device::auto_backup::DirectoryFolders),
+            backup_folders,
             browser: Arc::new(NoBrowser),
             redirects: Arc::new(
                 LoopbackRedirects::new("http://127.0.0.1:47185/callback").expect("loopback"),
@@ -697,6 +711,13 @@ fn backups_in(folder: &std::path::Path) -> Vec<String> {
     names
 }
 
+/// When the first listed workspace's last backup was made, as the list
+/// says it.
+async fn last_backup(shell: &Shell) -> Value {
+    let list = json_body(&send(shell, "GET", "/api/device/local", None).await);
+    list["workspaces"][0]["last_backup_at"].clone()
+}
+
 fn scratch_files(scratch: &std::path::Path) -> usize {
     std::fs::read_dir(scratch)
         .map(|entries| entries.count())
@@ -747,8 +768,17 @@ async fn a_backup_is_offered_after_the_owner_check_and_restores_with_its_recover
     assert_eq!(refused.status(), 403);
     assert!(sheets.shared().is_empty());
     owner.answer(OwnerVerdict::Passed);
+    // A sheet closed without saving made no backup the member has.
+    *sheets.share.lock().expect("share") = "cancelled";
+    let cancelled = send(&shell, "POST", "/api/device/local/backup", None).await;
+    assert_eq!(json_body(&cancelled)["outcome"], "cancelled");
+    assert_eq!(last_backup(&shell).await, Value::Null);
+    *sheets.share.lock().expect("share") = "shared";
     let backed_up = send(&shell, "POST", "/api/device/local/backup", None).await;
     assert_eq!(backed_up.status(), 200, "{}", json_body(&backed_up));
+    // The question before a delete says when the last one was made.
+    let made_at = last_backup(&shell).await;
+    assert!(made_at.is_string(), "{made_at}");
     let backed_up = json_body(&backed_up);
     assert_eq!(backed_up["outcome"], "shared");
     assert_eq!(backed_up["recovery_key"], Value::Null);
@@ -789,10 +819,15 @@ async fn a_backup_is_offered_after_the_owner_check_and_restores_with_its_recover
     let restored = json_body(&restored);
     assert_eq!(restored["restored"]["id"], id.as_str());
     assert_eq!(restored["restored"]["name"], "Notebook");
+    // A feature with no records of its own is not in a backup, so it is
+    // off, and named for the member.
+    assert_eq!(restored["restored"]["features_off"], json!(["Themes"]));
     assert_eq!(sheets.inbox_files(), 0, "the copy is deleted");
     let list = json_body(&send(&shell, "GET", "/api/device/local", None).await);
     assert_eq!(list["workspaces"][0]["id"], id.as_str());
     assert_eq!(list["can_export"], true);
+    // The backup it came from is still the last one made.
+    assert_eq!(list["workspaces"][0]["last_backup_at"], made_at);
 
     // The member's file is only read.
     assert!(backup.exists());
@@ -962,6 +997,10 @@ async fn automatic_backups_are_turned_on_after_the_owner_check_and_follow_the_wo
     assert_eq!(chosen["auto_backup"]["folder_name"], "Backups");
     assert!(chosen["auto_backup"]["last_backup_at"].is_string());
     assert_eq!(chosen["auto_backup"]["failure"], Value::Null);
+    assert_eq!(
+        last_backup(&shell).await,
+        chosen["auto_backup"]["last_backup_at"]
+    );
     assert!(!chosen.to_string().contains(&*folder.to_string_lossy()));
     assert_eq!(backups_in(&folder).len(), 1);
     let session = json_body(&send(&shell, "GET", "/api/device/session", None).await);
@@ -1480,4 +1519,165 @@ async fn a_shell_with_messages_opens_the_link_it_built() {
     .await;
     assert_eq!(refused.status(), http::StatusCode::BAD_REQUEST);
     assert_eq!(phone.0.lock().expect("lock").len(), 1);
+}
+
+/// A backup opens only with the recovery key it was made under: the list
+/// says that the last one needs an earlier key, and nothing about either;
+/// with automatic backups on, one is made under the new key at once.
+#[tokio::test]
+async fn a_new_recovery_key_says_that_the_last_backup_needs_the_earlier_one() {
+    let directory = tempfile::tempdir().expect("dir");
+    let sheets = Sheets::new(directory.path());
+    let folder = directory.path().join("Backups");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let shell = shell(directory.path())
+        .with_owner_check(Scripted::new(OwnerVerdict::Passed))
+        .with_files(sheets.clone(), directory.path().join("scratch"));
+    create(&shell, "Notebook").await;
+    let earlier_key = || async {
+        let list = json_body(&send(&shell, "GET", "/api/device/local", None).await);
+        list["workspaces"][0]["last_backup_earlier_key"].clone()
+    };
+    let new_key = || async {
+        let made = send(&shell, "POST", "/api/device/local/recovery-key", None).await;
+        assert_eq!(made.status(), 200);
+    };
+    new_key().await;
+    assert_eq!(earlier_key().await, false);
+    *sheets.share.lock().expect("share") = "shared";
+    let made = send(&shell, "POST", "/api/device/local/backup", None).await;
+    assert_eq!(json_body(&made)["outcome"], "shared");
+    assert_eq!(earlier_key().await, false);
+    new_key().await;
+    shell.backups_settled().await;
+    assert_eq!(earlier_key().await, true);
+
+    *sheets.folder.lock().expect("folder") = Some(folder.clone());
+    let chosen = send(&shell, "POST", "/api/device/local/backup-folder", None).await;
+    assert_eq!(chosen.status(), 200);
+    assert_eq!(earlier_key().await, false);
+    assert_eq!(backups_in(&folder).len(), 1);
+    new_key().await;
+    shell.backups_settled().await;
+    assert_eq!(backups_in(&folder).len(), 2);
+    assert_eq!(earlier_key().await, false);
+}
+
+/// Folders on the file system whose writes wait until told, as a slow
+/// provider's would.
+struct HeldFolders {
+    held: tokio::sync::watch::Sender<bool>,
+    started: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait]
+impl platform_device::auto_backup::BackupFolders for HeldFolders {
+    async fn write(
+        &self,
+        bookmark: &[u8],
+        file: &std::path::Path,
+        name: &str,
+    ) -> Result<platform_device::auto_backup::FolderWrite, platform_device::auto_backup::FolderError>
+    {
+        self.started.fetch_add(1, Ordering::SeqCst);
+        let _ = self.held.subscribe().wait_for(|held| !held).await;
+        platform_device::auto_backup::DirectoryFolders
+            .write(bookmark, file, name)
+            .await
+    }
+
+    async fn delete(
+        &self,
+        bookmark: &[u8],
+        names: &[String],
+    ) -> Result<(), platform_device::auto_backup::FolderError> {
+        platform_device::auto_backup::DirectoryFolders
+            .delete(bookmark, names)
+            .await
+    }
+}
+
+/// A recovery key replaced while a backup is still being written is answered
+/// at once, and its own backup follows that one: once, and not lost among
+/// the changes that ask for nothing more meanwhile.
+#[tokio::test]
+async fn a_new_recovery_keys_backup_follows_one_still_being_written() {
+    use platform_device::app::LocalWorkspaces;
+    let wait = std::time::Duration::from_secs(10);
+    let directory = tempfile::tempdir().expect("dir");
+    let folder = directory.path().join("Backups");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let sheets = Sheets::new(directory.path());
+    *sheets.folder.lock().expect("folder") = Some(folder.clone());
+    let list = Arc::new(MemoryLocalWorkspaces::default());
+    let folders = Arc::new(HeldFolders {
+        held: tokio::sync::watch::Sender::new(false),
+        started: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let shell = shell_over(
+        directory.path(),
+        Arc::new(platform_device::backup::MemoryBackupKeys::default()),
+        list.clone(),
+        folders.clone(),
+    )
+    .with_owner_check(Scripted::new(OwnerVerdict::Passed))
+    .with_files(sheets, directory.path().join("scratch"));
+    create(&shell, "Notebook").await;
+    let post = |route: &'static str| {
+        let shell = &shell;
+        async move {
+            let path = format!("/api/device/local/{route}");
+            let answer = tokio::time::timeout(wait, send(shell, "POST", &path, None))
+                .await
+                .expect("answered while the folder is slow");
+            assert_eq!(answer.status(), 200, "{route}");
+        }
+    };
+    let earlier_key = || async {
+        let list = json_body(&send(&shell, "GET", "/api/device/local", None).await);
+        list["workspaces"][0]["last_backup_earlier_key"].clone()
+    };
+    let turn = |on: bool| {
+        let shell = &shell;
+        async move {
+            let plugins = platform_device::plugins::bundled_ids();
+            let last = plugins.last().expect("a plugin").clone();
+            let body = json!({"enabled": {last: on}});
+            let changed = send(shell, "PUT", "/api/device/local/plugins", Some(body)).await;
+            assert_eq!(changed.status(), 200);
+        }
+    };
+    post("recovery-key").await;
+    post("backup-folder").await;
+    assert_eq!(backups_in(&folder).len(), 1);
+
+    // Two days on, a change is backed up, to a folder that is slow.
+    let mut kept = list.load().await.expect("list");
+    let auto = kept[0].auto_backup.as_mut().expect("automatic backups");
+    auto.last_backup_at = auto.last_backup_at.map(|at| at - chrono::Duration::days(2));
+    list.save(&kept).await.expect("saved");
+    folders.held.send_replace(true);
+    turn(false).await;
+    tokio::time::timeout(wait, async {
+        while folders.started.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the change's backup is being written");
+
+    post("recovery-key").await;
+    turn(true).await;
+    assert_eq!(backups_in(&folder).len(), 1);
+    assert_eq!(earlier_key().await, true);
+    folders.held.send_replace(false);
+    shell.backups_settled().await;
+    assert_eq!(backups_in(&folder).len(), 3);
+    assert_eq!(earlier_key().await, false);
+    assert_eq!(folders.started.load(Ordering::SeqCst), 3);
+
+    // Later changes keep to one a day.
+    turn(false).await;
+    shell.backups_settled().await;
+    assert_eq!(backups_in(&folder).len(), 3);
 }

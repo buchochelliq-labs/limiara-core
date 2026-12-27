@@ -106,6 +106,17 @@ pub fn enabled_objectless(enabled: &[String]) -> Vec<Manifest> {
         .collect()
 }
 
+/// The names of the carried plugins without objects that `enabled` leaves
+/// out. No backup holds that list, so they are off after a restore; one
+/// with objects comes back as it was, with them.
+pub fn objectless_off(enabled: &[String]) -> Vec<String> {
+    manifests()
+        .into_iter()
+        .filter(|manifest| manifest.objects.is_empty() && !enabled.contains(&manifest.id))
+        .map(|manifest| manifest.name)
+        .collect()
+}
+
 /// Every carried plugin, with whether it is enabled in the workspace;
 /// `objectless` lists the plugins without objects the workspace enabled.
 pub async fn list(

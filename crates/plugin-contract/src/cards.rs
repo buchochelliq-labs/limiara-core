@@ -127,8 +127,8 @@ pub struct DashboardCardDecl {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CardMapDecl {
-    /// An address field: its coordinates, as they were saved, place the
-    /// record. Nothing is looked up from its text.
+    /// An address field: its saved coordinates place the record. A device
+    /// may look up an address without them, for itself only.
     pub address: String,
     /// A date and time field.
     pub starts: String,

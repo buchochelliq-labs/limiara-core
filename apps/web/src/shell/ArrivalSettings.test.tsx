@@ -67,6 +67,8 @@ describe('Settings → Ask when I arrive (ADR 0041 §13)', () => {
     expect(client.change).not.toHaveBeenCalled();
     expect(container.textContent).toContain('Your position stays on this phone.');
     expect(container.textContent).toContain('the question names no one and no address');
+    const said = (container.textContent ?? '').replace(/[\u2066-\u2069]/g, '');
+    expect(said).toContain('sends the saved addresses on the schedule, today’s and later ones, to Apple, even when no map is opened');
     expect(container.textContent).toContain('Choose "Always"');
     // Cancelling changes nothing.
     await press('Cancel');

@@ -64,6 +64,7 @@ describe('the words of the settings', () => {
       expect(text['settings.language.description']).not.toMatch(browser);
       expect(text['settings.appearance.description']).not.toMatch(browser);
       expect(text['settings.appearance.save_failed']).not.toMatch(browser);
+      expect(text['shell.apps.not_saved']).not.toMatch(browser);
       expect(text['objects.form.related_object']).not.toMatch(/object|objeto/);
     }
   });

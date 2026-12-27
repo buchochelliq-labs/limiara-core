@@ -26,8 +26,11 @@ request answers `403 local.unavailable`:
 - objects: list, create, read, change and delete; fields: create, change,
   delete and lookup candidates; validation rules: list, create, change and
   delete;
-- records: list, create, read, change, delete and undelete, with their
-  related lists, timeline, history and activity;
+- quick actions: list, create, change, delete and run, and the messages they
+  prepare;
+- records: list, create, read, change, delete, undelete, archive and
+  unarchive, with their related lists, timeline, history and activity;
+- the draft settings, since the workspace keeps its own drafts;
 - composite requests, which create, change and delete several records all
   or none, as the guided create wizard does (ADR 0046);
 - `search` and `query`;
@@ -35,16 +38,24 @@ request answers `403 local.unavailable`:
   with deleting for good and emptying it, and when its
   [recycle bins](#emptying-the-recycle-bins) start being emptied.
 
-Quick actions, automations, object and field permissions, sharing, owner
-changes, archiving, reports, bulk jobs, draft settings, the assistant policy
-and the change log are not served.
+Automations, object and field permissions, sharing, owner changes, reports,
+bulk jobs, the assistant policy and the change log are not served, and the web
+shell offers none of them there. What is served answers as a server does: the
+owner's permissions, the field rules and which plugins are on decide.
 
 The app's controller creates, lists, opens, closes and deletes local
 workspaces. This is not part of the server's HTTP API: the app shell serves
 it to its own web view only, under `/api/device/local`:
 
 - `GET /api/device/local` lists them, `{"workspaces": [{"id", "name",
-  "owner_name", "created_at", "opened_at"}], "can_delete", "unavailable"}`:
+  "owner_name", "created_at", "opened_at", "last_backup_at",
+  "last_backup_earlier_key"}], "can_delete", "can_export", "unavailable"}`:
+  `last_backup_at` is when the last backup the device knows of was made,
+  automatic or saved from the export sheet, and `null` when it knows of none.
+  A date still to come, kept while the device's clock was ahead, counts as
+  none. `last_backup_earlier_key` is true when that backup needs an earlier
+  recovery key than the workspace's current one; nothing is said about either
+  key;
   `can_delete` is false where the device offers the app no owner check, and
   `unavailable` gives the reason when local workspaces cannot be used on
   this device (on iOS, when their directory could not be given complete
@@ -77,7 +88,9 @@ it to its own web view only, under `/api/device/local`:
   or the demonstration.
 - **Deleting:** deleting closes the workspace, deletes its files and
   destroys its key. The shell confirms with the member and asks for the
-  phone's own owner check first.
+  phone's own owner check first. Backups already made stay where they were
+  saved, but the device forgets their key, in iCloud Keychain too: restoring
+  one then needs its recovery key.
 - **Names:** workspace and owner names are 1 to 80 characters, without
   control characters or invisible formatting characters (zero-width and
   bidirectional controls), so a name cannot pass for another.
@@ -191,14 +204,15 @@ serves it to its own web view only, and plugins cannot reach it.
   (`ios` on the iPhone). The shell reads it from the open workspace as its
   member for every request, so a change applies at once. Turned off, or
   with no workspace open, both lookups answer `403 address_lookup.off`,
-  sending nothing. A synced device reads its replica's copy, which does
-  not receive the server's choice yet (as for the other workspace
-  settings), so it uses the default there: on.
+  sending nothing. A synced device reads its replica's copy, which a sync
+  brings up to date. The map's positions need a yes of their own,
+  `saved_ios` ([the map](#the-map-on-a-device)).
 - **Only what was typed is sent:** text of 3 to 200 characters without
   control characters, else `400 address_lookup.text_invalid`.
 - **Paced and capped.** At most a few lookups a second
   (`429 address_lookup.too_fast`) and a daily cap for the device's member
-  (`429 address_lookup.daily_limit`), counted across restarts. The cap,
+  (`429 address_lookup.daily_limit`), counted across restarts. One that was
+  never sent, such as without a connection, is not counted. The cap,
   the rate and the pause are configuration, under `plugins.device-places`
   in the app's `tauri.conf.json` (`dailyCap` 1,000, ceiling 2,000;
   `perSecond` 3, ceiling 5; `pauseMs` 300, from 200 to 2,000). A value
@@ -212,7 +226,9 @@ serves it to its own web view only, and plugins cannot reach it.
   `building`, `unit`, `floor` or property reference (ADR 0053): the member
   types the first three, and a found address drops all four kept for the
   old one.
-- **Nothing is kept** but today's count: no text, suggestion or result.
+- **Nothing is kept** but today's count: no text, suggestion or result. The
+  positions looked up for the map are the one exception, with their own
+  rules ([the map](#the-map-on-a-device), ADR 0046 §4.4).
 - **Error codes:** `address_lookup.off`, `address_lookup.unavailable`
   (`503`, the device has no maps), `address_lookup.text_invalid`,
   `address_lookup.too_fast`, `address_lookup.daily_limit` and
@@ -492,7 +508,10 @@ position.
   session), `object`, `address` (the address field) and `pins`, up to 50 of
   `{"record", "look", "detail"}` in the order they are numbered: `look` is
   `next`, `finished`, `stopped` or `other`, and `detail` up to 120
-  characters VoiceOver says after the record's name. The first request opens
+  characters VoiceOver says after the record's name. It may take
+  `approximate`, the words VoiceOver adds for a pin that is only near its
+  address, and `retry`, true to try again now what could not be looked up.
+  The first request opens
   the session, which stays open with no pins and whatever a read answers;
   with the same `page`, the pins take the place of those before. It answers:
   - `map`, the session's number, and `change`, which counts its changes;
@@ -500,6 +519,13 @@ position.
     higher one the page reads its own list again;
   - `placed`, the ids that have a pin, and `unplaced`, those read and found
     without a position; one in neither has not been read;
+  - where the device looks addresses up
+    ([ADR 0046](../adr/0046-guided-create.md) §4.4), `approximate`, those of
+    `placed` that are only near their address, and `missing`, why those of
+    `unplaced` have no position, by id: `looking`, `not_found`, `waiting`
+    (a lookup failed and is tried again), `off` or `undecided` (nobody has
+    decided about looking saved addresses up). A record that is not looked
+    up, being finished or not of the coming days, has no reason. Both are left out when empty;
   - while neither is known, `unread`: `loading`, `locked` (until the device
     syncs), `not_available` (the member cannot read the object or the field)
     or `failed` (it is tried again);

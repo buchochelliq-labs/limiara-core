@@ -260,7 +260,11 @@ gives no number of days. So nothing goes at the update:
   count them. Turning the plugin on clears the date, so the member is told,
   with bins they can open, before any time starts.
 - **The delete question says it too:** "It moves to the recycle bin, where
-  it can be restored for 15 days."
+  it can be restored for 15 days." *(Amended 2026-12-25: on a server only. In
+  a workspace kept only on a phone a record goes after 15 days or on the
+  removal date, whichever is later, so the question promises no number of
+  days: "where it can be restored until the day shown there". For the files
+  of a deleted field it says "at least 15 days".)*
 
 A synced phone runs no purge: its server does.
 
