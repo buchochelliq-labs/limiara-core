@@ -78,6 +78,7 @@ function lookup(state: AddressLookupState, answers: {suggest?: (text: string) =>
         if (answer instanceof Error) throw answer;
         return answer;
       },
+      async list() { return {rows: [], total: 0}; },
       async place(text) {
         fake.placed.push(text);
         const answer = answers.place ? answers.place(text) : flores;
@@ -246,7 +247,7 @@ describe('finding the address on the place step', () => {
     await wait(350);
     await click(document.querySelector<HTMLButtonElement>('.address-finder__suggestion') as HTMLButtonElement);
     await flush();
-    expect(input('House number').value).toBe('');
+    expect(input('House number or name').value).toBe('');
     // The street is filled in already, for Next to keep.
     expect(input('Address line 1').value).toBe('Rua das Flores');
     await click(button('Rua das Flores 40, 2.º Esq, 1200-195 LisboaLoja'));

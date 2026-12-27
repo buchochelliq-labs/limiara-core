@@ -1,5 +1,5 @@
 import {NUMBER_FIRST} from '../objects/address';
-import type {AddressSuggestion, FoundAddress, FoundPlace} from './addressLookup';
+import type {AddressSuggestion, FoundAddress, FoundPlace, ListedPlace} from './addressLookup';
 
 /**
  * The second step of finding an address (ADR 0046 §4.3): the street is
@@ -8,13 +8,39 @@ import type {AddressSuggestion, FoundAddress, FoundPlace} from './addressLookup'
  * answer those that begin with what is typed. Both are read the same way.
  */
 
-/** The most characters of a house number, and of the text one lookup sends. */
-export const MOST_NUMBER_CHARS = 20;
+/** The most characters of a house number or name, and of the text one lookup sends. */
+export const MOST_NUMBER_CHARS = 60;
 const MOST_LOOKUP_CHARS = 200;
 const MOST_LINE_CHARS = 200;
 
-/** The street the member picked: the place found for it, and the words of the suggestion they tapped. */
-export type PickedStreet = {place: FoundPlace; title: string};
+/**
+ * The street the member picked: the place found for it, and the words of
+ * the suggestion they tapped. `listed` is what a list on the device says
+ * of it; then the street is the list's, and only a postcode is taken from
+ * the maps. `ofPostcode` says it was found by its postcode, which stays.
+ */
+export type PickedStreet = {place: FoundPlace; title: string; listed?: Pick<ListedPlace, 'district' | 'shared'>; ofPostcode?: boolean};
+
+/** The street of a row picked from a list on the device. */
+export function listedStreet({street, locality, country, district, shared}: ListedPlace): PickedStreet {
+  return {place: {line1: street, street, number: '', postcode: '', locality, region: '', country}, title: street, listed: {district, shared}};
+}
+
+/** The place a number is asked of: with what its postcodes begin with where the town has another street of the name. */
+export function askedPlace({place, listed}: PickedStreet): FoundPlace {
+  return listed?.shared && listed.district ? {...place, locality: `${place.locality} ${listed.district}`.trim()} : place;
+}
+
+/** Whether a postcode the maps found may be of a listed street: they name that street, and it is where the list has it. */
+export function isListedPostcode(found: FoundPlace, {place, listed}: PickedStreet): boolean {
+  const district = listed?.district ?? '';
+  return found.postcode !== '' && isOnStreet(found.street, place.street, place.country) && (district === '' || found.postcode.toUpperCase().startsWith(`${district} `));
+}
+
+/** Two texts with the same letters and digits: "sk4 4hy" and "SK44HY". */
+export function sameText(one: string, other: string): boolean {
+  return one !== '' && words(one).join('') === words(other).join('');
+}
 
 /** Whether a place is a street without a house number, from its parts and never from its text. */
 export function lacksNumber(place: FoundPlace): boolean {
@@ -26,8 +52,9 @@ export function houseNumber(typed: string): string {
   return typed.replace(/\s+/g, ' ').trim().slice(0, MOST_NUMBER_CHARS).trim();
 }
 
-/** The street line as the country writes it: "Rua Garrett 73", "10 Downing Street". */
+/** The street line as the country writes it: "Rua Garrett 73", "10 Downing Street". A name is set apart: "Rose Cottage, Mill Lane". */
 export function streetLine(street: string, number: string, country: string): string {
+  if (number !== '' && !/\p{Nd}/u.test(number)) return (NUMBER_FIRST.includes(country) ? `${number}, ${street}` : `${street}, ${number}`).slice(0, MOST_LINE_CHARS).trim();
   return (NUMBER_FIRST.includes(country) ? `${number} ${street}` : `${street} ${number}`).slice(0, MOST_LINE_CHARS).trim();
 }
 

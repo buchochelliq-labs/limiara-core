@@ -33,6 +33,7 @@ const answer = <T,>(value: T | Error): T => { if (value instanceof Error) throw 
 const client = {
   state: async () => state,
   suggest: async (text: string) => { suggested.push(text); return answer(suggest(text)); },
+  list: async () => ({rows: [], total: 0}),
   place: async (text: string, _?: AbortSignal, id?: string) => { placed.push(text); ids.push(id); return answer(place(text)); },
 };
 const wait = (ms: number) => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
@@ -81,7 +82,7 @@ describe('a street picked without a number', () => {
     await pickStreet();
     // The street goes into the address at once.
     expect(filled).toEqual([street]);
-    expect(label()).toBe('House number');
+    expect(label()).toBe('House number or name');
     expect(document.activeElement).toBe(box());
     expect(container.querySelector('.address-finder__street')?.textContent).toBe('Rua GarrettLisboaChange');
     // The box says which street it is about.
@@ -176,7 +177,7 @@ describe('a street picked without a number', () => {
       await pickStreet();
       act(() => document.getElementById('elsewhere')?.focus());
       await act(async () => { answerPlace(garrett); });
-      expect(label()).toBe('House number');
+      expect(label()).toBe('House number or name');
       expect(document.activeElement?.id).toBe('elsewhere');
       const enter = new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true});
       act(() => { box().dispatchEvent(enter); });
@@ -434,7 +435,7 @@ describe('addresses saved on the picked street', () => {
   it('are left out when they cannot be read', async () => {
     await show(async () => { throw new Error('no'); });
     await pickStreet();
-    expect(label()).toBe('House number');
+    expect(label()).toBe('House number or name');
     expect(text()).not.toContain('Saved on this street');
   });
 
