@@ -5,6 +5,7 @@
 // same contract. Errors keep the API's stable problem codes so the UI can map
 // validation, denial, conflict, and outage states from real responses.
 
+import {languageFetch} from '../i18n/request';
 import {
   extensionFieldFromApi,
   fieldPlacementFromApi,
@@ -300,7 +301,7 @@ async function parseProblem(response: Response): Promise<ContactsApiError> {
 /** Upper bound on organisations read into the name cache; beyond it names fall back to identifiers. */
 export const organisationCatalogueLimit = 5000;
 
-export function createContactsApiClient(workspaceId: string, fetcher: typeof fetch = (...args) => fetch(...args)): ContactsClient {
+export function createContactsApiClient(workspaceId: string, fetcher: typeof fetch = languageFetch): ContactsClient {
   const workspaceBase = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`;
   const base = `${workspaceBase}/contacts`;
   let organisationCache: Promise<OrganisationOption[]> | null = null;

@@ -14,7 +14,7 @@ import {FeatureReads, REREAD_EVERY_MS} from './shell/featureReads';
 import {refusalOf, revalidated} from './shell/revalidation';
 import {forgetUnanswered} from './today/unanswered';
 import {forgetWays} from './today/ways';
-import {LanguageProvider, prepareLanguage, useT} from './i18n';
+import {LanguageProvider, prepareLanguage, useLanguage, useT} from './i18n';
 // Original's type (ADR 0047 §3), bundled and served from the app's own origin.
 import '@fontsource-variable/plus-jakarta-sans/wght.css';
 import './styles/global.css';
@@ -32,6 +32,7 @@ function LimiaraApp() {
   const t = useT();
   const tRef = useRef(t);
   tRef.current = t;
+  const {language} = useLanguage();
 
   const commitModel = useCallback((next: ShellViewModel) => {
     modelRef.current = next;
@@ -121,6 +122,15 @@ function LimiaraApp() {
       document.removeEventListener('visibilitychange', moved);
     };
   }, [reads]);
+
+  // The names the features carry are in the language they were read in
+  // (ADR 0042 §4): in another, they are read again and the pages rebuilt.
+  const readIn = useRef(language);
+  useEffect(() => {
+    if (readIn.current === language) return;
+    readIn.current = language;
+    if (!debugStatus) reads.renew();
+  }, [language, reads]);
 
   // Only a host whose contributions ask for route messages gets them
   // (ADR 0034 §9): the pattern's name and ids, never the address. When the

@@ -240,6 +240,25 @@ describe('the door of an address (ADR 0053)', () => {
     expect(markup).toContain('Referência do imóvel');
   });
 
+  it('has no English around an address in the app in Portuguese', async () => {
+    const messages = await loadMessages('pt-PT');
+    const shown = (element: React.ReactNode) => renderToStaticMarkup(<LanguageProvider preferred={['pt-PT']} initial={{language: 'pt-PT', messages}}>{element}</LanguageProvider>);
+    // No locale is passed: the country is named in the app's language, not the browser's.
+    const form = (country: string) => shown(<AddressInput label="Morada" value={withDraftPart(addressDraft(null), 'country', country)} onChange={() => undefined} />);
+    expect(labels(form('PT'))).toEqual(['País', 'Nome do edifício ou da casa', 'Linha 1 da morada', 'Andar', 'Apartamento ou fração', 'Linha 2 da morada', 'Código postal', 'Localidade', 'Região', 'Latitude', 'Longitude']);
+    expect(form('PT')).toContain('Posição no mapa (opcional)');
+    expect(form('')).toContain('Nenhum país escolhido');
+    expect(form('')).toContain('>Reino Unido</option>');
+    const english = new Set(labels(renderToStaticMarkup(<AddressInput label="Address" locale="en" value={addressDraft(null)} onChange={() => undefined} />)));
+    for (const country of [...Object.keys(addressFormats), '']) {
+      expect(labels(form(country)).filter(label => english.has(label) && label !== 'Latitude' && label !== 'Longitude'), country).toEqual([]);
+    }
+    const written = shown(<AddressDisplay value={{line1: '1 High Street', country: 'GB'}} empty="" />);
+    expect(written).toContain('Reino Unido');
+    expect(written).toContain('Abrir em Mapas');
+    expect(shown(<AddressDisplay value={{masked: '•••'}} empty="" />)).toContain('title="Não pode ver esta morada."');
+  });
+
   it('drafts the new parts after the old ones, so a kept draft still reads', () => {
     const draft = toDraftValue(home, {...flores, ...uprn}) as string[];
     expect(draft).toEqual(['Rua das Flores 12', '', 'Lisboa', '', '1100-148', 'PT', '', '', 'Edifício Aurora', 'Esq', '3.º', 'uprn', '100023336956', '']);

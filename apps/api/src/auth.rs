@@ -472,6 +472,7 @@ pub(crate) async fn workspace_boundary(
             return permission_denied();
         }
     }
+    let language = platform_objects_http::request_language(request.headers());
     let ui_caller = UiCaller {
         user_id: session.user.id.to_string(),
         workspace_id: workspace.tenant_id.to_string(),
@@ -488,6 +489,7 @@ pub(crate) async fn workspace_boundary(
             user_id: session.user.id,
             permissions: workspace.permissions.clone(),
             source,
+            language,
         });
     request.extensions_mut().insert(WorkspacePrincipal {
         session,
@@ -495,7 +497,9 @@ pub(crate) async fn workspace_boundary(
         activation,
         device,
     });
-    next.run(request).await
+    let mut response = next.run(request).await;
+    platform_objects_http::mark_language(response.headers_mut(), language);
+    response
 }
 
 pub(crate) async fn me(

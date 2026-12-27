@@ -33,7 +33,7 @@ use platform_objects::{
     ConflictChoice, DeleteConflict, HeldConflict, MutationContext, ObjectError, Side,
     CHOICE_INVALID, CONFLICT_NOT_HELD,
 };
-use platform_objects_http::ObjectsHost;
+use platform_objects_http::{Caller, ObjectsHost};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -123,11 +123,14 @@ fn ids_in(value: &Value) -> Vec<String> {
 }
 
 /// `GET .../sync/conflicts`.
-pub(crate) async fn list(State(host): State<DeviceHost>) -> Response {
+pub(crate) async fn list(
+    State(host): State<DeviceHost>,
+    Extension(caller): Extension<Caller>,
+) -> Response {
     if let Err(response) = host.unlocked().await {
         return response;
     }
-    let held = match host.engine().held_conflicts().await {
+    let held = match host.speaking(&caller).held_conflicts().await {
         Ok(held) => held,
         Err(error) => return engine_error(error),
     };
@@ -159,7 +162,7 @@ pub(crate) async fn list(State(host): State<DeviceHost>) -> Response {
                     if names.contains_key(&id) {
                         continue;
                     }
-                    if let Ok(record) = host.engine().get_record(target, &id, true).await {
+                    if let Ok(record) = host.speaking(&caller).get_record(target, &id, true).await {
                         names.insert(id, Value::String(record.name));
                     }
                 }
@@ -224,6 +227,7 @@ fn entry(conflict: &HeldConflict) -> Value {
 /// `POST .../sync/conflicts/{object}/{record}/settle`.
 pub(crate) async fn settle(
     State(host): State<DeviceHost>,
+    Extension(caller): Extension<Caller>,
     Path((_workspace, object, record)): Path<(String, String, String)>,
     Extension(request_id): Extension<RequestId>,
     body: Result<Json<SettleBody>, axum::extract::rejection::JsonRejection>,
@@ -241,7 +245,7 @@ pub(crate) async fn settle(
     };
     let context = MutationContext::new(platform_objects_http::correlation_id(&request_id));
     match host
-        .engine()
+        .speaking(&caller)
         .settle_held(&object, &record, &choice, body.keep_deletion, context)
         .await
     {

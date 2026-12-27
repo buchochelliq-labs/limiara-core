@@ -7,6 +7,7 @@
 // here and is never more than ids and sizes: it adds no widget and grants
 // nothing.
 
+import {languageFetch} from '../i18n/request';
 import {isWidgetSize, MAX_STORED_CARD_ID, MAX_STORED_CARD_IDS, readCardLayout, writeCardLayout, type CardLayout, type CardLayoutScope, type WidgetSize} from './layout';
 
 /**
@@ -63,7 +64,7 @@ export function layoutToApi(layout: CardLayout): {widgets: {id: string; size: Wi
 }
 
 /** The workspace route over HTTP: the server's, or the device bridge's, which answers the same paths. */
-export function createDashboardLayoutClient(workspaceId: string, fetcher: typeof fetch = (...args) => fetch(...args)): DashboardLayoutClient {
+export function createDashboardLayoutClient(workspaceId: string, fetcher: typeof fetch = languageFetch): DashboardLayoutClient {
   const url = (appId: string) => `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/apps/${encodeURIComponent(appId)}/layout`;
   async function send(input: string, init: RequestInit, signal?: AbortSignal): Promise<Response> {
     let response: Response;

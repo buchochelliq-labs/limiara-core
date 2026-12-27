@@ -26,6 +26,10 @@
 .tab-bar__icon { display: grid; place-items: center; width: 3.25rem; height: 1.75rem; border-radius: var(--radius-pill); transition: background-color var(--motion-fast) var(--ease-standard); }
 .tab-bar__icon svg { width: 1.5rem; height: 1.5rem; }
 .tab-bar__label { max-width: 100%; overflow: hidden; font-size: .6875rem; line-height: 1.1; text-overflow: ellipsis; white-space: nowrap; }
+/* A long name of several words, such as "Potenciais clientes", takes two lines. */
+.tab-bar[data-two-lines] { --tab-bar-height: 3.75rem; }
+.tab-bar[data-two-lines] .tab-bar__tab { align-content: start; gap: 0; }
+.tab-bar[data-two-lines] .tab-bar__label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; text-align: center; white-space: normal; }
 .tab-bar__tab[aria-current="page"] { color: var(--text-selected); }
 .tab-bar__tab[aria-current="page"] .tab-bar__icon { background: var(--surface-selected); }
 .tab-bar__tab[aria-current="page"] .tab-bar__label { font-weight: 700; }
@@ -37,6 +41,7 @@
      is fixed to the bottom, such as a form's actions, offsets by it with
      `bottom: var(--shell-bottom-inset, ...)`; nothing hides behind the bar. */
   .shell[data-tab-bar] { --shell-bottom-inset: calc(max(3.0625rem, var(--target-min)) + 1px + env(safe-area-inset-bottom, 0px)); }
+  .shell[data-tab-bar]:has(.tab-bar[data-two-lines]) { --shell-bottom-inset: calc(max(3.75rem, var(--target-min)) + 1px + env(safe-area-inset-bottom, 0px)); }
   .shell[data-tab-bar] .shell-main { padding-bottom: var(--shell-bottom-inset); }
   /* The on-screen keyboard is up while a field has focus: the bar steps aside. */
   .shell:has(input:not([type="checkbox"], [type="radio"], [type="button"], [type="submit"]):focus, textarea:focus, [contenteditable="true"]:focus) .tab-bar { display: none; }

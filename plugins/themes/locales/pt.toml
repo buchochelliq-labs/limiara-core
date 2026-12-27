@@ -1,0 +1,11 @@
+# What each theme looks like, in European Portuguese (ADR 0042 §4). The
+# themes' names are the same in every language (ADR 0047).
+description = "Tuga, Mãe, Avó, Hi-vis, Azulejo e Night shift: temas para o aspeto do Limiara"
+
+[themes]
+tuga = { description = "A bandeira portuguesa: verde e vermelho, com o dourado da esfera armilar." }
+mae = { description = "Mãe: ameixa, lilás e um rosa suave, com calor e carinho." }
+avo = { description = "Avó: ganga suave e azuis de porcelana, com calma e aconchego." }
+hi_vis = { description = "Roupa de trabalho e sinalização: laranja de segurança sobre grafite, letra condensada e linhas compactas." }
+azulejo = { description = "Azul de azulejo português com um toque de amarelo-sol, uma letra com serifa simpática e muito espaço." }
+night_shift = { description = "Primeiro o escuro, para manhãs cedo e saídas tardias: ameixa profundo, violeta como cor principal e verde-menta para o que está feito." }

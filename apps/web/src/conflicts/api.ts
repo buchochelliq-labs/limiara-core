@@ -8,6 +8,7 @@
  * rendered as text; a field or entry of an unexpected shape is dropped.
  */
 
+import {languageFetch} from '../i18n/request';
 import {draftIdPattern} from '../drafts/model';
 
 export type ConflictSide = 'mine' | 'office';
@@ -169,7 +170,7 @@ async function failure(response: Response): Promise<ConflictsError> {
   return new ConflictsError('failed', code);
 }
 
-export function createConflictsApiClient(workspaceId: string, fetcher: typeof fetch = (...args) => fetch(...args)): ConflictsClient {
+export function createConflictsApiClient(workspaceId: string, fetcher: typeof fetch = languageFetch): ConflictsClient {
   const base = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/sync/conflicts`;
   const one = (object: string, id: string) => `${base}/${encodeURIComponent(object)}/${encodeURIComponent(id)}`;
   return {
