@@ -63,7 +63,8 @@ export function usePlaceList({client, question, onChanged, onGone}: {client: Add
     return () => { window.clearTimeout(timer); pending.current?.abort(); };
   }, [ask, key, attempt]);
 
-  const here = question && answer?.key.startsWith(placeOf(question)) ? answer : null;
+  // The rows before stay while the next are on their way, and go when those fail.
+  const here = question && answer?.key.startsWith(placeOf(question)) && (!failed || answer.key === key) ? answer : null;
   const more = async () => {
     if (!question || !here || here.key !== key || searching) return;
     const controller = new AbortController();

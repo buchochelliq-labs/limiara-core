@@ -262,6 +262,10 @@ describe('finding an address step by step', () => {
     await click('Try again');
     expect(rows()).toHaveLength(61);
     expect(status()).not.toContain('could not be read');
+    // The rows of another text are not offered as if they fitted this one.
+    list = () => new AddressLookupError('unavailable');
+    await type('elm');
+    expect(rows()).toEqual(['Search the maps for “elm”Sends it to Example Maps']);
     list = works;
   });
 
