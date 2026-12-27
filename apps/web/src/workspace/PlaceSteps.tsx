@@ -4,12 +4,16 @@ import type {PlaceRow, PlaceStep} from './addressLookup';
 
 /**
  * One place picked on the way to a street (ADR 0046 §4.5): the row's id
- * and the step it leads to. `whole` is all of the town, whatever the area.
+ * and the step it leads to. `line` says where it is, when its name is not
+ * the only one. `whole` is all of the town, whatever the area.
  */
-export type Crumb = {name: string; id: string; step: PlaceStep; whole?: boolean};
+export type Crumb = {name: string; line?: string; id: string; step: PlaceStep; whole?: boolean};
 
 /** A row's name, with the one in its other language beside it. */
 export const rowName = ({title, other}: PlaceRow) => other ? `${title} (${other})` : title;
+
+/** A place with where it is, when its name alone does not say which. */
+export const placeOf = ({name, line}: Crumb) => [name, line].filter(Boolean).join(', ');
 
 /**
  * The places picked so far. Each goes back to its own step; the first goes
@@ -18,7 +22,7 @@ export const rowName = ({title, other}: PlaceRow) => other ? `${title} (${other}
  */
 export function Trail({id, start, crumbs, disabled, onBack}: {id: string; start: string; crumbs: readonly Crumb[]; disabled: boolean; onBack: (kept: number) => void}) {
   const t = useT();
-  const said = (crumb: Crumb) => crumb.whole ? t('address_lookup.steps.all_of', {place: crumb.name}) : crumb.name;
+  const said = (crumb: Crumb) => crumb.whole ? t('address_lookup.steps.all_of', {place: crumb.name}) : placeOf(crumb);
   return <nav className="address-finder__trail" aria-label={t('address_lookup.steps.trail')}>
     <ol>
       {[start, ...crumbs.map(said)].map((name, at) => <li key={`${at}:${name}`}>

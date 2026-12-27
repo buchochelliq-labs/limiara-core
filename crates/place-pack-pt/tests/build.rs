@@ -344,6 +344,15 @@ fn towns_are_municipalities_and_their_parts() {
     );
     assert!(olmeda.contains(&("Olmeda".into(), "Ilha Dois".into(), Kind::District)));
     assert_eq!(olmeda[1], ("Olmeda".into(), "Olmeda".into(), Kind::Suburb));
+    // Which of the two it is stays with the street, for the address.
+    for within in ["Distrito Um", "Ilha Dois"] {
+        let streets = Scope::Town(town(&pack, "olmeda", within));
+        let found = pack.streets(streets, "", ALL).expect("streets");
+        assert!(found.total > 0);
+        for street in found.rows {
+            assert_eq!((street.place, street.within), ("Olmeda", within));
+        }
+    }
     // One is found by any word of its name, and its parish by its own.
     assert_eq!(rows("alva")[0].0, "Vila Alva");
     assert_eq!(rows("são brás")[0].0, "São Brás");

@@ -268,24 +268,29 @@ An app may carry a country's list of places, to find an address step by step
 nothing here is sent, paced, capped or counted, and it works offline and with
 lookup turned off.
 
-- `GET /api/device/address-lookup` also answers `lists`: `null`, or `{"steps",
-  "credit", "statements", "licence", "minChars"}` for the list of the country in
+- `GET /api/device/address-lookup` also answers `lists`: `null`, or `{"country",
+  "steps", "credit", "statements", "licence", "minChars"}` for the list of the country in
   use, chosen as for suggestions. `steps` is in order, from `town`, `area` and
   `street`. `credit` stands under each list and `statements` in Settings. It is there
   whatever `available` and `on` say.
 - `GET /api/device/address-lookup/list?step=&under=&text=&skip=` answers `{"rows",
   "total"}`, 50 rows from `skip` on: the rows of `step` under the row whose id is `under`,
   that fit `text`. The first step needs `text`.
-- A row is `{"id", "title", "other", "line", "near", "around", "leadsTo", "place"}`.
+- A row is `{"id", "title", "other", "line", "near", "around", "shared",
+  "leadsTo", "place"}`.
   `other` is the name in a second language, `line` says where it is, `near` that it
   is outside the place asked about, and `around` that it is listed for the town
-  typed, such as a borough. `leadsTo` is the next step, or `null` for a street, whose
-  `place` is `{"street", "locality", "country", "district", "shared"}`: `district` is
-  the first part of its postcode, and `shared` says the town has another street of
-  that name.
+  typed, such as a borough. `shared` says that another in
+  the step has its name, on whatever page. `leadsTo` is the next step, or `null` for a street, whose
+  `place` is `{"street", "locality", "region", "country", "district", "shared",
+  "twice"}`: `region` is where the town is when the list has another of its name,
+  `district` the first part of the postcode, `shared` says the town has another
+  street of that name, and `twice` that one of them is in the same district.
 - **Error codes:** `address_lookup.no_list` (`404`),
   `address_lookup.list_invalid` (`400`) and `address_lookup.list_changed`
   (`409`): the id is from another release of the list, so the member picks again.
+  After `no_list` the page reads the state again; after any other failure it says so and
+  sends nothing to the maps by itself.
 - **The list is untrusted.** Its SHA-256 is checked when the app is built and when
   the list is first opened, and one that fails is not offered.
 

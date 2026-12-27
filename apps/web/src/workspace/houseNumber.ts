@@ -19,22 +19,33 @@ const MOST_LINE_CHARS = 200;
  * of it; then the street is the list's, and only a postcode is taken from
  * the maps. `ofPostcode` says it was found by its postcode, which stays.
  */
-export type PickedStreet = {place: FoundPlace; title: string; listed?: Pick<ListedPlace, 'district' | 'shared'>; ofPostcode?: boolean};
+export type PickedStreet = {place: FoundPlace; title: string; listed?: Pick<ListedPlace, 'district' | 'shared' | 'twice'>; ofPostcode?: boolean};
 
 /** The street of a row picked from a list on the device. */
-export function listedStreet({street, locality, country, district, shared}: ListedPlace): PickedStreet {
-  return {place: {line1: street, street, number: '', postcode: '', locality, region: '', country}, title: street, listed: {district, shared}};
+export function listedStreet({street, locality, region, country, district, shared, twice}: ListedPlace): PickedStreet {
+  return {place: {line1: street, street, number: '', postcode: '', locality, region, country}, title: street, listed: {district, shared, twice}};
 }
 
-/** The place a number is asked of: with what its postcodes begin with where the town has another street of the name. */
+/**
+ * The place a number is asked of. A listed one has where its town is, when
+ * there is another of its name, and what its postcodes begin with, when the
+ * town has another street of its name.
+ */
 export function askedPlace({place, listed}: PickedStreet): FoundPlace {
-  return listed?.shared && listed.district ? {...place, locality: `${place.locality} ${listed.district}`.trim()} : place;
+  if (!listed) return place;
+  const district = listed.shared ? listed.district : '';
+  return {...place, locality: [`${place.locality} ${district}`.trim(), place.region].filter(Boolean).join(', ')};
 }
 
-/** Whether a postcode the maps found may be of a listed street: they name that street, and it is where the list has it. */
-export function isListedPostcode(found: FoundPlace, {place, listed}: PickedStreet): boolean {
+/** Whether a postcode may be of a listed street: it begins as the list says. */
+export function isInDistrict(postcode: string, {listed}: PickedStreet): boolean {
   const district = listed?.district ?? '';
-  return found.postcode !== '' && isOnStreet(found.street, place.street, place.country) && (district === '' || found.postcode.toUpperCase().startsWith(`${district} `));
+  return postcode !== '' && (district === '' || postcode.toUpperCase().startsWith(`${district} `));
+}
+
+/** Whether a postcode the maps found may be of a number on a listed street: they name that number and street, and it is where the list has it. */
+export function isListedPostcode(found: FoundPlace, picked: PickedStreet, number: string): boolean {
+  return sameText(found.number, number) && isOnStreet(found.street, picked.place.street, picked.place.country) && isInDistrict(found.postcode, picked);
 }
 
 /** Two texts with the same letters and digits: "sk4 4hy" and "SK44HY". */

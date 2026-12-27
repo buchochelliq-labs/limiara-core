@@ -752,12 +752,12 @@ source that lists places:
 | --- | --- | --- |
 | Town, area, street | the list on the phone | nothing |
 | Number typed | Apple Maps, for the postcode only | "84 Heaton Moor Road, Stockport", as in §4.3; with "SK4" too where the town has two streets of that name |
-| Area or street the list does not have | Apple Maps, when **Search the maps** is tapped | the text and the town picked |
+| Area or street the list does not have | Apple Maps, when **Search the maps** is tapped | the text and the town picked, with where it is when the list has another of its name |
 | Postcode typed first | Apple Maps | the postcode, as today |
 | Street or anything else typed first | Apple Maps | the text, as today |
 
 - **In the first box the list answers first.** While it finds a town for the
-  text, the maps are not asked, and a last row, **Search the maps for "…"**,
+  text, or cannot be read, the maps are not asked, and a last row, **Search the maps for "…"**,
   asks them when it is tapped. When the list finds none, as for a postcode, most
   streets and any place it does not cover, the maps are asked at once, as today.
   Asking both at once would send every town's name to Apple.
@@ -767,15 +767,23 @@ source that lists places:
 - **The street is the list's and the number is the member's.** Apple Maps finds
   number 999 on every street, so a found number proves nothing: the page says to
   check it with the customer, and **There is no number** stays. From the maps'
-  answer only the postcode is taken, and only when the street is the same and
-  the postcode starts with the code the list has for that street ("SK4").
-  Otherwise it is left empty. The question goes through the pause, rate and cap
+  answer only the postcode is taken, and only when the number and the street are
+  the same as picked and the postcode starts with the code the list has for that
+  street ("SK4"). Otherwise it is left empty, and the page says to add it. In
+  3,149 cases a town has one street name twice in one postcode district: two
+  streets, or one long road through two areas. The list cannot say which, so the
+  postcode is filled in and the page says to check it with the customer. The question
+  goes through the pause, rate and cap
   of §4.3.
 - **A postcode goes straight to its street.** The maps' answer names the street,
   and the member lands on the number. The list cannot do this: OS Open Names
   gives a postcode a point and no street, and the nearest road is a guess (SK4
   4HY gives Moor Top Place and is Heaton Moor Road). One whose answer has no
-  street fills in the town and leaves the street to be typed.
+  street fills in the town and the postcode, and the street is picked from the
+  list: the postcode stays for a street of its district and is dropped for others.
+- **A town the maps name goes on in the list** only when the maps say it is in the
+  list's own country and the list has exactly one of that name. With several, such
+  as Newport, the member picks which from their rows.
 - **With the maps off, or no signal,** the listed steps still work and the
   postcode is typed. The setting is the maps' alone, and Settings say what the list
   keeps from being sent.
@@ -812,7 +820,10 @@ or so, and:
 - **Same names stay apart.** Stockport has seven Station Roads: each row of a
   whole town shows its area, and two in one area show their postcode district.
   Two areas or towns of one name show their district, then the postcode
-  district. 96 rows for
+  district, whichever page of rows they are on. Where a town is stays with it once
+  picked: in the steps, in what the maps are asked and as the address's region.
+- **A road keeps the town the data names for it,** also on the edge of another
+  borough (1,370 roads), and is listed in both. 96 rows for
   towns still look like another one, small places some kilometres apart; the name
   of the nearest town would tell them apart (roadmap).
 - **Not covered:** Northern Ireland, the Isle of Man and the Channel Islands.
@@ -895,8 +906,10 @@ step in the contract, the shell and the page.
 area is a parish. Each parish is also found in the first box, with its municipality under
 it ("Estoril", in Cascais). A municipality with one area goes straight to its streets.
 
-The town on the address is the municipality. The source's own postal locality is often a village in it,
-and is only a name the area is found by.
+The town on the address is the municipality. The source's own postal locality is often a
+village in it, and is only a name the area is found by. Two pairs of municipalities share a
+name (Lagoa and Calheta), and each street of theirs says its district or island, for the
+region of the address.
 
 **Merged parishes.** Many parishes were merged in 2013, and people still use the old
 names. A merged one is split into the old ones where the source's own postal localities
@@ -936,7 +949,7 @@ and units, and the file does not.
 | What the member has | Postcode |
 | --- | --- |
 | A number that is listed | the number's own |
-| A number with two postcodes, on this street or on one of its name in another area of the town | both are rows, marked as not certain, and the member picks |
+| A number with two postcodes, on this street or on one of its name in another area of the town | both are rows, marked as not certain, and the member picks (one row in ten in the copy) |
 | A number that is not listed, on a street with one postcode | the street's, and the page says to check it |
 | A number that is not listed, on a street with several | the maps, as for Great Britain, or typed |
 | No street | one of the postcodes of the area's addresses without a street, or typed |

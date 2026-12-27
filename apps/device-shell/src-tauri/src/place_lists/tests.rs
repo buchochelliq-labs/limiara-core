@@ -149,6 +149,7 @@ async fn a_town_its_areas_and_their_streets() {
         state,
         json!({"available": false, "on": false, "lists": {
             "steps": ["town", "area", "street"],
+            "country": "PT",
             "credit": "Example Survey",
             "statements": ["Contains example data.", "Second line."],
             "licence": "Example Licence",
@@ -187,7 +188,7 @@ async fn a_town_its_areas_and_their_streets() {
     assert_eq!(streets["rows"][0]["id"], Value::Null);
     assert_eq!(
         streets["rows"][0]["place"],
-        json!({"street": SHARED, "locality": "Oldport", "country": "PT", "district": "X1", "shared": true})
+        json!({"street": SHARED, "locality": "Oldport", "region": "", "country": "PT", "district": "X1", "shared": true, "twice": true})
     );
     // All of the town, with each street's area, and its code beside another
     // of its name there.
@@ -200,6 +201,32 @@ async fn a_town_its_areas_and_their_streets() {
             "Church Road | North End, Oldport | -"
         ]
     );
+}
+
+/// A name that is not the only one says so, and where its town is.
+#[tokio::test]
+async fn a_name_that_is_not_the_only_one_says_where_it_is() {
+    let device = device(Some("PT"), lists("1"));
+    let (_, one) = ask(&device, "step=town&text=elm").await;
+    let (_, other) = ask(&device, "step=town&text=elm&skip=1").await;
+    // The second page knows of the row on the first.
+    assert_eq!(
+        (lines(&one), lines(&other)),
+        (
+            vec![
+                "Elm | Oldport, X3 | street".to_owned(),
+                "Elm | Oldport, X5 | street".to_owned()
+            ],
+            vec!["Elm | Oldport, X5 | street".to_owned()]
+        )
+    );
+    assert_eq!(one["rows"][0]["shared"], true);
+    let (_, long) = ask(&device, "step=town&text=long").await;
+    assert_eq!(long["rows"][0]["shared"], false);
+    let under = id(&one, 0);
+    let (_, streets) = ask(&device, &format!("step=street&under={under}")).await;
+    assert_eq!(streets["rows"][0]["place"]["region"], "Oldport");
+    assert_eq!(streets["rows"][0]["place"]["twice"], false);
 }
 
 #[tokio::test]

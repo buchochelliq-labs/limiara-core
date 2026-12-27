@@ -15,10 +15,18 @@ set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 table=${PLACE_LISTS_TABLE:-$root/apps/device-shell/src-tauri/place-lists.json}
 summary=${GITHUB_STEP_SUMMARY:-/dev/null}
+rows=
 
 fail() {
   echo "::error::$*" >&2
   exit 1
+}
+
+# A row of the lists' columns for each list, into `rows`. A table that cannot
+# be read, or that names none, is a mistake and not an app without lists.
+listed() {
+  rows=$(jq -er ".lists[] | [$1] | @tsv" "$table" 2>/dev/null) && [[ -n "$rows" ]] ||
+    fail "place-lists.json could not be read, or names no list"
 }
 
 fetch() {
@@ -37,6 +45,7 @@ fetch() {
   # Neither value is said to be wrong by showing it.
   [[ "$repository" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "PLACE_LISTS_REPOSITORY is not owner/name"
   [[ "$token" =~ ^[A-Za-z0-9_]+$ ]] || fail "PLACE_LISTS_TOKEN is not a token"
+  listed '.release, .file, (.size | tostring)'
   mkdir -p "$folder"
   local release file size got
   while IFS=$'\t' read -r release file size; do
@@ -56,7 +65,7 @@ header = \"X-GitHub-Api-Version: 2022-11-28\"" ||
     got=$(wc -c <"$folder/$file" | tr -d ' ')
     [[ "$got" == "$size" ]] || fail "$release/$file has $got bytes and place-lists.json says $size"
     echo "Fetched $release/$file, $size bytes"
-  done < <(jq -er '.lists[] | [.release, .file, (.size | tostring)] | @tsv' "$table")
+  done <<<"$rows"
   [[ -z "${GITHUB_ENV:-}" ]] || echo "TAURI_PLACE_LISTS=$folder" >>"$GITHUB_ENV"
 }
 
@@ -64,6 +73,7 @@ header = \"X-GitHub-Api-Version: 2022-11-28\"" ||
 # none and does not fail.
 check() {
   local ipa=$1 app country release sha256
+  listed '.country, .release, .sha256'
   app=$(mktemp)
   # shellcheck disable=SC2064
   trap "rm -f '$app'" EXIT
@@ -74,7 +84,7 @@ check() {
     LC_ALL=C grep -qaF "$sha256" "$app" ||
       fail "the place list for $country was fetched and is not in the app"
     echo "- $country, release $release" | tee -a "$summary"
-  done < <(jq -er '.lists[] | [.country, .release, .sha256] | @tsv' "$table")
+  done <<<"$rows"
 }
 
 case "${1:-}" in

@@ -83,4 +83,14 @@ run 0 _=_ -- check "$work/ipa/with.ipa"
 has summary '- XX, release 2026-10'
 run 1 _=_ -- check "$work/ipa/without.ipa"
 
+echo "a table that cannot be read, or names no list, fails"
+for bad in '{"lists": [' '{}' '{"lists": []}'; do
+  echo "$bad" >"$work/table.json"
+  run 1 _=_ -- check "$work/ipa/with.ipa"
+  has said 'place-lists.json could not be read'
+  run 1 PLACE_LISTS_TOKEN=$token PLACE_LISTS_REPOSITORY=$repository -- fetch "$work/bad"
+  has said 'place-lists.json could not be read'
+  [[ ! -s "$work/env" ]]
+done
+
 echo "place lists: passed"

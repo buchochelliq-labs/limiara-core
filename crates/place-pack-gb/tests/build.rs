@@ -169,10 +169,10 @@ fn a_borough_without_a_town_of_its_name_is_one_too() {
     let pack = pack();
     let (name, _, streets) = town(&pack, "trafford");
     assert_eq!(name, "Trafford | Greater Manchester");
-    // A road on the edge stays in its own borough.
+    // A road on the edge stays in its own borough, and keeps its own town.
     assert_eq!(
         streets,
-        ["Border Road (Sale, Sale)", "Station Road (Sale, Sale)"]
+        ["Border Road (Sale, Stockport)", "Station Road (Sale, Sale)"]
     );
     assert_eq!(town(&pack, "sale").0, "Sale | Trafford, Greater Manchester");
     let found = pack.towns("greater manchester", ALL).expect("towns");
@@ -193,7 +193,7 @@ fn the_capital_is_all_of_its_boroughs() {
         streets,
         [
             "Garden Road (Inner Green, London)",
-            "Palace Road (City of Westminster, City of Westminster)"
+            "Palace Road (City of Westminster, London)"
         ]
     );
     assert_eq!(town(&pack, "camden").1, ["Inner Green"]);
@@ -309,6 +309,6 @@ fn a_source_that_is_not_what_it_should_be_is_refused() {
 #[test]
 fn the_bytes_are_those_of_the_first_version() {
     let (draft, _) = build(source(&rows()).as_bytes(), "2026-10").expect("built");
-    let digest = "47ed4142100cb12d809ab5b6bed513eaf8bed51d34772d05c6530dbdd3895f3a";
+    let digest = "a672d93de7b62517df8585a8c4937636adf261864262581a3e3dd0f343604ec4";
     assert_eq!(Pack::digest(&write(&draft).expect("written")), digest);
 }
