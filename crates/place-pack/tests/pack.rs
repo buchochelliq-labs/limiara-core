@@ -1093,36 +1093,6 @@ fn a_parish_of_a_towns_name_does_not_make_two_towns() {
     assert_eq!(within(&draft), "Shire");
 }
 
-/// A list where one area has the same name thousands of times takes no
-/// longer than reading it a few times.
-#[test]
-fn many_streets_of_one_name_are_read_once() {
-    let streets = (0..12_000).map(|n| {
-        let mut own = street("Rua A", &n.to_string());
-        own.postcodes = vec![doors(1, &["1"])];
-        own
-    });
-    let draft = Draft {
-        postcodes: "000".into(),
-        areas: vec![area("A", "", "T", streets.collect())],
-        ..numbered_info()
-    };
-    let pack = Pack::read(&write(&draft).expect("written")).expect("read");
-    let start = std::time::Instant::now();
-    let found = pack.doors(StreetId(5), "", ALL).expect("doors");
-    let of = PostcodesOf::Door(StreetId(5), "1");
-    let codes = pack.postcodes(of, "", ALL).expect("codes");
-    assert_eq!((found.total, codes.total), (1, 1));
-    assert!(start.elapsed().as_millis() < 1_500, "{:?}", start.elapsed());
-}
-
-fn numbered_info() -> Draft {
-    Draft {
-        info: draft().info,
-        ..Draft::default()
-    }
-}
-
 /// How a postcode is written is a name like any other: short, on one line.
 #[test]
 fn a_pattern_as_long_as_a_statement_is_refused() {

@@ -1279,3 +1279,65 @@ fn repeated<T: Ord + Copy>(all: impl Iterator<Item = T>) -> BTreeSet<T> {
     let mut seen = BTreeSet::new();
     all.filter(|one| !seen.insert(*one)).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::details::STREETS_READ;
+    use crate::{write, Draft, DraftArea, DraftDoor, DraftPostcode, DraftStreet};
+
+    const STREETS: usize = 300;
+
+    /// One area whose streets all have one name, and door 1.
+    fn of_one_name() -> Pack {
+        let street = |n: usize| DraftStreet {
+            name: "Rua A".into(),
+            code: n.to_string(),
+            postcodes: vec![DraftPostcode {
+                code: 1,
+                doors: vec![DraftDoor {
+                    number: 1,
+                    suffix: String::new(),
+                }],
+            }],
+            ..DraftStreet::default()
+        };
+        let draft = Draft {
+            info: Info {
+                country: "XX".into(),
+                version: "2026-10".into(),
+                credit: "Example Survey".into(),
+                ..Info::default()
+            },
+            postcodes: "000".into(),
+            areas: vec![DraftArea {
+                name: "A".into(),
+                place: "T".into(),
+                streets: (0..STREETS).map(street).collect(),
+                ..DraftArea::default()
+            }],
+            ..Draft::default()
+        };
+        Pack::read(&write(&draft).expect("written")).expect("read")
+    }
+
+    /// A list where one area has the same name many times is read twice
+    /// for a question, not once for each street of the name. The streets read
+    /// are counted, since a clock says how busy the machine is.
+    #[test]
+    fn many_streets_of_one_name_are_read_once() {
+        let pack = of_one_name();
+        let page = Page::first(MOST_ROWS);
+        let last = StreetId(STREETS as u32 - 1);
+        let read = |ask: &dyn Fn() -> usize| {
+            STREETS_READ.with(|read| read.set(0));
+            assert_eq!(ask(), 1);
+            STREETS_READ.with(std::cell::Cell::get)
+        };
+        let doors = read(&|| pack.doors(last, "", page).expect("doors").total);
+        let of = PostcodesOf::Door(last, "1");
+        let codes = read(&|| pack.postcodes(of, "", page).expect("codes").total);
+        // Once on the way to the street itself, and once for all of its name.
+        assert_eq!((doors, codes), (2 * STREETS, 2 * STREETS));
+    }
+}

@@ -126,6 +126,13 @@ pub(crate) struct Run<'a> {
     suffixes: usize,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many streets this thread has read, for the tests of how much
+    /// work a question takes.
+    pub(crate) static STREETS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 const DAMAGED: PackError = PackError::Damaged("a street's numbers do not read");
 
 impl<'a> Run<'a> {
@@ -188,6 +195,8 @@ impl<'a> Run<'a> {
     }
 
     pub(crate) fn street(&mut self) -> Result<Read, PackError> {
+        #[cfg(test)]
+        STREETS_READ.with(|read| read.set(read.get() + 1));
         let codes = self.codes()?;
         let mut street = Vec::with_capacity(codes.len());
         for code in codes {
