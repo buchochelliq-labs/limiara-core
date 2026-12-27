@@ -378,6 +378,7 @@ describe('a list that has numbers and postcodes', () => {
     await type(NUMBER, '12');
     await click('12More than one postcode');
     expect(rows()).toEqual(['Leave the postcode emptyIf it is not here, or nobody knows it']);
+    expect(container.querySelector('[role="status"]')?.getAttribute('data-tone')).toBe('danger');
     list = fromLists;
     await click('Try again');
     await wait(10);
