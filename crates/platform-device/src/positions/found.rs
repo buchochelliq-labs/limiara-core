@@ -398,8 +398,10 @@ fn has_number(part: &[String], next: &[String], street: &[String], number: &str)
     let (Some(first), Some(last)) = (taken.first(), taken.last()) else {
         return false;
     };
-    // `12 B` and `12B` are one number.
+    // `12 B` and `12B` are one number, and not number 12. The `r` of the
+    // ground floor, `r/c`, is no letter of it.
     let lettered = |words: &[String]| match words {
+        [_, r, c, ..] if r == "r" && c == "c" => None,
         [number, letter, ..] if has_digit(number) && is_letter(letter) => {
             Some(format!("{number}{letter}"))
         }
@@ -414,9 +416,7 @@ fn has_number(part: &[String], next: &[String], street: &[String], number: &str)
         [] => before,
     };
     let own = [unnumbered(&part[last + 1..]), before];
-    let is = |words: &[String]| {
-        words.first() == Some(&number) || lettered(words).as_ref() == Some(&number)
-    };
+    let is = |words: &[String]| lettered(words).as_ref().or(words.first()) == Some(&number);
     if own
         .iter()
         .any(|words| words.first().is_some_and(|word| has_digit(word)))
@@ -517,6 +517,21 @@ mod tests {
         assert_eq!(judge(&door("Rua Garrett 45"), &far), Some(false));
         let letter = found("12B", "Rua Garrett", "1200-203", "Lisboa");
         assert_eq!(judge(&door("Rua Garrett 12 B"), &letter), Some(true));
+        // Without its letter it is another door, however it is written.
+        let bare = found("12", "Rua Garrett", "1200-203", "Lisboa");
+        for line in [
+            "Rua Garrett 12 B",
+            "12 B Rua Garrett",
+            "Rua Garrett, 12 B",
+            "Rua Garrett 12B",
+            "Rua Garrett 12 B r/c",
+        ] {
+            assert_eq!(judge(&door(line), &bare), Some(false), "{line}");
+        }
+        assert_eq!(judge(&door("Rua Garrett 12"), &letter), Some(false));
+        // The ground floor (`r/c`) is no letter of the number.
+        assert_eq!(judge(&door("Rua Garrett 12 r/c"), &bare), Some(true));
+        assert_eq!(judge(&door("Rua Garrett 12 B r/c"), &letter), Some(true));
         // The street's own number is no house number.
         let april = found("25", "Rua 25 de Abril", "1200-203", "Lisboa");
         assert_eq!(judge(&door("Rua 25 de Abril"), &april), Some(false));

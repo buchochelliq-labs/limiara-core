@@ -362,12 +362,12 @@ function UserMenu({model, onNavigate, onSignOut}: Pick<AppShellProps, 'model' | 
   return <div className="user-menu">
     <button ref={buttonRef} className="user-menu__trigger" aria-expanded={open} aria-haspopup="menu" onClick={() => { if (!open) setOpened(value => value + 1); setOpen(value => !value); }}>
       <Avatar name={model.user.displayName} size="small" />
-      <span className="user-menu__identity"><strong>{model.user.displayName}</strong><small>{model.user.role}</small></span>
+      <span className="user-menu__identity"><strong>{model.user.displayName}</strong></span>
       <CaretDown aria-hidden="true" />
     </button>
     {open && <div className="user-menu__popover" aria-label={t('shell.user_menu.label')}>
-      <div className="user-menu__summary"><Avatar name={model.user.displayName} /><div><strong>{model.user.displayName}</strong><span>{model.user.role}</span></div></div>
-      <button><UserCircle aria-hidden="true" />{t('shell.user_menu.account_settings')}</button>
+      <div className="user-menu__summary"><Avatar name={model.user.displayName} /><div><strong>{model.user.displayName}</strong></div></div>
+      <button onClick={() => { setOpen(false); onNavigate(`/users/${encodeURIComponent(model.user.id)}`); }}><UserCircle aria-hidden="true" />{t('shell.user_menu.details')}</button>
       {hasDrafts && <button onClick={() => { setOpen(false); onNavigate(draftsRoute); }}><Note aria-hidden="true" />{t('shell.user_menu.drafts', {count: drafts.drafts.length})}</button>}
       <button disabled={!onSignOut || signingOut} aria-busy={signingOut || undefined} onClick={() => { if (!onSignOut) return; setSigningOut(true); onSignOut(); }}><SignOut aria-hidden="true" />{signingOut ? t('shell.user_menu.signing_out') : t('shell.user_menu.sign_out')}</button>
     </div>}
@@ -390,6 +390,8 @@ function SettingsLink({route, title, description, onNavigate}: {route: string; t
 
 function SettingsHome({onNavigate, headingRef, canManageObjects, canReadDeviceEnergy, tabs, opening}: Pick<AppShellProps, 'onNavigate'> & {headingRef: React.RefObject<HTMLHeadingElement | null>; canManageObjects: boolean; canReadDeviceEnergy: boolean; tabs?: TabBarState; opening?: OpeningApp}) {
   const t = useT();
+  // A choice is kept on the device in its app, and in the browser on the web.
+  const inShell = inDeviceShell();
   // One member and no server: no reporting lines, and no devices signed in to it.
   const onlyHere = useOnlyHere();
   const appText = useAppText();
@@ -416,8 +418,8 @@ function SettingsHome({onNavigate, headingRef, canManageObjects, canReadDeviceEn
       {canManageObjects && <SettingsLink route={timeZoneSettingsRoute} title={t('settings.time_zone.title')} description={t('settings.time_zone.description')} onNavigate={onNavigate} />}
       <SettingsLink route={addressLookupSettingsRoute} title={t('settings.address_lookup.title')} description={t('settings.address_lookup.description')} onNavigate={onNavigate} />
       <SettingsLink route={addToContactsSettingsRoute} title={t('settings.add_to_contacts.title')} description={t('settings.add_to_contacts.description')} onNavigate={onNavigate} />
-      <SettingsLink route={languageSettingsRoute} title={t('settings.language.title')} description={t('settings.language.description')} onNavigate={onNavigate} />
-      <SettingsLink route={appearanceSettingsRoute} title={t('settings.appearance.title')} description={t('settings.appearance.description')} onNavigate={onNavigate} />
+      <SettingsLink route={languageSettingsRoute} title={t('settings.language.title')} description={t(inShell ? 'settings.language.description' : 'settings.language.description_browser')} onNavigate={onNavigate} />
+      <SettingsLink route={appearanceSettingsRoute} title={t('settings.appearance.title')} description={t(inShell ? 'settings.appearance.description' : 'settings.appearance.description_browser')} onNavigate={onNavigate} />
       {opening && <SettingsLink route={openingAppSettingsRoute} title={t('settings.opening_app.title')} description={t('settings.opening_app.description', {app: appText.label(opening.opens)})} onNavigate={onNavigate} />}
       {tabs && <EditTabsSetting tabs={tabs} />}
       {ownArrival && <SettingsLink route={arrivalSettingsRoute} title={t('settings.arrival.title')} description={t('settings.arrival.description')} onNavigate={onNavigate} />}

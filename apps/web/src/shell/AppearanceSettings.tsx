@@ -79,7 +79,7 @@ export function AppearanceSettingsPage({onNavigate, headingRef, workspaceDefault
       </fieldset>
       <p className="appearance__note-line">{inWorkspace ? (inDeviceShell() ? t('settings.appearance.workspace_note_device') : t('settings.appearance.workspace_note')) : inDeviceShell() ? t('settings.appearance.device_note') : t('settings.appearance.browser_note')}</p>
       <p className="appearance__saved" role="status">{saved === 'saving' ? t('settings.appearance.saving') : saved === 'saved' ? t('settings.appearance.saved') : ''}</p>
-      {saved === 'failed' ? <Alert variant="warning" role="alert" title={t('settings.appearance.save_failed')}>
+      {saved === 'failed' ? <Alert variant="warning" role="alert" title={t(inDeviceShell() ? 'settings.appearance.save_failed' : 'settings.appearance.save_failed_browser')}>
         <Button type="button" variant="secondary" onClick={retrySave}>{t('common.try_again')}</Button>
       </Alert> : null}
     </form>
