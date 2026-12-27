@@ -53,6 +53,8 @@ impl Step {
 /// What a source says of itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lister {
+    /// The country of its places, ISO 3166-1 alpha-2.
+    pub country: String,
     pub steps: Vec<Step>,
     /// Whose data it is, for the line under a list ("Ordnance Survey").
     pub credit: String,
@@ -84,6 +86,8 @@ pub struct Row {
     pub near: bool,
     /// It was found by where it is and not by its own name.
     pub around: bool,
+    /// Another in this step has its title.
+    pub shared: bool,
     /// Its id, for the step it leads to.
     pub leads: Option<(String, Step)>,
     /// What an address there has; only the last step's rows have it.
@@ -95,11 +99,16 @@ pub struct Row {
 pub struct ListedPlace {
     pub street: String,
     pub locality: String,
+    /// Where the locality is, when the country has another of its name.
+    pub region: String,
     pub country: String,
     /// What its postcodes begin with.
     pub district: String,
     /// The locality has another street of this name, in another district.
     pub shared: bool,
+    /// The locality has another in the same district, or this one goes on
+    /// in another area: a postcode may be the other's.
+    pub twice: bool,
 }
 
 /// A page of rows, and how many there are in all.
@@ -231,6 +240,7 @@ impl Lists {
 fn described(lister: &Lister) -> Value {
     json!({
         "steps": lister.steps.iter().map(|step| step.name()).collect::<Vec<_>>(),
+        "country": lister.country,
         "credit": lister.credit,
         "statements": lister.statements,
         "licence": lister.licence,
@@ -299,14 +309,17 @@ fn shown(rows: Rows) -> Value {
             "line": row.line,
             "near": row.near,
             "around": row.around,
+            "shared": row.shared,
             "id": row.leads.as_ref().map(|(id, _)| id),
             "leadsTo": row.leads.as_ref().map(|(_, step)| step.name()),
             "place": row.place.map(|place| json!({
                 "street": place.street,
                 "locality": place.locality,
+                "region": place.region,
                 "country": place.country,
                 "district": place.district,
                 "shared": place.shared,
+                "twice": place.twice,
             })),
         })
     };
@@ -362,6 +375,7 @@ impl PlaceList for PackList {
     fn lister(&self) -> Lister {
         let info = self.pack.info();
         Lister {
+            country: info.country.clone(),
             steps: Step::ALL.to_vec(),
             credit: info.credit.clone(),
             statements: info.notice.lines().map(str::to_owned).collect(),
@@ -379,16 +393,16 @@ impl PlaceList for PackList {
             rows: PAGE_ROWS.min(MOST_ROWS),
         };
         let (text, under) = (question.text.as_str(), question.under.as_deref());
-        // Each row with the code that tells it from one with the same words.
-        let (total, rows): (usize, Vec<(Row, &str)>) = match question.step {
+        let (total, rows): (usize, Vec<Row>) = match question.step {
             Step::Town if text.chars().count() < MIN_CHARS => (0, Vec::new()),
             Step::Town => {
                 let found = self.pack.towns(text, page)?;
                 let row = |town: &place_pack::Town<'_>| Row {
                     title: town.name.to_owned(),
                     other: town.other_name.to_owned(),
-                    line: town.within.to_owned(),
+                    line: told_apart(town.within, town.code, town.same_words),
                     around: town.around,
+                    shared: town.same_name,
                     // One area is the whole of it: its streets are next.
                     leads: Some((
                         self.id(Scope::Town(town.id)),
@@ -400,14 +414,7 @@ impl PlaceList for PackList {
                     )),
                     ..Row::default()
                 };
-                (
-                    found.total,
-                    found
-                        .rows
-                        .iter()
-                        .map(|town| (row(town), town.code))
-                        .collect(),
-                )
+                (found.total, found.rows.iter().map(row).collect())
             }
             Step::Area => {
                 let Scope::Town(town) = self.scope(under)? else {
@@ -415,87 +422,66 @@ impl PlaceList for PackList {
                 };
                 let found = self.pack.areas(town, text, page)?;
                 let name = self.pack.town_name(town)?;
-                let row = |area: &place_pack::Area<'_>| Row {
-                    title: area.name.to_owned(),
-                    other: area.other_name.to_owned(),
-                    line: Some(area.place)
-                        .filter(|place| *place != name && *place != area.name)
-                        .unwrap_or_default()
-                        .to_owned(),
-                    leads: Some((self.id(Scope::Area(area.id)), Step::Street)),
-                    ..Row::default()
+                let row = |area: &place_pack::Area<'_>| {
+                    let own = area.place == name || area.place == area.name;
+                    // Two of one name may differ in nothing but their town.
+                    let place = if own && !area.same_name {
+                        ""
+                    } else {
+                        area.place
+                    };
+                    Row {
+                        title: area.name.to_owned(),
+                        other: area.other_name.to_owned(),
+                        line: told_apart(place, area.code, area.same_name),
+                        shared: area.same_name,
+                        leads: Some((self.id(Scope::Area(area.id)), Step::Street)),
+                        ..Row::default()
+                    }
                 };
-                (
-                    found.total,
-                    found
-                        .rows
-                        .iter()
-                        .map(|area| (row(area), area.code))
-                        .collect(),
-                )
+                (found.total, found.rows.iter().map(row).collect())
             }
             Step::Street => {
                 let scope = self.scope(under)?;
                 let found = self.pack.streets(scope, text, page)?;
                 let whole = matches!(scope, Scope::Town(_));
-                let row = |street: &place_pack::Street<'_>| Row {
-                    title: street.name.to_owned(),
-                    other: street.other_name.to_owned(),
-                    line: match (whole, street.area_name == street.place) {
+                let row = |street: &place_pack::Street<'_>| {
+                    let line = match (whole, street.area_name == street.place) {
                         (true, false) => format!("{}, {}", street.area_name, street.place),
                         (true, true) => street.area_name.to_owned(),
                         (false, _) if street.outside => street.area_name.to_owned(),
                         (false, _) => String::new(),
-                    },
-                    near: street.outside,
-                    place: Some(ListedPlace {
-                        street: street.name.to_owned(),
-                        locality: street.place.to_owned(),
-                        country: self.pack.info().country.clone(),
-                        district: street.code.to_owned(),
-                        shared: street.shared,
-                    }),
-                    ..Row::default()
+                    };
+                    Row {
+                        title: street.name.to_owned(),
+                        other: street.other_name.to_owned(),
+                        line: told_apart(&line, street.code, street.same_words),
+                        near: street.outside,
+                        place: Some(ListedPlace {
+                            street: street.name.to_owned(),
+                            locality: street.place.to_owned(),
+                            region: street.within.to_owned(),
+                            country: self.pack.info().country.clone(),
+                            district: street.code.to_owned(),
+                            shared: street.shared,
+                            twice: street.twice,
+                        }),
+                        ..Row::default()
+                    }
                 };
-                (
-                    found.total,
-                    found
-                        .rows
-                        .iter()
-                        .map(|street| (row(street), street.code))
-                        .collect(),
-                )
+                (found.total, found.rows.iter().map(row).collect())
             }
         };
-        Ok(Rows {
-            rows: told_apart(rows),
-            total,
-        })
+        Ok(Rows { rows, total })
     }
 }
 
-/// Adds the code to the line of every row that another one here looks like.
-fn told_apart(rows: Vec<(Row, &str)>) -> Vec<Row> {
-    let mut seen: HashMap<(String, String), usize> = HashMap::new();
-    for (row, _) in &rows {
-        *seen
-            .entry((row.title.clone(), row.line.clone()))
-            .or_default() += 1;
-    }
-    rows.into_iter()
-        .map(|(mut row, code)| {
-            let alike = seen.get(&(row.title.clone(), row.line.clone())).copied();
-            if alike > Some(1) && !code.is_empty() {
-                let parts = [row.line.as_str(), code];
-                row.line = parts
-                    .into_iter()
-                    .filter(|part| !part.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-            }
-            row
-        })
-        .collect()
+/// `line`, with the code that tells a place from one with the same words.
+fn told_apart(line: &str, code: &str, alike: bool) -> String {
+    let code = if alike { code } else { "" };
+    let parts = [line, code];
+    let parts = parts.into_iter().filter(|part| !part.is_empty());
+    parts.collect::<Vec<_>>().join(", ")
 }
 
 #[cfg(test)]
