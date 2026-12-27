@@ -679,12 +679,26 @@ Built: every workspace file on a device is encrypted with SQLCipher.
   that opens pools until the key is gone, so a request made during the
   wipe opens a fresh workspace under a new key. The app calls it on
   sign-out and on `auth.device_wipe_required`.
-- *(2026-12-27)* The app may be ended between deleting the files and
-  deleting the stored session. An empty file `<workspace id>.wiping`, made
-  before the first and removed after the last, makes the next launch finish
-  the wipe before it opens anything. Without it, that launch opened an
-  empty replica under a new key. It stays while a file or the session
-  cannot be deleted, so each launch tries again.
+- *(2026-12-27)* The app may be ended at any moment of a sign-out or a
+  wipe, also while a sign-out waits for the server. An empty file
+  `wiping/<workspace id>.wiping`, made before anything else and removed
+  after the stored session is deleted, makes the next launch finish the
+  wipe before it opens anything.
+  - That launch says that the device was signed out, whether its copy was
+    deleted, and that the device should be revoked on the web, since the
+    server may not have heard.
+  - The mark stays while a file or the session cannot be deleted, so each
+    launch tries again.
+  - Where the mark cannot be made, as on a full device, the session is
+    deleted first instead. No launch can then open the workspace, but
+    nothing deletes files the app was ended before deleting, until the
+    member signs in to the workspace again.
+  - On iOS the marks' directory is available after the first unlock, not
+    completely protected: a server may order a wipe while the phone is
+    locked, when no file can be made under complete protection. A mark
+    holds nothing but the workspace's id in its name.
+  - A sign-in clears the old replica, and an old mark with the session it
+    was for, before it stores the new session.
 - **Threat model.** This protects a lost or stolen device and a copy of
   the app's files, such as an unencrypted backup. It does not protect
   against code running inside the unlocked app, which holds the key while
@@ -1072,11 +1086,21 @@ first opened. The next launch clears what a mark names and the list does
 not: its key, its file and the mark. A restore of the same backup does so
 too, and starts again.
 
-An unlisted workspace without a mark that has both a file and its key may
-be the only copy of the member's work. Neither the launch nor a restore
-touches it, and the restore answers that the workspace is already there. A
-key without a file, or a file without its key, holds nothing anyone can
-read, and does not stop a restore.
+An unlisted workspace without a mark may be what an earlier version was
+ended in the middle of restoring, or the only copy of the member's work. A
+launch cannot tell and leaves it alone. A restore of the same workspace
+looks at it:
+
+- No file, an empty one, or a file without its key holds nothing anyone can
+  read. It is cleared, and the restore goes on.
+- A file that opens with its key and holds no table, once what was never
+  committed is rolled back, is cleared too.
+- A file that holds tables is never replaced. The workspace is put back in
+  the list, with its name and owner from the backup, and the restore answers
+  `local.workspace_found`. The member opens it, or deletes it in the usual
+  way and restores the backup then.
+- A file that its key does not open stays, and the restore answers
+  `local.files_unreadable`.
 
 ### Automatic backups
 
@@ -1195,6 +1219,8 @@ read, and does not stop a restore.
   | `local.backup_unreadable` | A wrong key, or a file that is not a backup. |
   | `local.backup_too_new` | A newer app made the backup. |
   | `local.backup_already_here` | The workspace is already on the device. |
+  | `local.workspace_found` | It was on the device but not in the list, and is listed again (2026-12-27). |
+  | `local.files_unreadable` | The device has files of it that cannot be opened; they stay (2026-12-27). |
 
 ### Slice 2 as built
 

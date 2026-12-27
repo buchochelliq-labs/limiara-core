@@ -806,3 +806,101 @@ async fn a_workspace_that_holds_files_is_not_copied_without_them() {
     assert_eq!(left, 1);
     databases.close_all().await;
 }
+
+/// Files as an app that was ended leaves them: `write` runs in a transaction
+/// on a new file under the workspace's key, and what is on disk then is the
+/// workspace's. `committed` ends the transaction first.
+async fn left_behind(
+    databases: &SqliteTenantDatabases,
+    keys: &MemoryKeys,
+    tenant: Uuid,
+    committed: bool,
+) {
+    use platform_storage::keys::DatabaseKeys as _;
+    use sqlx::{ConnectOptions as _, Connection as _};
+    let key = keys.key(tenant).await.expect("key");
+    let hex: String = key.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    let scratch = tempfile::tempdir().expect("dir");
+    let made = scratch.path().join("made.sqlite");
+    let mut file = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&made)
+        .create_if_missing(true)
+        .pragma("key", format!("\"x'{hex}'\""))
+        // So small that the pages are written before the commit.
+        .pragma("cache_size", "2")
+        .connect()
+        .await
+        .expect("made");
+    let mut tx = file.begin().await.expect("begin");
+    for statement in [
+        "CREATE TABLE notes (body TEXT NOT NULL)",
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000) \
+         INSERT INTO notes SELECT hex(randomblob(200)) FROM n",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut *tx)
+            .await
+            .expect(statement);
+    }
+    if committed {
+        tx.commit().await.expect("commit");
+    } else {
+        std::mem::forget(tx);
+    }
+    let place = databases.path_for(tenant);
+    std::fs::create_dir_all(place.parent().expect("directory")).expect("directory");
+    std::fs::copy(&made, &place).expect("file");
+    assert!(std::fs::metadata(&place).expect("file").len() > 100_000);
+    if !committed {
+        let mut journal = place.into_os_string();
+        journal.push("-journal");
+        std::fs::copy(scratch.path().join("made.sqlite-journal"), &journal).expect("journal");
+        assert!(std::fs::metadata(&journal).expect("journal").len() > 0);
+    }
+    let _ = file.close().await;
+}
+
+/// A file written in part holds no table once its journal is rolled back; a
+/// whole one does; and one that does not open says so. Neither is changed.
+#[tokio::test]
+async fn a_file_left_behind_says_whether_it_holds_tables() {
+    let directory = tempfile::tempdir().expect("dir");
+    let (files, keys) = databases(directory.path(), &[NOTES]);
+    let tenant = Uuid::now_v7();
+    assert!(files.holds_nothing(tenant));
+    assert!(matches!(
+        files.holds_tables(tenant).await,
+        Err(SqliteStoreError::Missing)
+    ));
+    left_behind(&files, &keys, tenant, false).await;
+    assert!(!files.holds_nothing(tenant));
+    assert!(!files.holds_tables(tenant).await.expect("opens"));
+
+    let whole = Uuid::now_v7();
+    left_behind(&files, &keys, whole, true).await;
+    let before = std::fs::read(files.path_for(whole)).expect("file");
+    assert!(files.holds_tables(whole).await.expect("opens"));
+    assert_eq!(std::fs::read(files.path_for(whole)).expect("file"), before);
+
+    let other = Uuid::now_v7();
+    std::fs::write(files.path_for(other), [7_u8; 8192]).expect("file");
+    assert!(!files.holds_nothing(other));
+    assert!(matches!(
+        files.holds_tables(other).await,
+        Err(SqliteStoreError::Key)
+    ));
+    assert_eq!(
+        std::fs::read(files.path_for(other)).expect("file"),
+        [7_u8; 8192]
+    );
+    // An empty file is none, unless a log says there was more.
+    let empty = Uuid::now_v7();
+    std::fs::write(files.path_for(empty), "").expect("file");
+    assert!(files.holds_nothing(empty));
+    let mut journal = files.path_for(empty).into_os_string();
+    journal.push("-journal");
+    std::fs::write(&journal, "x").expect("journal");
+    assert!(!files.holds_nothing(empty));
+    files.wipe(empty).await.expect("wiped");
+    assert!(!std::path::Path::new(&journal).exists());
+}

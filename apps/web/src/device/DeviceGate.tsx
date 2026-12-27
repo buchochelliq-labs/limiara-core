@@ -198,7 +198,7 @@ function LocalWorkspaces({status, locals, localName = '', localOwner = '', local
       </li>)}
     </ul>}
     {!unavailable && !creatingLocal && <Button variant="secondary" onClick={onStartCreating} disabled={busy}>{t('device.local.create')}</Button>}
-    {!unavailable && !creatingLocal && locals.canExport && backupActions && <RestoreBackup actions={backupActions} disabled={busy} onRestored={() => onRestored?.()} />}
+    {!unavailable && !creatingLocal && locals.canExport && backupActions && <RestoreBackup actions={backupActions} disabled={busy} onRestored={() => onRestored?.()} onFound={() => onRestored?.()} />}
     {!unavailable && creatingLocal && <form className="device-gate__form" onSubmit={submit} noValidate aria-label={t('device.local.create')}>
       <label htmlFor="device-local-name">{t('device.local.name')}</label>
       <input id="device-local-name" name="name" maxLength={80} required autoComplete="off" value={localName}

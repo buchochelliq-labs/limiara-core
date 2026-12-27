@@ -318,6 +318,26 @@ describe('restoring a backup on the sign-in screen', () => {
   });
 });
 
+describe('restoring a backup of a workspace the device still had', () => {
+  it('says the workspace is listed again and reads the list', async () => {
+    const found = vi.fn();
+    const device = actions({restoreBackup: vi.fn(async () => { throw new DeviceSessionError('local.workspace_found', 'found'); })});
+    await act(async () => root.render(<RestoreBackup actions={device} onRestored={() => undefined} onFound={found} />));
+    await click('Restore from a backup');
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('This workspace was already on this device, but missing from the list. It is listed again, and nothing in it was changed. Open it, or delete it and then restore the backup.');
+    expect(found).toHaveBeenCalledOnce();
+  });
+
+  it('says when its files cannot be opened, and that nothing was deleted', async () => {
+    const found = vi.fn();
+    const device = actions({restoreBackup: vi.fn(async () => { throw new DeviceSessionError('local.files_unreadable', 'files'); })});
+    await act(async () => root.render(<RestoreBackup actions={device} onRestored={() => undefined} onFound={found} />));
+    await click('Restore from a backup');
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Nothing was deleted.');
+    expect(found).not.toHaveBeenCalled();
+  });
+});
+
 describe('backups in the app', () => {
   function client(status: DeviceStatus, list: LocalWorkspaceList): DeviceSessionClient {
     const answer = async () => status;

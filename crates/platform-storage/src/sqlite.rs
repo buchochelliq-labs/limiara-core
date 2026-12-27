@@ -412,6 +412,48 @@ impl SqliteTenantDatabases {
             .join(format!("{}.sqlite", tenant_id.as_hyphenated()))
     }
 
+    /// Whether there is nothing of a workspace's database: no file, or an
+    /// empty one, and nothing in its logs.
+    pub fn holds_nothing(&self, tenant_id: Uuid) -> bool {
+        holds_nothing(&self.path_for(tenant_id))
+    }
+
+    /// Whether a workspace's file, opened with its key, holds any table once
+    /// what was never committed is rolled back. Nothing is made, migrated or
+    /// kept open. A file its key does not open is [`SqliteStoreError::Key`].
+    #[cfg(feature = "encryption")]
+    pub async fn holds_tables(&self, tenant_id: Uuid) -> Result<bool, SqliteStoreError> {
+        // Held throughout, so nobody opens or wipes the file meanwhile.
+        let _pools = self.pools.lock().await;
+        if self.suspended.load(Ordering::SeqCst) {
+            return Err(SqliteStoreError::Suspended);
+        }
+        let path = self.path_for(tenant_id);
+        if !path.is_file() {
+            return Err(SqliteStoreError::Missing);
+        }
+        let keys = self.keys.as_ref().ok_or(SqliteStoreError::Key)?;
+        let key = keys
+            .key(tenant_id)
+            .await
+            .map_err(|_| SqliteStoreError::Key)?;
+        // For writing, or SQLite could not roll an old journal back.
+        let mut file = SqliteConnectOptions::from_str("sqlite://")?
+            .filename(path)
+            .pragma("key", sqlcipher_key(&key))
+            .disable_statement_logging()
+            .connect()
+            .await
+            .map_err(|_| SqliteStoreError::Key)?;
+        let held = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\')",
+        )
+        .fetch_one(&mut file)
+        .await;
+        let _ = sqlx::Connection::close(file).await;
+        held.map_err(|_| SqliteStoreError::Key)
+    }
+
     /// Copies a workspace's file to `destination`, encrypted with `key`
     /// rather than the workspace's own, with a `backup_manifest` table
     /// holding `manifest` (ADR 0024, "Export to Files and backup to a
@@ -1128,6 +1170,19 @@ fn sync_directory_of(path: &std::path::Path) {
     {
         tracing::warn!("the directory of a backup copy could not be flushed");
     }
+}
+
+/// Whether there is no database at `path`: no file, or an empty one, with
+/// nothing in its logs. One that cannot be looked at may hold something.
+fn holds_nothing(path: &std::path::Path) -> bool {
+    ["", "-wal", "-journal"].iter().all(|suffix| {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        match std::fs::symlink_metadata(&file) {
+            Ok(found) => found.is_file() && found.len() == 0,
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        }
+    })
 }
 
 /// Removes a file a failed copy left, with any journal SQLite made for it.

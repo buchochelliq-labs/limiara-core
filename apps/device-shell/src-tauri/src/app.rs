@@ -952,6 +952,17 @@ fn protect_local(system: &device_system::System<tauri::Wry>, directory: &str) ->
     }
 }
 
+/// The marks of unfinished wipes can be made while the phone is locked,
+/// when a server may order one. `local` is the directory beside theirs.
+/// Without it a wipe deletes the stored session first.
+#[cfg(target_os = "ios")]
+fn marks_while_locked(system: &device_system::System<tauri::Wry>, local: &str) {
+    let marks = std::path::Path::new(local).with_file_name(platform_device::app::WIPING_DIRECTORY);
+    if let Err(error) = system.writable_while_locked(&marks.to_string_lossy()) {
+        eprintln!("the directory of unfinished wipes could not be prepared: {error}");
+    }
+}
+
 /// Follows what the phone reports: the network (syncing waits on mobile
 /// data when the member turned it off), the phone locking (the local
 /// files close before iOS makes them unreadable, and reopen once it
@@ -981,6 +992,7 @@ fn follow_system(
                     // Back in front of the member: shared battery summaries
                     // go now if they are due, in a task of the runtime's.
                     tauri::async_runtime::block_on(async { controller.share_energy_when_due() });
+                    marks_while_locked(&system, &local);
                     // A launch while the phone was locked could not
                     // protect the directory: try again now.
                     if shell.local_is_unavailable() {
@@ -1270,6 +1282,11 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                 Some(system) => protect_local(system, &local_directory),
                 None => Some("the app's system plugin did not start".to_owned()),
             };
+            // After that, which makes the directory they are both in.
+            #[cfg(target_os = "ios")]
+            if let Some(system) = &system {
+                marks_while_locked(system, &local_directory);
+            }
             // Automatic backups go to a folder only where the platform
             // can reach one (ADR 0024, "Automatic backups").
             let backup_folders: Arc<dyn platform_device::auto_backup::BackupFolders> =

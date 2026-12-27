@@ -35,7 +35,7 @@ use crate::energy_share::{EnergyDays, EnergySharing, EnergySharingError, EnergyS
 use crate::feed::{ClearReason, FeedTap};
 use crate::maps::MapService;
 use crate::reminders::{ReminderService, ReminderSettings, ReminderSettingsError};
-use crate::unfinished::{no_database, Unfinished};
+use crate::unfinished::Unfinished;
 use crate::{
     device_databases, Bridge, DatabaseKey, DatabaseKeys, DeviceHost, KeyError, Member, Workspace,
 };
@@ -97,9 +97,15 @@ pub use platform_sync::{DeviceProfile, ProfileMember, ProfileWorkspace};
 
 const WIPED: &str =
     "This device no longer has access to the workspace, so its copy was deleted. Sign in again to continue.";
-/// Said at the launch that finishes a sign-out or a wipe.
-const FINISHED: &str =
-    "This device was signed out, and its copy of the workspace was deleted. Sign in again to continue.";
+/// [`WIPED`], when a file could not be deleted.
+const NOT_WIPED: &str =
+    "This device no longer has access to the workspace, but its copy could not be deleted. Restart the app to try again.";
+/// What a sign-out made of the replica.
+const COPY_DELETED: &str = "This device's copy of the workspace was deleted";
+const COPY_KEPT: &str =
+    "This device's copy of the workspace could not be deleted: restart the app to try again";
+const DAYS_STAY: &str =
+    " The battery days it shared stay with the workspace until then, for at most 90 days.";
 
 // --- Ports -------------------------------------------------------------------
 
@@ -585,6 +591,10 @@ pub enum LocalError {
     BackupTooNew,
     #[error("this workspace is already on this device; delete it first, then restore the backup")]
     AlreadyHere,
+    #[error("this workspace was already on this device, but missing from the list; it is listed again, and nothing in it was changed. Open it, or delete it and then restore the backup")]
+    Found,
+    #[error("this device has files of this workspace that cannot be opened, so the backup was not restored; nothing was deleted. Restart the app and try again")]
+    FilesUnreadable,
     #[error("this app does not carry that plugin")]
     UnknownPlugin,
     #[error("the plugin could not be set up in this workspace")]
@@ -611,6 +621,8 @@ impl LocalError {
             Self::NotABackup => "local.backup_unreadable",
             Self::BackupTooNew => "local.backup_too_new",
             Self::AlreadyHere => "local.backup_already_here",
+            Self::Found => "local.workspace_found",
+            Self::FilesUnreadable => "local.files_unreadable",
             Self::UnknownPlugin => "local.plugin_unknown",
             Self::PluginRefused => "local.plugin_refused",
             Self::RecoveryKeyFirst => "local.recovery_key_first",
@@ -671,6 +683,16 @@ pub fn parse_address(address: &str) -> Result<(String, Uuid), SignInError> {
 }
 
 // --- Controller --------------------------------------------------------------
+
+/// What the device has of a local workspace that is not listed.
+enum Leftover {
+    /// Nothing anybody could miss.
+    Nothing,
+    /// A database that opens and holds tables.
+    Workspace,
+    /// A database that its key does not open.
+    Unreadable,
+}
 
 /// What the app tells the server about itself.
 #[derive(Debug, Clone)]
@@ -1107,7 +1129,7 @@ impl Controller {
             removal_task: Mutex::new(None),
             removal_ask: Arc::default(),
             starting: Unfinished::starting(directory.join(LOCAL_DIRECTORY)),
-            wiping: Unfinished::wiping(directory.clone()),
+            wiping: Unfinished::wiping(directory.join(WIPING_DIRECTORY)),
             directory,
             services,
             status: Mutex::new(Status::default()),
@@ -1786,8 +1808,7 @@ impl Controller {
         // and the marks stay for the next launch.
         let stored = self.services.vault.load().await;
         if let Ok(stored) = &stored {
-            let session = stored.as_ref().map(|stored| stored.profile.workspace.id);
-            if self.finish_wiping(session).await {
+            if self.finish_wiping(stored.as_ref()).await {
                 return;
             }
         }
@@ -1843,69 +1864,134 @@ impl Controller {
         Ok(())
     }
 
-    /// Whether a workspace that is not listed can be restored: nothing is
-    /// here of it, or nothing that anybody could miss, which is cleared. A
-    /// file with its key and no mark may be the only copy of a workspace
-    /// the list has lost, and stays.
-    async fn clear_for_restore(&self, id: Uuid) -> Result<bool, LocalError> {
+    /// What the device has of a workspace that is neither listed nor the
+    /// replica. Only [`Leftover::Nothing`] may be cleared: no database, one
+    /// without a table, one without the key anybody could read it with, or
+    /// one a mark says was never listed. Anything else may be the only copy
+    /// of a workspace the list has lost.
+    async fn leftover(&self, id: Uuid) -> Result<Leftover, LocalError> {
         let storage = |error: String| LocalError::Storage(error);
         let marked = self
             .starting
             .holds(id)
             .map_err(|error| storage(error.to_string()))?;
-        if !marked && !no_database(&self.local_files.path_for(id)) {
-            let key = self.services.local_keys.existing(id).await;
-            if key.map_err(|error| storage(error.to_string()))?.is_some() {
-                return Ok(false);
-            }
+        if marked || self.local_files.holds_nothing(id) {
+            return Ok(Leftover::Nothing);
         }
-        self.local_files
-            .wipe(id)
-            .await
-            .map_err(|error| storage(error.to_string()))?;
-        Ok(true)
+        let key = self.services.local_keys.existing(id).await;
+        if key.map_err(|error| storage(error.to_string()))?.is_none() {
+            return Ok(Leftover::Nothing);
+        }
+        match self.local_files.holds_tables(id).await {
+            Ok(false) => Ok(Leftover::Nothing),
+            Ok(true) => Ok(Leftover::Workspace),
+            Err(error @ SqliteStoreError::Suspended) => Err(storage(error.to_string())),
+            Err(_) => Ok(Leftover::Unreadable),
+        }
     }
 
     /// Finishes the wipes the app ended in the middle of, before anything
-    /// opens the workspace again, empty. Answers whether the stored session
-    /// was one of theirs.
-    async fn finish_wiping(&self, session: Option<Uuid>) -> bool {
+    /// opens the workspace again. Answers whether the stored session was
+    /// one of theirs.
+    async fn finish_wiping(&self, session: Option<&StoredSession>) -> bool {
         let mut signed_out = false;
         for id in self.wiping.all() {
             let files = device_databases(&self.directory, self.services.keys.clone());
-            let theirs = session == Some(id);
-            self.delete_replica(&files, id, theirs).await;
-            signed_out |= theirs;
-        }
-        if signed_out {
-            self.signed_out(Some(FINISHED.to_owned()));
+            let theirs = session.filter(|stored| stored.profile.workspace.id == id);
+            let deleted = self.delete_replica(&files, id, theirs.is_some()).await;
+            if let Some(stored) = theirs {
+                // Nobody knows any more whether the server heard of it.
+                let copy = if deleted { COPY_DELETED } else { COPY_KEPT };
+                let shared = stored.energy.on || stored.energy.deletion_pending;
+                self.signed_out(Some(format!(
+                    "This device was signed out. {copy}. The server may not know, so revoke the device in Settings → Devices on the web if it is still listed there.{}",
+                    if shared { DAYS_STAY } else { "" }
+                )));
+                signed_out = true;
+            }
         }
         signed_out
     }
 
+    /// Marks the replica `id` as being deleted. Without the mark (the
+    /// storage is full, say) the caller deletes the session first.
+    fn mark_wiping(&self, id: Uuid) -> bool {
+        match self.wiping.begin(id) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(%error, "a wipe could not be marked as begun");
+                false
+            }
+        }
+    }
+
+    async fn delete_session(&self) -> bool {
+        match self.services.vault.delete().await {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::error!(%error, "the stored session could not be deleted");
+                false
+            }
+        }
+    }
+
+    /// The first thing a sign-out or a wipe does with the workspace it took
+    /// from `active`: what follows waits for work under way and for the
+    /// server, and the app may end meanwhile. From here on the next launch
+    /// finishes it, or finds no session to open the workspace with.
+    async fn begin_forgetting(&self, active: &Active) {
+        if !self.mark_wiping(active.workspace) {
+            let _stored = active.sink.stored.lock().await;
+            active.sink.closed.store(true, Ordering::SeqCst);
+            self.delete_session().await;
+        }
+    }
+
     /// Deletes a server workspace's files and key, and the stored session if
     /// it is the workspace's. Marked until all of it is gone, so the next
-    /// launch goes on with whatever is left.
-    async fn delete_replica(&self, files: &SqliteTenantDatabases, id: Uuid, session: bool) {
-        if let Err(error) = self.wiping.begin(id) {
-            tracing::warn!(%error, "a wipe could not be marked as begun");
+    /// launch goes on with whatever is left; where it cannot be marked, the
+    /// session goes first, so that launch opens nothing. Answers whether the
+    /// files are gone.
+    async fn delete_replica(&self, files: &SqliteTenantDatabases, id: Uuid, session: bool) -> bool {
+        let marked = self.mark_wiping(id);
+        let mut forgotten = !session;
+        if !marked && !forgotten {
+            forgotten = self.delete_session().await;
         }
         let wiped = files.wipe(id).await.is_ok();
         if !wiped {
             tracing::error!("the workspace files could not be deleted");
         }
-        let mut forgotten = true;
-        if session {
-            if let Err(error) = self.services.vault.delete().await {
-                tracing::error!(%error, "the stored session could not be deleted");
-                forgotten = false;
-            }
+        if !forgotten {
+            forgotten = self.delete_session().await;
         }
         if wiped && forgotten {
             if let Err(error) = self.wiping.end(id) {
                 tracing::warn!(%error, "a finished wipe is still marked");
             }
+        } else if !marked {
+            // The files that did go may have made room for it.
+            self.mark_wiping(id);
         }
+        wiped
+    }
+
+    /// Clears what is left of the workspace `id` before a sign-in to it is
+    /// stored: signing in starts from an empty replica (ADR 0029 §4). An
+    /// unfinished wipe is finished here, with the session it was for, so its
+    /// mark never meets the new one.
+    async fn clear_for_sign_in(
+        &self,
+        files: &SqliteTenantDatabases,
+        id: Uuid,
+    ) -> Result<(), String> {
+        files.wipe(id).await.map_err(|error| error.to_string())?;
+        if self.wiping.holds(id).map_err(|error| error.to_string())? {
+            let vault = &self.services.vault;
+            vault.delete().await.map_err(|error| error.to_string())?;
+            self.wiping.end(id).map_err(|error| error.to_string())?;
+        }
+        Ok(())
     }
 
     /// Starts signing in to the workspace at `address` in the system
@@ -2034,21 +2120,21 @@ impl Controller {
             activity: ActivitySettings::default(),
             reminders: ReminderSettings::default(),
         };
+        // Before the sign-in is stored: ended in between, the app must not
+        // open the workspace over an older replica, or take the new session
+        // for that of an unfinished wipe.
+        let files = device_databases(&self.directory, self.services.keys.clone());
+        let id = stored.profile.workspace.id;
+        if let Err(error) = self.clear_for_sign_in(&files, id).await {
+            tracing::error!(%error, "an older replica could not be cleared");
+            let _ = client.sign_out(&tokens.access_token, workspace).await;
+            return Err("The device's storage is unavailable.".to_owned());
+        }
         if let Err(error) = self.services.vault.save(&stored).await {
             // A device the app cannot keep a token for is signed out again.
             let _ = client.sign_out(&tokens.access_token, workspace).await;
             return Err(format!("The sign-in could not be saved: {error}."));
         }
-        // Signing in starts from an empty replica (ADR 0029 §4).
-        let files = device_databases(&self.directory, self.services.keys.clone());
-        files
-            .wipe(workspace)
-            .await
-            .map_err(|_| "The device's storage is unavailable.".to_owned())?;
-        // An earlier wipe that could not finish has now.
-        self.wiping
-            .end(workspace)
-            .map_err(|_| "The device's storage is unavailable.".to_owned())?;
         self.activate(stored, files, Some(tokens)).await
     }
 
@@ -2234,7 +2320,7 @@ impl Controller {
                         if let Err(AuthError::WipeRequired | AuthError::InvalidGrant(_)) =
                             session.refresh().await
                         {
-                            self.wipe(generation, WIPED).await;
+                            self.wipe(generation).await;
                             return;
                         }
                     }
@@ -2272,13 +2358,13 @@ impl Controller {
                 // Stopped, or held: the loop's top tells which.
                 Ok(()) => continue,
                 Err(SyncError::WipeRequired) => {
-                    self.wipe(generation, WIPED).await;
+                    self.wipe(generation).await;
                     return;
                 }
                 Err(SyncError::Unauthorized) => match session.refresh().await {
                     Ok(_) => continue,
                     Err(AuthError::WipeRequired | AuthError::InvalidGrant(_)) => {
-                        self.wipe(generation, WIPED).await;
+                        self.wipe(generation).await;
                         return;
                     }
                     Err(error) => error.to_string(),
@@ -2513,7 +2599,7 @@ impl Controller {
         match result {
             Ok(()) => Ok(()),
             Err(AuthError::WipeRequired | AuthError::InvalidGrant(_)) => {
-                self.wipe(generation, WIPED).await;
+                self.wipe(generation).await;
                 Ok(())
             }
             Err(error) => Err(message(&error)),
@@ -2726,7 +2812,7 @@ impl Controller {
             EnergyOutcome::Refused(code) => (Some(code), false),
             EnergyOutcome::Failed(code) => (Some(code), true),
             EnergyOutcome::Wipe => {
-                self.wipe(generation, WIPED).await;
+                self.wipe(generation).await;
                 return;
             }
         };
@@ -2913,14 +2999,14 @@ impl Controller {
             }
             Err(SyncError::OutOfTime) => Ok(WakeOutcome::OutOfTime),
             Err(SyncError::WipeRequired) => {
-                self.wipe(generation, WIPED).await;
+                self.wipe(generation).await;
                 Ok(WakeOutcome::Wiped)
             }
             Err(SyncError::Unauthorized) => match session.refresh().await {
                 // The next wake or the foreground loop syncs with the new token.
                 Ok(_) => Ok(WakeOutcome::OutOfTime),
                 Err(AuthError::WipeRequired | AuthError::InvalidGrant(_)) => {
-                    self.wipe(generation, WIPED).await;
+                    self.wipe(generation).await;
                     Ok(WakeOutcome::Wiped)
                 }
                 Err(error) => Err(message(&error)),
@@ -2948,7 +3034,7 @@ impl Controller {
         let refresh = tokio::spawn(async move { session.refresh().await });
         match tokio::time::timeout(budget, refresh).await {
             Ok(Ok(Err(AuthError::WipeRequired | AuthError::InvalidGrant(_)))) => {
-                self.wipe(generation, WIPED).await;
+                self.wipe(generation).await;
                 Ok(WakeOutcome::Wiped)
             }
             // Refreshed, offline or out of time: nothing else to do until
@@ -2968,7 +3054,7 @@ impl Controller {
         match session.refresh().await {
             Ok(_) => Ok(()),
             Err(AuthError::WipeRequired | AuthError::InvalidGrant(_)) => {
-                self.wipe(generation, WIPED).await;
+                self.wipe(generation).await;
                 Ok(())
             }
             Err(error) => Err(error.to_string()),
@@ -2977,7 +3063,7 @@ impl Controller {
 
     /// Deletes the replica, its key and the stored session, once, for the
     /// workspace this generation opened.
-    async fn wipe(&self, generation: u64, notice: &'static str) {
+    async fn wipe(&self, generation: u64) {
         let active = {
             let mut active = self.active.lock().await;
             match active.as_ref() {
@@ -2988,6 +3074,7 @@ impl Controller {
         let Some(mut active) = active else {
             return;
         };
+        self.begin_forgetting(&active).await;
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.closing();
         // Nothing is watched from now on (ADR 0041 §13), and nothing is
@@ -3009,13 +3096,15 @@ impl Controller {
         self.local.maps().drained().await;
         self.local.positions().drained().await;
         stop_worker(&mut active).await;
-        self.forget(&active).await;
+        let deleted = self.forget(&active).await;
         // Only now can another sign-in start: nothing of this workspace is
         // left to delete the new one's state.
+        let notice = if deleted { WIPED } else { NOT_WIPED };
         self.signed_out(Some(notice.to_owned()));
     }
 
-    async fn forget(&self, active: &Active) {
+    /// Answers whether the replica's files are gone.
+    async fn forget(&self, active: &Active) -> bool {
         // Held until the stored session is deleted: a save that checked
         // `closed` before it was set finishes first, and none follows.
         let _stored = active.sink.stored.lock().await;
@@ -3027,7 +3116,7 @@ impl Controller {
         // revoked there or they are 90 days old.
         self.energy_reset(false);
         self.delete_replica(&active.files, active.workspace, true)
-            .await;
+            .await
     }
 
     /// Signs the device out: asks the server to delete the battery days
@@ -3050,6 +3139,7 @@ impl Controller {
             }
             return;
         };
+        self.begin_forgetting(&active).await;
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.closing();
         // Nothing is watched from now on (ADR 0041 §13), and nothing is
@@ -3095,13 +3185,15 @@ impl Controller {
         .ok()
         .flatten()
         .is_some();
-        self.forget(&active).await;
+        let deleted = self.forget(&active).await;
+        let copy = if deleted { COPY_DELETED } else { COPY_KEPT };
         self.signed_out(Some(if reached {
-            "Signed out. This device's copy of the workspace was deleted.".into()
-        } else if energy_deleted {
-            "Signed out. This device's copy of the workspace was deleted; the server could not be reached, so revoke the device in Settings → Devices on the web.".into()
+            format!("Signed out. {copy}.")
         } else {
-            "Signed out. This device's copy of the workspace was deleted; the server could not be reached, so revoke the device in Settings → Devices on the web. The battery days it shared stay with the workspace until then, for at most 90 days.".into()
+            format!(
+                "Signed out. {copy}; the server could not be reached, so revoke the device in Settings → Devices on the web.{}",
+                if energy_deleted { "" } else { DAYS_STAY }
+            )
         }));
     }
 
@@ -4646,9 +4738,23 @@ impl Controller {
         if replica == Some(id) || workspaces.iter().any(|local| local.id == id) {
             return Err(LocalError::AlreadyHere);
         }
-        // What a restore left that the app ended in the middle of.
-        if !self.clear_for_restore(id).await? {
-            return Err(LocalError::AlreadyHere);
+        match self.leftover(id).await? {
+            // What a restore left that the app ended in the middle of.
+            Leftover::Nothing => files
+                .wipe(id)
+                .await
+                .map_err(|error| LocalError::Storage(error.to_string()))?,
+            // The member decides about it: it opens and is deleted like any
+            // other once it is listed. The backup says what it is called and
+            // whose it is; both have the same id, so the same owner.
+            Leftover::Workspace => {
+                let held = self.services.backup_keys.get(id).await.ok().flatten();
+                workspace.last_backup_earlier_key = held.is_some_and(|held| held.key.id != key_id);
+                workspaces.push(workspace);
+                self.save_local_list(&workspaces).await?;
+                return Err(LocalError::Found);
+            }
+            Leftover::Unreadable => return Err(LocalError::FilesUnreadable),
         }
         // The key first, as when a workspace is created; the restored file
         // is encrypted with it, never with the backup's.
@@ -4738,6 +4844,10 @@ struct BackupManifest {
     made_at: DateTime<Utc>,
     workspace: LocalWorkspace,
 }
+
+/// Where the marks of unfinished wipes are, below the replica's directory.
+/// The shell lets it be written to while the phone is locked.
+pub const WIPING_DIRECTORY: &str = "wiping";
 
 /// The local workspaces' directory, inside the controller's.
 const LOCAL_DIRECTORY: &str = "local";
@@ -5286,7 +5396,7 @@ mod tests {
     async fn no_change_log_read_reopens_a_workspace_after_a_wipe() {
         no_read_outlives(async |controller| {
             let generation = controller.generation.load(Ordering::SeqCst);
-            controller.wipe(generation, WIPED).await;
+            controller.wipe(generation).await;
         })
         .await;
     }
