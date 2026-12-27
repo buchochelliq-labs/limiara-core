@@ -8,7 +8,8 @@
 
 use axum::routing::post;
 use platform_device::activity::{
-    ActivityHandle, ActivityService, ActivitySettings, ActivitySettingsError, Showing,
+    ActivityHandle, ActivityService, ActivitySettings, ActivitySettingsError, Arriving,
+    Destination, Showing, Way, MAX_TRAVEL,
 };
 use platform_device::app::{
     AppSettings, Browser, Controller, DeviceProfile, LoopbackRedirects, MemoryLocalKeys,
@@ -17,6 +18,7 @@ use platform_device::app::{
 };
 use platform_device::capabilities::PluginDeclaration;
 use platform_device::{device_databases, MemoryKeys};
+use platform_objects::record_places::AddressPath;
 use platform_objects::store::sqlite::SqliteObjectStore;
 use platform_objects::{
     MutationContext, ObjectCaller, ObjectService, ObjectStore, OBJECTS_MANAGE_PERMISSION,
@@ -312,6 +314,7 @@ async fn a_workspace_on_the_phone_only_shows_the_visit_in_progress_from_start_to
         Showing {
             label: "Visit in progress".into(),
             since: seconds(&started["platform.fieldservice:started_at"]),
+            arrival: None,
             // A workspace on the phone only has no lease: never stale.
             stale_at: None,
             token: first.token.clone(),
@@ -478,6 +481,261 @@ async fn a_workspace_on_the_phone_only_shows_the_visit_in_progress_from_start_to
     controller.shut_down().await;
 }
 
+const ARRIVE: &str = "Arrive about {time}";
+
+fn way(visit: &Value) -> Way {
+    Way {
+        object: VISIT.into(),
+        record: visit["id"].as_str().expect("id").into(),
+        address: "platform.fieldservice:address".into(),
+    }
+}
+
+/// The address of `visit` as it is there, for what a map read of it.
+fn address_of(visit: &Value) -> Destination {
+    let field = "platform.fieldservice:address";
+    Destination(AddressPath::own(field), visit[field].clone())
+}
+
+/// The member asked for the route to `visit`, which takes `seconds`.
+async fn asked(activity: &ActivityService, visit: &Value, seconds: u32) -> Option<i64> {
+    let held = activity.arrives(way(visit), address_of(visit), seconds, || true);
+    held.await.map(|arrival| arrival.arrives_at)
+}
+
+async fn route_to(activity: &ActivityService, visit: &Value, seconds: u32) -> i64 {
+    asked(activity, visit, seconds).await.expect("held")
+}
+
+/// About when the member arrives is one time, held in one place, for as long
+/// as it is true.
+#[tokio::test]
+async fn about_when_the_member_arrives_is_shown_until_it_is_not_true() {
+    let phone = Phone::new();
+    let controller = phone.launch();
+    controller.resume().await;
+    let _handle = lock_screen(&controller);
+    let local = controller
+        .create_local_with("Tuga", "Ada", &[PLUGIN.to_owned()])
+        .await
+        .expect("created");
+    let activity = controller.local_services().activity().clone();
+    let shows = || activity.showing().flatten().expect("shown");
+    let boiler = visit_now(&controller, local.id, "Boiler", json!({})).await;
+    let id = boiler["id"].as_str().expect("id");
+    tap(&controller, local.id, &boiler, "on_my_way").await;
+
+    // Known to the card with the lock screen off, and to both once it is on.
+    let first = route_to(&activity, &boiler, 900).await;
+    assert_eq!(activity.showing(), Some(None));
+    assert_eq!(
+        activity.arrival(id).await.map(|a| a.arrives_at),
+        Some(first)
+    );
+    turn(&controller, true).await;
+    activity.refresh().await;
+    let shown = shows();
+    let arriving = |at| Arriving {
+        text: ARRIVE.into(),
+        at,
+    };
+    assert_eq!(shown.arrival, Some(arriving(first)));
+    assert_eq!(shown.stale_at, Some(first), "iOS takes it away by itself");
+    assert_eq!(shown.label, "On the way");
+    let status = activity.status(None);
+    assert!(status.activities[0].earlier.as_ref().expect("way").arrival);
+
+    // The route asked for again: the same activity, another time.
+    let second = route_to(&activity, &boiler, 1_800).await;
+    assert_eq!(shows().arrival, Some(arriving(second)));
+    assert_eq!(shows().token, shown.token);
+    controller
+        .set_activity(None, Some("pt".into()))
+        .await
+        .expect("language");
+    activity.refresh().await;
+    let words = shows().arrival.expect("still known").text;
+    assert_eq!(words, "Chegada cerca das {time}");
+
+    // It passes: nothing claims it, and the way goes on.
+    route_to(&activity, &boiler, 1).await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while shows().arrival.is_some() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("taken away with nothing else happening");
+    assert_eq!((shows().since, shows().stale_at), (shown.since, None));
+    assert_eq!(activity.arrival(id).await, None);
+
+    // Another address: the route led somewhere else.
+    route_to(&activity, &boiler, 900).await;
+    let path = format!("{}/{id}", visits(local.id));
+    let (_, current) = call(&controller, "GET", &path, None).await;
+    let address = json!({"line1": "Rua Garrett 45", "locality": "Lisboa", "country": "PT"});
+    let moved = json!({"expected_version": current["version"],
+        "platform.fieldservice:address": address});
+    let (status, moved) = call(&controller, "PATCH", &path, Some(moved)).await;
+    assert_eq!(status, 200, "{moved}");
+    assert_eq!(activity.arrival(id).await, None);
+    assert_eq!(shows().arrival, None);
+
+    // Nor is one held that was worked out for the address of before.
+    assert_eq!(asked(&activity, &boiler, 900).await, None);
+    assert_eq!(shows().arrival, None);
+    let boiler = moved;
+
+    // The yes taken back, before or after it is held.
+    route_to(&activity, &boiler, 900).await;
+    activity.forget_arrivals().await;
+    assert_eq!(shows().arrival, None);
+
+    let late = activity.arrives(way(&boiler), address_of(&boiler), 900, || false);
+    assert_eq!(late.await, None);
+    assert_eq!(activity.arrival(id).await, None);
+
+    // Longer than a time of the clock can say: neither held nor shown, and
+    // what was known before is not either.
+    assert_eq!(MAX_TRAVEL, 12 * 60 * 60);
+    route_to(&activity, &boiler, MAX_TRAVEL).await;
+    assert!(shows().arrival.is_some());
+    assert_eq!(asked(&activity, &boiler, MAX_TRAVEL + 60).await, None);
+    assert_eq!(activity.arrival(id).await, None);
+    assert_eq!(shows().arrival, None);
+
+    // Not going, then off again: the time was of the way before.
+    route_to(&activity, &boiler, 900).await;
+    move_to(&controller, local.id, &boiler, "scheduled").await;
+    assert_eq!(activity.arrival(id).await, None);
+    tap(&controller, local.id, &boiler, "on_my_way").await;
+    activity.refresh().await;
+    assert_eq!(shows().arrival, None);
+
+    // Start: the work, with no arrival, and none left behind.
+    route_to(&activity, &boiler, 900).await;
+    tap(&controller, local.id, &boiler, "start").await;
+    activity.refresh().await;
+    assert_eq!(
+        (shows().label.as_str(), shows().arrival),
+        ("Visita em curso", None)
+    );
+    assert_eq!(activity.arrival(id).await, None);
+    controller.shut_down().await;
+}
+
+/// An answer can come long after the member asked: what they did meanwhile
+/// decides, and it never becomes the time of a later way.
+#[tokio::test]
+async fn an_answer_that_comes_late_is_not_the_time_of_another_way() {
+    let phone = Phone::new();
+    let controller = phone.launch();
+    controller.resume().await;
+    let _handle = lock_screen(&controller);
+    let local = controller
+        .create_local_with("Tuga", "Ada", &[PLUGIN.to_owned()])
+        .await
+        .expect("created");
+    turn(&controller, true).await;
+    let activity = controller.local_services().activity().clone();
+    let shows = || activity.showing().flatten();
+    let boiler = visit_now(&controller, local.id, "Boiler", json!({})).await;
+    let id = boiler["id"].as_str().expect("id");
+
+    // After Not going: held for the card only, and gone at the next On my way.
+    tap(&controller, local.id, &boiler, "on_my_way").await;
+    move_to(&controller, local.id, &boiler, "scheduled").await;
+    asked(&activity, &boiler, 900).await;
+    assert_eq!(shows(), None);
+    tap(&controller, local.id, &boiler, "on_my_way").await;
+    activity.refresh().await;
+    assert_eq!(shows().expect("on the way").arrival, None);
+    assert_eq!(activity.arrival(id).await, None);
+
+    // A route to one visit while another is shown: its card has the time,
+    // and the lock screen says nothing of it.
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    let radiator = visit_now(&controller, local.id, "Radiator", json!({})).await;
+    tap(&controller, local.id, &radiator, "on_my_way").await;
+    let first = route_to(&activity, &boiler, 900).await;
+    assert_eq!(shows().expect("the radiator").arrival, None);
+    let second = route_to(&activity, &radiator, 1_800).await;
+    let arriving = |shown: Option<Showing>| shown.and_then(|s| s.arrival).map(|a| a.at);
+    assert_eq!(arriving(shows()), Some(second));
+    move_to(&controller, local.id, &radiator, "scheduled").await;
+    activity.refresh().await;
+    assert_eq!(arriving(shows()), Some(first), "the boiler's own");
+
+    // After Start, after Done, and after the workspace closed.
+    tap(&controller, local.id, &boiler, "start").await;
+    assert_eq!(asked(&activity, &boiler, 900).await, None);
+    assert_eq!(arriving(shows()), None);
+    tap(&controller, local.id, &boiler, "done").await;
+    asked(&activity, &boiler, 900).await;
+    assert_eq!(shows(), None);
+    controller.close_local().await;
+    assert_eq!(asked(&activity, &boiler, 900).await, None);
+    assert_eq!(activity.arrival(id).await, None);
+    controller.shut_down().await;
+}
+
+/// iOS is given one moment to draw anew: with the lease running out within
+/// an activity's life, that moment is the lease's and no arrival is shown.
+/// Once it has run out, none is held.
+#[tokio::test]
+async fn a_lease_keeps_its_place_before_an_arrival_and_takes_it_when_it_runs_out() {
+    let phone = Phone::new();
+    let replica = replica(&phone, "http://127.0.0.1:1".into()).await;
+    let controller = phone.launch();
+    let mut handle = lock_screen(&controller);
+    controller.resume().await;
+    shown(&mut handle).await;
+    let activity = controller.local_services().activity().clone();
+    // The hour's lease has just begun.
+    let (engine, files) = replica.engine(&phone, replica.member());
+    let engine = engine.with_replica();
+    let contact = |hours| {
+        let at = chrono::Utc::now() - chrono::Duration::hours(hours);
+        engine.record_contact_at(at)
+    };
+    contact(0).await.expect("contact");
+    let path = format!(
+        "{}/{}",
+        visits(replica.session.profile.workspace.id),
+        replica.visit
+    );
+    let (_, current) = call(&controller, "GET", &path, None).await;
+    let change = json!({
+        "expected_version": current["version"],
+        "platform.fieldservice:status": "on_the_way",
+        "platform.fieldservice:set_off_at": chrono::Utc::now().to_rfc3339(),
+        "platform.fieldservice:address": {"line1": "Rua Garrett 45", "country": "PT"},
+    });
+    let (status, changed) = call(&controller, "PATCH", &path, Some(change)).await;
+    assert_eq!(status, 200, "{changed}");
+    let at = route_to(&activity, &changed, 900).await;
+    assert_eq!(
+        activity.arrival(&replica.visit).await.map(|a| a.arrives_at),
+        Some(at),
+        "the card still has it"
+    );
+    let shown = activity.showing().flatten().expect("shown");
+    assert_eq!((shown.label.as_str(), shown.arrival), ("On the way", None));
+    assert!(shown.stale_at.expect("the lease") > at);
+    // Once the lease has run out, the locked workspace answers no arrival,
+    // holds no new one, and has none left when it opens again.
+    contact(2).await.expect("contact two hours ago");
+    assert_eq!(activity.arrival(&replica.visit).await, None, "locked");
+    assert_eq!(asked(&activity, &changed, 900).await, None, "locked");
+    contact(0).await.expect("contact again");
+    assert_eq!(activity.arrival(&replica.visit).await, None, "forgotten");
+    route_to(&activity, &changed, 900).await;
+    files.close_all().await;
+    controller.sign_out().await;
+    assert_eq!(activity.arrival(&replica.visit).await, None);
+    controller.shut_down().await;
+}
+
 /// An ordinary edit of the visit's status, as from its path.
 async fn move_to(controller: &Controller, workspace: Uuid, visit: &Value, status: &str) -> Value {
     let path = format!(
@@ -549,6 +807,7 @@ async fn a_visit_on_the_way_is_shown_and_becomes_the_visit_in_progress() {
         Showing {
             label: "On the way".into(),
             since: seconds(&set_off[SET_OFF]),
+            arrival: None,
             stale_at: None,
             token: way.token.clone(),
         }
@@ -825,6 +1084,7 @@ async fn replica(phone: &Phone, server: String) -> Replica {
         arrival: Default::default(),
         activity: ActivitySettings::default().turned(ACTIVITY, true),
         reminders: Default::default(),
+        ways_from_here: false,
     };
     phone.vault.save(&session).await.expect("saved");
     Replica {
@@ -932,6 +1192,7 @@ async fn a_locked_lease_ends_the_activity() {
         Some(Some(Showing {
             label: "Visit in progress".into(),
             since: replica.started,
+            arrival: None,
             stale_at: Some((contact + chrono::Duration::hours(1)).timestamp()),
             token: first.token.clone(),
         }))

@@ -57,6 +57,28 @@ fn unhex(text: &str) -> Option<[u8; 32]> {
     Some(bytes)
 }
 
+/// Held while an entry that is made only once is looked for and made, or
+/// destroyed: the platforms have no call that makes an entry only where
+/// there is none. One for each entry, for the whole process. The work itself
+/// holds it, so a caller that goes away does not let go of it half way.
+fn turn_of(service: &str, user: &str) -> Arc<tokio::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock, PoisonError};
+    type Turns = Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>;
+    static TURNS: OnceLock<Turns> = OnceLock::new();
+    TURNS
+        .get_or_init(Turns::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(format!("{service}/{user}"))
+        .or_default()
+        .clone()
+}
+
+/// How long destroying an entry waits for its turn. A wipe must go on while
+/// the keychain is stuck; whoever is given a key after it destroys that key.
+const TURN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// The platform keychain under one service name.
 #[derive(Debug, Clone)]
 pub struct Keychain {
@@ -172,9 +194,30 @@ impl Keychain {
     }
 
     async fn delete(&self, user: String) -> Result<(), String> {
-        self.call(user, |entry| entry.delete_credential())
-            .await
-            .map(|_| ())
+        let turn = turn_of(&self.service, &user).lock_owned();
+        let turn = tokio::time::timeout(TURN_WAIT, turn).await;
+        self.call(user, move |entry| {
+            let _turn = turn;
+            entry.delete_credential()
+        })
+        .await
+        .map(|_| ())
+    }
+
+    /// The secret filed under `user`, or `fresh`, stored there now, if there
+    /// was none; and whether it was.
+    async fn read_or_make(&self, user: String, fresh: String) -> Result<(String, bool), String> {
+        let turn = turn_of(&self.service, &user).lock_owned().await;
+        self.call(user, move |entry| {
+            let _turn = turn;
+            match entry.get_password() {
+                Ok(secret) => Ok((secret, false)),
+                Err(keyring::Error::NoEntry) => entry.set_password(&fresh).map(|()| (fresh, true)),
+                Err(error) => Err(error),
+            }
+        })
+        .await?
+        .ok_or_else(|| "the keychain did not keep the entry".to_owned())
     }
 }
 
@@ -213,7 +256,27 @@ impl Keychain {
     }
 
     async fn delete(&self, user: String) -> Result<(), String> {
-        self.call(user, |store, name| store.delete(&name)).await
+        let turn = turn_of(&self.service, &user).lock_owned();
+        let turn = tokio::time::timeout(TURN_WAIT, turn).await;
+        self.call(user, move |store, name| {
+            let _turn = turn;
+            store.delete(&name)
+        })
+        .await
+    }
+
+    /// The secret filed under `user`, or `fresh`, stored there now, if there
+    /// was none; and whether it was.
+    async fn read_or_make(&self, user: String, fresh: String) -> Result<(String, bool), String> {
+        let turn = turn_of(&self.service, &user).lock_owned().await;
+        self.call(user, move |store, name| {
+            let _turn = turn;
+            match store.get(&name)? {
+                Some(secret) => Ok((secret, false)),
+                None => store.set(&name, &fresh).map(|()| (fresh, true)),
+            }
+        })
+        .await
     }
 
     /// Writes [`PROBE_VALUE`] under `probe`, reads it back and checks it.
@@ -289,20 +352,11 @@ pub struct LocalKeys(pub Keychain);
 #[async_trait]
 impl LocalKeyStore for LocalKeys {
     async fn create(&self, workspace: Uuid) -> Result<(), KeyError> {
-        let user = local_key_entry(workspace);
-        if self
-            .0
-            .read(user.clone())
-            .await
-            .map_err(|_| KeyError::Unavailable)?
-            .is_some()
-        {
-            return Err(KeyError::Unavailable);
+        let fresh = hex(DatabaseKey::generate().as_bytes());
+        match self.0.read_or_make(local_key_entry(workspace), fresh).await {
+            Ok((_, true)) => Ok(()),
+            _ => Err(KeyError::Unavailable),
         }
-        self.0
-            .write(user, hex(DatabaseKey::generate().as_bytes()))
-            .await
-            .map_err(|_| KeyError::Unavailable)
     }
 
     async fn existing(&self, workspace: Uuid) -> Result<Option<DatabaseKey>, KeyError> {
@@ -566,20 +620,14 @@ impl SharedBackupKeys for ICloudKeychain {
 impl Keychain {
     /// The key filed under `user`, made and stored the first time.
     async fn key_named(&self, user: String) -> Result<DatabaseKey, KeyError> {
-        if let Some(text) = self
-            .read(user.clone())
-            .await
-            .map_err(|_| KeyError::Unavailable)?
-        {
-            return unhex(&text)
-                .map(DatabaseKey::from_bytes)
-                .ok_or(KeyError::Unavailable);
-        }
-        let key = DatabaseKey::generate();
-        self.write(user, hex(key.as_bytes()))
+        let fresh = hex(DatabaseKey::generate().as_bytes());
+        let (text, _) = self
+            .read_or_make(user, fresh)
             .await
             .map_err(|_| KeyError::Unavailable)?;
-        Ok(key)
+        unhex(&text)
+            .map(DatabaseKey::from_bytes)
+            .ok_or(KeyError::Unavailable)
     }
 }
 

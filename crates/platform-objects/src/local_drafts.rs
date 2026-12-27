@@ -212,8 +212,9 @@ impl ObjectService {
         self.drafts_open(tx.as_mut()).await?;
         let mut drafts = tx.local_drafts(self.caller().user_id()).await?;
         let lost = self.draft_objects_lost(tx.as_mut(), &drafts).await?;
-        tx.commit().await?;
         drafts.retain(|draft| !lost.contains(&draft.object));
+        self.relabel_drafts(tx.as_mut(), &mut drafts).await?;
+        tx.commit().await?;
         Ok(drafts)
     }
 
@@ -222,14 +223,73 @@ impl ObjectService {
     pub async fn local_draft(&self, id: Uuid) -> Result<LocalDraft, ObjectError> {
         let mut tx = self.begin().await?;
         self.drafts_open(tx.as_mut()).await?;
-        let draft = tx.local_draft(self.caller().user_id(), id).await?;
+        let mut draft = tx.local_draft(self.caller().user_id(), id).await?;
         let lost = self
             .draft_objects_lost(tx.as_mut(), draft.as_slice())
             .await?;
+        draft = draft.filter(|draft| !lost.contains(&draft.object));
+        self.relabel_drafts(tx.as_mut(), draft.as_mut_slice())
+            .await?;
         tx.commit().await?;
-        draft
-            .filter(|draft| !lost.contains(&draft.object))
-            .ok_or(ObjectError::NotFound)
+        draft.ok_or(ObjectError::NotFound)
+    }
+
+    /// Gives the labels a draft was kept with in the language this engine
+    /// speaks (ADR 0042 §4): it was written in the language of its time, or
+    /// by a sync in none. A label is replaced only where the draft holds
+    /// one and the member reads its definition now; the rest stay as kept.
+    async fn relabel_drafts(
+        &self,
+        tx: &mut dyn ObjectTx,
+        drafts: &mut [LocalDraft],
+    ) -> Result<(), ObjectError> {
+        if self.language().is_none() {
+            return Ok(());
+        }
+        let access = self.access(tx).await?;
+        let security = crate::field_security::FieldSecurity::for_caller(self.caller());
+        let mut objects: BTreeMap<String, Option<ObjectDefinition>> = BTreeMap::new();
+        for draft in drafts {
+            if !objects.contains_key(&draft.object) {
+                let object = tx
+                    .object_by_api_name(&draft.object)
+                    .await?
+                    .filter(|object| object.is_active() && access.for_object(object.id).read);
+                objects.insert(draft.object.clone(), object);
+            }
+            let Some(Some(object)) = objects.get(&draft.object) else {
+                continue;
+            };
+            if let Some(label @ Value::String(_)) = draft.document.get_mut("objectLabel") {
+                *label = json!(object.label);
+            }
+            let Some(kept) = draft
+                .document
+                .pointer_mut("/kept/values")
+                .and_then(Value::as_object_mut)
+            else {
+                continue;
+            };
+            for (name, value) in kept {
+                let Some(field) = object
+                    .field(name)
+                    .filter(|field| field.is_active() && security.field(field).read)
+                else {
+                    continue;
+                };
+                if let Some(label @ Value::String(_)) = value.get_mut("label") {
+                    *label = json!(field.label);
+                }
+                if let Some(options) = value.get_mut("options").and_then(Value::as_object_mut) {
+                    for (chosen, label) in options {
+                        if let Some(option) = field.options.iter().find(|o| o.value == *chosen) {
+                            *label = json!(option.label);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The objects among these drafts' that a replica retired because the

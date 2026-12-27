@@ -81,7 +81,12 @@ pub const DRAFT_SETTINGS_UPDATED_V1: &str = "platform.objects.draft-settings-upd
 /// The workspace settings changed (ADR 0045 E2).
 pub const WORKSPACE_SETTINGS_UPDATED_V1: &str = "platform.objects.workspace-settings-updated.v1";
 
-pub const ENGINE_EVENT_TYPES: [&str; 45] = [
+/// The labels a plugin gives in other languages were installed, replaced or
+/// removed with it (ADR 0042 §4): the plugin and how many per language,
+/// never the texts.
+pub const TRANSLATIONS_UPDATED_V1: &str = "platform.objects.translations-updated.v1";
+
+pub const ENGINE_EVENT_TYPES: [&str; 46] = [
     OBJECT_CREATED_V1,
     OBJECT_UPDATED_V1,
     OBJECT_DELETED_V1,
@@ -127,6 +132,7 @@ pub const ENGINE_EVENT_TYPES: [&str; 45] = [
     ASSISTANT_POLICY_UPDATED_V1,
     DRAFT_SETTINGS_UPDATED_V1,
     WORKSPACE_SETTINGS_UPDATED_V1,
+    TRANSLATIONS_UPDATED_V1,
 ];
 
 /// The standard field an archive change names in the change log.
@@ -251,6 +257,9 @@ pub enum Change<'a> {
     DraftSettingsUpdated(&'a crate::DraftSettings, &'a crate::DraftSettings),
     /// The settings before and after.
     WorkspaceSettingsUpdated(&'a crate::WorkspaceSettings, &'a crate::WorkspaceSettings),
+    /// A plugin's labels in other languages: the plugin, and how many it
+    /// now gives in each.
+    TranslationsReplaced(&'a str, &'a std::collections::BTreeMap<&'a str, usize>),
 }
 
 impl Change<'_> {
@@ -590,6 +599,12 @@ impl Change<'_> {
                     "version": settings.version,
                 }),
             ),
+            Self::TranslationsReplaced(plugin, languages) => (
+                TRANSLATIONS_UPDATED_V1,
+                "objects.translations.updated",
+                format!("plugin:{plugin}"),
+                json!({"plugin": plugin, "source": "plugin", "languages": languages}),
+            ),
             Self::DraftSettingsUpdated(previous, settings) => (
                 DRAFT_SETTINGS_UPDATED_V1,
                 "objects.draft_settings.updated",
@@ -652,6 +667,7 @@ impl Change<'_> {
                 | Self::AssistantPolicyUpdated(..)
                 | Self::DraftSettingsUpdated(..)
                 | Self::WorkspaceSettingsUpdated(..)
+                | Self::TranslationsReplaced(..)
         )
     }
 

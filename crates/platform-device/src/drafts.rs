@@ -18,11 +18,12 @@
 //! reaches them.
 
 use crate::{problem, DeviceHost};
-use axum::extract::{Path, State};
+use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use platform_objects::{LocalDraft, LocalDraftNotices, ObjectError, PutLocalDraft};
+use platform_objects_http::Caller;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -116,11 +117,14 @@ async fn open(host: &DeviceHost) -> Result<(), Response> {
     Ok(())
 }
 
-pub(crate) async fn list(State(host): State<DeviceHost>) -> Response {
+pub(crate) async fn list(
+    State(host): State<DeviceHost>,
+    Extension(caller): Extension<Caller>,
+) -> Response {
     if let Err(response) = open(&host).await {
         return response;
     }
-    match host.engine().local_drafts().await {
+    match host.speaking(&caller).local_drafts().await {
         Ok(drafts) => Json(json!({
             "data": drafts.iter().map(draft_json).collect::<Vec<_>>(),
         }))
@@ -141,6 +145,7 @@ pub(crate) async fn clear(State(host): State<DeviceHost>) -> Response {
 
 pub(crate) async fn get_one(
     State(host): State<DeviceHost>,
+    Extension(caller): Extension<Caller>,
     Path((_workspace, id)): Path<(Uuid, String)>,
 ) -> Response {
     // A draft id is a UUID; anything else names no draft.
@@ -150,7 +155,7 @@ pub(crate) async fn get_one(
     if let Err(response) = open(&host).await {
         return response;
     }
-    match host.engine().local_draft(id).await {
+    match host.speaking(&caller).local_draft(id).await {
         Ok(draft) => Json(draft_json(&draft)).into_response(),
         Err(failure) => error(failure),
     }
@@ -158,6 +163,7 @@ pub(crate) async fn get_one(
 
 pub(crate) async fn put(
     State(host): State<DeviceHost>,
+    Extension(caller): Extension<Caller>,
     Path((_workspace, id)): Path<(Uuid, String)>,
     body: Result<Json<PutLocalDraft>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
@@ -182,7 +188,7 @@ pub(crate) async fn put(
     if let Err(response) = open(&host).await {
         return response;
     }
-    match host.engine().put_local_draft(id, input).await {
+    match host.speaking(&caller).put_local_draft(id, input).await {
         Ok(draft) => Json(draft_json(&draft)).into_response(),
         Err(failure) => error(failure),
     }

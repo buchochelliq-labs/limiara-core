@@ -266,10 +266,27 @@ impl ObjectService {
     pub async fn update_report(
         &self,
         id: Uuid,
-        input: UpdateReport,
+        mut input: UpdateReport,
         context: MutationContext,
     ) -> Result<Report, ObjectError> {
-        let mut report = self.get_report(id).await?;
+        // Changed as it is stored, whatever language its form was shown in.
+        let source = self.clone().speaking(None);
+        let mut report = source.get_report(id).await?;
+        if self.language().is_some() {
+            let shown = self.get_report(id).await?;
+            crate::translations::unspoken_some(
+                &mut input.name,
+                Some(&shown.name),
+                Some(&report.name),
+            );
+            if let Some(description) = &mut input.description {
+                crate::translations::unspoken_some(
+                    description,
+                    shown.description.as_ref(),
+                    report.description.as_ref(),
+                );
+            }
+        }
         if !self.can_edit_report(&report) {
             return Err(ObjectError::PermissionDenied);
         }
@@ -307,7 +324,7 @@ impl ObjectService {
         report.version += 1;
         report.updated_at = Utc::now();
         report.updated_by = Some(self.caller().user_id());
-        let mut tx = self.begin().await?;
+        let mut tx = self.begin_source().await?;
         if !tx.update_report(&report, input.expected_version).await? {
             return Err(ObjectError::VersionConflict);
         }
@@ -323,11 +340,11 @@ impl ObjectService {
         expected_version: i64,
         context: MutationContext,
     ) -> Result<Report, ObjectError> {
-        let report = self.get_report(id).await?;
+        let report = self.clone().speaking(None).get_report(id).await?;
         if !self.can_edit_report(&report) {
             return Err(ObjectError::PermissionDenied);
         }
-        let mut tx = self.begin().await?;
+        let mut tx = self.begin_source().await?;
         if !tx.delete_report(id, expected_version).await? {
             return Err(ObjectError::VersionConflict);
         }

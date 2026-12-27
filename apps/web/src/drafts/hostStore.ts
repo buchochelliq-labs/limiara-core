@@ -1,3 +1,4 @@
+import {languageFetch} from '../i18n/request';
 import {serialiseKey, type DraftDocument, type DraftMeta, type DraftNotices, type DraftStore, type NoticeKind, type PutResult, type StoredDraft} from './types';
 import {expiresAt} from './types';
 
@@ -46,7 +47,7 @@ export class HostDraftStore implements DraftStore {
     private readonly member: string,
     private readonly limits: HostDraftLimits,
     private readonly writer: string,
-    private readonly fetcher: typeof fetch = (...args) => fetch(...args),
+    private readonly fetcher: typeof fetch = languageFetch,
   ) {}
 
   private url(rest = '') {

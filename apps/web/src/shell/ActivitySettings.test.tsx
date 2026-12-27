@@ -115,6 +115,11 @@ describe('Settings → Lock screen (ADR 0054 §7)', () => {
     ]);
   });
 
+  it('says that the arrival time is shown too, where it is', async () => {
+    await open(phone({...off, activities: [{...offer, earlier: {label: 'Task picked up', whenValues: ['picked_up'], sinceField: 'example.plugin:picked_up_at', arrival: true}}]}));
+    expect(container.querySelectorAll('li p')[1]?.textContent).toContain('since you set off. Once you have asked for the route, it also shows about when you arrive.');
+  });
+
   it('says why when the phone has Live Activities off for the app, and stays off', async () => {
     const client = phone({...off, system: 'off_in_system'}, async () => { throw new ActivityError('off_in_system'); });
     await open(client);
@@ -223,6 +228,7 @@ describe('the lock screen activity’s client', () => {
     const entry = {id: 'p:a', setting: 'S', label: 'L', enabled: true, object: 'p:o', when_field: 'p:s', when_values: ['x'], since_field: 'p:t'};
     const read = async (earlier: unknown) => (await createActivityClient((async () => json(200, {available: true, system: 'ready', activities: [{...entry, earlier}]})) as unknown as typeof fetch).state()).activities[0]?.earlier;
     expect(await read({label: 'B', when_values: ['w', 7], since_field: 'p:u', record: 'tsk1'})).toEqual({label: 'B', whenValues: ['w'], sinceField: 'p:u'});
+    expect(await read({label: 'B', when_values: ['w'], since_field: 'p:u', arrival: true})).toMatchObject({arrival: true});
     for (const none of [null, undefined, 'B', {label: 'B', when_values: ['w']}]) expect(await read(none)).toBeUndefined();
   });
 

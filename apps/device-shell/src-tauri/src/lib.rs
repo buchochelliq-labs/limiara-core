@@ -24,6 +24,8 @@
 //! - `/api/device/reminders` keeps the member's setting for the notices
 //!   some minutes before their own records, and answers a tap on one, on
 //!   the iPhone app only (`reminders`);
+//! - `/api/device/navigation` opens directions to a place in the member's
+//!   own maps app, on the iPhone app only (`navigation`);
 //! - `/api/device/map` draws records on the phone's own map, in the
 //!   rectangle a page leaves for it, on the iPhone app only (`maps`);
 //! - `/api/device/photos` takes and chooses photos for a record's field, on
@@ -53,12 +55,15 @@ use std::sync::{Arc, RwLock};
 
 pub mod activity;
 pub mod address;
+pub mod address_engines;
 pub mod app;
 pub mod appearance;
 pub mod arrival;
 pub mod backup;
 pub mod contact_add;
 pub mod contact_pick;
+pub mod country_region;
+pub mod device_region;
 pub mod energy;
 pub mod extend;
 pub mod fixture;
@@ -67,6 +72,7 @@ pub mod keychain;
 pub mod local;
 pub mod maps;
 pub mod message_open;
+pub mod navigation;
 #[cfg(any(mobile, test))]
 pub mod phone;
 pub mod photos;
@@ -131,6 +137,8 @@ pub struct Shell {
     /// Opening Messages with a text written, where the device has it
     /// (ADR 0041 §9): only the iPhone app.
     message_open: Arc<message_open::MessageOpens>,
+    /// Directions in the member's own maps app (ADR 0041 §3).
+    navigation: Arc<navigation::Navigation>,
     /// Speech recognised on the phone only (ADR 0051 §2).
     speech: Arc<speech::Listening>,
     /// The arrival prompt, where the device has it (ADR 0041 §13): only
@@ -256,6 +264,7 @@ impl Shell {
             address: Arc::new(address::Lookups::none()),
             contact_pick: Arc::new(contact_pick::ContactPicks::none()),
             message_open: Arc::new(message_open::MessageOpens::none()),
+            navigation: Arc::new(navigation::Navigation::default()),
             contact_add: Arc::new(contact_add::ContactAdds::none()),
             speech: Arc::new(speech::Listening::none()),
             arrival: Arc::new(arrival::Arrivals::none()),
@@ -350,11 +359,12 @@ impl Shell {
     }
 
     /// Where `/api/device/address-lookup` looks addresses up.
-    pub fn with_address(mut self, lookups: address::Lookups) -> Self {
+    /// `platform` is its name in the workspace's address lookup setting.
+    pub fn with_address(mut self, lookups: address::Lookups, platform: &'static str) -> Self {
         self.address = Arc::new(lookups);
         // The map and the arrival prompt look addresses up there too, on a
         // phone with maps of its own (ADR 0046 §4.4).
-        if let Some(positions) = address::Positions::over(&self.address, "ios") {
+        if let Some(positions) = address::Positions::over(&self.address, platform) {
             self.controller
                 .local_services()
                 .positions()
@@ -413,6 +423,12 @@ impl Shell {
     /// Where `/api/device/photos` takes and chooses photos.
     pub fn with_photos(mut self, photos: photos::Photos) -> Self {
         self.photos = Arc::new(photos);
+        self
+    }
+
+    /// Where `/api/device/navigation` opens directions.
+    pub fn with_navigation(mut self, navigation: navigation::Navigation) -> Self {
+        self.navigation = Arc::new(navigation);
         self
     }
 
@@ -550,6 +566,10 @@ impl Shell {
                 self.activity.before_leaving(&self.controller).await;
             }
             let response = self.message_open.respond(&request).await;
+            return secure(no_store(response));
+        }
+        if path == navigation::NAVIGATION_PATH {
+            let response = self.navigation.respond(&request).await;
             return secure(no_store(response));
         }
         if path == contact_add::CONTACT_ADD_PATH {

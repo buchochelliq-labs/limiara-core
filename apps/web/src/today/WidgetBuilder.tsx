@@ -3,6 +3,7 @@ import {Plus, Trash} from '@phosphor-icons/react';
 import {Alert, Button, Select, Skeleton, TextField} from '../components/ui';
 import {useT, type MessageId} from '../i18n';
 import type {ObjectDescription, ObjectSummary} from '../objects/api';
+import {standardFieldName} from './format';
 import {
   builderFields, comparedPeriod, conditionFits, conditionWithOp, MAX_CONDITIONS, MAX_SHOWN_FIELDS, modelFits, newCondition, operatorsFor, PERIODS, readWidget,
   writeCompareQuery, writeQuery, type BuilderField, type Condition, type ConditionOp, type Period, type WidgetKind, type WidgetModel,
@@ -43,11 +44,6 @@ const periodMessages: Record<Period, MessageId> = {
 /** How a count's comparison is named under its number ("2 yesterday"). */
 const compareMessages: Partial<Record<Period, MessageId>> = {
   YESTERDAY: 'today.widget.compare.yesterday', LAST_WEEK: 'today.widget.compare.last_week', LAST_MONTH: 'today.widget.compare.last_month',
-};
-
-const standardMessages: Record<string, MessageId> = {
-  owner: 'today.widget.field.owner', created_by: 'today.widget.field.created_by', updated_by: 'today.widget.field.updated_by',
-  created_at: 'today.widget.field.created_at', updated_at: 'today.widget.field.updated_at',
 };
 
 const failureMessages: Record<WidgetFailure, MessageId> = {
@@ -100,7 +96,7 @@ export function WidgetBuilder({objects, describe, widget, onSave, onCancel}: Wid
   const fields = useMemo(() => (object?.status === 'ready' ? builderFields(object.value) : []), [object]);
   const fieldLabel = (field: BuilderField | undefined, apiName: string) => {
     if (apiName === 'name' && object?.status === 'ready') return object.value.nameLabel;
-    const standard = standardMessages[apiName];
+    const standard = standardFieldName(apiName);
     if (standard) return t(standard);
     return field?.label ?? apiName;
   };

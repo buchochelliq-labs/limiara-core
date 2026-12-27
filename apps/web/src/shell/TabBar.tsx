@@ -38,6 +38,9 @@ export function useTabBar({workspaceId, app, items, navigation, homeLabel}: {wor
   return {areas, layout, save};
 }
 
+/** Whether a name is of several words and longer than a fifth of a phone's width holds: the bar then has room for two lines. */
+const twoLines = (label: string) => label.length > 12 && /\s/.test(label.trim());
+
 /**
  * The phone's bottom tab bar: the bar's areas, then More when some area is
  * left over. Shown on the compact layout only; the menu keeps the workspace,
@@ -50,7 +53,7 @@ export function TabBar({layout, app, navigation, route, search = '', onNavigate}
   // A page of an area in More, or More itself, marks the More tab.
   const moreActive = route === moreRoute || (activeId !== undefined && restIds.has(activeId));
   const open = (event: React.MouseEvent, next: string) => { event.preventDefault(); onNavigate(next); };
-  return <nav className="tab-bar density-fixed" aria-label={t('shell.tabs.label')}>
+  return <nav className="tab-bar density-fixed" data-two-lines={layout.tabs.some(area => twoLines(area.label)) || undefined} aria-label={t('shell.tabs.label')}>
     <ul>
       {layout.tabs.map(area => {
         const active = activeId === area.id;

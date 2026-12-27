@@ -12,8 +12,9 @@ use crate::{offline, problem, DeviceHost, Mode};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::{Extension, Json};
 use platform_objects::{ObjectError, RemovalStatus};
+use platform_objects_http::Caller;
 use serde::Deserialize;
 
 /// More bins than a workspace has objects.
@@ -53,15 +54,19 @@ fn not_here() -> Response {
     )
 }
 
-pub(crate) async fn status(State(host): State<DeviceHost>) -> Response {
+pub(crate) async fn status(
+    State(host): State<DeviceHost>,
+    Extension(caller): Extension<Caller>,
+) -> Response {
     if host.mode() != Mode::Standalone {
         return not_here();
     }
-    answer(host.engine().removal_status().await)
+    answer(host.speaking(&caller).removal_status().await)
 }
 
 pub(crate) async fn told(
     State(host): State<DeviceHost>,
+    Extension(caller): Extension<Caller>,
     body: Result<Json<Told>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     if host.mode() != Mode::Standalone {
@@ -74,7 +79,7 @@ pub(crate) async fn told(
         return invalid();
     }
     answer(
-        host.engine()
+        host.speaking(&caller)
             .removal_told(&told.bins, &told.files, told.dismissed)
             .await,
     )

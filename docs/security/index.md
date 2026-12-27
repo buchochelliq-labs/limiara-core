@@ -82,15 +82,18 @@ member signs out. ([ADR 0036](../adr/0036-record-drafts.md))
 
 | What | When | What is sent |
 | --- | --- | --- |
-| Address suggestions | While you type in the address box, unless the workspace turned it off | What is typed there, and the suggestion you choose |
+| Address suggestions | While you type in the address box, unless the workspace turned it off | What is typed there, and the suggestion you tap. With a house number go the street and town you picked before it. With what is typed goes a region as wide as a country: the one of the workspace's time zone or, while none is chosen, the one picked as Region in the iPhone's Settings. It never comes from the phone's position, time zone, network or SIM. No region for a country outside [the twelve](../admin/settings-and-languages.md#for-the-whole-workspace), or a phone with no Region |
 | Map | While a map is open | The area shown, so Apple can draw it. No names |
-| Directions and Open in Maps | When you choose one, in the app or in a browser | The address, its coordinates, or both |
+| Map positions | Only with it on for the workspace: when a member opens a map of their schedule or uses the arrival question, even with the map closed | The addresses of their visits, today's and later ones. Never a name |
+| Route after On my way | Once for each route you ask for in the iPhone app: only with **Map positions** on for the workspace, and after your own yes | Where the phone is, and the visit's address or its coordinates |
+| Directions and Open in Maps | When you choose one, in the app or in a browser | The address, its coordinates, or both. In the iPhone app, Navigate and Directions send them to Google Maps or Waze instead, if you chose that app |
 | Notifications | On a server with push set up | The workspace's id. Never a name, a record or a count |
 | iCloud Keychain | Only if you turn it on | The backup key, protected by Apple's own encryption |
 | A backup in iCloud Drive | Only if you choose that folder | The encrypted file |
 
 Apple does not get these from the app: speech, which becomes text on the phone,
-your position, and reminders.
+and reminders. It gets your position only for that route. Limiara never receives
+or stores it.
 
 A customer you pick from your Contacts becomes a record. In a workspace on a
 server it goes to the server like any other. One you save to your Contacts goes

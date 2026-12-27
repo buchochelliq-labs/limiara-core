@@ -1,9 +1,12 @@
 // Address fields (ADR 0041): one structured value per record, the same
 // parts in every country. Only how the form orders and labels the parts,
 // and how the address is written out, follows the address's country.
-// Country names come from `Intl.DisplayNames` in the member's locale; the
+// Country names come from `Intl.DisplayNames` in the app's language; the
 // record keeps the ISO 3166-1 alpha-2 code. Every value is data and is
 // rendered as text.
+
+import type {MessageId} from '../i18n';
+import {formatLocale} from '../i18n/format';
 
 /** The street and place parts of an address, as the API names them. */
 export type PlacePart = 'line1' | 'line2' | 'locality' | 'region' | 'postcode';
@@ -54,35 +57,32 @@ export function wellFormedReference(type: unknown, reference: unknown): {type: s
 
 const TEXT_PARTS = ['line1', 'line2', 'locality', 'region', 'postcode', 'building', 'unit', 'floor'] as const satisfies readonly AddressPart[];
 
-/**
- * UI strings, one complete message each so they translate as written; no
- * message is assembled from pieces of another.
- */
+/** The form's and the display's words, by their id in the catalogue. */
 export const addressMessages = {
-  line1: 'Address line 1',
-  line2: 'Address line 2',
-  country: 'Country',
-  noCountry: 'No country chosen',
-  city: 'City',
-  townOrCity: 'Town or city',
-  suburb: 'Suburb',
-  state: 'State',
-  stateOrTerritory: 'State or territory',
-  province: 'Province',
-  county: 'County',
-  region: 'Region',
-  postcode: 'Postcode',
-  zipCode: 'ZIP code',
-  postalCode: 'Postal code',
-  eircode: 'Eircode',
-  coordinates: 'Map position (optional)',
-  latitude: 'Latitude',
-  longitude: 'Longitude',
-  coordinatesHelp: 'Both or neither. Latitude from -90 to 90, longitude from -180 to 180.',
-  openInMaps: 'Open in Maps',
-  openInMapsLabel: 'Open this address in Maps, in a new tab',
-  hidden: 'You cannot see this address.',
-} as const;
+  line1: 'address.line1',
+  line2: 'address.line2',
+  country: 'address.country',
+  noCountry: 'address.no_country',
+  city: 'address.city',
+  townOrCity: 'address.town_or_city',
+  suburb: 'address.suburb',
+  state: 'address.state',
+  stateOrTerritory: 'address.state_or_territory',
+  province: 'address.province',
+  county: 'address.county',
+  region: 'address.region',
+  postcode: 'address.postcode',
+  zipCode: 'address.zip_code',
+  postalCode: 'address.postal_code',
+  eircode: 'address.eircode',
+  coordinates: 'address.coordinates',
+  latitude: 'address.latitude',
+  longitude: 'address.longitude',
+  coordinatesHelp: 'address.coordinates_help',
+  openInMaps: 'address.open_in_maps',
+  openInMapsLabel: 'address.open_in_maps_label',
+  hidden: 'address.hidden',
+} as const satisfies Record<string, MessageId>;
 
 export type AddressMessage = keyof typeof addressMessages;
 
@@ -214,18 +214,18 @@ export const COUNTRY_CODES: readonly string[] = (
   'TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS XK YE YT ZA ZM ZW'
 ).split(' ');
 
-/** A country's name in `locale` (the member's own when `undefined`), or its code when the platform has no name for it. */
-export function countryName(code: string, locale?: string): string {
+/** A country's name in `locale` (the app's own when `undefined`), or its code when the platform has no name for it. */
+export function countryName(code: string, locale = formatLocale()): string {
   try {
-    return new Intl.DisplayNames(locale === undefined ? undefined : [locale], {type: 'region'}).of(code) ?? code;
+    return new Intl.DisplayNames([locale], {type: 'region'}).of(code) ?? code;
   } catch {
     return code;
   }
 }
 
 /** Every country as an option, sorted by its name in `locale`. */
-export function countryOptions(locale?: string): {code: string; name: string}[] {
-  const collator = new Intl.Collator(locale === undefined ? undefined : [locale]);
+export function countryOptions(locale = formatLocale()): {code: string; name: string}[] {
+  const collator = new Intl.Collator([locale]);
   return COUNTRY_CODES.map(code => ({code, name: countryName(code, locale)})).sort((a, b) => collator.compare(a.name, b.name));
 }
 
@@ -319,8 +319,8 @@ export function linkSafe(text: string): string {
  * does (the floor and the unit together after the street, apart before
  * it), the rest in one order everywhere.
  */
-function linkParts(address: AddressValue): string[] {
-  const safe = (part: AddressPart) => linkSafe(address[part] ?? '');
+function linkParts(address: AddressValue, without: readonly AddressPart[] = []): string[] {
+  const safe = (part: AddressPart) => without.includes(part) ? '' : linkSafe(address[part] ?? '');
   const country = linkSafe(address.country ?? '').toUpperCase();
   const door = NUMBER_FIRST.includes(country)
     ? [safe('unit'), safe('floor'), safe('building'), safe('line1')]
@@ -362,6 +362,32 @@ export function mapsDirectionsUrl(value: unknown): string | null {
   const parts = linkParts(address);
   if (parts.length === 0) return null;
   return `${MAPS_WEB_ORIGIN}?daddr=${parts.map(encodeURIComponent).join(',%20')}`;
+}
+
+/** The most characters of an address the shell opens directions with. */
+const DIRECTIONS_MAX = 200;
+/** What a longer one is opened without, the first that is enough: a maps app finds the street, never the door. */
+const LEFT_OUT: readonly (readonly AddressPart[])[] = [[], ['building'], ['building', 'unit', 'floor'], ['building', 'unit', 'floor', 'line2'], ['building', 'unit', 'floor', 'line2', 'region']];
+
+/**
+ * Where directions to the address lead, for a phone that opens them itself:
+ * its coordinates, or its parts on one line, cleaned as a link's are; `null`
+ * when there is nothing to look up. One too long loses whole parts, and the
+ * end of its street at last, never the town, the postcode or the country.
+ * Never anything else of a record.
+ */
+export function directionsTarget(value: unknown): {latitude: number; longitude: number} | {address: string} | null {
+  const address = readAddress(value);
+  if (!address) return null;
+  const {latitude, longitude} = address;
+  if (latitude !== undefined && longitude !== undefined) return {latitude, longitude};
+  const length = (text: string) => [...text].length;
+  const lines = LEFT_OUT.map(without => linkParts(address, without).join(', '));
+  const fits = lines.find(line => length(line) <= DIRECTIONS_MAX);
+  if (fits !== undefined) return fits ? {address: fits} : null;
+  const over = length(lines[lines.length - 1] ?? '') - DIRECTIONS_MAX;
+  const line1 = [...linkSafe(address.line1 ?? '')].slice(0, -over).join('');
+  return {address: linkParts({...address, line1}, LEFT_OUT[LEFT_OUT.length - 1]).join(', ')};
 }
 
 /**

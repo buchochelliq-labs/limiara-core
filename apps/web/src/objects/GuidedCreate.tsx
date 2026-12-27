@@ -20,6 +20,9 @@ import {inDeviceShell} from '../device/session';
 import {AddressFinder} from '../workspace/AddressFinder';
 import {VoiceAnswer, type VoiceCheck, type VoiceField} from './VoiceAnswer';
 import type {FoundAddress} from '../workspace/addressLookup';
+import {withFoundAddress, type Since} from './foundAddress';
+import {SavedAddressesContext} from '../workspace/savedAddresses';
+import {savedAddressesFrom} from './savedAddresses';
 
 type Navigate = (route: string) => void;
 type Draft = Record<string, DraftValue>;
@@ -135,7 +138,7 @@ function emptyDraft(object: ObjectDescription | undefined, fields: readonly stri
  * kept by the wizard so the choice outlives a step being left and shown
  * again (an empty choice cannot be told from an untouched address).
  */
-const CountriesChosen = createContext<{has: (key: string) => boolean; add: (key: string) => void}>({has: () => false, add: () => undefined});
+const CountriesChosen = createContext<{has: (key: string) => boolean; add: (key: string) => void; delete: (key: string) => void}>({has: () => false, add: () => undefined, delete: () => undefined});
 
 /** Whether a required field has no value; an unticked checkbox is the value false. */
 function isEmpty(value: DraftValue | undefined): boolean {
@@ -198,8 +201,9 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
   const [main, setMain] = useState<Draft>({});
   const [names, setNames] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const savedAddresses = useMemo(() => savedAddressesFrom(client), [client]);
   const [countriesChosen, setCountriesChosen] = useState<ReadonlySet<string>>(() => new Set());
-  const chosen = useMemo(() => ({has: (key: string) => countriesChosen.has(key), add: (key: string) => { change(); setCountriesChosen(current => current.has(key) ? current : new Set(current).add(key)); }}), [countriesChosen]); // A country chosen is kept in the draft too.
+  const chosen = useMemo(() => ({has: (key: string) => countriesChosen.has(key), add: (key: string) => { change(); setCountriesChosen(current => current.has(key) ? current : new Set(current).add(key)); }, delete: (key: string) => { change(); setCountriesChosen(current => new Set([...current].filter(item => item !== key))); }}), [countriesChosen]); // A country chosen is kept in the draft too.
   const [problem, setProblem] = useState<Problem | null>(null);
   /** What the checks of voice answers found, by object and field (ADR 0051 §3). */
   const [voiceFound, setVoiceFound] = useState<Record<string, VoiceCheck>>({});
@@ -533,7 +537,7 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
     {autosave.state.kind === 'failed' && autosave.state.reason === 'other_tab' && <Button type="button" size="small" variant="secondary" onClick={() => void autosave.takeOver()}>{t('guided.draft.take_over')}</Button>}
   </div>;
 
-  return <CountriesChosen.Provider value={chosen}><Modal title={title} side onClose={requestClose} busy={saving}>
+  return <SavedAddressesContext.Provider value={savedAddresses}><CountriesChosen.Provider value={chosen}><Modal title={title} side onClose={requestClose} busy={saving}>
     <div className="guided" aria-busy={saving || undefined}>
       {closing === 'discard' && <Alert variant="warning" title={t('guided.discard.title')}>
         <p>{t('guided.discard.detail')}</p>
@@ -575,7 +579,7 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
         {status}
       </>}
     </div>
-  </Modal></CountriesChosen.Provider>;
+  </Modal></CountriesChosen.Provider></SavedAddressesContext.Provider>;
 }
 
 /**
@@ -611,6 +615,8 @@ function Fields({client, object, fields, draft, fixed = {}, errors, prefix, name
 function ChooseStep({client, step, described, checks, state, errors, placeFields, names, onNames, onChange, onAddress, pickFilled}: {client: ObjectsClient; step: GuidedStep; described: Record<string, ObjectDescription>; checks: VoiceChecks; state: StepState; errors: Record<string, string>; placeFields: string[]; names: Record<string, string>; onNames: (key: string, name: string) => void; onChange: (state: StepState) => void; onAddress: (address: ContactAddress | null) => void; pickFilled: Map<string, string[]>}) {
   const t = useT();
   const countriesChosen = useContext(CountriesChosen);
+  // Counts the times the place was started again.
+  const [finder, setFinder] = useState(0);
   const searched = (step.kind === 'place' ? [step.object ?? ''] : step.objects).filter(object => described[object]?.access.read);
   /** The fields a contact fills in, per record of a create option. */
   const contactRecords = (option: GuidedStep['createOptions'][number]) => option.records.filter(record => contactFields(described[record.object], askedFields(described[record.object], record.fields, record.values), true).length > 0);
@@ -647,11 +653,19 @@ function ChooseStep({client, step, described, checks, state, errors, placeFields
   const placeObject = canMakePlace ? described[step.object ?? ''] : undefined;
   const placeField = placeObject?.fields.find(item => item.apiName === step.addressField && item.type === 'address' && placeFields.includes(item.apiName));
   /** An address found on the maps fills in the new place's address, keeping what else was typed; the member checks and edits it. */
-  const fillFound = (found: FoundAddress) => {
+  const fillFound = (found: FoundAddress, since?: Since) => {
     if (!placeObject || !placeField) return;
+    const country = `${placeObject.apiName}:${placeField.apiName}`;
+    const chosen = countriesChosen.has(country);
     const draft = state.mode === 'new' ? state.draft : emptyDraft(placeObject, placeFields);
-    if (found.country) countriesChosen.add(`${placeObject.apiName}:${placeField.apiName}`);
-    onChange({mode: 'new', draft: {...draft, [placeField.apiName]: addressDraftValue(placeField, {label: '', ...found})}});
+    if (found.country) countriesChosen.add(country);
+    onChange({mode: 'new', draft: {...draft, [placeField.apiName]: withFoundAddress(draft[placeField.apiName], found, since, chosen)}});
+  };
+  /** Starts the place again: the finder forgets its street with the draft, and the country chosen for it goes. */
+  const startAgain = (next: StepState) => {
+    if (placeObject && placeField) countriesChosen.delete(`${placeObject.apiName}:${placeField.apiName}`);
+    setFinder(current => current + 1);
+    onChange(next);
   };
   return <div className="guided__choose">
     {step.kind === 'pick_or_create' && fillOption && <PickFromContacts onPicked={fillFrom} />}
@@ -660,11 +674,11 @@ function ChooseStep({client, step, described, checks, state, errors, placeFields
       {searched.length > 0 && state.mode === 'none' && <p className="guided__heading">{t('guided.or_new')}</p>}
       <div className="guided__options">
         {options.map(option => <Button key={option.name} type="button" size="small" variant={state.mode === 'create' && state.option === option.name ? 'primary' : 'secondary'} aria-pressed={state.mode === 'create' && state.option === option.name} onClick={() => onChange({mode: 'create', option: option.name, drafts: Object.fromEntries(option.records.map(record => [record.name, emptyDraft(described[record.object], askedFields(described[record.object], record.fields, record.values))]))})}>{option.label}</Button>)}
-        {canMakePlace && <Button type="button" size="small" variant={state.mode === 'new' ? 'primary' : 'secondary'} aria-pressed={state.mode === 'new'} onClick={() => onChange({mode: 'new', draft: emptyDraft(described[step.object ?? ''], placeFields)})}>{t('guided.place.type')}</Button>}
+        {canMakePlace && <Button type="button" size="small" variant={state.mode === 'new' ? 'primary' : 'secondary'} aria-pressed={state.mode === 'new'} onClick={() => startAgain({mode: 'new', draft: emptyDraft(described[step.object ?? ''], placeFields)})}>{t('guided.place.type')}</Button>}
       </div>
     </div>}
-    {(state.mode === 'create' || state.mode === 'new') && searched.length > 0 && <Button type="button" size="small" variant="quiet" onClick={() => onChange({mode: 'none'})}>{t('guided.search_instead')}</Button>}
-    {canMakePlace && placeField && (state.mode === 'none' || state.mode === 'new') && <AddressFinder onFound={fillFound} />}
+    {(state.mode === 'create' || state.mode === 'new') && searched.length > 0 && <Button type="button" size="small" variant="quiet" onClick={() => startAgain({mode: 'none'})}>{t('guided.search_instead')}</Button>}
+    {canMakePlace && placeField && (state.mode === 'none' || state.mode === 'new') && <AddressFinder key={finder} address={state.mode === 'new' ? state.draft[placeField.apiName] : undefined} onFound={fillFound} />}
     {state.mode === 'create' && searched.length > 0 && <Matches client={client} step={step} objects={searched} described={described} query={createQuery(options.find(entry => entry.name === state.option), state.drafts, described)} onPick={record => onChange({mode: 'pick', record})} />}
     {state.mode === 'create' && (() => {
       const option = options.find(entry => entry.name === state.option);

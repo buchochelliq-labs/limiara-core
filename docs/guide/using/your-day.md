@@ -7,9 +7,9 @@ there.
 
 ## Do a visit
 
-1. **Navigate** gives you directions to the address.
+1. **Navigate** gives you directions to the address, in the maps app you choose.
 2. **On my way** marks the visit and gets a message ready for the customer. You
-   send it yourself. See
+   send it yourself. Then you see the route and about when you arrive. See
    [Calls, messages and directions](calls-messages-directions.md#tell-the-customer-you-are-on-your-way).
 3. **Start** marks the visit as in progress and notes the time. The checklist
    appears.
@@ -90,9 +90,12 @@ addresses.
 
 Go to **Settings**, then **Lock screen**, and tap **Turn on**. After you tap
 **On my way**, the lock screen shows "On the way" and the time since you set off.
+Once the app has shown you the route, it also shows about when you arrive, such as
+"Arrive about 10:58". That is from when you asked for the route: tap **Show the
+route** again for a new one. When the time has passed, it is taken away.
 After you tap **Start**, it changes to "Visit in progress" and the time since you
 started. It goes away when you tap **Done**, and after eight hours at the latest.
-It needs iOS 16.1 or later. If the app says that Live Activities are turned off,
+It needs iOS 16.1 or later, and iOS 16.2 for the arrival time. If the app says that Live Activities are turned off,
 turn them on for Limiara in the iPhone's Settings.
 
 ## Good to know

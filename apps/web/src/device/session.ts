@@ -3,6 +3,7 @@
 // reaches it: the web signs in with its own session.
 
 import {forgetUnanswered} from '../today/unanswered';
+import {forgetWays} from '../today/ways';
 
 export type DevicePhase = 'signed_out' | 'browser' | 'syncing' | 'ready' | 'demo' | 'local' | 'signing_out';
 
@@ -78,7 +79,16 @@ export type LocalWorkspaceList = {
 };
 
 /** A plugin the app carries, and whether it is on in the open local workspace. */
-export type LocalPlugin = {id: string; name: string; description: string; enabled: boolean};
+export type LocalPlugin = {id: string; name: string; description: string; descriptions?: Record<string, string>; enabled: boolean};
+
+/** What a plugin adds, in `language`, its parent or else as the plugin wrote it (ADR 0042 §4). */
+export function pluginDescription(plugin: LocalPlugin, language: string): string {
+  const given = plugin.descriptions ?? {};
+  for (let tag = language; tag; tag = tag.slice(0, Math.max(0, tag.lastIndexOf('-')))) {
+    if (Object.prototype.hasOwnProperty.call(given, tag)) return given[tag];
+  }
+  return plugin.description;
+}
 
 export type LocalPluginList = {
   plugins: LocalPlugin[];
@@ -251,7 +261,10 @@ function localPluginsFromApi(body: Record<string, unknown>): LocalPluginList {
     plugins: items.flatMap(item => {
       const id = text(item.id);
       if (!id) return [];
-      return [{id, name: text(item.name) ?? id, description: text(item.description) ?? '', enabled: item.enabled === true}];
+      const descriptions = typeof item.descriptions === 'object' && item.descriptions !== null
+        ? Object.fromEntries(Object.entries(item.descriptions).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
+        : {};
+      return [{id, name: text(item.name) ?? id, description: text(item.description) ?? '', ...(Object.keys(descriptions).length ? {descriptions} : {}), enabled: item.enabled === true}];
     }),
     open: body.open === true,
   };
@@ -288,7 +301,7 @@ export function createDeviceSessionClient(fetcher: typeof fetch = fetch): Device
     status: signal => send({}, signal),
     signIn: address => send({method: 'POST', body: JSON.stringify({address})}),
     openDemo: () => send({method: 'POST', body: JSON.stringify({demo: true})}),
-    signOut: () => { forgetUnanswered(); return send({method: 'DELETE'}); },
+    signOut: () => { forgetUnanswered(); forgetWays(); return send({method: 'DELETE'}); },
     localWorkspaces: async signal => localListFromApi(await call(localPath, {}, signal)),
     createLocal: async (name, ownerName, plugins) => statusFromApi(await call(localPath, {method: 'POST', body: JSON.stringify({name, owner_name: ownerName, ...(plugins ? {plugins} : {})})}) as ApiStatus),
     localPlugins: async signal => localPluginsFromApi(await call(localPluginsPath, {}, signal)),

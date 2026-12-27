@@ -13,7 +13,8 @@ import {FilesLocked} from './shell/FilesLocked';
 import {FeatureReads, REREAD_EVERY_MS} from './shell/featureReads';
 import {refusalOf, revalidated} from './shell/revalidation';
 import {forgetUnanswered} from './today/unanswered';
-import {LanguageProvider, prepareLanguage, useT} from './i18n';
+import {forgetWays} from './today/ways';
+import {LanguageProvider, prepareLanguage, useLanguage, useT} from './i18n';
 // Original's type (ADR 0047 §3), bundled and served from the app's own origin.
 import '@fontsource-variable/plus-jakarta-sans/wght.css';
 import './styles/global.css';
@@ -31,6 +32,7 @@ function LimiaraApp() {
   const t = useT();
   const tRef = useRef(t);
   tRef.current = t;
+  const {language} = useLanguage();
 
   const commitModel = useCallback((next: ShellViewModel) => {
     modelRef.current = next;
@@ -121,6 +123,15 @@ function LimiaraApp() {
     };
   }, [reads]);
 
+  // The names the features carry are in the language they were read in
+  // (ADR 0042 §4): in another, they are read again and the pages rebuilt.
+  const readIn = useRef(language);
+  useEffect(() => {
+    if (readIn.current === language) return;
+    readIn.current = language;
+    if (!debugStatus) reads.renew();
+  }, [language, reads]);
+
   // Only a host whose contributions ask for route messages gets them
   // (ADR 0034 §9): the pattern's name and ids, never the address. When the
   // shell stops showing a workspace page (no features left, or navigation
@@ -158,12 +169,13 @@ function LimiaraApp() {
     setAnnouncement(t('shell.announce.switching_workspace'));
     // What was sent without an answer is remembered for the open workspace only.
     forgetUnanswered();
+    forgetWays();
     loadNavigation(workspaceId, model, true);
   };
 
   // Sign-out clears this member's drafts, then revokes the session and the browser's draft key (ADR 0036 §11).
   // The device app signs out through its own gate.
-  const onSignOut = inDeviceShell() || debugStatus ? undefined : () => { forgetUnanswered(); void signOut(model.user.id); };
+  const onSignOut = inDeviceShell() || debugStatus ? undefined : () => { forgetUnanswered(); forgetWays(); void signOut(model.user.id); };
   return <FilesLocked locked={filesLocked}><AppShell model={model} route={route} search={search} announcement={announcement} onNavigate={navigate} onWorkspaceChange={changeWorkspace} onRetry={() => setReloadKey(value => value + 1)} onSignOut={onSignOut} /></FilesLocked>;
 }
 

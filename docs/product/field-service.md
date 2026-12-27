@@ -88,8 +88,9 @@ answers all five over its own data, without the report link.
 Each card loads on its own. A card you may not use is simply not there; a
 card that fails to load says so, with **Try again**; a card with nothing
 to show says that too. On the Next visit card, **Navigate** opens
-directions to the visit in Apple Maps in a new tab on the web, and **Call**
-opens the phone's dialler with the client's number; on a phone
+directions to the visit in Apple Maps in a new tab on the web, and in the maps
+app you chose in the iPhone app; **Call** opens the phone's dialler with the
+client's number; on a phone
 the cards stack in one column with full-width buttons.
 
 The client and the number are the job's Customer's, as they are in Contacts
@@ -332,6 +333,29 @@ marked **Plugin** and shared with everyone:
 Each report runs as whoever opens it, so it counts only the records they
 may see: a technician's Visits by status counts their own visits.
 
+## On the way
+
+In the iPhone app, **On my way** opens your message to the client first, as
+before. Back in the app you see the route from where you are to the visit,
+about when you arrive, the minutes and the distance by car.
+
+- **Start navigation** opens turn-by-turn directions in Apple Maps, Google
+  Maps or Waze. You choose once, among those on your phone; change it in
+  Settings → Navigation app. Navigate and Directions use the same app.
+- **Send message again** and **Start** are on the same screen. **Not
+  going** puts the visit back to Scheduled, after asking once. It sends no
+  message.
+- **Show the route** on the Next visit card opens the screen again.
+- The route needs your permission to use the phone's location, and **Map
+  positions** turned on for the workspace, in Settings → Address lookup. Your
+  phone sends where it is and the visit's address to Apple once for each route. It asks you before the first
+  one; take your yes back in Settings → Navigation app. Limiara never
+  receives or stores your position, and nobody can follow you on the way.
+- The arrival time is worked out each time the route is shown. It is not
+  updated on the way and goes away once it has passed.
+- With no signal or no permission, the screen says why there is no route.
+  Start navigation still works from the address.
+
 ## Asking when you arrive
 
 [A question when you arrive](../guide/using/your-day.md#a-question-when-you-arrive)
@@ -361,6 +385,10 @@ says how to turn it on. It needs iOS 16.1 or later. How it behaves:
 - It shows "On the way" and the time since the member set off, then "Visit in
   progress" and the time since the start. Never a client, an address or the
   visit's name. Tapping it opens the Jobs home, after the phone is unlocked.
+- Once the member has asked for the route, it also shows about when they arrive
+  (iOS 16.2 or later), the same time as on the Next visit card. It is not updated
+  on the road, and is taken away once it has passed. A drive of more than 12 hours
+  has none.
 - One switch covers both. A member who had it on for the visit in progress now
   sees both.
 - It starts when the member taps On my way or Start with the app open. A visit

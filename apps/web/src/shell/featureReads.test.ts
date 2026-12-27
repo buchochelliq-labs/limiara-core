@@ -54,6 +54,7 @@ function shell() {
     open, pass, move,
     answers: (next: Host) => { host = next; },
     again: () => reads.again(),
+    renew: () => reads.renew(),
     stop: () => { shown = 'nothing'; reads.stop(); },
     get shown() { return shown; }, get covered() { return covered; }, get asked() { return asked; },
   };
@@ -140,5 +141,19 @@ describe('reading the features of a workspace', () => {
     app.again();
     for (let index = 0; index < 16; index += 1) { app.move(false); await app.pass(60_000); app.move(true); await app.pass(5_000); }
     expect(app.shown).toBe('gone');
+  });
+
+  it('reads at once, in place of a read that is out, when what they are asked in changed', async () => {
+    const app = shell();
+    app.renew();
+    expect(app.asked).toBe(0);
+    app.answers('slow');
+    app.open('a');
+    app.answers('good');
+    app.renew();
+    expect(app.asked).toBe(2);
+    await app.pass(500);
+    expect(app.shown).toBe('pages');
+    app.stop();
   });
 });

@@ -205,7 +205,7 @@ struct InstallProgress {
 }
 
 impl ObjectService {
-    fn require_installer(&self, plugin_id: &str) -> Result<(), ObjectError> {
+    pub(crate) fn require_installer(&self, plugin_id: &str) -> Result<(), ObjectError> {
         if self.caller().installer() == Some(plugin_id) {
             Ok(())
         } else {
@@ -244,10 +244,23 @@ impl ObjectService {
                 issue.reason,
             )
         })?;
+        // The labels in other languages (ADR 0042 §4) are checked again
+        // here: the manifest may come from a store, not from its package.
+        let translations = manifest.checked_translations().map_err(|issue| {
+            ObjectError::invalid(
+                format!("locales/{}/{}", issue.language, issue.key),
+                issue.code,
+                issue.reason,
+            )
+        })?;
+        let translations = crate::translations::declared_translations(manifest, &translations);
         let mut installed = PluginObjectsInstalled::default();
         if manifest.objects.is_empty() && manifest.extensions.fields.is_empty() {
-            // A plugin that once extended others keeps its fields recorded.
             let mut tx = self.begin().await?;
+            tx.lock_metadata().await?;
+            Box::pin(self.put_plugin_translations(tx.as_mut(), plugin_id, &translations, context))
+                .await?;
+            // A plugin that once extended others keeps its fields recorded.
             let known = tx
                 .plugin_extensions()
                 .await?
@@ -257,7 +270,6 @@ impl ObjectService {
                 tx.commit().await?;
                 return Ok(installed);
             }
-            tx.lock_metadata().await?;
             tx.put_plugin_extensions(plugin_id, &serde_json::json!([]))
                 .await?;
             tx.commit().await?;
@@ -271,14 +283,14 @@ impl ObjectService {
             renamed: Vec::new(),
         };
         for declared in &manifest.objects {
-            self.put_plugin_object(
+            Box::pin(self.put_plugin_object(
                 tx.as_mut(),
                 plugin_id,
                 declared,
                 &mut progress,
                 &mut installed,
                 context,
-            )
+            ))
             .await?;
         }
         let renamed = progress.renamed;
@@ -294,14 +306,14 @@ impl ObjectService {
                 // An optional dependency's objects wait to join the
                 // allowlist until they are in service (ADR 0035 G18).
                 let (waiting, field) = split_optional(manifest, field);
-                self.put_plugin_field(
+                Box::pin(self.put_plugin_field(
                     tx.as_mut(),
                     plugin_id,
                     &object,
                     &field,
                     &mut installed,
                     context,
-                )
+                ))
                 .await?;
                 if field.field_type == plugin_contract::ObjectFieldType::RelatedTo {
                     let installed_field = tx
@@ -451,6 +463,8 @@ impl ObjectService {
             tx.put_plugin_extensions(plugin_id, &declarations).await?;
         }
         self.apply_extensions(tx.as_mut(), &mut installed, context)
+            .await?;
+        Box::pin(self.put_plugin_translations(tx.as_mut(), plugin_id, &translations, context))
             .await?;
         tx.commit().await?;
         Ok(installed)

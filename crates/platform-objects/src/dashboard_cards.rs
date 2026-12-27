@@ -305,6 +305,30 @@ pub struct CardAction {
     pub message: bool,
 }
 
+/// The way to a `next` card's record: the member ran the action that starts
+/// it, and the record still says so (ADR 0041 §10, "On the way").
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CardJourney {
+    /// The record's object.
+    pub object: String,
+    /// The quick action that started it.
+    pub action: String,
+    /// The key of the address the member travels to, as a list card's map
+    /// gives one: the record's own field and what stands in for it.
+    pub address: String,
+    /// That address, as the member reads it, when there is one to show.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<Value>,
+    /// Whether that action prepares a message, which the member may send
+    /// again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub message: bool,
+    /// The action that takes it back, when it is offered on the record and
+    /// the member may run it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undo: Option<CardAction>,
+}
+
 /// A field a card's quick action asks for.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CardActionField {
@@ -358,6 +382,54 @@ pub(crate) struct NextPlan {
     through: Option<ThroughPlan>,
     /// The numbers the card's Call tries, declared for its object.
     numbers: Vec<CallNumberDecl>,
+    /// The first of `actions` that starts a journey, when the host's page
+    /// can show one.
+    journey: Option<JourneyPlan>,
+}
+
+/// A journey a card's action declares, by API names.
+#[derive(Debug, Clone)]
+struct JourneyPlan {
+    action: String,
+    /// Where it leads, by the rule the card's own address follows.
+    address: PlaceAddress,
+    undo: Option<String>,
+}
+
+/// The journey one of `decl`'s actions declares, of the plugin's own object
+/// the card reads.
+fn journey_plan(
+    manifest: &Manifest,
+    decl: &DashboardCardDecl,
+    object: &str,
+) -> Option<JourneyPlan> {
+    let short = object
+        .strip_prefix(manifest.id.as_str())?
+        .strip_prefix(':')?;
+    let declared = manifest.objects.iter().find(|one| one.name == short)?;
+    decl.actions.iter().find_map(|name| {
+        let action = declared
+            .quick_actions
+            .iter()
+            .find(|action| &action.name == name)?;
+        let journey = action.journey.as_ref()?;
+        Some(JourneyPlan {
+            action: action.name.clone(),
+            address: PlaceAddress {
+                own: format!("{}:{}", manifest.id, journey.address),
+                fallback: fallback(decl, &manifest.id),
+            },
+            undo: journey.undo.clone(),
+        })
+    })
+}
+
+/// What [`ObjectService::next_extras`] found for a card's record.
+#[derive(Default)]
+struct NextExtras {
+    actions: Vec<CardAction>,
+    checklist: Option<CardChecklist>,
+    journey: Option<CardJourney>,
 }
 
 /// The report a `report` card shows.
@@ -441,6 +513,9 @@ pub enum CardBody {
         /// The record's checklist, while the card shows one.
         #[serde(skip_serializing_if = "Option::is_none")]
         checklist: Option<CardChecklist>,
+        /// The way to the record, while the member is on it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        journey: Option<Box<CardJourney>>,
     },
     Report {
         report: CardReport,
@@ -683,7 +758,8 @@ impl ObjectService {
         let readable = |definition: &ObjectDefinition, object: &str| {
             may_read(manifest, namespace(object)) && owned_by(definition, namespace(object))
         };
-        self.usable_query(tx, context, decl, &readable).await
+        self.usable_query(tx, context, Some(manifest), decl, &readable)
+            .await
     }
 
     /// A `list`, `count` or `next` card's query, ready to answer, when it
@@ -693,6 +769,7 @@ impl ObjectService {
         &self,
         tx: &mut dyn ObjectTx,
         context: &CardContext,
+        manifest: Option<&Manifest>,
         decl: &DashboardCardDecl,
         readable: &(dyn Fn(&ObjectDefinition, &str) -> bool + Send + Sync),
     ) -> Result<Option<Usable>, ObjectError> {
@@ -788,7 +865,21 @@ impl ObjectService {
         let compare = match (&decl.compare, decl.presentation) {
             (None, _) => None,
             (Some(compare), CardPresentation::Count) => {
-                match self.comparison(tx, context, &object, compare).await? {
+                // A member's own widget has no manifest: its label is theirs.
+                let label = manifest.map_or_else(
+                    || compare.label.trim().to_owned(),
+                    |manifest| {
+                        self.manifest_text(
+                            manifest,
+                            &format!("dashboard_cards.{}.compare.label", decl.name),
+                            &compare.label,
+                        )
+                    },
+                );
+                match self
+                    .comparison(tx, context, &object, compare, label)
+                    .await?
+                {
                     Some(comparison) => Some(Box::new(comparison)),
                     None => return Ok(None),
                 }
@@ -825,6 +916,7 @@ impl ObjectService {
                 actions: decl.actions.clone(),
                 through: through_plan(decl, plugin),
                 numbers: Vec::new(),
+                journey: None,
             }
         } else {
             NextPlan::default()
@@ -851,6 +943,7 @@ impl ObjectService {
         context: &CardContext,
         object: &str,
         compare: &CardCompareDecl,
+        label: String,
     ) -> Result<Option<Comparison>, ObjectError> {
         let Ok(query) = parse::parse(&compare.query) else {
             return Ok(None);
@@ -869,7 +962,7 @@ impl ObjectService {
             .await
         {
             Ok(prepared) => Ok(Some(Comparison {
-                label: compare.label.trim().to_owned(),
+                label,
                 prepared,
                 request,
             })),
@@ -918,6 +1011,7 @@ impl ObjectService {
     }
 
     fn resolved_card(
+        &self,
         manifest: &Manifest,
         decl: &DashboardCardDecl,
         route: Option<String>,
@@ -926,8 +1020,18 @@ impl ObjectService {
         ResolvedCard {
             id: format!("{}:{}", manifest.id, decl.name),
             plugin: manifest.id.clone(),
-            label: decl.label.clone(),
-            description: decl.description.clone(),
+            label: self.manifest_text(
+                manifest,
+                &format!("dashboard_cards.{}.label", decl.name),
+                &decl.label,
+            ),
+            description: decl.description.as_ref().map(|text| {
+                self.manifest_text(
+                    manifest,
+                    &format!("dashboard_cards.{}.description", decl.name),
+                    text,
+                )
+            }),
             presentation: decl.presentation.as_str(),
             route,
             workspace: false,
@@ -1090,7 +1194,7 @@ impl ObjectService {
                     let route = self
                         .card_route(tx, context, manifest, decl, &usable)
                         .await?;
-                    found = Some(Self::resolved_card(manifest, decl, route, &usable));
+                    found = Some(self.resolved_card(manifest, decl, route, &usable));
                 }
             }
             resolved.extend(found.clone());
@@ -1101,7 +1205,8 @@ impl ObjectService {
 
     /// Answers one card as [`Self::answer_dashboard_card`] does, and with it
     /// what a phone shows of the same records on its own map, when the card
-    /// declares one: only a device's host can show it.
+    /// declares one, and the way to a `next` card's record while the member
+    /// is on it: only a device's host can show them.
     pub async fn answer_dashboard_card_with_map(
         &self,
         plugins: &[&Manifest],
@@ -1154,10 +1259,12 @@ impl ObjectService {
             .await?
             .ok_or(ObjectError::NotFound)?;
         if let Usable::Query {
-            map, object, next, ..
+            map, next, object, ..
         } = &mut usable
         {
-            if !on_map {
+            if on_map {
+                next.journey = journey_plan(manifest, decl, object);
+            } else {
                 *map = None;
             }
             next.numbers = declared_numbers(plugins, object)
@@ -1167,7 +1274,7 @@ impl ObjectService {
         let route = self
             .card_route(tx.as_mut(), &context, manifest, decl, &usable)
             .await?;
-        let card = Self::resolved_card(manifest, decl, route, &usable);
+        let card = self.resolved_card(manifest, decl, route, &usable);
         self.answer_usable(tx, &context, decl.presentation, card, usable)
             .await
     }
@@ -1282,17 +1389,19 @@ impl ObjectService {
                                 record: None,
                                 actions: Vec::new(),
                                 checklist: None,
+                                journey: None,
                             };
                             return Ok(CardAnswer { card, body });
                         };
                         tx.commit().await?;
-                        let (actions, checklist) = self
+                        let extras = self
                             .next_extras(&object, &mut record, &next, address)
                             .await?;
                         let body = CardBody::Next {
                             record: Some(Box::new(record)),
-                            actions,
-                            checklist,
+                            actions: extras.actions,
+                            checklist: extras.checklist,
+                            journey: extras.journey.map(Box::new),
                         };
                         return Ok(CardAnswer { card, body });
                     }
@@ -1347,28 +1456,29 @@ impl ObjectService {
     /// it; the address that stands in for its own when that is empty; who to
     /// call; the actions the card names that are offered on the record and
     /// that the member may run from the card; and its checklist while the
-    /// card shows one. A record the member cannot open adds nothing.
+    /// card shows one; and the way to the record, while the member is on
+    /// it. A record the member cannot open adds nothing.
     async fn next_extras(
         &self,
         object_name: &str,
         record: &mut CardRecord,
         plan: &NextPlan,
         address: Option<PlaceAddress>,
-    ) -> Result<(Vec<CardAction>, Option<CardChecklist>), ObjectError> {
+    ) -> Result<NextExtras, ObjectError> {
         let (full, rights) = match self
             .get_record_with_rights(object_name, &record.id, false)
             .await
         {
             Ok(found) => found,
             Err(ObjectError::NotFound | ObjectError::PermissionDenied) => {
-                return Ok((Vec::new(), None))
+                return Ok(NextExtras::default())
             }
             Err(error) => return Err(error),
         };
         record.version = Some(full.version);
         let mut reads = Reads::default();
         let Some(described) = self.described(&mut reads, object_name).await? else {
-            return Ok((Vec::new(), None));
+            return Ok(NextExtras::default());
         };
         let here = Arc::new(Readable {
             record: full,
@@ -1388,39 +1498,78 @@ impl ObjectService {
         )
         .await?;
         record.call = self.first_call(&mut reads, &here, &plan.numbers).await?;
+        // Where the card, the map and the arrival prompt find it.
+        let leads_to = match &plan.journey {
+            Some(journey) => self
+                .first_address(&mut reads, &here, &journey.address.clone().paths())
+                .await?
+                .and_then(|(_, address)| address),
+            None => None,
+        };
         let full = &here.record;
         let mut tx = self.begin().await?;
         let access = self.access(tx.as_mut()).await?;
         let object = self.active_object(tx.as_mut(), object_name).await?;
-        let mut actions = Vec::new();
-        if rights.edit && !plan.actions.is_empty() {
-            let declared = tx.quick_actions(object.id).await?;
-            for name in &plan.actions {
-                // The plugin's own action of that name: never a workspace
-                // one, which an installation keeps under another name.
-                let Some(action) = declared.iter().find(|action| {
-                    &action.name == name
-                        && action.kind == crate::QuickActionKind::Update
-                        && action.owner_plugin.as_deref() == Some(plan.plugin.as_str())
-                }) else {
-                    continue;
-                };
-                if !crate::quick_actions::offered_on(action, full)
-                    || !crate::quick_actions::completable(&access, &object, action)
-                {
-                    continue;
-                }
-                if let Some(fields) = card_action_fields(&access, &object, action) {
-                    actions.push(CardAction {
-                        name: action.name.clone(),
-                        label: action.label.clone(),
-                        fields,
-                        confirm: action.confirm,
-                        message: action.message.is_some(),
-                    });
-                }
-            }
-        }
+        let wanted = rights.edit && !plan.actions.is_empty();
+        let declared = if wanted || plan.journey.is_some() {
+            tx.quick_actions(object.id).await?
+        } else {
+            Vec::new()
+        };
+        // The plugin's own action of that name: never a workspace one, which
+        // an installation keeps under another name.
+        let own = |name: &str| {
+            declared.iter().find(|action| {
+                action.name == name
+                    && action.kind == crate::QuickActionKind::Update
+                    && action.owner_plugin.as_deref() == Some(plan.plugin.as_str())
+            })
+        };
+        // An action of that name the member may run now, from the card.
+        let offered = |name: &str| {
+            let action = own(name).filter(|action| {
+                rights.edit
+                    && crate::quick_actions::offered_on(action, full)
+                    && crate::quick_actions::completable(&access, &object, action)
+            })?;
+            Some(CardAction {
+                name: action.name.clone(),
+                label: action.label.clone(),
+                fields: card_action_fields(&access, &object, action)?,
+                confirm: action.confirm,
+                message: action.message.is_some(),
+            })
+        };
+        let actions = plan
+            .actions
+            .iter()
+            .filter_map(|name| offered(name))
+            .collect();
+        let journey = match &plan.journey {
+            // The record still holds what the action set, and the member may
+            // see where it leads.
+            Some(journey) => own(&journey.action)
+                .filter(|action| {
+                    action
+                        .presets
+                        .iter()
+                        .all(|(key, value)| full.values.get(key) == Some(value))
+                })
+                .filter(|_| {
+                    object
+                        .field(&journey.address.own)
+                        .is_some_and(|field| field.is_active() && access.field(field).read)
+                })
+                .map(|action| CardJourney {
+                    object: object_name.to_owned(),
+                    action: action.name.clone(),
+                    address: journey.address.key(),
+                    to: leads_to,
+                    message: action.message.is_some(),
+                    undo: journey.undo.as_deref().and_then(offered),
+                }),
+            None => None,
+        };
         let checklist = match &plan.checklist {
             Some(checklist)
                 if checklist
@@ -1434,7 +1583,11 @@ impl ObjectService {
             _ => None,
         };
         tx.commit().await?;
-        Ok((actions, checklist))
+        Ok(NextExtras {
+            actions,
+            checklist,
+            journey,
+        })
     }
 
     /// Adds to `shown` what its card reads along the references of its

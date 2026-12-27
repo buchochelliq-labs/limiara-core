@@ -138,7 +138,7 @@ impl ObjectService {
         context: MutationContext,
     ) -> Result<AppReportCard, ObjectError> {
         self.may_manage_cards()?;
-        let mut tx = self.begin().await?;
+        let mut tx = self.begin_source().await?;
         let card = tx
             .app_report_cards()
             .await?

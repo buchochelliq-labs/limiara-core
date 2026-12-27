@@ -509,6 +509,10 @@ impl LocalRoutes<'_> {
             Err(error) => {
                 remove_file(&path);
                 *picked = None;
+                if error == LocalError::Found {
+                    // It is in the list again.
+                    self.changed();
+                }
                 local_problem(&error)
             }
         }

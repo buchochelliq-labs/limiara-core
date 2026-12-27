@@ -681,6 +681,29 @@ Built: every workspace file on a device is encrypted with SQLCipher.
   sign-out and on `auth.device_wipe_required`.
   *(Amended 2026-12-27: a request made during or after a wipe opens
   nothing; "After a wipe" below says why and how.)*
+- *(2026-12-27)* The app may be ended at any moment of a sign-out or a
+  wipe, also while a sign-out waits for the server. An empty file
+  `wiping/<workspace id>.wiping`, made before anything else and removed
+  after the stored session is deleted, makes the next launch finish the
+  wipe before it opens anything.
+  - That launch says that the device was signed out, whether its copy was
+    deleted, and that the device should be revoked on the web, since the
+    server may not have heard.
+  - The mark stays while a file or the session cannot be deleted, so each
+    launch tries again.
+  - Where the mark cannot be made, as on a full device, the session is
+    deleted first instead. No launch can then open the workspace, but
+    nothing deletes files the app was ended before deleting, until the
+    member signs in to the workspace again.
+  - On iOS the marks' directory is available after the first unlock, not
+    completely protected: a server may order a wipe while the phone is
+    locked, when no file can be made under complete protection. A mark
+    holds nothing but the workspace's id in its name.
+  - Marks that cannot be read are logged, and the workspace opens. Refusing
+    would lock the member out for as long as the fault lasts, with changes
+    not sent yet and no way to sign out.
+  - A sign-in clears the old replica, and an old mark with the session it
+    was for, before it stores the new session.
 - **Threat model.** This protects a lost or stolen device and a copy of
   the app's files, such as an unencrypted backup. It does not protect
   against code running inside the unlocked app, which holds the key while
@@ -708,8 +731,10 @@ remain. So:
   goes on, and its database is closed rather than handed out. A key the
   keystore made for it that late is destroyed, unless the workspace has
   been started again meanwhile: the key is then the new one's.
-- A restore goes on over an empty database file, which an earlier opening
-  may have left. It refuses a file that holds anything.
+- The storage layer restores over an empty database file, which an earlier
+  opening may have left, and refuses a file that holds anything. What an
+  unfinished restore left is therefore cleared by the app before it
+  restores again; "Standalone workspaces" says when.
 
 ## Standalone workspaces (2026-12-04)
 
@@ -1084,6 +1109,34 @@ The workspace keeps its id, owner and role, so record ids and history are
 unchanged. The restored workspace keeps the backup's key, so its later
 backups need the same recovery key.
 
+*(2026-12-27)* **Ended in the middle.** The phone may end the app at any
+step of a restore, or while a workspace is created. Before the key is
+made, an empty file `<workspace id>.starting` is put beside the databases.
+It goes once the workspace is in the list, and before the workspace is
+first opened. The next launch clears what a mark names and the list does
+not: its key, its file and the mark. A restore of the same backup does so
+too, and starts again.
+
+An unlisted workspace without a mark may be what an earlier version was
+ended in the middle of restoring, or the only copy of the member's work. A
+launch cannot tell and leaves it alone. A restore of the same workspace
+looks at it:
+
+- No file, an empty one, or a file without its key holds nothing anyone can
+  read. It is cleared, and the restore goes on.
+- A file that opens with its key and holds no table, once what was never
+  committed is rolled back, is cleared too.
+- A file that holds tables is never replaced. The workspace is put back in
+  the list, with its name and owner from the backup, and the restore answers
+  `local.workspace_found`. The member opens it, or deletes it in the usual
+  way and restores the backup then. What each device chooses for itself is
+  off in that entry, as in a restored one.
+- A file that its key does not open stays, and the restore answers
+  `local.files_unreadable`.
+- While the keystore does not answer or the phone is locked, nothing is
+  known about the file. It stays, and the restore answers
+  `local.storage_unavailable`.
+
 ### Automatic backups
 
 - **Turning them on:**
@@ -1201,6 +1254,8 @@ backups need the same recovery key.
   | `local.backup_unreadable` | A wrong key, or a file that is not a backup. |
   | `local.backup_too_new` | A newer app made the backup. |
   | `local.backup_already_here` | The workspace is already on the device. |
+  | `local.workspace_found` | It was on the device but not in the list, and is listed again (2026-12-27). |
+  | `local.files_unreadable` | The device has files of it that cannot be opened; they stay (2026-12-27). |
 
 ### Slice 2 as built
 

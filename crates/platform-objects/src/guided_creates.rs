@@ -40,6 +40,7 @@ use crate::service::ObjectService;
 use crate::store::ObjectTx;
 use crate::{FieldAccess, ObjectError};
 use plugin_contract::guided::parse_reference;
+use plugin_contract::languages::Language;
 use plugin_contract::{
     CreateOptionDecl, GuidedCreateDecl, GuidedStepDecl, GuidedStepKind, Manifest,
 };
@@ -273,12 +274,22 @@ type Offered = BTreeMap<String, Vec<String>>;
 
 struct Resolver<'a> {
     plugin: &'a str,
+    manifest: &'a Manifest,
+    language: Option<Language>,
     main: String,
     catalog: &'a Catalog,
     declared: &'a GuidedCreateDecl,
 }
 
 impl Resolver<'_> {
+    /// The text at `key` of this guided create in the member's language.
+    fn text(&self, key: &str, text: &str) -> String {
+        let path = format!("guided_creates.{}.{key}", self.declared.name);
+        self.manifest
+            .translated(self.language, &path, text)
+            .to_owned()
+    }
+
     fn main(&self) -> Option<&Usable> {
         self.catalog.get(&self.main)
     }
@@ -309,7 +320,10 @@ impl Resolver<'_> {
         }
         Some(ResolvedCreateOption {
             name: option.name.clone(),
-            label: option.label.clone(),
+            label: self.text(
+                &format!("create_options.{}.label", option.name),
+                &option.label,
+            ),
             records,
         })
     }
@@ -551,7 +565,10 @@ impl Resolver<'_> {
             if !objects.is_empty() {
                 offered.insert(step.name.clone(), objects);
             }
-            steps.push(resolved);
+            steps.push(ResolvedGuidedStep {
+                title: self.text(&format!("steps.{}.title", step.name), &step.title),
+                ..resolved
+            });
         }
         if steps.iter().all(|step| step.kind == "review") {
             return None;
@@ -559,7 +576,7 @@ impl Resolver<'_> {
         Some(ResolvedGuidedCreate {
             id: format!("{}:{}", self.plugin, self.declared.name),
             plugin: self.plugin.to_owned(),
-            label: self.declared.label.clone(),
+            label: self.text("label", &self.declared.label),
             object: self.main.clone(),
             steps,
         })
@@ -640,6 +657,8 @@ impl ObjectService {
                 manifest.guided_creates.iter().filter_map(move |declared| {
                     Resolver {
                         plugin: &manifest.id,
+                        manifest,
+                        language: self.language(),
                         main: object_api(&manifest.id, &declared.object),
                         catalog,
                         declared,

@@ -41,6 +41,8 @@ function phone(options: {available?: boolean; placed?: string[]; position?: MapP
   const state = {placed: options.placed ?? ['a', 'b', 'c'], unplaced: ['d'], approximate: [] as string[], missing: {} as Record<string, MapMissing>, refuse: options.refuse, unread: options.unread ?? null as MapUnread | null, next: 1, change: 1, read: 0, pages: new Map<string, number>()};
   const base = (map: number): MapAnswer => ({map, change: state.change, read: state.read, unread: state.unread, placed: state.placed, unplaced: state.unplaced, approximate: state.approximate, missing: state.missing, pictureMissing: false, tapped: null, position: null});
   const client = {
+    ways: vi.fn(async () => ({allowed: false, company: 'Mapmakers'})),
+    allowWays: vi.fn(async () => undefined),
     available: vi.fn(async () => options.available ?? true),
     show: vi.fn(async (page: string, _object: string, _address: string, pins: readonly MapPin[], _lookup: {approximate: string; retry: boolean}) => {
       log.push(`show ${pins.map(pin => pin.record).join('')}`);
@@ -54,6 +56,8 @@ function phone(options: {available?: boolean; placed?: string[]; position?: MapP
       wake = value => value instanceof Error ? reject(value) : resolve(value);
       signal?.addEventListener('abort', () => reject(new Error('aborted')));
     })),
+    route: vi.fn(async () => ({outcome: 'failed' as const})),
+    arrival: vi.fn(async () => null),
     position: vi.fn(async (_map: number, shown: boolean): Promise<MapPosition> => shown ? options.position ?? 'shown' : 'off'),
     hide: vi.fn(async (page: string) => { log.push(`hide ${state.pages.get(page) ?? 'unseen'}`); }),
   } satisfies DeviceMapClient;
@@ -821,7 +825,7 @@ describe('addresses without coordinates', () => {
     const said = plain(layer()?.querySelector('.today-map__lookup')?.textContent);
     expect(said).toContain('the phone sends the saved addresses on the schedule, today’s and later ones, to Apple');
     expect(said).toContain('even when this map is not opened, to ask when someone arrives');
-    expect(said).toContain('The address box sends what is typed in it');
+    expect(said).toContain('The address box sends what is typed and tapped in it, and may send a country');
     const turn = button('Turn on map positions', layer()!);
     turn?.focus();
     await press(turn);

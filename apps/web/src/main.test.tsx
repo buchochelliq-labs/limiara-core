@@ -19,6 +19,8 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 /** What the host answers for the workspace's features now: a refusal, or a failure to answer, at once or never. */
 let answer: {status: number; body: unknown} | 'unreachable' | 'silent' | 'web page' | {after: number; status?: number} | Promise<never>;
 let asked = 0;
+/** The language they were last asked in. */
+let askedIn: string | null = null;
 /** What the member and their workspaces answer instead, and how often they were asked for. */
 let context: {status: number} | 'unreachable' | undefined;
 let contextAsked = 0;
@@ -35,7 +37,7 @@ beforeEach(() => {
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visible);
   window.history.replaceState({}, '', '/');
   document.body.innerHTML = '<div id="root"></div>';
-  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = new URL(String(input), 'https://limiara.test').pathname;
     if (path === '/api/v1/workspaces') contextAsked += 1;
     if (context && (path === '/api/v1/workspaces' || path === '/api/v1/me')) {
@@ -46,6 +48,7 @@ beforeEach(() => {
     if (path === '/api/v1/me') return json(200, {user: {id: 'u1', display_name: 'Ada'}});
     if (path.endsWith('/ui/contributions')) {
       asked += 1;
+      askedIn = new Headers(init?.headers).get('accept-language');
       if (answer instanceof Promise) return answer;
       if (answer === 'unreachable') throw new TypeError('no answer');
       if (answer === 'silent') return new Promise<Response>(() => undefined);
@@ -141,6 +144,20 @@ describe('the workspace\'s features, read again', slow, () => {
     expect(cover()).toBeNull();
   });
 
+  it('reads them again when the member chooses another language', async () => {
+    window.history.replaceState({}, '', '/settings/language');
+    localStorage.clear();
+    await start();
+    expect([asked, askedIn]).toEqual([1, 'en']);
+    const select = document.querySelector<HTMLSelectElement>('main select');
+    if (!select) throw new Error('no language list');
+    await act(async () => { select.value = 'pt-PT'; select.dispatchEvent(new Event('change', {bubbles: true})); });
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await pass(50);
+    expect([asked, askedIn]).toEqual([2, 'pt-PT']);
+    localStorage.clear();
+  });
+
   it('takes a change of access at once', async () => {
     await start();
     const before = page();
@@ -185,6 +202,8 @@ describe('the workspace\'s features, read again', slow, () => {
   it.each(['a switch of workspace', 'signing out'])('forgets the actions sent without an answer at %s', async how => {
     await start();
     const {unansweredOf} = await import('./today/unanswered');
+    const {waysOf} = await import('./today/ways');
+    waysOf(workspaces[0]!.id, 'u1').set('left', {to: 'null', leftAt: 1});
     unansweredOf(workspaces[0]!.id, 'u1').set('sent', 4);
     if (how === 'signing out') {
       vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(() => undefined);
@@ -197,6 +216,7 @@ describe('the workspace\'s features, read again', slow, () => {
       await act(async () => { select!.value = other; select!.dispatchEvent(new Event('change', {bubbles: true})); });
     }
     expect(unansweredOf(workspaces[0]!.id, 'u1').size).toBe(0);
+    expect(waysOf(workspaces[0]!.id, 'u1').size).toBe(0);
   });
 
   it('says a first load failed while the files are locked, and opens once they are not', async () => {

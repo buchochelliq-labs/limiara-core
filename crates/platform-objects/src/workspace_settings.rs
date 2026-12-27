@@ -157,6 +157,17 @@ impl WorkspaceSettings {
         crate::phone::country_of_zone(self.zone().name())
     }
 
+    /// The country of the time zone the workspace chose; `None` while it has
+    /// chosen none. Unlike [`Self::country`] it never falls back to the
+    /// system's zone: a phone sets its zone by where it is, so that would
+    /// say where a member is, and this one may be told to others (ADR 0046
+    /// §4.3).
+    pub fn chosen_country(&self) -> Option<&'static str> {
+        self.time_zone
+            .as_deref()
+            .and_then(crate::phone::country_of_zone)
+    }
+
     /// The time zone in effect: the chosen one, or the system's.
     pub fn zone(&self) -> Tz {
         self.time_zone
@@ -570,6 +581,25 @@ mod tests {
             ..WorkspaceSettings::default()
         };
         assert_eq!(odd.zone(), system_time_zone());
+        assert_eq!(odd.chosen_country(), None);
+    }
+
+    /// The country told to others is the workspace's choice, never the
+    /// machine's: a phone's own zone follows the member who carries it.
+    #[test]
+    fn the_chosen_country_never_comes_from_the_system() {
+        assert_eq!(WorkspaceSettings::default().chosen_country(), None);
+        let chosen = |zone: &str| {
+            WorkspaceSettings {
+                time_zone: Some(zone.to_owned()),
+                ..WorkspaceSettings::default()
+            }
+            .chosen_country()
+        };
+        assert_eq!(chosen("Europe/Lisbon"), Some("PT"));
+        assert_eq!(chosen("Atlantic/Azores"), Some("PT"));
+        assert_eq!(chosen("Europe/London"), Some("GB"));
+        assert_eq!(chosen("UTC"), None);
     }
 
     #[test]

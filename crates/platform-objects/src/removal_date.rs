@@ -218,8 +218,19 @@ impl ObjectService {
         // Once the date is set, only what will have been 15 days in the bin
         // by then goes on it.
         let before = state.removes_from.map(|date| date - RECYCLE_BIN_RETENTION);
-        let bins = tx.removal_bins(before).await?;
-        let files = tx.waiting_files(before).await?;
+        let mut bins = tx.removal_bins(before).await?;
+        let mut files = tx.waiting_files(before).await?;
+        if let Some(labels) = tx.label_book().await? {
+            for bin in &mut bins {
+                labels.plural(&bin.object, &mut bin.plural_label);
+            }
+            for kept in &mut files {
+                labels.plural(&kept.object, &mut kept.plural_label);
+            }
+            // In the order of the names shown.
+            bins.sort_by(|a, b| (&a.plural_label, &a.object).cmp(&(&b.plural_label, &b.object)));
+            files.sort_by(|a, b| (&a.plural_label, &a.object).cmp(&(&b.plural_label, &b.object)));
+        }
         let some = !bins.is_empty() || !files.is_empty();
         Ok(RemovalStatus {
             set: state.removes_from.is_some(),

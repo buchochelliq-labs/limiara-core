@@ -81,6 +81,7 @@ pub mod source;
 pub mod store;
 pub mod sync;
 pub mod timeline;
+pub mod translations;
 pub mod value_check;
 pub mod values;
 pub mod workspace_settings;
@@ -102,8 +103,8 @@ pub use bin_removal::{
     BinEmptied, BinStays,
 };
 pub use dashboard_cards::{
-    CardAnswer, CardBody, CardCompare, CardField, CardMap, CardRecord, CardRecordOnMap, CardReport,
-    ResolvedCard, MAX_REPORT_CARD_ROWS,
+    CardAnswer, CardBody, CardCompare, CardField, CardJourney, CardMap, CardRecord,
+    CardRecordOnMap, CardReport, ResolvedCard, MAX_REPORT_CARD_ROWS,
 };
 pub use dashboard_layouts::{
     DashboardLayout, LayoutWidget, PutDashboardLayout, WidgetSize, DASHBOARD_LAYOUT_INVALID,

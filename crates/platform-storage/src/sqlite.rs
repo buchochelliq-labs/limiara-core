@@ -356,7 +356,8 @@ impl SqliteTenantDatabases {
         // Every file is tried, and the key destroyed, even when a delete
         // fails: whatever is left of the file is unreadable without it.
         let mut failed = None;
-        for suffix in ["", "-wal", "-shm"] {
+        // A restore that was cut short leaves a rollback journal.
+        for suffix in ["", "-wal", "-shm", "-journal"] {
             let mut file = path.clone().into_os_string();
             file.push(suffix);
             match std::fs::remove_file(&file) {
@@ -374,8 +375,13 @@ impl SqliteTenantDatabases {
         }
         if let Some(keys) = &self.keys {
             // Whoever starts the workspace again waits, and is given a new
-            // key rather than the one destroyed here. A wipe waits only
-            // briefly for another that is destroying it.
+            // key rather than the one destroyed here. Only others that
+            // destroy the same key hold this for long. A keystore that keeps
+            // one of them longer than the limit does not hold up this wipe,
+            // which then destroys the key without it. From then on it does
+            // not keep a new start waiting, so one made before this ends
+            // could lose its new key. The app starts a workspace again only
+            // once the wipe it asked for has answered.
             let starts = starts_of(&path);
             let _starts = tokio::time::timeout(CLOSE_WAIT, starts.lock()).await;
             keys.destroy(tenant_id)
@@ -455,6 +461,48 @@ impl SqliteTenantDatabases {
     pub fn path_for(&self, tenant_id: Uuid) -> PathBuf {
         self.directory
             .join(format!("{}.sqlite", tenant_id.as_hyphenated()))
+    }
+
+    /// Whether there is nothing of a workspace's database: no file, or an
+    /// empty one, and nothing in its logs.
+    pub fn holds_nothing(&self, tenant_id: Uuid) -> bool {
+        holds_nothing(&self.path_for(tenant_id))
+    }
+
+    /// Whether a workspace's file, opened with its key, holds any table once
+    /// what was never committed is rolled back. Nothing is made, migrated or
+    /// kept open. A file its key does not open is [`SqliteStoreError::Key`].
+    #[cfg(feature = "encryption")]
+    pub async fn holds_tables(&self, tenant_id: Uuid) -> Result<bool, SqliteStoreError> {
+        // Held throughout, so nobody opens or wipes the file meanwhile.
+        let _pools = self.pools.lock().await;
+        if self.suspended.load(Ordering::SeqCst) {
+            return Err(SqliteStoreError::Suspended);
+        }
+        let path = self.path_for(tenant_id);
+        if !path.is_file() {
+            return Err(SqliteStoreError::Missing);
+        }
+        let keys = self.keys.as_ref().ok_or(SqliteStoreError::Key)?;
+        let key = keys
+            .key(tenant_id)
+            .await
+            .map_err(|_| SqliteStoreError::Key)?;
+        // For writing, or SQLite could not roll an old journal back.
+        let mut file = SqliteConnectOptions::from_str("sqlite://")?
+            .filename(path)
+            .pragma("key", sqlcipher_key(&key))
+            .disable_statement_logging()
+            .connect()
+            .await
+            .map_err(|_| SqliteStoreError::Key)?;
+        let held = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\')",
+        )
+        .fetch_one(&mut file)
+        .await;
+        let _ = sqlx::Connection::close(file).await;
+        held.map_err(|_| SqliteStoreError::Key)
     }
 
     /// Copies a workspace's file to `destination`, encrypted with `key`
@@ -976,20 +1024,6 @@ fn marked(wiped: &std::sync::Mutex<HashSet<Uuid>>) -> MutexGuard<'_, HashSet<Uui
     wiped.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Whether there is no database at `path`: no file, or an empty one with
-/// nothing in its write-ahead log. One that cannot be looked at may hold
-/// something.
-#[cfg(feature = "encryption")]
-fn holds_nothing(path: &Path) -> bool {
-    let mut log = path.as_os_str().to_owned();
-    log.push("-wal");
-    let empty = |file: &Path| match std::fs::symlink_metadata(file) {
-        Ok(found) => found.is_file() && found.len() == 0,
-        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-    };
-    empty(path) && empty(Path::new(&log))
-}
-
 fn after(wait: Duration) -> tokio::time::Instant {
     tokio::time::Instant::now() + wait
 }
@@ -1300,6 +1334,19 @@ fn sync_directory_of(path: &std::path::Path) {
     {
         tracing::warn!("the directory of a backup copy could not be flushed");
     }
+}
+
+/// Whether there is no database at `path`: no file, or an empty one, with
+/// nothing in its logs. One that cannot be looked at may hold something.
+fn holds_nothing(path: &Path) -> bool {
+    ["", "-wal", "-journal"].iter().all(|suffix| {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        match std::fs::symlink_metadata(&file) {
+            Ok(found) => found.is_file() && found.len() == 0,
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        }
+    })
 }
 
 /// Removes a file a failed copy left, with any journal SQLite made for it.

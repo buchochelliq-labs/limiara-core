@@ -1102,6 +1102,16 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
       expect(notice()).toBeNull();
     });
 
+    it('names the fields every record has in the app\'s language', async () => {
+      container = document.createElement('div');
+      document.body.append(container);
+      root = createRoot(container);
+      await act(async () => { root?.render(<LanguageProvider preferred={['pt-PT']}><TodayCards cards={[card('unscheduled_jobs', 'list')]} client={client()} describe={async () => { throw new Error('none'); }} userName={userName} onNavigate={vi.fn()} layouts={unserved()} /></LanguageProvider>); });
+      const names = () => [...container?.querySelectorAll('dt') ?? []].map(name => name.textContent);
+      for (let index = 0; index < 400 && !names().includes('Criado'); index += 1) await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+      expect(names()).toEqual(['Proprietário', 'Criado']);
+    });
+
     it('asks for the text in the member\'s language, and says so in European Portuguese', async () => {
       const opened = phone(true);
       const client = host([withMessage, onTheWay], {prepareMessage: vi.fn(async (_object: string, _record: string, _action: string, locale: string) => locale === 'pt-PT' ? {status: 'ready' as const, to: '+351912345678', body: 'Olá Maria, daqui Ada (Tuga). Estou a caminho.'} : {status: 'no_number' as const})});

@@ -217,6 +217,20 @@ and the action is offered after that.
   opens only the links the shell builds: the three maps providers,
   `tel:` and `sms:` (§9). It is not a capability a plugin holds.
 
+Note (2026-12-25): **directions on the iPhone, as built** (decided by the
+product owner; not yet tried on an iPhone). Navigate, Directions and Start
+navigation (§10) open turn-by-turn directions by car in the member's app.
+The page passes the shell the coordinates, or else the address on one line
+of at most 200 characters, and an app's name, never a link: the shell
+builds and checks one of three links, `maps.apple.com/?daddr=`,
+`google.com/maps/dir/?api=1` and `waze.com/ul`, with nothing else in it
+(`/api/device/navigation`). The app is asked for the first time only,
+among those installed (`LSApplicationQueriesSchemes` names Google Maps and
+Waze; Apple Maps comes with iOS), kept on the phone and changed in
+Settings → Navigation app. It is asked again when the kept app is gone,
+and never when there is only one. Open in Maps, and every link in a
+browser or on Android and desktop, stay as they were.
+
 ### 4. The calendar view
 
 An object home can show its records as a **calendar**, for any object with
@@ -907,7 +921,7 @@ per language (see [Plugin objects](../plugins/objects.md#messages)).
 - **Optional parts.** A part of the text between `[[` and `]]` holds at
   least one merge field and is left out whole when any merge field in it
   is empty, so a missing name never leaves "from" or "()" behind:
-  <span v-pre>`Hi[[ {{record.job.client_name|first_word}}]][[, this is {{member.first_name}}]][[ from {{workspace.name}}]]. I am on my way.`</span>
+  <span v-pre>`Hi[[ {{record.job.client_name|first_word}}]][[, this is {{member.first_name}} from {{workspace.name}}]]. I am on my way.`</span>
   This is the one mechanism for a missing workspace or member name; no
   punctuation is tidied behind the writer's back.
 - **The member's name** is never an e-mail address or a sign-in
@@ -1124,6 +1138,84 @@ Android are not offered.
   map screen shows numbered pins, and the list as any page of the app does.
 - **A workspace on the phone only** has the same map: its grant includes
   `device.map` (ADR 0054 §2).
+- **On the way** (note of 2026-12-25, decided by the product owner). After
+  On my way, and after Messages (§9), the visit's own screen opens with
+  the route on the map, about when the member arrives, the minutes and the
+  distance by car, and Start navigation, Send message again, Start and Not
+  going. The Next visit card opens it again while the visit is on the way.
+  - *Which record* is the plugin's to say: a quick action declares a
+    `journey`, the address it leads to and the action that takes it back.
+    The shell, the kernel and the Swift know only of a record and its pin.
+  - *Where to* is the address the card, the map and the arrival prompt use,
+    found by the same code (§8): the visit's own, else its job's. A visit's
+    own address that the member may not read ends the search, so there is no
+    route and nothing is asked of Apple.
+  - *Which maps* draw it is the shell's to choose, in one place as it starts.
+    MapKit is the first engine and the only one yet; it is known to its own
+    plugin and the adapter that starts it. The rest of the shell asks one
+    trait (`Surface`) for a map, a route and its time, distance or reason,
+    and the page is told only what the engine's company is called. The line
+    is drawn by the engine and never handed over, since it begins where the
+    phone is. A second engine needs two things first: the member's yes must
+    record the company it was given for, and an engine that does not find the
+    phone itself needs a source of positions.
+  - *What the device can do* decides the screen, never which platform it is.
+    Send message again is there only where the shell opens messages, and
+    Start navigation only where it opens directions. Without a map the screen
+    opens for either of the two, and nothing is asked or said to be wrong;
+    with none of the three, On my way stays on the card. So an iPhone
+    without a map has the screen, and the Android and desktop shells, which
+    can do none of it, do not. A shell gains the screen by gaining an
+    ability. One that did not answer has not said no: the page asks again.
+    Without a map the card is read again as the screen opens and whenever
+    the app is back in front. A browser does not open the screen.
+  - *One route* is asked for when the screen opens, or when the member
+    asks again: at most six for one showing of the map, all to the same
+    record, twenty in an hour whatever is shown, and twenty seconds each.
+    A showing ends when the screen is closed or the phone ends its map, and
+    the next one counts to six anew; the twenty are counted in memory, until
+    the app is closed.
+    There is no tracking on the way and no background location. A route
+    that is given up because the app went behind is asked for once more
+    when it is back.
+  - *What leaves.* MapKit sends where the phone is and where the visit is
+    to Apple. So a route needs the workspace's yes to **Map positions**
+    (`saved_ios`, ADR 0046 §4.4; the yes to the search is not one), also when the address has coordinates, the member's
+    own yes, asked on this screen before the first route, and the location
+    permission, asked by iOS at that moment. The shell keeps the member's
+    yes for them and this workspace, with the arrival prompt's setting and
+    like it never in the workspace or a backup, and takes it back in
+    Settings → Navigation app. A no counts at once and ends a route under
+    way; one the phone could not keep may be a yes again when the app is
+    next opened, and the page says so. It reads both before iOS asks, and
+    again after it, right before the phone sends anything; and nothing is
+    sent for a map that no longer shows the place. The rule above, that
+    the map never moves or widens to the member, does not hold on this
+    screen: the map shows the whole route.
+  - *What stays.* The position is MapKit's own: the Swift asks for a route
+    from "the current location" and never asks where that is. The line it
+    draws begins there; it is held by the map only, and goes with it. The
+    answer is how long and how far, or why there is no route. The page,
+    the engine, the server, the record and the logs get no position.
+  - *Rounded and limited, not impossible.* How far the phone is from several places
+    says where it is. So the shell rounds both numbers to what the screen
+    shows, whole minutes and 100 metres (a kilometre from 100 on), leads
+    one showing to one record, and counts routes over an hour. The yes is
+    given in the page, as every setting is, so code that ran in the page
+    could give it too. The rounding and the limits make working out the
+    position from there coarser and slower, not impossible.
+  - *The arrival time* is worked out from each route found, and always said
+    with "about". The shell holds it, for the card, this screen and the lock
+    screen alike (ADR 0054, "The arrival time"). When a later route cannot be shown for want of a signal,
+    the screen says that the time is from before. It is kept in memory only, never on the record, and is gone
+    once it has passed, the address changes or the visit is no longer on
+    the way.
+  - *Without a route* (no signal, no permission, Map positions off, no position)
+    one sentence says why, and Start navigation still opens from the
+    address. A position on the street only is said to lead to the street.
+  - *Not going* puts the visit back to Scheduled, after one question. The
+    engine's rules allow it; it sends no message. It is a quick action as
+    any other, so it is also on the visit's own page, on every platform.
 - **Limits.** The map shows what the card lists, at most ten records. A
   visit without an address of its own is placed at its job's site address
   (§8); one whose own has no position is never placed at its job's, which may

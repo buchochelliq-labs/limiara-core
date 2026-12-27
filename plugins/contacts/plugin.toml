@@ -1,7 +1,8 @@
 manifest_version = 1
 id = "platform.contacts"
 name = "Contacts"
-version = "0.1.0"
+version = "0.1.1"
+source_language = "en"
 description = "People and organisations"
 runtime = "native"
 
@@ -13,10 +14,10 @@ distribution = "core-oob"
 source_repository = "https://github.com/buchochelliq-labs/limiara-core"
 source_revision = "b02ea1b4ea400ca69ea7d3f70a2c06a15e553afb"
 build_provenance = "https://github.com/buchochelliq-labs/limiara-core/attestations/platform.contacts.intoto.jsonl"
-artifact_digest = "sha256:8406662dc1ed4d4b13e054767c45ff8fed8740c9f032be0abf66c2672a178554"
+artifact_digest = "sha256:49c48ecd4e7002ae49ff80ab9599c725fcaa2f01b582a50fcccaf0868103795c"
 artifact_path = "artifact/native.link"
-signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.contacts-0.1.0/platform.contacts.sig"
-sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.contacts-0.1.0/platform.contacts.spdx.json"
+signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.contacts-0.1.1/platform.contacts.sig"
+sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.contacts-0.1.1/platform.contacts.spdx.json"
 
 # Store adapters linked into this build (ADR 0013). The Contacts store runs on
 # both; its worker contributions and extension host port follow the kernel

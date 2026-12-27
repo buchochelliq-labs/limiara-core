@@ -5,6 +5,7 @@ import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {availableLanguages, LanguageProvider, loadMessages, prepareLanguage, selectableLanguages, sourceText, useLanguage, useT} from './LanguageProvider';
 import type {CompiledMessages} from 'virtual:limiara-locales';
 import {formatLocale} from './format';
+import {requestLanguage} from './request';
 import {LANGUAGE_CHOICE_KEY} from './storage';
 import {LanguageSettingsPage} from '../shell/LanguageSettings';
 
@@ -91,6 +92,17 @@ describe('the shell’s language (ADR 0042 §1, §2)', () => {
     await act(async () => root.render(<LanguageProvider preferred={['en']}><Probe /></LanguageProvider>));
     await settle(() => true);
     expect(text('#language')).toBe('en');
+  });
+
+  it('asks for labels in the language it shows, once it shows it', async () => {
+    await act(async () => root.render(<LanguageProvider preferred={['en']}><Probe /></LanguageProvider>));
+    expect(requestLanguage()).toBe('en');
+    await click('#pt');
+    await settle(() => text('#language') === 'pt-PT');
+    expect(requestLanguage()).toBe('pt-PT');
+    await click('#system');
+    await settle(() => text('#language') === 'en');
+    expect(requestLanguage()).toBe('en');
   });
 
   it('lays a right-to-left language out right to left', async () => {

@@ -29,10 +29,56 @@ describe('the phone\'s map client', () => {
   });
 
   it('says there is no map whenever the shell does not say there is one', async () => {
-    for (const answer of [async () => json({available: false}), async () => json({}, 404), async () => new Response('x'), async () => { throw new Error('off'); }]) {
-      expect(await createDeviceMapClient(answer as unknown as typeof fetch).available()).toBe(false);
+    expect(await createDeviceMapClient((async () => json({available: false})) as unknown as typeof fetch).available()).toBe(false);
+    // No answer is not a no.
+    for (const answer of [async () => json({}, 503), async () => new Response('x'), async () => { throw new Error('off'); }]) {
+      expect(await createDeviceMapClient(answer as unknown as typeof fetch).available()).toBeNull();
     }
     expect(await createDeviceMapClient((async () => json({available: true})) as unknown as typeof fetch).available()).toBe(true);
+  });
+
+  it('reads and keeps the member’s yes in the shell', async () => {
+    const allowed = (body: unknown, status = 200) => createDeviceMapClient((async () => json(body, status)) as unknown as typeof fetch).ways();
+    expect(await allowed({available: true, ways_allowed: true, company: 'Mapmakers'})).toEqual({allowed: true, company: 'Mapmakers'});
+    expect(await allowed({available: true, company: 'Mapmakers'})).toEqual({allowed: false, company: 'Mapmakers'});
+    // Without a map, an answer, or who it is sent to, there is nothing to allow.
+    expect(await allowed({available: true, ways_allowed: true})).toBeNull();
+    expect(await allowed({available: false, ways_allowed: true, company: 'Mapmakers'})).toBeNull();
+    await expect(allowed({}, 503)).rejects.toThrow('failed');
+    const fetcher = vi.fn(async (_path: string, _init: RequestInit) => new Response(null, {status: 204}));
+    await createDeviceMapClient(fetcher as unknown as typeof fetch).allowWays(false);
+    const [path, init] = fetcher.mock.calls[0]!;
+    expect([path, init.method, JSON.parse(String(init.body))]).toEqual(['/api/device/map/ways', 'PUT', {allowed: false}]);
+    await expect(createDeviceMapClient((async () => json({code: 'device.map_not_saved'}, 500)) as unknown as typeof fetch).allowWays(true)).rejects.toMatchObject({reason: 'failed'});
+  });
+
+  it('reads about when the member arrives as the shell holds it', async () => {
+    const fetcher = vi.fn(async () => json({arrival: {arrives_at: 1_800_000_840}}));
+    expect(await createDeviceMapClient(fetcher as unknown as typeof fetch).arrival('a/b')).toBe(1_800_000_840_000);
+    expect((fetcher.mock.calls[0] as unknown as [string])[0]).toBe('/api/device/map/route?record=a%2Fb');
+    expect(await createDeviceMapClient((async () => json({arrival: null})) as unknown as typeof fetch).arrival('a')).toBeNull();
+    await expect(createDeviceMapClient((async () => json({}, 503)) as unknown as typeof fetch).arrival('a')).rejects.toMatchObject({reason: 'failed'});
+  });
+
+  it('asks for the way to a record by its id alone, and reads how long and how far', async () => {
+    const fetcher = vi.fn(async () => json({outcome: 'found', seconds: 840, metres: 5230, arrives_at: 1_800_000_840, latitude: 38.7}));
+    const client = createDeviceMapClient(fetcher as unknown as typeof fetch);
+    expect(await client.route(3, 'a')).toEqual({outcome: 'found', seconds: 840, metres: 5230, arrivesAt: 1_800_000_840_000});
+    const [path, init] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
+    expect([path, init.method, JSON.parse(String(init.body))]).toEqual(['/api/device/map/route', 'POST', {map: 3, record: 'a'}]);
+  });
+
+  it('says why there is no way, and takes no number for one that is none', async () => {
+    const route = (body: unknown, status = 200) => createDeviceMapClient((async () => json(body, status)) as unknown as typeof fetch).route(1, 'a');
+    for (const outcome of ['denied', 'off', 'imprecise', 'not_found', 'failed', 'later']) expect(await route({outcome, seconds: null, metres: null})).toEqual({outcome});
+    expect(await route({outcome: 'found', seconds: -1, metres: 3})).toEqual({outcome: 'failed'});
+    expect(await route({outcome: 'found', seconds: 108_000, metres: 3})).toEqual({outcome: 'found', seconds: 108_000, metres: 3});
+    expect(await route({outcome: 'teleported'})).toEqual({outcome: 'failed'});
+    expect(await route({code: 'device.map_lookup_off'}, 409)).toEqual({outcome: 'lookup_off'});
+    expect(await route({code: 'device.map_no_pin'}, 409)).toEqual({outcome: 'no_pin'});
+    expect(await route({code: 'device.map_too_many_routes'}, 429)).toEqual({outcome: 'too_many'});
+    expect(await route({code: 'device.map_ways_not_allowed'}, 409)).toEqual({outcome: 'not_allowed'});
+    await expect(route({code: 'device.map_gone'}, 410)).rejects.toMatchObject({reason: 'gone'});
   });
 
   it('tells why a request came to nothing, and nothing new from a failure', async () => {

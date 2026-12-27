@@ -480,21 +480,18 @@ impl platform_device::FileProtection for PhoneProtection {
     }
 }
 
-/// Addresses from Apple Maps, through the places plugin.
+/// The system's own maps, through the places plugin.
 #[cfg(target_os = "ios")]
 struct PhonePlaces(device_places::Places<tauri::Wry>);
 
 #[cfg(target_os = "ios")]
-impl crate::address::AddressSource for PhonePlaces {
-    fn provider(&self) -> &'static str {
-        "Apple Maps"
-    }
-
+impl crate::address_engines::DeviceMaps for PhonePlaces {
     fn suggest(
         &self,
         text: &str,
+        region: Option<device_places::Region>,
     ) -> Result<Vec<device_places::Suggestion>, device_places::PlacesError> {
-        self.0.suggest(text)
+        self.0.suggest(text, region)
     }
 
     fn find(&self, text: &str) -> Result<Option<device_places::Place>, device_places::PlacesError> {
@@ -502,28 +499,84 @@ impl crate::address::AddressSource for PhonePlaces {
     }
 }
 
-/// Address lookup on the phone: Apple Maps, with the limits in the
-/// plugin's configuration and today's count beside the app's data.
-/// It is on only while the open workspace's setting for the iPhone is
-/// (ADR 0046 §4.3).
+/// Region in the phone's settings, through the system plugin.
 #[cfg(target_os = "ios")]
-fn phone_address(
+struct PhoneRegion(device_system::System<tauri::Wry>);
+
+#[cfg(target_os = "ios")]
+#[async_trait::async_trait]
+impl crate::device_region::DeviceRegion for PhoneRegion {
+    async fn region(&self) -> Option<String> {
+        let system = self.0.clone();
+        tauri::async_runtime::spawn_blocking(move || system.region())
+            .await
+            .ok()?
+            .ok()?
+    }
+}
+
+/// This platform's name in the workspace's address lookup setting; `None`
+/// on a desktop, which has none there yet (ADR 0046 §4.3).
+const ADDRESS_PLATFORM: Option<&str> = if cfg!(target_os = "ios") {
+    Some("ios")
+} else if cfg!(target_os = "android") {
+    Some("android")
+} else {
+    None
+};
+
+/// What this platform offers to build an address engine from, and the
+/// country it is set to: all that address lookup needs of a new platform.
+#[cfg(not(target_os = "ios"))]
+fn address_offers(
+    _app: &tauri::App<tauri::Wry>,
+) -> (
+    crate::address_engines::Platform,
+    Arc<dyn crate::device_region::DeviceRegion>,
+) {
+    (
+        crate::address_engines::Platform::default(),
+        Arc::new(crate::device_region::NoRegion),
+    )
+}
+
+#[cfg(target_os = "ios")]
+fn address_offers(
     app: &tauri::App<tauri::Wry>,
+) -> (
+    crate::address_engines::Platform,
+    Arc<dyn crate::device_region::DeviceRegion>,
+) {
+    use tauri::Manager as _;
+    let maps = app
+        .try_state::<device_places::Places<tauri::Wry>>()
+        .map(|places| {
+            Arc::new(PhonePlaces(places.inner().clone()))
+                as Arc<dyn crate::address_engines::DeviceMaps>
+        });
+    let region: Arc<dyn crate::device_region::DeviceRegion> =
+        match app.try_state::<device_system::System<tauri::Wry>>() {
+            Some(system) => Arc::new(PhoneRegion(system.inner().clone())),
+            None => Arc::new(crate::device_region::NoRegion),
+        };
+    (crate::address_engines::Platform { maps }, region)
+}
+
+/// Address lookup on this platform: its address engine, if it has one, with
+/// the limits in the plugin's configuration and today's count beside the
+/// app's data. It is on only while the open workspace's setting for the
+/// platform is (ADR 0046 §4.3).
+fn address_lookups(
+    app: &tauri::App<tauri::Wry>,
+    platform: &'static str,
     directory: &std::path::Path,
     controller: Arc<Controller>,
 ) -> crate::address::Lookups {
-    use tauri::Manager as _;
-    let limits =
-        crate::address::Limits::from_config(app.config().plugins.0.get(device_places::NAME));
-    let source = app
-        .try_state::<device_places::Places<tauri::Wry>>()
-        .map(|places| {
-            Arc::new(PhonePlaces(places.inner().clone())) as Arc<dyn crate::address::AddressSource>
-        });
+    let (offers, region) = address_offers(app);
     crate::address::Lookups::new(
-        source,
-        Arc::new(crate::address::WorkspaceSwitch::new(controller, "ios")),
-        limits,
+        crate::address_engines::engine_for(platform, offers),
+        Arc::new(crate::address::WorkspaceSwitch::new(controller, platform).with_region(region)),
+        crate::address::Limits::from_config(app.config().plugins.0.get(device_places::NAME)),
         Some(directory.join("address-lookups.json")),
     )
 }
@@ -631,6 +684,31 @@ fn phone_message_open(
 ) -> crate::message_open::MessageOpens {
     crate::message_open::MessageOpens::new(system.map(|system| {
         Arc::new(PhoneMessages(system.clone())) as Arc<dyn crate::message_open::MessageOpener>
+    }))
+}
+
+/// Directions on the phone, through the system plugin.
+#[cfg(target_os = "ios")]
+struct PhoneDirections(device_system::System<tauri::Wry>);
+
+#[cfg(target_os = "ios")]
+impl crate::navigation::Navigator for PhoneDirections {
+    fn apps(&self) -> Result<Vec<device_system::DirectionsApp>, String> {
+        self.0.directions_apps().map_err(|error| error.0)
+    }
+
+    fn open(&self, link: &device_system::DirectionsLink) -> Result<bool, String> {
+        self.0.open_directions(link).map_err(|error| error.0)
+    }
+}
+
+/// Opening directions on the phone: only the iPhone app has it.
+#[cfg(target_os = "ios")]
+fn phone_navigation(
+    system: Option<&device_system::System<tauri::Wry>>,
+) -> crate::navigation::Navigation {
+    crate::navigation::Navigation::new(system.map(|system| {
+        Arc::new(PhoneDirections(system.clone())) as Arc<dyn crate::navigation::Navigator>
     }))
 }
 
@@ -867,6 +945,10 @@ struct PhoneMap(device_maps::Maps<tauri::Wry>);
 
 #[cfg(target_os = "ios")]
 impl crate::maps::Surface for PhoneMap {
+    fn company(&self) -> &'static str {
+        "Apple"
+    }
+
     fn state(&self) -> Result<device_maps::State, device_maps::MapsError> {
         self.0.state()
     }
@@ -881,6 +963,21 @@ impl crate::maps::Surface for PhoneMap {
         shown: bool,
     ) -> Result<device_maps::Position, device_maps::MapsError> {
         self.0.position(map, shown)
+    }
+
+    fn locatable(&self) -> Result<device_maps::Locatable, device_maps::MapsError> {
+        self.0.locatable()
+    }
+
+    fn route(
+        &self,
+        to: device_maps::RouteTo,
+    ) -> Result<device_maps::Route, device_maps::MapsError> {
+        self.0.route(to)
+    }
+
+    fn end_way(&self) -> Result<(), device_maps::MapsError> {
+        self.0.end_way()
     }
 }
 
@@ -989,6 +1086,17 @@ fn protect_local(system: &device_system::System<tauri::Wry>, directory: &str) ->
     }
 }
 
+/// The marks of unfinished wipes can be made while the phone is locked,
+/// when a server may order one. `local` is the directory beside theirs.
+/// Without it a wipe deletes the stored session first.
+#[cfg(target_os = "ios")]
+fn marks_while_locked(system: &device_system::System<tauri::Wry>, local: &str) {
+    let marks = std::path::Path::new(local).with_file_name(platform_device::app::WIPING_DIRECTORY);
+    if let Err(error) = system.writable_while_locked(&marks.to_string_lossy()) {
+        eprintln!("the directory of unfinished wipes could not be prepared: {error}");
+    }
+}
+
 /// Follows what the phone reports: the network (syncing waits on mobile
 /// data when the member turned it off), the phone locking (the local
 /// files close before iOS makes them unreadable, and reopen once it
@@ -1018,6 +1126,7 @@ fn follow_system(
                     // Back in front of the member: shared battery summaries
                     // go now if they are due, in a task of the runtime's.
                     tauri::async_runtime::block_on(async { controller.share_energy_when_due() });
+                    marks_while_locked(&system, &local);
                     // A launch while the phone was locked could not
                     // protect the directory: try again now.
                     if shell.local_is_unavailable() {
@@ -1317,6 +1426,11 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                 Some(system) => protect_local(system, &local_directory),
                 None => Some("the app's system plugin did not start".to_owned()),
             };
+            // After that, which makes the directory they are both in.
+            #[cfg(target_os = "ios")]
+            if let Some(system) = &system {
+                marks_while_locked(system, &local_directory);
+            }
             // Automatic backups go to a folder only where the platform
             // can reach one (ADR 0024, "Automatic backups").
             let backup_folders: Arc<dyn platform_device::auto_backup::BackupFolders> =
@@ -1409,6 +1523,14 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
             let chrome: Option<Arc<dyn crate::appearance::Chrome>> = None;
             let opened = Shell::new(controller, assets, directory.join("demonstration"))
                 .with_appearance(Some(directory.clone()), chrome);
+            let opened = match ADDRESS_PLATFORM {
+                Some(platform) => {
+                    let controller = opened.controller().clone();
+                    let lookups = address_lookups(app, platform, &directory, controller);
+                    opened.with_address(lookups, platform)
+                }
+                None => opened,
+            };
             #[cfg(target_os = "ios")]
             let opened = {
                 if let Some(reason) = local_unavailable {
@@ -1420,11 +1542,11 @@ fn run_with(plugins: ExtraPlugins<tauri::App<tauri::Wry>>, context: tauri::Conte
                 let (activity, reminders) = phone_notices(app, controller.clone());
                 let maps = phone_maps(app, &controller);
                 let opened = opened
-                    .with_address(phone_address(app, &directory, controller.clone()))
                     .with_contact_add(phone_contact_add(app, controller))
                     .with_contact_pick(phone_contact_pick(app))
                     .with_photos(phone_photos(app))
                     .with_message_open(phone_message_open(system.as_ref()))
+                    .with_navigation(phone_navigation(system.as_ref()))
                     .with_speech(phone_speech(app))
                     .with_arrival(arrival)
                     .with_activity(activity)

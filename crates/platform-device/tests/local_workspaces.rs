@@ -4,9 +4,10 @@
 
 use async_trait::async_trait;
 use platform_device::app::{
-    AppSettings, Browser, Controller, DeviceProfile, LocalError, LocalWorkspace, LocalWorkspaces,
-    LoopbackRedirects, MemoryLocalKeys, MemoryLocalWorkspaces, MemoryVault, Phase, ProfileMember,
-    ProfileWorkspace, Services, SessionVault, SignInError, StoredSession, VaultError,
+    AppSettings, Browser, Controller, DeviceProfile, LocalError, LocalKeyStore, LocalWorkspace,
+    LocalWorkspaces, MemoryLocalKeys, MemoryLocalWorkspaces, MemoryVault, PendingRedirect, Phase,
+    ProfileMember, ProfileWorkspace, Redirects, Services, SessionVault, SignInError, StoredSession,
+    VaultError,
 };
 use platform_device::assistant::errors::AssistantCode;
 use platform_device::assistant::{AssistantRequest, Operation};
@@ -27,6 +28,45 @@ struct NoBrowser;
 impl Browser for NoBrowser {
     fn open(&self, _url: &str) -> Result<(), String> {
         Err("no browser in tests".into())
+    }
+}
+
+/// A browser whose member signs in the moment it opens, once `on` is set:
+/// it answers the redirect the server would send.
+#[derive(Default)]
+struct SigningIn {
+    on: std::sync::atomic::AtomicBool,
+    redirect: Mutex<Option<tokio::sync::oneshot::Sender<url::Url>>>,
+}
+
+impl Browser for SigningIn {
+    fn open(&self, url: &str) -> Result<(), String> {
+        if !self.on.load(std::sync::atomic::Ordering::SeqCst) {
+            return NoBrowser.open(url);
+        }
+        let login = url::Url::parse(url).expect("url");
+        let asked = |name: &str| {
+            let mut pairs = login.query_pairs();
+            pairs.find(|(key, _)| key == name).expect("asked").1
+        };
+        let mut back = url::Url::parse(&asked("redirect_uri")).expect("redirect");
+        back.query_pairs_mut()
+            .append_pair("code", "once")
+            .append_pair("state", &asked("state"));
+        let waiting = self.redirect.lock().expect("redirect").take();
+        waiting.expect("prepared").send(back).expect("sent");
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl Redirects for SigningIn {
+    async fn prepare(&self) -> Result<PendingRedirect, String> {
+        let (sender, redirect) = tokio::sync::oneshot::channel();
+        *self.redirect.lock().expect("redirect") = Some(sender);
+        Ok(Box::pin(async move {
+            redirect.await.map_err(|error| error.to_string())
+        }))
     }
 }
 
@@ -60,8 +100,108 @@ impl DatabaseKeys for HeldKeys {
     }
 }
 
+/// Where a test ends the app: the first call to come to the chosen step
+/// goes no further.
+#[derive(Default)]
+struct Stop {
+    step: Mutex<Option<&'static str>>,
+    reached: tokio::sync::Notify,
+    /// The keystore does not answer for the local keys it is asked for.
+    no_keys: std::sync::atomic::AtomicBool,
+}
+
+impl Stop {
+    async fn at(&self, step: &str) {
+        let stops = {
+            let mut chosen = self.step.lock().expect("step");
+            let stops = *chosen == Some(step);
+            if stops {
+                *chosen = None;
+            }
+            stops
+        };
+        if stops {
+            self.reached.notify_one();
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// One of the phone's keychain entries, where the app may be ended.
+struct Stopping<T>(Arc<T>, Arc<Stop>);
+
+#[async_trait]
+impl SessionVault for Stopping<MemoryVault> {
+    async fn load(&self) -> Result<Option<StoredSession>, VaultError> {
+        self.0.load().await
+    }
+
+    async fn save(&self, session: &StoredSession) -> Result<(), VaultError> {
+        self.0.save(session).await?;
+        self.1.at("after the session was saved").await;
+        Ok(())
+    }
+
+    async fn delete(&self) -> Result<(), VaultError> {
+        self.1.at("before the session goes").await;
+        self.0.delete().await?;
+        self.1.at("after the session went").await;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl DatabaseKeys for Stopping<HeldKeys> {
+    async fn key(&self, tenant_id: Uuid) -> Result<DatabaseKey, KeyError> {
+        self.0.key(tenant_id).await
+    }
+
+    async fn destroy(&self, tenant_id: Uuid) -> Result<(), KeyError> {
+        self.1.at("before the key goes").await;
+        self.0.destroy(tenant_id).await
+    }
+}
+
+#[async_trait]
+impl LocalKeyStore for Stopping<MemoryLocalKeys> {
+    async fn create(&self, workspace: Uuid) -> Result<(), KeyError> {
+        self.1.at("before the key").await;
+        self.0.create(workspace).await?;
+        self.1.at("after the key").await;
+        Ok(())
+    }
+
+    async fn existing(&self, workspace: Uuid) -> Result<Option<DatabaseKey>, KeyError> {
+        if self.1.no_keys.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(KeyError::Unavailable);
+        }
+        self.0.existing(workspace).await
+    }
+
+    async fn destroy(&self, workspace: Uuid) -> Result<(), KeyError> {
+        self.0.destroy(workspace).await
+    }
+}
+
+#[async_trait]
+impl LocalWorkspaces for Stopping<FlakyList> {
+    async fn load(&self) -> Result<Vec<LocalWorkspace>, VaultError> {
+        self.0.load().await
+    }
+
+    async fn save(&self, workspaces: &[LocalWorkspace]) -> Result<(), VaultError> {
+        self.1.at("before the list").await;
+        self.0.save(workspaces).await?;
+        self.1.at("after the list").await;
+        Ok(())
+    }
+}
+
 /// What a phone keeps between launches: its files, its keychain entries.
 struct Phone {
+    stop: Arc<Stop>,
+    /// The browser signs in at once instead of failing.
+    signs_in: Arc<SigningIn>,
     directory: tempfile::TempDir,
     vault: Arc<MemoryVault>,
     keys: Arc<HeldKeys>,
@@ -179,6 +319,8 @@ impl LocalWorkspaces for FlakyList {
 impl Phone {
     fn new() -> Self {
         Self {
+            stop: Arc::default(),
+            signs_in: Arc::default(),
             directory: tempfile::tempdir().expect("dir"),
             vault: Arc::new(MemoryVault::default()),
             keys: Arc::new(HeldKeys::default()),
@@ -198,6 +340,34 @@ impl Phone {
         }
     }
 
+    /// Waits until nothing has a local workspace's file open. A phone that
+    /// ends the app ends its threads too. Here the thread of a database call
+    /// given up in the middle goes on for a moment, and at its end removes
+    /// the journal by name: the next launch's, if that has made one by then.
+    /// Only Linux lists the open files; elsewhere it is given a moment.
+    async fn writes_ended(&self) {
+        if !cfg!(target_os = "linux") {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            return;
+        }
+        let local = self.directory.path().canonicalize().expect("directory");
+        let local = local.join("local");
+        let writing = || {
+            std::fs::read_dir("/proc/self/fd")
+                .expect("open files")
+                .filter_map(Result::ok)
+                .filter_map(|file| std::fs::read_link(file.path()).ok())
+                .any(|file| file.starts_with(&local))
+        };
+        for _ in 0..2_000 {
+            if !writing() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("a workspace's file is still open");
+    }
+
     /// The app launched: a new controller over what the phone kept.
     async fn launch(&self) -> Arc<Controller> {
         let controller = Controller::new(
@@ -208,16 +378,17 @@ impl Phone {
                 platform: "ios".into(),
             },
             Services {
-                vault: self.vault.clone(),
-                keys: self.keys.clone(),
-                local_workspaces: self.local_workspaces.clone(),
-                local_keys: self.local_keys.clone(),
+                vault: Arc::new(Stopping(self.vault.clone(), self.stop.clone())),
+                keys: Arc::new(Stopping(self.keys.clone(), self.stop.clone())),
+                local_workspaces: Arc::new(Stopping(
+                    self.local_workspaces.clone(),
+                    self.stop.clone(),
+                )),
+                local_keys: Arc::new(Stopping(self.local_keys.clone(), self.stop.clone())),
                 backup_keys: self.backup_keys.clone(),
                 backup_folders: self.folders.clone(),
-                browser: Arc::new(NoBrowser),
-                redirects: Arc::new(
-                    LoopbackRedirects::new("http://127.0.0.1:47185/callback").expect("loopback"),
-                ),
+                browser: self.signs_in.clone(),
+                redirects: self.signs_in.clone(),
             },
         );
         controller.resume().await;
@@ -323,6 +494,7 @@ fn stored(workspace: Uuid) -> StoredSession {
         arrival: Default::default(),
         activity: Default::default(),
         reminders: Default::default(),
+        ways_from_here: false,
     }
 }
 
@@ -5413,6 +5585,7 @@ async fn a_restored_workspace_starts_with_every_device_choice_off() {
         "arrival": {"on": true},
         "activity": {"on": ["example.trips:visit"]},
         "reminders": {"on": ["example.trips:next_visit"]},
+        "ways_from_here": true,
         "exported_at": "2031-01-01T09:00:00Z",
         "last_backup_earlier_key": true,
     });
@@ -5425,12 +5598,22 @@ async fn a_restored_workspace_starts_with_every_device_choice_off() {
         .restore_backup(&source, Some(&recovery.display()))
         .await
         .expect("restored");
-    let kept = kept(&controller, restored.id).await;
-    for name in claims.as_object().expect("object").keys() {
-        if name != "exported_at" {
-            assert!(kept[name].is_null(), "{name}: {kept}");
+    let all_off = async |when: &str| {
+        let kept = kept(&controller, restored.id).await;
+        for name in claims.as_object().expect("object").keys() {
+            if name != "exported_at" {
+                assert!(kept[name].is_null(), "{when}, {name}: {kept}");
+            }
         }
-    }
+    };
+    all_off("restored").await;
+    // Nor does it when the backup only puts the workspace back in the list.
+    phone.local_workspaces.inner.save(&[]).await.expect("lost");
+    let again = controller
+        .restore_backup(&source, Some(&recovery.display()))
+        .await;
+    assert_eq!(again.err(), Some(LocalError::Found));
+    all_off("listed again").await;
     let last = restored.last_backup_at().expect("the one it came from");
     assert!(last <= chrono::Utc::now());
     assert!(chrono::Utc::now() - last < chrono::Duration::minutes(5));
@@ -5550,5 +5733,771 @@ async fn a_new_recovery_keys_backup_runs_once_and_for_its_own_workspace() {
     controller.backups_written().await;
     assert_eq!(backups_in(folder.path()).len(), 2);
     assert!(!needs_earlier_key(&controller, id).await);
+    phone.shut_down().await;
+}
+
+impl Phone {
+    /// `work` on a launched app, which the phone ends at `step`.
+    async fn ended_at<T: Send + 'static>(
+        &self,
+        step: &'static str,
+        work: impl AsyncFnOnce(Arc<Controller>) -> T,
+    ) {
+        let controller = self.launch().await;
+        *self.stop.step.lock().expect("step") = Some(step);
+        tokio::select! {
+            biased;
+            () = self.stop.reached.notified() => {}
+            _ = work(controller) => panic!("never came to: {step}"),
+        }
+        self.shut_down().await;
+    }
+}
+
+/// A backup of a workspace with one note, and its recovery key.
+async fn a_backup() -> (tempfile::TempDir, PathBuf, String, Uuid) {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let made = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create");
+    define_and_save(&controller, made.id).await;
+    let exports = tempfile::tempdir().expect("dir");
+    let backup = controller
+        .export_backup(exports.path())
+        .await
+        .expect("backup");
+    phone.shut_down().await;
+    let recovery = backup.recovery_key.expect("recovery key");
+    (exports, backup.path, recovery, made.id)
+}
+
+/// How many notes the workspace holds, opened as the member would.
+async fn notes(controller: &Controller, workspace: Uuid) -> usize {
+    controller.open_local(workspace).await.expect("opens");
+    let path = format!("/api/v1/workspaces/{workspace}/objects/custom:note/records");
+    let (status, body) = call(controller, "GET", &path, None).await;
+    assert_eq!(status, 200, "{body}");
+    body["data"].as_array().expect("records").len()
+}
+
+/// iOS may end the app at any step of a restore. The next try succeeds,
+/// whether the app was launched in between with the list at hand or not.
+#[tokio::test]
+async fn a_restore_the_phone_ended_can_be_made_again() {
+    let (_exports, backup, recovery, id) = a_backup().await;
+    for step in ["before the key", "after the key", "before the list"] {
+        for list_at_launch in [true, false] {
+            let phone = Phone::new();
+            let restore = async |controller: Arc<Controller>| {
+                controller.restore_backup(&backup, Some(&recovery)).await
+            };
+            phone.ended_at(step, restore).await;
+            let refuse = &phone.local_workspaces.refuse_loads;
+            refuse.store(!list_at_launch, std::sync::atomic::Ordering::SeqCst);
+            let next = phone.launch().await;
+            refuse.store(false, std::sync::atomic::Ordering::SeqCst);
+            if list_at_launch {
+                assert!(phone.local_keys.is_empty(), "{step}: a key is left");
+                assert!(phone.local_files(id).is_empty(), "{step}: a file is left");
+            }
+            next.restore_backup(&backup, Some(&recovery))
+                .await
+                .unwrap_or_else(|error| panic!("{step}, {list_at_launch}: {error}"));
+            assert_eq!(notes(&next, id).await, 1, "{step}");
+            assert_eq!(next.local_workspaces().await.expect("list").len(), 1);
+            phone.shut_down().await;
+        }
+    }
+    // Ended just after it was listed, it is restored, and stays.
+    let phone = Phone::new();
+    let restore = async |controller: Arc<Controller>| {
+        controller.restore_backup(&backup, Some(&recovery)).await
+    };
+    phone.ended_at("after the list", restore).await;
+    for _ in 0..2 {
+        let next = phone.launch().await;
+        assert_eq!(notes(&next, id).await, 1);
+        phone.shut_down().await;
+    }
+}
+
+/// The same between the steps, while the file is being written.
+#[tokio::test]
+async fn a_restore_ended_at_any_moment_can_be_made_again() {
+    let (_exports, backup, recovery, id) = a_backup().await;
+    let mut ended = 0;
+    for moment in 0..40 {
+        let phone = Phone::new();
+        let controller = phone.launch().await;
+        let restore = controller.restore_backup(&backup, Some(&recovery));
+        let within = std::time::Duration::from_millis(moment * 4);
+        let finished = tokio::time::timeout(within, restore).await.is_ok();
+        phone.shut_down().await;
+        phone.writes_ended().await;
+        let next = phone.launch().await;
+        if next.local_workspaces().await.expect("list").is_empty() {
+            assert!(!finished);
+            ended += 1;
+            next.restore_backup(&backup, Some(&recovery))
+                .await
+                .unwrap_or_else(|error| panic!("after {within:?}: {error}"));
+        }
+        assert_eq!(notes(&next, id).await, 1, "after {within:?}");
+        phone.shut_down().await;
+    }
+    assert!(ended > 0, "no restore was ended");
+}
+
+/// Creating has the same steps. Its workspace has a new id each time, so
+/// nothing is in the way, but what was made is cleared.
+#[tokio::test]
+async fn a_workspace_whose_creation_the_phone_ended_leaves_nothing() {
+    for step in ["before the key", "after the key", "before the list"] {
+        let phone = Phone::new();
+        let create =
+            async |controller: Arc<Controller>| controller.create_local("Notebook", "Ada").await;
+        phone.ended_at(step, create).await;
+        let next = phone.launch().await;
+        assert!(phone.local_keys.is_empty(), "{step}: a key is left");
+        let local = phone.directory.path().join("local");
+        let left = std::fs::read_dir(&local).map_or(0, Iterator::count);
+        assert_eq!(left, 0, "{step}");
+        next.create_local("Notebook", "Ada").await.expect("create");
+        phone.shut_down().await;
+    }
+}
+
+/// A workspace the list has lost may be the only copy of the member's work,
+/// or what an earlier version was ended in the middle of restoring: only the
+/// member can tell. A launch leaves it alone, and a restore lists it again,
+/// to open, or to delete before the backup is restored.
+#[tokio::test]
+async fn a_restore_lists_an_unlisted_workspace_with_data_again() {
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let made = controller
+        .create_local("Notebook", "Ada")
+        .await
+        .expect("create");
+    let exports = tempfile::tempdir().expect("dir");
+    let backup = controller
+        .export_backup(exports.path())
+        .await
+        .expect("backup");
+    define_and_save(&controller, made.id).await;
+    phone.shut_down().await;
+    phone.local_workspaces.inner.save(&[]).await.expect("lost");
+
+    let next = phone.launch().await;
+    assert!(next.local_workspaces().await.expect("list").is_empty());
+    let restore = async || next.restore_backup(&backup.path, None).await.err();
+    // The keystore does not answer, or the phone is locked: that says
+    // nothing about the file, so it stays, as its key does.
+    let local = phone.directory.path().join("local");
+    let file = local.join(format!("{}.sqlite", made.id));
+    let before = std::fs::read(&file).expect("file");
+    let key = phone.local_keys.existing(made.id).await.expect("read");
+    let key = *key.expect("key").as_bytes();
+    let refused = async |why: &str| {
+        let error = restore().await.expect("refused");
+        assert_eq!(error.code(), "local.storage_unavailable", "{why}: {error}");
+        assert!(std::fs::read(&file).expect("file") == before, "{why}");
+        let kept = phone.local_keys.existing(made.id).await.expect("read");
+        assert_eq!(kept.expect("key").as_bytes(), &key, "{why}");
+        assert!(next.local_workspaces().await.expect("list").is_empty());
+    };
+    let no_keys = &phone.stop.no_keys;
+    no_keys.store(true, std::sync::atomic::Ordering::SeqCst);
+    refused("no keystore").await;
+    no_keys.store(false, std::sync::atomic::Ordering::SeqCst);
+    next.suspend_local().await;
+    refused("locked").await;
+    next.resume_local().await;
+
+    // The list cannot be saved: nothing else changes.
+    let refuse = &phone.local_workspaces.refuse_saves;
+    refuse.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(matches!(restore().await, Some(LocalError::Storage(_))));
+    refuse.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(restore().await, Some(LocalError::Found));
+    let listed = next.local_workspaces().await.expect("list");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        (listed[0].id, listed[0].owner_id, listed[0].name.as_str()),
+        (made.id, made.owner_id, "Notebook")
+    );
+    assert_eq!(restore().await, Some(LocalError::AlreadyHere));
+    assert_eq!(notes(&next, made.id).await, 1, "the member's work is gone");
+    next.close_local().await;
+    next.delete_local(made.id).await.expect("deleted");
+    next.restore_backup(&backup.path, Some(&backup.recovery_key.expect("key")))
+        .await
+        .expect("restored");
+    phone.shut_down().await;
+}
+
+/// The phone's keys, whose first answer waits until the test lets it go.
+struct LateKeys {
+    keys: Arc<MemoryLocalKeys>,
+    asked: tokio::sync::Notify,
+    go: tokio::sync::Notify,
+}
+
+#[async_trait]
+impl DatabaseKeys for LateKeys {
+    async fn key(&self, tenant_id: Uuid) -> Result<DatabaseKey, KeyError> {
+        self.asked.notify_one();
+        self.go.notified().await;
+        let found = self.keys.existing(tenant_id).await?;
+        found.ok_or(KeyError::Unavailable)
+    }
+
+    async fn destroy(&self, tenant_id: Uuid) -> Result<(), KeyError> {
+        self.keys.destroy(tenant_id).await
+    }
+}
+
+/// An opening the keystore held up is given up once the workspace is
+/// deleted, and destroys its key. Not the one a restore made meanwhile.
+#[tokio::test]
+async fn an_opening_left_over_from_a_delete_leaves_a_restore_its_key() {
+    let (_exports, backup, recovery, id) = a_backup().await;
+    let phone = Phone::new();
+    let keys = Arc::new(LateKeys {
+        keys: phone.local_keys.clone(),
+        asked: tokio::sync::Notify::new(),
+        go: tokio::sync::Notify::new(),
+    });
+    let short = std::time::Duration::from_millis(50);
+    let left_over = Arc::new(
+        platform_storage::sqlite::SqliteTenantDatabases::new(
+            phone.directory.path().join("local"),
+            &[],
+        )
+        .with_keys(keys.clone())
+        .waiting_at_most(short, short),
+    );
+    let opening = {
+        let left_over = left_over.clone();
+        tokio::spawn(async move { left_over.create(id).await.map(|_| ()) })
+    };
+    keys.asked.notified().await;
+    left_over.wipe(id).await.expect("deleted");
+
+    // As far as the key, before the backup is read.
+    phone
+        .ended_at("after the key", async |controller| {
+            controller.restore_backup(&backup, Some(&recovery)).await
+        })
+        .await;
+    keys.go.notify_one();
+    assert!(opening.await.expect("task").is_err());
+    assert!(phone.local_keys.holds(id), "the new key was destroyed");
+}
+
+/// What an earlier version was ended in the middle of writing: the file
+/// under the workspace's key, with the journal of the open transaction.
+async fn half_restored(phone: &Phone, id: Uuid) {
+    use sqlx::{ConnectOptions as _, Connection as _};
+    phone.local_keys.create(id).await.expect("key");
+    let key = phone.local_keys.existing(id).await.expect("read");
+    let hex: String = key
+        .expect("key")
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let scratch = tempfile::tempdir().expect("dir");
+    let made = scratch.path().join("made.sqlite");
+    let mut file = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&made)
+        .create_if_missing(true)
+        .pragma("key", format!("\"x'{hex}'\""))
+        // So small that pages are written before the commit.
+        .pragma("cache_size", "2")
+        .connect()
+        .await
+        .expect("made");
+    let mut tx = file.begin().await.expect("begin");
+    for statement in [
+        "CREATE TABLE records (body TEXT NOT NULL)",
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000) \
+         INSERT INTO records SELECT hex(randomblob(200)) FROM n",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut *tx)
+            .await
+            .expect(statement);
+    }
+    let local = phone.directory.path().join("local");
+    std::fs::create_dir_all(&local).expect("directory");
+    for suffix in ["", "-journal"] {
+        let from = scratch.path().join(format!("made.sqlite{suffix}"));
+        let copied = std::fs::copy(from, local.join(format!("{id}.sqlite{suffix}")));
+        assert!(copied.expect("copied") > 0, "nothing in {suffix}");
+    }
+    tx.rollback().await.expect("rolled back");
+    file.close().await.expect("closed");
+}
+
+#[tokio::test]
+async fn a_restore_begins_again_over_a_file_written_in_part() {
+    let (_exports, backup, recovery, id) = a_backup().await;
+    let phone = Phone::new();
+    half_restored(&phone, id).await;
+    let controller = phone.launch().await;
+    assert!(phone.local_keys.holds(id), "a launch cannot tell");
+    controller
+        .restore_backup(&backup, Some(&recovery))
+        .await
+        .expect("restored");
+    assert_eq!(notes(&controller, id).await, 1);
+    phone.shut_down().await;
+}
+
+/// A file its key does not open stays, and the member is not told to delete
+/// a workspace they cannot see.
+#[tokio::test]
+async fn a_file_that_does_not_open_stops_a_restore_and_stays() {
+    let (_exports, backup, recovery, id) = a_backup().await;
+    let phone = Phone::new();
+    phone.local_keys.create(id).await.expect("key");
+    let local = phone.directory.path().join("local");
+    std::fs::create_dir_all(&local).expect("directory");
+    let file = local.join(format!("{id}.sqlite"));
+    std::fs::write(&file, [7_u8; 8192]).expect("file");
+    let controller = phone.launch().await;
+    assert_eq!(
+        controller
+            .restore_backup(&backup, Some(&recovery))
+            .await
+            .err(),
+        Some(LocalError::FilesUnreadable)
+    );
+    assert_eq!(std::fs::read(&file).expect("kept"), [7_u8; 8192]);
+    assert!(phone.local_keys.holds(id));
+    assert!(controller
+        .local_workspaces()
+        .await
+        .expect("list")
+        .is_empty());
+    phone.shut_down().await;
+}
+
+/// A mark that cannot be made stops a restore before it makes anything; one
+/// that cannot be removed stops the workspace from opening, since a later
+/// launch could take it for unfinished.
+#[tokio::test]
+async fn a_mark_that_cannot_be_made_or_removed_stops_the_work() {
+    let (_exports, backup, recovery, id) = a_backup().await;
+    let phone = Phone::new();
+    let controller = phone.launch().await;
+    let mark = phone.directory.path().join(format!("local/{id}.starting"));
+    // Neither a file nor empty, so it can be neither made nor removed.
+    std::fs::create_dir_all(mark.join("in the way")).expect("directory");
+    let restored = controller.restore_backup(&backup, Some(&recovery)).await;
+    assert!(
+        matches!(restored, Err(LocalError::Storage(_))),
+        "{restored:?}"
+    );
+    assert!(phone.local_keys.is_empty(), "a key was made");
+    std::fs::remove_dir_all(&mark).expect("cleared");
+    controller
+        .restore_backup(&backup, Some(&recovery))
+        .await
+        .expect("restored");
+
+    std::fs::create_dir_all(mark.join("in the way")).expect("directory");
+    for _ in 0..2 {
+        let next = phone.launch().await;
+        let opened = next.open_local(id).await;
+        assert!(matches!(opened, Err(LocalError::Storage(_))), "{opened:?}");
+        phone.shut_down().await;
+    }
+    std::fs::remove_dir_all(&mark).expect("cleared");
+    let next = phone.launch().await;
+    assert_eq!(notes(&next, id).await, 1);
+    phone.shut_down().await;
+}
+
+/// A restore an earlier version of the app was ended in left no mark. With
+/// only a key, or a file without one, there is nothing to lose.
+#[tokio::test]
+async fn a_key_or_a_file_left_alone_does_not_stop_a_restore() {
+    let (_exports, backup, recovery, id) = a_backup().await;
+    for (key, file) in [(true, None), (true, Some(&b""[..])), (false, Some(b"x"))] {
+        let phone = Phone::new();
+        let controller = phone.launch().await;
+        if key {
+            phone.local_keys.create(id).await.expect("key");
+        }
+        if let Some(bytes) = file {
+            let local = phone.directory.path().join("local");
+            std::fs::create_dir_all(&local).expect("directory");
+            std::fs::write(local.join(format!("{id}.sqlite")), bytes).expect("file");
+        }
+        controller
+            .restore_backup(&backup, Some(&recovery))
+            .await
+            .unwrap_or_else(|error| panic!("{key} {file:?}: {error}"));
+        assert_eq!(notes(&controller, id).await, 1);
+        phone.shut_down().await;
+    }
+}
+
+/// The phone may end the app while a sign-out or a wipe deletes the
+/// replica. The next launch finishes it, and never opens an empty one.
+#[tokio::test]
+async fn a_sign_out_the_phone_ended_is_finished_at_the_next_launch() {
+    for step in [
+        "before the key goes",
+        "before the session goes",
+        "after the session went",
+    ] {
+        let phone = Phone::new();
+        let workspace = Uuid::now_v7();
+        phone.vault.save(&stored(workspace)).await.expect("session");
+        phone
+            .ended_at(step, async |controller| controller.sign_out().await)
+            .await;
+        for launch in 0..2 {
+            let next = phone.launch().await;
+            assert_eq!(next.status().await.phase, Phase::SignedOut, "{step}");
+            assert!(phone.vault.load().await.expect("vault").is_none(), "{step}");
+            let left = phone.files_in(phone.directory.path(), workspace);
+            assert!(left.is_empty(), "{step}: {left:?}");
+            assert!(phone.keys.none(), "{step}: a key is left");
+            let told = launch == 0 && step != "after the session went";
+            assert_eq!(next.status().await.notice.is_some(), told, "{step}");
+            phone.shut_down().await;
+        }
+    }
+}
+
+/// A server that takes connections and never answers, as on a bad network.
+async fn silent_server() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("port");
+    let address = listener.local_addr().expect("address");
+    tokio::spawn(async move {
+        let mut taken = Vec::new();
+        while let Ok(connection) = listener.accept().await {
+            taken.push(connection);
+        }
+    });
+    format!("http://{address}")
+}
+
+/// A server that signs devices in to `workspace`, or refuses them and has
+/// their copy wiped; and how many devices it signed out.
+async fn server(workspace: Uuid, wipes: bool) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("port");
+    let address = listener.local_addr().expect("address");
+    (
+        format!("http://{address}"),
+        serve(listener, workspace, wipes),
+    )
+}
+
+/// [`server`] on a port that is already open.
+fn serve(
+    listener: tokio::net::TcpListener,
+    workspace: Uuid,
+    wipes: bool,
+) -> Arc<std::sync::atomic::AtomicUsize> {
+    use axum::http::StatusCode;
+    use axum::routing::{get, post};
+    let device = Uuid::now_v7();
+    let signed_out = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = signed_out.clone();
+    let profile = serde_json::to_value(&stored(workspace).profile).expect("profile");
+    let app = axum::Router::new()
+        .route(
+            "/oauth/token",
+            post(move || async move {
+                if wipes {
+                    let refusal = json!({"error": "invalid_grant", "wipe": true});
+                    return (StatusCode::BAD_REQUEST, axum::Json(refusal));
+                }
+                let tokens = json!({
+                    "access_token": "access", "refresh_token": "new", "token_type": "Bearer",
+                    "expires_in": 900, "workspace_id": workspace, "device_id": device,
+                    "offline_limit_seconds": 3_600,
+                });
+                (StatusCode::OK, axum::Json(tokens))
+            }),
+        )
+        .route(
+            "/api/v1/workspaces/:workspace/devices/current",
+            get(move || async move {
+                axum::Json(json!({
+                    "device": {"id": device},
+                    "member": profile["member"],
+                    "workspace": profile["workspace"],
+                }))
+            })
+            .delete(move || async move {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                StatusCode::NO_CONTENT
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    signed_out
+}
+
+impl Phone {
+    /// A phone signed in to a new workspace on `server`.
+    async fn signed_in(server: String) -> (Self, Uuid) {
+        let phone = Self::new();
+        let workspace = Uuid::now_v7();
+        let session = StoredSession {
+            server,
+            ..stored(workspace)
+        };
+        phone.vault.save(&session).await.expect("session");
+        (phone, workspace)
+    }
+
+    fn wiping_mark(&self, workspace: Uuid) -> PathBuf {
+        let marks = self.directory.path().join("wiping");
+        marks.join(format!("{workspace}.wiping"))
+    }
+
+    /// The next launch opens nothing and leaves nothing; what it said.
+    async fn assert_signed_out(&self, workspace: Uuid) -> Option<String> {
+        let next = self.launch().await;
+        let status = next.status().await;
+        assert_eq!(status.phase, Phase::SignedOut);
+        assert!(self.vault.load().await.expect("vault").is_none());
+        let left = self.files_in(self.directory.path(), workspace);
+        assert!(left.is_empty(), "{left:?}");
+        assert!(self.keys.none(), "a key is left");
+        self.shut_down().await;
+        status.notice
+    }
+}
+
+/// Signing out waits for a server that does not answer, and the member
+/// closes the app meanwhile.
+#[tokio::test]
+async fn a_sign_out_ended_while_it_waits_for_the_server_is_finished() {
+    // Also where the mark cannot be made.
+    for blocked in [false, true] {
+        let (phone, workspace) = Phone::signed_in(silent_server().await).await;
+        let controller = phone.launch().await;
+        assert_eq!(controller.status().await.phase, Phase::Ready);
+        let mark = phone.wiping_mark(workspace);
+        if blocked {
+            std::fs::create_dir_all(mark.join("in the way")).expect("directory");
+        }
+        let second = std::time::Duration::from_secs(1);
+        let ended = tokio::time::timeout(second, controller.sign_out()).await;
+        assert!(ended.is_err(), "it did not wait for the server");
+        phone.shut_down().await;
+        let session = phone.vault.load().await.expect("vault");
+        assert_eq!(session.is_none(), blocked, "the session goes unmarked");
+        let notice = phone.assert_signed_out(workspace).await;
+        if !blocked {
+            let notice = notice.expect("a notice");
+            assert!(notice.contains("copy of the workspace was deleted"));
+            assert!(notice.contains("revoke the device in Settings"), "{notice}");
+            assert!(!mark.exists());
+        }
+        assert_eq!(phone.assert_signed_out(workspace).await, None);
+    }
+}
+
+/// Without a mark the session goes before the files do, so whatever moment
+/// the app is ended at, the next launch does not open an empty workspace.
+#[tokio::test]
+async fn a_wipe_that_cannot_be_marked_deletes_the_session_first() {
+    let (phone, workspace) = Phone::signed_in("http://127.0.0.1:1".into()).await;
+    let mark = phone.wiping_mark(workspace);
+    let blocked = mark.clone();
+    phone
+        .ended_at("before the key goes", async move |controller| {
+            std::fs::create_dir_all(blocked.join("in the way")).expect("directory");
+            controller.sign_out().await;
+        })
+        .await;
+    assert!(phone.vault.load().await.expect("vault").is_none());
+    std::fs::remove_dir_all(&mark).expect("cleared");
+    let next = phone.launch().await;
+    assert_eq!(next.status().await.phase, Phase::SignedOut);
+    phone.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_wipe_the_server_ordered_is_finished_after_the_phone_ended_it() {
+    for step in ["before the key goes", "before the session goes"] {
+        let (address, _) = server(Uuid::now_v7(), true).await;
+        let (phone, workspace) = Phone::signed_in(address).await;
+        // The sync loop's first request meets the refusal, and wipes.
+        *phone.stop.step.lock().expect("step") = Some(step);
+        let _controller = phone.launch().await;
+        let limit = std::time::Duration::from_secs(20);
+        tokio::time::timeout(limit, phone.stop.reached.notified())
+            .await
+            .expect("wiped");
+        phone.shut_down().await;
+        assert!(phone.assert_signed_out(workspace).await.is_some(), "{step}");
+        assert!(!phone.wiping_mark(workspace).exists());
+    }
+}
+
+/// A file that cannot be deleted is not said to be, and every launch tries
+/// again.
+#[tokio::test]
+async fn a_copy_that_could_not_be_deleted_is_not_said_to_be() {
+    let (phone, workspace) = Phone::signed_in("http://127.0.0.1:1".into()).await;
+    phone
+        .ended_at("before the session goes", async |controller| {
+            controller.sign_out().await;
+        })
+        .await;
+    let file = phone.directory.path().join(format!("{workspace}.sqlite"));
+    std::fs::create_dir_all(file.join("in the way")).expect("directory");
+    let next = phone.launch().await;
+    let status = next.status().await;
+    assert_eq!(status.phase, Phase::SignedOut);
+    let notice = status.notice.expect("a notice");
+    assert!(notice.contains("could not be deleted"), "{notice}");
+    assert!(!notice.contains("was deleted"), "{notice}");
+    assert!(phone.vault.load().await.expect("vault").is_none());
+    phone.shut_down().await;
+    assert!(phone.wiping_mark(workspace).exists(), "nothing tries again");
+    std::fs::remove_dir_all(&file).expect("cleared");
+    phone.assert_signed_out(workspace).await;
+    assert!(!phone.wiping_mark(workspace).exists());
+}
+
+/// The app that signs out, or is wiped, says itself whether the copy went.
+#[tokio::test]
+async fn a_sign_out_and_a_wipe_say_whether_the_copy_was_deleted() {
+    for (ordered, blocked) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("ordered {ordered}, blocked {blocked}");
+        // Open, but answering nobody until the test serves it.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("port");
+        let address = format!("http://{}", listener.local_addr().expect("address"));
+        let server = if ordered {
+            address
+        } else {
+            "http://127.0.0.1:1".into()
+        };
+        let (phone, workspace) = Phone::signed_in(server).await;
+        let controller = phone.launch().await;
+        assert_eq!(controller.status().await.phase, Phase::Ready, "{case}");
+        let file = phone.directory.path().join(format!("{workspace}.sqlite"));
+        if blocked {
+            // Neither a file nor empty, so nothing deletes it.
+            std::fs::remove_file(&file).expect("file");
+            std::fs::create_dir_all(file.join("in the way")).expect("directory");
+        }
+        if ordered {
+            serve(listener, workspace, true);
+        } else {
+            controller.sign_out().await;
+        }
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                let status = controller.status().await;
+                if status.phase == Phase::SignedOut {
+                    break status.notice;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        });
+        let notice = ended.await.expect("signed out").expect("a notice");
+        let kept = notice.contains("could not be deleted");
+        let deleted = notice.contains("was deleted");
+        assert_eq!((kept, deleted), (blocked, !blocked), "{case}: {notice}");
+        assert_eq!(phone.wiping_mark(workspace).exists(), blocked, "{case}");
+        phone.shut_down().await;
+    }
+}
+
+/// Marks that cannot be read do not lock the member out, and a sign-out
+/// then still leaves nothing to open.
+#[tokio::test]
+async fn marks_that_cannot_be_read_do_not_lock_the_member_out() {
+    let (phone, workspace) = Phone::signed_in("http://127.0.0.1:1".into()).await;
+    let marks = phone.directory.path().join("wiping");
+    std::fs::write(&marks, "not a directory").expect("in the way");
+    let controller = phone.launch().await;
+    assert_eq!(controller.status().await.phase, Phase::Ready);
+    controller.sign_out().await;
+    phone.shut_down().await;
+    phone.assert_signed_out(workspace).await;
+}
+
+#[tokio::test]
+async fn an_unfinished_wipe_of_another_workspace_leaves_the_member_signed_in() {
+    let (phone, workspace) = Phone::signed_in("http://127.0.0.1:1".into()).await;
+    let other = Uuid::now_v7();
+    let mark = phone.wiping_mark(other);
+    std::fs::create_dir_all(mark.parent().expect("directory")).expect("directory");
+    std::fs::write(&mark, "").expect("mark");
+    let file = phone.directory.path().join(format!("{other}.sqlite"));
+    std::fs::write(&file, "left").expect("file");
+    let controller = phone.launch().await;
+    let status = controller.status().await;
+    assert_eq!((status.phase, status.notice), (Phase::Ready, None));
+    let session = phone.vault.load().await.expect("vault").expect("session");
+    assert_eq!(session.profile.workspace.id, workspace);
+    assert!(!file.exists() && !mark.exists());
+    phone.shut_down().await;
+}
+
+/// A wipe that could not finish leaves its mark, and the member signs in to
+/// the same workspace again: the mark is not the new sign-in's.
+#[tokio::test]
+async fn an_old_mark_does_not_end_a_new_sign_in() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let workspace = Uuid::now_v7();
+    let (address, signed_out) = server(workspace, false).await;
+    let phone = Phone::new();
+    phone.signs_in.on.store(true, SeqCst);
+    let mark = phone.wiping_mark(workspace);
+    let sign_in = format!("{address}/workspaces/{workspace}");
+
+    // One that cannot be removed: the sign-in is refused and not kept.
+    let controller = phone.launch().await;
+    std::fs::create_dir_all(mark.join("in the way")).expect("directory");
+    controller.start_sign_in(&sign_in).expect("started");
+    let limit = std::time::Duration::from_secs(20);
+    let refused = tokio::time::timeout(limit, async {
+        loop {
+            let status = controller.status().await;
+            if status.phase == Phase::SignedOut {
+                break status.notice;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    });
+    let notice = refused.await.expect("refused").expect("a notice");
+    assert!(notice.contains("storage is unavailable"), "{notice}");
+    assert!(phone.vault.load().await.expect("vault").is_none());
+    assert_eq!(signed_out.load(SeqCst), 1, "the server keeps the device");
+
+    // One that can: ended as soon as the session is kept, the app opens it.
+    std::fs::remove_dir_all(&mark).expect("cleared");
+    std::fs::write(&mark, "").expect("mark");
+    *phone.stop.step.lock().expect("step") = Some("after the session was saved");
+    controller.start_sign_in(&sign_in).expect("started");
+    tokio::time::timeout(limit, phone.stop.reached.notified())
+        .await
+        .expect("signed in");
+    phone.shut_down().await;
+    let next = phone.launch().await;
+    let status = next.status().await;
+    assert_eq!((status.phase, status.notice), (Phase::Ready, None));
+    assert!(phone.vault.load().await.expect("vault").is_some());
     phone.shut_down().await;
 }

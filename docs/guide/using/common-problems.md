@@ -29,6 +29,11 @@ Check the date as well as the time.
 Type the address in the boxes. Check your signal, and **Address lookup** in
 **Settings**.
 
+**The suggestions are in another country**
+
+Go to **Settings**, then **Time zone**, and choose where you work. For the Azores,
+Madeira or the Canary Islands, type the town too.
+
 **I cannot find my customers**
 
 In **Jobs**, tap **More**, then **People** or **Organisations**. If they are not
@@ -100,6 +105,19 @@ The phone has no passcode. Set one in the iPhone's Settings.
 You do not need to restore. Tap **Open** next to it: what is on the phone is
 normally newer than the backup. To go back to an older state on purpose, see
 [Go back to an older backup](backups.md#go-back-to-an-older-backup).
+
+**"This workspace was already on this device, but missing from the list"**
+
+The app found your work and put it back in the list. The backup was not restored.
+Tap **Open** and look: this is normally what you want. Then turn on automatic
+backups and your reminders again. Delete it and restore the backup only if you want
+the older state, and only with the paper key in your hand.
+
+**"This device has files of this workspace that it cannot open"**
+
+The backup was not restored, and the app left those files alone. Restore the backup
+on another iPhone. Do not delete the app, because that deletes the files too: first
+[ask for help](../../support/index.md).
 
 **"The recovery key is wrong, or the file is not a backup"**
 

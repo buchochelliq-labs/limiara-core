@@ -5,6 +5,7 @@
 // from a plugin's declaration and the member's records: it is checked here
 // and rendered as text, never as markup.
 
+import {languageFetch} from '../i18n/request';
 import {within} from '../shell/within';
 import {isLocalRoute} from '../shell/data';
 import type {AppCardPresentation} from '../shell/types';
@@ -71,6 +72,24 @@ export type CardActionField = {key: string; label: string; type: string};
  */
 export type CardAction = {name: string; label: string; fields: CardActionField[]; confirm?: boolean; /** Whether the action prepares a message for the member to send from their own phone once it has run (ADR 0041 §9). */ message?: boolean};
 
+/**
+ * The way to a `next` card's record, while the member is on it: an action
+ * its object declares a journey for was run, and the record still says so
+ * (ADR 0041 §10). The engine answers it only on a phone.
+ */
+export type CardJourney = {
+  /** The record's object, and the action that started it. */
+  object: string;
+  action: string;
+  /** The address the member travels to, as a key the card gives, and what it holds, as they read it: the record's own, or the one that stands in for it. */
+  address: string;
+  to?: unknown;
+  /** Whether the action prepares a message, which may be sent again. */
+  message: boolean;
+  /** The action that takes it back, when the member may run it now. */
+  undo?: CardAction;
+};
+
 /** One item of a `next` card's checklist, as the member reads it. */
 export type CardChecklistItem = {id: string; name: string; done: boolean; required: boolean; version: number; editable: boolean};
 
@@ -90,7 +109,7 @@ export type CardReport = {id: string; name: string; chart: ReportChart; labelCol
 export type CardBody =
   | {presentation: 'list'; records: CardRecord[]; map?: CardMap}
   | {presentation: 'count'; count: number; compare?: CardCompare}
-  | {presentation: 'next'; record: CardRecord | null; actions?: CardAction[]; checklist?: CardChecklist}
+  | {presentation: 'next'; record: CardRecord | null; actions?: CardAction[]; checklist?: CardChecklist; journey?: CardJourney}
   | {presentation: 'report'; report: CardReport; columns: QueryColumn[]; rows: Record<string, unknown>[]};
 
 /**
@@ -190,6 +209,13 @@ function actionsFromApi(value: unknown): CardAction[] {
   }).slice(0, MAX_CARD_ACTIONS);
 }
 
+/** The way to the record, or `undefined` when there is none or it is not of the documented shape. */
+function journeyFromApi(value: unknown): CardJourney | undefined {
+  if (!isRecord(value) || !isKey(value.object) || !isKey(value.action) || !isKey(value.address)) return undefined;
+  const [undo] = actionsFromApi([value.undo]);
+  return {object: value.object, action: value.action, address: value.address, ...(value.to === undefined || value.to === null ? {} : {to: value.to}), message: value.message === true, ...(undo ? {undo} : {})};
+}
+
 function checklistFromApi(value: unknown): CardChecklist | undefined {
   if (!isRecord(value) || !isKey(value.object) || !isKey(value.done) || !Array.isArray(value.items)) return undefined;
   const items = value.items.flatMap(item => isRecord(item) && isKey(item.id) && typeof item.done === 'boolean' && Number.isSafeInteger(item.version)
@@ -247,7 +273,8 @@ export function cardBodyFromApi(body: unknown, presentation: AppCardPresentation
       // Actions need the version they are run at; without it none is offered.
       const actions = record.version === undefined ? [] : actionsFromApi(body.actions);
       const checklist = checklistFromApi(body.checklist);
-      return {presentation, record, ...(actions.length ? {actions} : {}), ...(checklist ? {checklist} : {})};
+      const journey = record.version === undefined ? undefined : journeyFromApi(body.journey);
+      return {presentation, record, ...(actions.length ? {actions} : {}), ...(checklist ? {checklist} : {}), ...(journey ? {journey} : {})};
     }
     case 'report': {
       const report = reportFromApi(body.report);
@@ -263,7 +290,7 @@ export function cardBodyFromApi(body: unknown, presentation: AppCardPresentation
 export const WRITE_MS = 30_000;
 
 /** The card endpoint over HTTP: the server's, or the device bridge's, which answers the same paths. */
-export function createDashboardCardsApiClient(workspaceId: string, fetcher: typeof fetch = (...args) => fetch(...args)): DashboardCardsClient {
+export function createDashboardCardsApiClient(workspaceId: string, fetcher: typeof fetch = languageFetch): DashboardCardsClient {
   const base = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/dashboard-cards`;
   const records = (object: string) => `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/objects/${encodeURIComponent(object)}/records`;
   /** A record write; refusals are the objects API's errors, with their codes and issues. */
@@ -357,7 +384,7 @@ async function workspaceCardFailure(response: Response): Promise<WorkspaceCardEr
 }
 
 /** The server's workspace card routes; a device serves none, so the shell offers this only on the server. */
-export function createWorkspaceCardsApiClient(workspaceId: string, fetcher: typeof fetch = (...args) => fetch(...args)): WorkspaceCardsClient {
+export function createWorkspaceCardsApiClient(workspaceId: string, fetcher: typeof fetch = languageFetch): WorkspaceCardsClient {
   const cards = (appId: string) => `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/apps/${encodeURIComponent(appId)}/cards`;
   async function send(url: string, init: RequestInit): Promise<void> {
     let response: Response;

@@ -7,13 +7,25 @@
 
 import {formatValue, type FieldType, type ObjectDescription, type ObjectField} from '../objects/api';
 import {addressText, isMaskedValue} from '../objects/address';
+import type {MessageId} from '../i18n';
 import {routeObject} from '../shell/apps';
-import type {CardAction, CardBody, CardChecklist, CardCompare, CardMap, CardRecord} from './api';
+import type {CardAction, CardBody, CardChecklist, CardCompare, CardJourney, CardMap, CardRecord} from './api';
 
 /** Standard fields that hold a member's user id. */
 const USER_FIELDS = new Set(['owner', 'created_by', 'updated_by']);
 /** Standard fields that hold a timestamp. */
 const TIME_FIELDS = new Set(['created_at', 'updated_at', 'touched_at']);
+
+/** The names of the fields every record has: the engine gives them in English. No other field's key is without its owner's prefix. */
+const standardNames: Readonly<Record<string, MessageId>> = {
+  owner: 'today.widget.field.owner', created_by: 'today.widget.field.created_by', updated_by: 'today.widget.field.updated_by',
+  created_at: 'today.widget.field.created_at', updated_at: 'today.widget.field.updated_at', touched_at: 'today.widget.field.touched_at',
+};
+
+/** The message naming a field every record has, or nothing for one an object declares. */
+export function standardFieldName(key: string): MessageId | undefined {
+  return Object.hasOwn(standardNames, key) ? standardNames[key] : undefined;
+}
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/;
@@ -43,7 +55,7 @@ export type ShownThrough = {key: string; label: string; text: string; long: bool
 export type ShownCard =
   | {presentation: 'list'; records: ShownRecord[]; map?: CardMap}
   | {presentation: 'count'; count: number; compare?: CardCompare}
-  | {presentation: 'next'; record: ShownRecord | null; actions: CardAction[]; checklist?: CardChecklist}
+  | {presentation: 'next'; record: ShownRecord | null; actions: CardAction[]; checklist?: CardChecklist; journey?: CardJourney}
   | Extract<CardBody, {presentation: 'report'}>;
 
 /** Where formatting reads object describes and member names; both may fail, and the value is then written from its shape. */
@@ -133,7 +145,7 @@ export async function prepareCard(body: CardBody, lookups: CardLookups): Promise
   };
   if (body.presentation === 'list') return {presentation: 'list', records: body.records.map(show), ...(body.map ? {map: body.map} : {})};
   const next = body.record ? withPeriod(body.record, show) : null;
-  return {presentation: 'next', record: next, actions: next ? body.actions ?? [] : [], ...(next && body.checklist ? {checklist: body.checklist} : {})};
+  return {presentation: 'next', record: next, actions: next ? body.actions ?? [] : [], ...(next && body.checklist ? {checklist: body.checklist} : {}), ...(next && body.journey ? {journey: body.journey} : {})};
 }
 
 /** A `next` record whose first two fields hold date-times, the second not before the first: they are its period. */

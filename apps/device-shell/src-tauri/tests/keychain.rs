@@ -41,6 +41,7 @@ async fn the_session_is_kept_replaced_and_forgotten() {
         arrival: Default::default(),
         activity: Default::default(),
         reminders: Default::default(),
+        ways_from_here: false,
     };
     keychain.save(&session).await.expect("save");
     session.refresh_token = "refresh-2".into();
@@ -93,6 +94,46 @@ async fn calls_at_the_same_time_agree_on_a_key() {
         assert_ne!(before, Some(*first.as_bytes()), "round {round}");
         before = Some(*first.as_bytes());
         keychain.destroy(workspace).await.expect("destroy");
+    }
+}
+
+/// Callers that find no key at the same time are all given the one that was
+/// made, and a local workspace's key is made by one of them only.
+#[tokio::test]
+async fn a_key_asked_for_at_the_same_time_is_made_once() {
+    use device_shell::keychain::LocalKeys;
+    use platform_device::app::LocalKeyStore;
+    let keychain = keychain();
+    let local = LocalKeys(keychain.clone());
+    for round in 0..20 {
+        let workspace = Uuid::now_v7();
+        let keys: Vec<_> = (0..16)
+            .map(|_| {
+                let keychain = keychain.clone();
+                tokio::spawn(async move { keychain.key(workspace).await })
+            })
+            .collect();
+        let mut given = BTreeSet::new();
+        for key in keys {
+            given.insert(*key.await.expect("joined").expect("key").as_bytes());
+        }
+        assert_eq!(given.len(), 1, "round {round}");
+        keychain.destroy(workspace).await.expect("cleanup");
+
+        let made: Vec<_> = (0..16)
+            .map(|_| {
+                let local = local.clone();
+                tokio::spawn(async move { local.create(workspace).await })
+            })
+            .collect();
+        let mut makers = 0;
+        for one in made {
+            makers += usize::from(one.await.expect("joined").is_ok());
+        }
+        assert_eq!(makers, 1, "round {round}");
+        LocalKeyStore::destroy(&local, workspace)
+            .await
+            .expect("cleanup");
     }
 }
 

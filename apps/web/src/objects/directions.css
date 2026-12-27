@@ -1,0 +1,11 @@
+.navigation-choice { display: grid; gap: var(--space-3); }
+.navigation-choice p { margin: 0; }
+.navigation-choice__apps { margin: 0; padding: 0; border: 0; }
+.navigation-choice__app { display: flex; align-items: center; gap: var(--space-3); min-height: 3.5rem; border-bottom: 1px solid var(--border-subtle); font-weight: 700; cursor: pointer; overflow-wrap: anywhere; }
+.navigation-choice__app input { flex: none; width: 1.375rem; height: 1.375rem; margin: 0; accent-color: var(--action-primary); }
+.navigation-choice__note { color: var(--text-muted); font-size: var(--text-sm); }
+/* On a phone, a question over the map comes from below and leaves the rest of the page in sight. */
+@media (max-width: 40rem) {
+  .ui-modal:has(.navigation-choice), .ui-modal:has(.today-way__undo) { place-items: end stretch; }
+  .ui-modal:has(.navigation-choice) .ui-modal__panel, .ui-modal:has(.today-way__undo) .ui-modal__panel { width: 100%; min-height: 0; padding: 0 0 env(safe-area-inset-bottom, 0px); border-radius: var(--radius-lg, 1rem) var(--radius-lg, 1rem) 0 0; }
+}
