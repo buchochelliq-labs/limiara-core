@@ -2,7 +2,7 @@
 
 use crate::format::{AREA, COUNTS, INFO, MAGIC, OUTSIDE, TOWN};
 use crate::text::{fold, is_shown, Fit, Wanted};
-use crate::{MOST_BYTES, MOST_ROWS, MOST_TEXT};
+use crate::{MOST_BYTES, MOST_NAME, MOST_ROWS, MOST_TEXT};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -98,6 +98,10 @@ pub struct Town<'a> {
     pub streets: usize,
     /// It was found by where it is and not by its own name.
     pub around: bool,
+    /// Another town here has its name.
+    pub same_name: bool,
+    /// Another has its name and is in the same place, in words.
+    pub same_words: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +113,8 @@ pub struct Area<'a> {
     /// The town its addresses are written with.
     pub place: &'a str,
     pub streets: usize,
+    /// Another area in this list has its name.
+    pub same_name: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,8 +129,15 @@ pub struct Street<'a> {
     pub place: &'a str,
     /// It is outside any settlement, so its area is only the nearest one.
     pub outside: bool,
+    /// Where that town is, when another town here has its name; else empty.
+    pub within: &'a str,
     /// Its town has another street of this name, under another code.
     pub shared: bool,
+    /// Its town has another of this name under this very code, in another
+    /// area: the same road going on, or one of the same name.
+    pub twice: bool,
+    /// Another street in this list has its name, area and town.
+    pub same_words: bool,
 }
 
 /// Which part of a list to answer. At most [`MOST_ROWS`] rows.
@@ -185,6 +198,10 @@ pub struct Pack {
     street_names: Vec<u32>,
     street_codes: Vec<u16>,
     others: Vec<(u32, u32)>,
+    /// The names of more than one town.
+    common: BTreeSet<u32>,
+    /// The names, with where they are, of more than one town.
+    twins: BTreeSet<(u32, u32)>,
 }
 
 /// The rest of the file.
@@ -392,7 +409,11 @@ impl Pack {
             street_names,
             street_codes,
             others,
+            common: BTreeSet::new(),
+            twins: BTreeSet::new(),
         };
+        pack.common = repeated(pack.towns.iter().map(|town| town.name));
+        pack.twins = repeated(pack.towns.iter().map(|town| (town.name, town.within)));
         // Names are shown on one line: only characters that are seen, and the line
         // breaks of the pack's own statements.
         for n in 0..pack.ends.len() {
@@ -403,6 +424,43 @@ impl Pack {
                 return Err(PackError::Damaged(
                     "a text has characters that are not shown",
                 ));
+            }
+        }
+        // A text of the pack's own statements may be long and have lines, but
+        // not where a table has it as a name.
+        const TEXT: u8 = 1;
+        const NAME: u8 = 2;
+        let mut uses = vec![0; pack.ends.len()];
+        let mut used = |n: u32, how: u8| {
+            if let Some(text) = uses.get_mut(n as usize) {
+                *text |= how;
+            }
+        };
+        pack.codes.iter().for_each(|n| used(*n, TEXT));
+        for town in &pack.towns {
+            used(town.name, NAME);
+            for n in [town.other, town.within, town.code] {
+                used(n, TEXT);
+            }
+        }
+        for area in &pack.areas {
+            used(area.name, NAME);
+            for n in [area.other, area.code, area.place] {
+                used(n, TEXT);
+            }
+        }
+        for name in &pack.street_names {
+            used(name & !OUTSIDE, NAME);
+        }
+        pack.others.iter().for_each(|(_, name)| used(*name, TEXT));
+        for (n, how) in uses.iter().enumerate().filter(|(_, how)| **how != 0) {
+            let text = pack.text(u32::try_from(n).unwrap_or_default());
+            if text.len() > MOST_NAME || text.contains('\n') {
+                return Err(PackError::Damaged("a name is too long"));
+            }
+            // A name nothing can be looked for by, such as an empty one.
+            if how & NAME != 0 && !text.chars().any(char::is_alphanumeric) {
+                return Err(PackError::Damaged("a name is empty"));
             }
         }
         let own = |n: usize| {
@@ -494,6 +552,8 @@ impl Pack {
                 areas: town.areas.len(),
                 streets: town.streets,
                 around: *around,
+                same_name: self.common.contains(&town.name),
+                same_words: self.twins.contains(&(town.name, town.within)),
             })
         }))
     }
@@ -536,6 +596,8 @@ impl Pack {
                     })
             })
             .collect();
+        let name = |n: &u32| self.areas.get(*n as usize).map(|area| area.name);
+        let same = repeated(found.iter().filter_map(name));
         Ok(paged(&found, page, |n| {
             let area = self.areas.get(*n as usize)?;
             Some(Area {
@@ -545,6 +607,7 @@ impl Pack {
                 code: self.text(area.code),
                 place: self.text(area.place),
                 streets: area.streets.len(),
+                same_name: same.contains(&area.name),
             })
         }))
     }
@@ -591,46 +654,87 @@ impl Pack {
         }
         found.sort_unstable();
         let shown = found.iter().skip(page.skip).take(page.rows.min(MOST_ROWS));
-        let shared = self.shared(shown.map(|(_, name, area, _)| (*name, *area)));
+        let shown: Vec<(u32, u32)> = shown.map(|(_, name, area, _)| (*name, *area)).collect();
+        let copies = self.copies(&shown);
+        let within = self.within(shown.iter().map(|(_, area)| *area));
+        // What a row says of a street, for the whole list.
+        let words = |name: u32, area: u32| {
+            let area = self.areas.get(area as usize)?;
+            Some((name, area.name, area.place))
+        };
+        let mut same: BTreeMap<_, usize> = shown
+            .iter()
+            .filter_map(|(name, area)| Some((words(*name, *area)?, 0)))
+            .collect();
+        for (_, name, area, _) in &found {
+            if let Some(n) = words(*name, *area).and_then(|words| same.get_mut(&words)) {
+                *n += 1;
+            }
+        }
         Ok(paged(&found, page, |(_, name, n, street)| {
             let area = self.areas.get(*n as usize)?;
-            let code = usize::from(*self.street_codes.get(*street)?);
+            let code = *self.street_codes.get(*street)?;
+            let copies = copies.get(&(*name, area.place));
+            let of_code = |code: u16| {
+                let copies = copies.into_iter().flatten();
+                copies.filter(|other| **other == code).count()
+            };
             Some(Street {
                 name: self.text(*name),
                 other_name: self.text(self.other_of(*street)),
-                code: self.text(*self.codes.get(code)?),
+                code: self.text(*self.codes.get(usize::from(code))?),
                 area: AreaId(*n),
                 area_name: self.text(area.name),
                 place: self.text(area.place),
                 outside: self.street_names.get(*street)? & OUTSIDE != 0,
-                shared: shared.contains(&(*name, area.place)),
+                within: within.get(n).map_or("", |within| self.text(*within)),
+                shared: copies.is_some_and(|copies| copies.len() > of_code(code)),
+                twice: of_code(code) > 1,
+                same_words: words(*name, *n).and_then(|words| same.get(&words)) > Some(&1),
             })
         }))
     }
 
-    /// Which of these streets, by name and town, are in their town more than
-    /// once under different codes.
-    fn shared(&self, streets: impl Iterator<Item = (u32, u32)>) -> BTreeSet<(u32, u32)> {
+    /// The codes of every street with one of these names in the same town,
+    /// by name and town. The streets are given by name and area.
+    fn copies(&self, streets: &[(u32, u32)]) -> BTreeMap<(u32, u32), Vec<u16>> {
         let place = |area: u32| self.areas.get(area as usize).map_or(0, |area| area.place);
-        let mut codes: BTreeMap<(u32, u32), Option<u16>> = streets
-            .map(|(name, area)| ((name, place(area)), None))
+        let mut codes: BTreeMap<(u32, u32), Vec<u16>> = streets
+            .iter()
+            .map(|(name, area)| ((*name, place(*area)), Vec::new()))
             .collect();
         let places: BTreeSet<u32> = codes.keys().map(|(_, place)| *place).collect();
-        let mut shared = BTreeSet::new();
         for area in self.areas.iter().filter(|a| places.contains(&a.place)) {
             for street in area.streets.clone() {
                 let name = self.street_names.get(street).map_or(0, |n| n & !OUTSIDE);
-                let Some(seen) = codes.get_mut(&(name, area.place)) else {
-                    continue;
-                };
-                let code = self.street_codes.get(street).copied();
-                if seen.is_some() && *seen != code {
-                    shared.insert((name, area.place));
+                if let Some(seen) = codes.get_mut(&(name, area.place)) {
+                    seen.extend(self.street_codes.get(street));
                 }
-                *seen = code;
             }
         }
-        shared
+        codes
+    }
+
+    /// Where the town is that these areas' addresses are written with, for
+    /// each whose town shares its name with another.
+    fn within(&self, areas: impl Iterator<Item = u32>) -> BTreeMap<u32, u32> {
+        let areas: BTreeMap<u32, u32> = areas
+            .filter_map(|n| Some((n, self.areas.get(n as usize)?.place)))
+            .filter(|(_, place)| self.common.contains(place))
+            .collect();
+        let places: BTreeSet<u32> = areas.values().copied().collect();
+        let mut within = BTreeMap::new();
+        for town in self.towns.iter().filter(|t| places.contains(&t.name)) {
+            let own = self.town_areas.get(town.areas.clone()).unwrap_or_default();
+            for (area, _) in areas.iter().filter(|(_, place)| **place == town.name) {
+                // A town before a part of another town.
+                let better = town.kind != Kind::Suburb || !within.contains_key(area);
+                if better && own.binary_search(area).is_ok() {
+                    within.insert(*area, town.within);
+                }
+            }
+        }
+        within
     }
 
     fn other_of(&self, street: usize) -> u32 {
@@ -652,4 +756,10 @@ fn paged<K, T>(found: &[K], page: Page, row: impl Fn(&K) -> Option<T>) -> Found<
             .collect(),
         total: found.len(),
     }
+}
+
+/// What is there more than once.
+fn repeated<T: Ord + Copy>(all: impl Iterator<Item = T>) -> BTreeSet<T> {
+    let mut seen = BTreeSet::new();
+    all.filter(|one| !seen.insert(*one)).collect()
 }

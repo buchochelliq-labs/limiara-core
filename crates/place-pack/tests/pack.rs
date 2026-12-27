@@ -196,6 +196,94 @@ fn a_street_says_when_its_town_has_another_of_its_name() {
     assert!(found.rows.len() == 1 && found.rows[0].shared);
 }
 
+/// Whether another looks the same is said of the whole list, on every page.
+#[test]
+fn what_looks_like_another_says_so_on_every_page() {
+    let mut draft = draft();
+    let of = |name: &str, place: &str, code: &str| {
+        area(name, code, place, vec![street("High Street", code)])
+    };
+    draft.areas = vec![
+        of("Newton", "Newton", "N1"),
+        of("Newton", "Newton", "S1"),
+        of("Dock", "Newton", "S1"),
+        of("Dock", "Oldport", "S1"),
+        of("Elm", "Elm", "E1"),
+        of("Newton", "Newton", "S2"),
+    ];
+    draft.towns = vec![
+        town("Newton", "Northshire", Kind::Town, vec![0]),
+        town("Newton", "Southshire", Kind::Town, vec![1, 2, 3]),
+        // A part of a town, of the same name, with the same area.
+        town("Newton", "Elm, Southshire", Kind::Suburb, vec![1]),
+        town("Newton", "Southshire", Kind::Hamlet, vec![5]),
+        town("Elm", "Southshire", Kind::Town, vec![4]),
+    ];
+    let pack = Pack::read(&write(&draft).expect("written")).expect("read");
+    let mut towns = Vec::new();
+    for skip in 0..4 {
+        let page = pack.towns("newton", Page { skip, rows: 1 }).expect("towns");
+        towns.extend(page.rows.iter().map(|town| {
+            assert!(town.same_name);
+            (town.within, town.same_words)
+        }));
+    }
+    towns.sort_unstable();
+    assert_eq!(
+        towns,
+        [
+            ("Elm, Southshire", false),
+            ("Northshire", false),
+            ("Southshire", true),
+            ("Southshire", true),
+        ]
+    );
+    let elm = pack.towns("elm", ALL).expect("towns").rows[0];
+    assert!(elm.name == "Elm" && !elm.same_name && !elm.same_words);
+    let south = pack.towns("newton", ALL).expect("towns").rows;
+    let south = south.iter().find(|town| town.areas == 3).expect("town").id;
+    let mut areas = Vec::new();
+    let mut streets = Vec::new();
+    for skip in 0..3 {
+        let one = Page { skip, rows: 1 };
+        let page = pack.areas(south, "", one).expect("areas");
+        areas.extend(page.rows.iter().map(|a| (a.name, a.place, a.same_name)));
+        let page = pack.streets(Scope::Town(south), "", one).expect("streets");
+        // The town says where it is when it is not the only one of its name.
+        streets.extend(page.rows.iter().map(|s| (s.place, s.within, s.twice)));
+    }
+    assert_eq!(
+        areas,
+        [
+            ("Dock", "Newton", true),
+            ("Dock", "Oldport", true),
+            ("Newton", "Newton", false)
+        ]
+    );
+    // Both under S1 in Newton: no code tells them apart.
+    assert_eq!(
+        streets,
+        [
+            ("Newton", "Southshire", true),
+            ("Oldport", "", false),
+            ("Newton", "Southshire", true),
+        ]
+    );
+    // Two of one name in one area, a page each.
+    let pack = self::pack();
+    let oldport = Scope::Town(id(&pack, "Oldport"));
+    let church = (0..3).map(|skip| {
+        let page = pack.streets(oldport, "church", Page { skip, rows: 1 });
+        let rows = page.expect("streets").rows;
+        (rows[0].area_name.to_owned(), rows[0].same_words)
+    });
+    let north = || ("North End".to_owned(), true);
+    assert_eq!(
+        church.collect::<Vec<_>>(),
+        [("Beach".to_owned(), false), north(), north()]
+    );
+}
+
 #[test]
 fn areas_are_listed_by_name_and_shortened_by_what_is_typed() {
     let pack = pack();
@@ -330,6 +418,45 @@ fn what_cannot_be_written_is_refused() {
         with(|d| d.towns[0].areas = vec![9]),
         Some(WriteError::NoSuchArea)
     );
+}
+
+/// Characters that show nothing would make two names look the same.
+#[test]
+fn a_name_with_characters_nobody_sees_is_refused() {
+    for unseen in ['\u{e0041}', '\u{3164}', '\u{180e}', '\u{115f}', '\u{ffa0}'] {
+        let mut draft = draft();
+        draft.areas[0].streets[0].name = format!("Mill{unseen} Lane");
+        assert!(
+            matches!(write(&draft), Err(WriteError::Name(_))),
+            "{unseen:?}"
+        );
+    }
+}
+
+/// The long texts of the pack's own statements are no names.
+#[test]
+fn a_file_with_a_statement_or_nothing_for_a_name_is_refused() {
+    let mut draft = draft();
+    draft.info.notice = "x\n".repeat(1_000);
+    let bytes = write(&draft).expect("written");
+    let number = |at: usize| {
+        let bytes = bytes[at..at + 4].try_into().expect("four bytes");
+        u32::from_le_bytes(bytes) as usize
+    };
+    // As the format's table says: what comes before the first town.
+    let info = 8 + 8 * 4 + 4 * number(8) + number(12);
+    let town = info + 6 * 4 + 4 * number(16);
+    let with = |at: usize, text: [u8; 4]| {
+        let mut other = bytes.clone();
+        other[at..at + 4].copy_from_slice(&text);
+        Pack::read(&other).err()
+    };
+    let notice = bytes[info + 12..info + 16].try_into().expect("four bytes");
+    let refused = |error| matches!(error, Some(PackError::Damaged(_)));
+    // Its name and where it is.
+    assert!(refused(with(town, notice)) && refused(with(town + 8, notice)));
+    assert!(refused(with(town, [0; 4])));
+    assert_eq!(with(town + 8, [0; 4]), None);
 }
 
 #[test]
