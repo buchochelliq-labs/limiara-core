@@ -3,7 +3,8 @@
 //! holds open and a workspace created afterwards at the same path is not
 //! touched when that connection finally closes.
 
-use platform_storage::sqlite::{SqliteTenantDatabases, TenantMigration};
+use platform_storage::sqlite::{SqliteStoreError, SqliteTenantDatabases, TenantMigration};
+use sqlx::ConnectOptions;
 use std::path::Path;
 use uuid::Uuid;
 
@@ -87,6 +88,7 @@ async fn a_wipe_leaves_no_connection_open_and_the_next_workspace_intact() {
         }
 
         // The workspace starts again at the same path and keeps its data.
+        databases.create(tenant).await.expect("made again");
         write_note(&databases, tenant).await;
         databases.close_all().await;
         assert_eq!(
@@ -169,4 +171,57 @@ async fn a_suspended_workspace_has_no_file_open_when_the_call_returns() {
         assert_eq!(count_notes(&databases, tenant).await, 1, "round {round}");
         databases.close_all().await;
     }
+}
+
+/// A task stopped while it waits for a connection leaves the thread that
+/// opens it running, and nothing waits for that thread: it can come to the
+/// file after a wipe. It opens with the options of the pool, as here, and
+/// must find nothing rather than make the file again.
+#[tokio::test]
+async fn a_connection_that_opens_after_a_wipe_makes_no_file() {
+    let directory = tempfile::tempdir().expect("dir");
+    let databases = SqliteTenantDatabases::new(directory.path(), NOTES);
+    let tenant = Uuid::now_v7();
+    write_note(&databases, tenant).await;
+    let late = databases
+        .pool(tenant)
+        .await
+        .expect("pool")
+        .connect_options();
+    databases.wipe(tenant).await.expect("wipe");
+
+    let opened = late.connect().await;
+    assert!(!databases.path_for(tenant).exists(), "the file came back");
+    assert!(opened.is_err());
+}
+
+/// Whoever still holds the databases after a wipe gets nothing from them,
+/// and only making the workspace again starts it anew.
+#[tokio::test]
+async fn a_wiped_workspace_opens_only_once_it_is_made_again() {
+    let directory = tempfile::tempdir().expect("dir");
+    let databases = SqliteTenantDatabases::new(directory.path(), NOTES);
+    let (tenant, other) = (Uuid::now_v7(), Uuid::now_v7());
+    write_note(&databases, tenant).await;
+    databases.wipe(tenant).await.expect("wipe");
+
+    for _ in 0..2 {
+        assert!(matches!(
+            databases.pool(tenant).await,
+            Err(SqliteStoreError::Missing)
+        ));
+        assert!(!databases.path_for(tenant).exists(), "the file came back");
+    }
+    write_note(&databases, other).await;
+
+    databases.create(tenant).await.expect("made again");
+    assert_eq!(count_notes(&databases, tenant).await, 0);
+    write_note(&databases, tenant).await;
+    assert_eq!(count_notes(&databases, tenant).await, 1);
+
+    // And again after another wipe.
+    databases.wipe(tenant).await.expect("wipe");
+    assert!(databases.begin(tenant).await.is_err());
+    assert!(!databases.path_for(tenant).exists(), "the file came back");
+    databases.close_all().await;
 }
