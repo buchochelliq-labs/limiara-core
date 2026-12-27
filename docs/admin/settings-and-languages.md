@@ -13,11 +13,23 @@ pages appear only in the iPhone app.
 | **Add to Contacts** | Lets members save a customer to their iPhone's Contacts. Off by default | `contacts.export.manage` | Yes |
 | **Record drafts** | How long unsaved changes are kept: 7 days, or from 1 to 90 | `objects.manage` | Yes |
 
-With address lookup on, what is typed in the address box goes to Apple, with the
-country of the workspace's time zone, so that addresses there come first. Until
-you choose a **Time zone**, no country is sent. The app knows this for twelve
-countries: Australia, Canada, France, Germany, Ireland, Italy, the Netherlands,
-New Zealand, Portugal, Spain, the United Kingdom and the United States.
+With address lookup on, what is typed in the address box goes to Apple, and so
+does the suggestion a member taps. With what is typed goes a country, so that
+addresses there come first:
+
+- The country of the workspace's **Time zone**, once you choose one.
+- Until then, the country picked as **Region** in the settings of each member's
+  iPhone. A phone with no Region sends none.
+
+It never comes from the phone's position, its time zone, its network or its SIM.
+The Region is not stored, and does not change the workspace's settings.
+
+Only twelve countries can be sent: Australia, Canada, France, Germany, Ireland,
+Italy, the Netherlands, New Zealand, Portugal, Spain, the United Kingdom and the
+United States. For any other, and for a zone of no single country such as UTC,
+none is sent. Addresses on islands far from the mainland, such as the Azores,
+Madeira and the Canary Islands, are found but do not come first.
+
 A contact saved to a phone stays there: Limiara cannot remove it.
 
 ## For yourself

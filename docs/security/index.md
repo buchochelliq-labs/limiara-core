@@ -82,7 +82,7 @@ member signs out. ([ADR 0036](../adr/0036-record-drafts.md))
 
 | What | When | What is sent |
 | --- | --- | --- |
-| Address suggestions | While you type in the address box, unless the workspace turned it off | What is typed there, the suggestion you choose, and a region as wide as the country of the workspace's time zone. No region if no time zone is chosen |
+| Address suggestions | While you type in the address box, unless the workspace turned it off | What is typed there, and the suggestion you tap. With what is typed goes a region as wide as a country: the one of the workspace's time zone or, while none is chosen, the one picked as Region in the iPhone's Settings. It never comes from the phone's position, time zone, network or SIM. No region for a country outside [the twelve](../admin/settings-and-languages.md#for-the-whole-workspace), or a phone with no Region |
 | Map | While a map is open | The area shown, so Apple can draw it. No names |
 | Directions and Open in Maps | When you choose one, in the app or in a browser | The address, its coordinates, or both |
 | Notifications | On a server with push set up | The workspace's id. Never a name, a record or a count |

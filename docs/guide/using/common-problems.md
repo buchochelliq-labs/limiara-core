@@ -31,7 +31,8 @@ Type the address in the boxes. Check your signal, and **Address lookup** in
 
 **The suggestions are in another country**
 
-Go to **Settings**, then **Time zone**, and choose where you work.
+Go to **Settings**, then **Time zone**, and choose where you work. For the Azores,
+Madeira or the Canary Islands, type the town too.
 
 **I cannot find my customers**
 

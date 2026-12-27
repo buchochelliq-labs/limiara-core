@@ -313,7 +313,7 @@ capability that plugins can declare or be granted.
   "Find addresses", with Apple, Google or the configured map provider
   named as processor. The settings page says what is sent and to whom.
 - **Only what the member types in the address box is sent** (since
-  2026-12-27 with the workspace's country: the note below), or their
+  2026-12-27 with a country: the note below), or their
   position for **Use where I am now**. Never names, telephone numbers,
   notes or any other field. Lookups start after three characters and a
   short pause, not on every key.
@@ -379,7 +379,7 @@ Note (2026-12-27): **the country as a hint, and the house number after
 the street** (iPhone only, Apple Maps only). The owner asked for a
 drop-down of a street's addresses to pick from. Apple Maps cannot list
 them, and the owner decided to use Apple Maps only for now, and agreed
-that Apple is told which country the workspace is in.
+that Apple is told which country to look in first.
 
 What was measured with MapKit on a Mac (2026-12-26):
 
@@ -395,30 +395,51 @@ What was measured with MapKit on a Mac (2026-12-26):
 
 So:
 
-- **Suggestions go with a broad region.** The shell turns the workspace's
-  country into a box as wide as the country, from a table of twelve, and
+- **Suggestions go with a broad region.** The shell turns the country
+  into a box as wide as the country, from a table of twelve, and
   Apple's adapter passes the numbers on. The boxes come from Natural
   Earth, which is in the public domain. The table and its rules are in the
-  shell's `country_region.rs`.
+  shell's `country_region.rs`. For any other country, such as Brazil,
+  nothing is sent. Islands far from a country's main part, such as the
+  Azores, Madeira and the Canary Islands, are outside its box: addresses
+  there are found, but do not come first.
 - **The country is the one of the time zone the workspace chose**, the
-  setting phone numbers are read by. Unlike there, the phone's own zone
-  never stands in for a missing one: it follows the person who carries the
-  phone, so sending it would say where a member is. Without a chosen zone
-  nothing is sent, and Settings → Address lookup says so.
+  setting phone numbers are read by. A chosen zone always comes first; one
+  of no single country, such as UTC, sends none.
+- **While none is chosen, it is the phone's Region**, the country picked in
+  the iPhone's own Settings (owner's decision, 2026-12-27). That is a choice
+  its owner made, and not where the phone is. The phone's position, time
+  zone and language, and the country of its network or SIM, are never used:
+  they follow the person who carries it. A phone with no Region sends
+  nothing. The shell reads it when it is needed, takes only an ISO country
+  code, and does not store it, sync it, or change the workspace's settings
+  by it. The page cannot read or set it; it is told only whether a country
+  is used. Another platform supplies its own through the same small source
+  (`device_region.rs`), or none.
 - **Only suggestions take it.** Looking up the picked address, and the
-  map's positions (§4.4), never do, because of the invented 999.
+  map's positions (§4.4), never do, with any engine: an address is sent as
+  it is, without a country Limiara knows from elsewhere. That is a privacy
+  rule. With a region Apple Maps also answers the invented 999.
 - **This changes "Only what the member types in the address box is
-  sent"** above: the country's region now goes with it. Settings, the
-  security page and the guide say so.
-- **A street without a number keeps the box open.** Whether it lacks one
-  is read from the answer's parts, never from its text. The street stays
+  sent"** above: the country's region now goes with it, and so does the
+  suggestion the member taps, as before. Settings, the security page and
+  the guide say so.
+- **A street without a number is filled in and keeps the box open.**
+  Whether it lacks one is read from the answer's parts, never from its
+  text. The street, town and postcode go into the address at once, and each
+  number typed changes the street line there, so **Next**, **Save**, a draft
+  and the question on closing go by what is seen. The street stays
   with **Change**, and a **House number** box takes the focus. Each number
   typed is suggested as "Rua Garrett 73, Lisboa", or "10 Downing Street,
   London" where the number comes first, the picked street in the picked
-  town on top. Picking one fills in the whole address.
+  town on top. Picking one fills in the whole address. A floor and a flat
+  typed after the number ("73 2.º Dto") go in their own parts, and only the
+  number is looked up.
 - **When the maps do not suggest the number**, the member can use it as
   typed. The postcode is then left empty: a street often has several, and
-  the one the maps gave belongs to one stretch of it. **There is no
+  the one the maps gave belongs to one stretch of it. When no country went
+  with the question, the page does not say that the maps lack the number.
+  **There is no
   number** uses the street alone. Neither asks the maps anything.
 - **No more lookups than the typing asks for:** one for each pause in the
   number, one for a tapped address, and none for Change, which shows the
@@ -436,21 +457,26 @@ called an engine, though Apple Maps is the only one now. One place in the
 shell chooses the engine for the platform; no entry means no suggestions,
 and addresses are typed. An engine says who it is and which company
 receives what is typed, and answers neutral suggestions and places. The
-page follows that and one capability, whether the engine knows a street's
-house numbers, and never asks which engine it is. What holds only for
-Apple Maps stays in its adapter: the region, the 15 suggestions and the
-number said back as typed. An engine may take the country instead, or
-ignore it. A shared set of tests is run on every engine. How to add one is in
-[the device docs](../api/device.md#adding-an-address-engine). Android,
+page follows that and what the engine can do: whether it knows a street's
+house numbers, and whether it needs a connection. It never asks which
+engine it is. An engine may give a suggestion an id of its own, which comes
+back as it was when the suggestion is picked and is never shown; Apple has
+none. What holds only for Apple Maps stays in its adapter: the region, the
+15 suggestions and the number said back as typed. An engine may take the
+country instead, or nothing. A shared set of tests is run on every engine,
+and Settings offer exactly the platforms that have one. How to add one is
+in [the device docs](../api/device.md#adding-an-address-engine). Android,
 Windows, Linux and the web get their engines later (§4, §10 slice 7).
-Before a second one is used:
+Before another one is used:
 
 - **Consent is per company.** The setting is kept per platform, which is
   the same thing only while each platform has one engine. A workspace that
-  agreed to one company has not agreed to another. So before a platform can
-  have a second engine, or change the one it has, the setting must record
-  the company agreed to, and lookup stays off for another until an
-  administrator agrees to it.
+  agreed to one company has not agreed to another. So before a platform
+  gets its first engine from another company, gets a second one, or changes
+  the one it has, the setting must record the company agreed to, and
+  lookup stays off for the new one until an administrator agrees to it.
+  This holds for a platform's first engine although lookup is on by
+  default: a workspace that left the default on agreed to Apple only.
 - **Desktop apps need a place in the setting.** `ADDRESS_LOOKUP_PLATFORMS`
   is `ios`, `android` and `web`. Whether the Mac, Windows and Linux apps get
   names of their own or count as one of these is to be decided when they

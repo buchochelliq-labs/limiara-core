@@ -31,10 +31,10 @@ The next step asks **Where is the work?**
 
 1. In **Find the address**, start typing the street or postcode.
 2. Tap a suggestion. If it is a street, type the **House number** and tap the
-   address that appears. No number? Tap **There is no number**.
-3. Check the boxes, and add the floor or flat.
+   address that appears. No number? Go on without it.
+3. Check the boxes below, and add the floor or flat.
 
-If Apple Maps does not know the number, tap **Use … as typed** and add the
+If Apple Maps does not know the number, it stays as you typed it. Add the
 postcode yourself. Addresses you have already saved on that street are listed too.
 
 ![Typing part of a street name, with two suggestions from Apple Maps underneath](./assets/find-the-address.png){width=320}
@@ -42,8 +42,9 @@ postcode yourself. Addresses you have already saved on that street are listed to
 You can also leave **Find the address** empty and type in the boxes yourself.
 
 The suggestions come from Apple Maps. **They are on from the start and the app
-does not ask first.** The street and number you type go to Apple. So do the
-suggestion you tap and the country your workspace is in. Names, phone numbers and notes do not. To stop it, see
+does not ask first.** The street and number you type go to Apple, with your
+country. So does the suggestion you tap. Names, phone numbers and notes do not.
+To stop it, see
 [Settings and privacy](settings-and-privacy.md#address-suggestions).
 
 ## A customer without a job
