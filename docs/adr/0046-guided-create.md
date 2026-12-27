@@ -769,7 +769,8 @@ source that lists places:
   check it with the customer, and **There is no number** stays. From the maps'
   answer only the postcode is taken, and only when the number and the street are
   the same as picked and the postcode starts with the code the list has for that
-  street ("SK4"). Otherwise it is left empty, and the page says to add it. In
+  street ("SK4"). Numbers are compared as numbers since 2026-12-27: until then an
+  answer for number 24 was taken for "2-4". Otherwise it is left empty, and the page says to add it. In
   3,149 cases a town has one street name twice in one postcode district: two
   streets, or one long road through two areas. The source puts over 500 m between
   about a third of them. The list cannot say which, so there the maps are not
