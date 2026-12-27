@@ -115,10 +115,9 @@ disabled_navigation=$(curl --fail --silent --header "Cookie: platform_session=$m
 # ADR 0016, ADR 0027) belong to the workspace, not the plugin, and stay.
 kernel_contributions='const kernelNavigation=item=>item.id.startsWith("objects.")||item.id==="reports"; const kernelPermissions=["objects.manage","records.view_all","records.modify_all","records.transfer","reports.manage","members.manage","devices.energy.read","workspace.settings.manage","maps.settings.manage","contacts.export.manage"];'
 node -e "$kernel_contributions"' const body=JSON.parse(process.argv[1]); if (!body.navigation.every(kernelNavigation) || !body.permissions.every(p => kernelPermissions.includes(p)) || !/^[0-9a-f]{64}(\.[0-9a-f]{16})?$/.test(body.revision)) process.exit(1)' "$disabled_navigation"
-curl --silent --dump-header - --output /dev/null --header "Cookie: platform_session=$member_token" \
-  "$api_base/api/v1/workspaces/018f0000-0000-7000-8000-000000000001/ui/contributions" |
-  tr -d '\r' |
-  grep --ignore-case --quiet '^cache-control: private, no-store$'
+contribution_headers=$(curl --silent --dump-header - --output /dev/null --header "Cookie: platform_session=$member_token" \
+  "$api_base/api/v1/workspaces/018f0000-0000-7000-8000-000000000001/ui/contributions" | tr -d '\r')
+grep --ignore-case --quiet '^cache-control: private, no-store$' <<<"$contribution_headers"
 "${compose[@]}" exec --no-TTY postgres \
   psql --username platform_bootstrap --dbname platform --tuples-only --no-align \
   --command="SELECT count(*) FROM p_contacts.people WHERE tenant_id = '018f0000-0000-7000-8000-000000000001' AND public_id = '$persisted_person_id'" |
@@ -164,9 +163,9 @@ worker_pid=$(docker inspect --format '{{.State.Pid}}' "$worker_container_id")
 [[ "$("${compose[@]}" exec --no-TTY worker \
   curl --silent --output /dev/null --write-out '%{http_code}' \
   http://127.0.0.1:8080/health/ready)" == "503" ]]
-"${compose[@]}" exec --no-TTY worker \
-  curl --fail --silent http://127.0.0.1:8080/metrics |
-  grep --quiet '^limiara_outbox_backlog '
+worker_metrics=$("${compose[@]}" exec --no-TTY worker \
+  curl --fail --silent http://127.0.0.1:8080/metrics)
+grep --quiet '^limiara_outbox_backlog ' <<<"$worker_metrics"
 
 "${compose[@]}" rm --force nats
 "${compose[@]}" up --detach --wait --wait-timeout 60 nats
