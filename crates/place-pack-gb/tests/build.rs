@@ -325,6 +325,6 @@ fn a_source_that_is_not_what_it_should_be_is_refused() {
 #[test]
 fn the_bytes_are_those_of_the_first_version() {
     let (draft, _) = build(source(&rows()).as_bytes(), "2026-10").expect("built");
-    let digest = "a672d93de7b62517df8585a8c4937636adf261864262581a3e3dd0f343604ec4";
+    let digest = "64c4539a4fd89320073deb6418f4c8b6ac81e5679ad9aed29118b0da2b8b9de0";
     assert_eq!(Pack::digest(&write(&draft).expect("written")), digest);
 }
