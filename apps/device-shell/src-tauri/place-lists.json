@@ -1,5 +1,5 @@
 {
-  "about": "The place lists an app build may carry (ADR 0046 §4.5). The files are not in this repository: LIMIARA_PLACE_LISTS names the folder a build takes them from.",
+  "about": "The place lists an app build may carry (ADR 0046 §4.5). The files are not in this repository: TAURI_PLACE_LISTS names the folder a build takes them from.",
   "lists": [
     {
       "country": "GB",

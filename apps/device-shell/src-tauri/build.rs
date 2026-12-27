@@ -3,8 +3,10 @@ use std::path::{Path, PathBuf};
 #[path = "build/place_lists.rs"]
 mod place_lists;
 
-/// The environment variable that names the folder with the place lists.
-const FOLDER: &str = "LIMIARA_PLACE_LISTS";
+/// The environment variable that names the folder with the place lists. Its
+/// name begins with TAURI because an iOS or Android build runs cargo from
+/// Xcode or Gradle, and the Tauri CLI hands on only variables that do.
+const FOLDER: &str = "TAURI_PLACE_LISTS";
 
 fn main() -> Result<(), String> {
     let out = std::env::var_os("OUT_DIR").ok_or("no OUT_DIR")?;

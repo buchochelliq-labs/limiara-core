@@ -1,7 +1,7 @@
 //! Puts the place lists into the app when it is built (ADR 0046 §4.5).
 //!
 //! `place-lists.json` names each list with its size and SHA-256. The files
-//! are not in this repository: `LIMIARA_PLACE_LISTS` names the folder a build
+//! are not in this repository: `TAURI_PLACE_LISTS` names the folder a build
 //! takes them from. Without it the app has no lists and builds all the same. With it,
 //! a list that is missing, or is not the one named, fails the build.
 

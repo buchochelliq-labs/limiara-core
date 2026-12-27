@@ -345,7 +345,7 @@ fn the_table_of_lists_is_checked() {
     }
 }
 
-/// With `LIMIARA_PLACE_LISTS` set, the lists that went into this build open.
+/// With `TAURI_PLACE_LISTS` set, the lists that went into this build open.
 #[test]
 fn the_lists_of_this_build_open() {
     for list in BUILT_IN {

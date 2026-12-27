@@ -153,6 +153,15 @@ jobs:
           bash scripts/check-ios-release-build.sh self-test
           bash scripts/check-ios-release-build.sh web apps/web/dist
 
+      # The lists of places the app offers, from a private store. Without
+      # its two secrets the app is built without them, and the run's summary
+      # says so.
+      - name: Fetch the place lists
+        env:
+          PLACE_LISTS_REPOSITORY: ${{ secrets.PLACE_LISTS_REPOSITORY }}
+          PLACE_LISTS_TOKEN: ${{ secrets.PLACE_LISTS_TOKEN }}
+        run: bash scripts/place-lists.sh fetch "$RUNNER_TEMP/place-lists"
+
       - name: Install the signing material
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -345,6 +354,10 @@ jobs:
         env:
           EXPORT_COMPLIANCE_CODE: ${{ vars.APP_STORE_EXPORT_COMPLIANCE_CODE }}
         run: bash scripts/check-ios-release-build.sh ipa "$IPA_PATH" "$BUILD_NUMBER" "$SHORT_VERSION"
+
+      - name: Check the place lists
+        if: ${{ env.TAURI_PLACE_LISTS != '' }}
+        run: bash scripts/place-lists.sh check "$IPA_PATH"
 
       - name: Upload to App Store Connect
         env:
