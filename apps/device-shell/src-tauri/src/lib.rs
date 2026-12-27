@@ -50,6 +50,7 @@ use std::sync::{Arc, RwLock};
 
 pub mod activity;
 pub mod address;
+pub mod address_engines;
 pub mod app;
 pub mod appearance;
 pub mod arrival;

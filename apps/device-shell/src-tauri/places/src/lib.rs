@@ -19,8 +19,8 @@ pub const NAME: &str = "device-places";
 /// the next one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trouble {
-    /// Nothing was looked up: there is no connection, or the platform holds
-    /// requests back for a while.
+    /// Nothing was looked up: there is no connection, or requests are held
+    /// back or refused for a while because there were too many.
     NotSent,
     /// The maps did not answer, or not in time.
     NoAnswer,

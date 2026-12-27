@@ -480,16 +480,12 @@ impl platform_device::FileProtection for PhoneProtection {
     }
 }
 
-/// Addresses from Apple Maps, through the places plugin.
+/// The system's own maps, through the places plugin.
 #[cfg(target_os = "ios")]
 struct PhonePlaces(device_places::Places<tauri::Wry>);
 
 #[cfg(target_os = "ios")]
-impl crate::address::AddressSource for PhonePlaces {
-    fn provider(&self) -> &'static str {
-        "Apple Maps"
-    }
-
+impl crate::address_engines::DeviceMaps for PhonePlaces {
     fn suggest(
         &self,
         text: &str,
@@ -503,7 +499,7 @@ impl crate::address::AddressSource for PhonePlaces {
     }
 }
 
-/// Address lookup on the phone: Apple Maps, with the limits in the
+/// Address lookup on the phone: its address engine, with the limits in the
 /// plugin's configuration and today's count beside the app's data.
 /// It is on only while the open workspace's setting for the iPhone is
 /// (ADR 0046 §4.3).
@@ -516,13 +512,14 @@ fn phone_address(
     use tauri::Manager as _;
     let limits =
         crate::address::Limits::from_config(app.config().plugins.0.get(device_places::NAME));
-    let source = app
+    let maps = app
         .try_state::<device_places::Places<tauri::Wry>>()
         .map(|places| {
-            Arc::new(PhonePlaces(places.inner().clone())) as Arc<dyn crate::address::AddressSource>
+            Arc::new(PhonePlaces(places.inner().clone()))
+                as Arc<dyn crate::address_engines::DeviceMaps>
         });
     crate::address::Lookups::new(
-        source,
+        crate::address_engines::engine_for("ios", crate::address_engines::Platform { maps }),
         Arc::new(crate::address::WorkspaceSwitch::new(controller, "ios")),
         limits,
         Some(directory.join("address-lookups.json")),
