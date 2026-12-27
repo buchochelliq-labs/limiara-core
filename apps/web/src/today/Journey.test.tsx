@@ -43,7 +43,7 @@ function phone(options: {available?: boolean; missing?: MapMissing | 'none'; app
   const state = {missing: options.missing, answer: options.route ?? (async (): Promise<MapRoute> => ({outcome: 'found', seconds: 840, metres: 5230}))};
   const base = (map: number): MapAnswer => ({map, change: 1, read: 0, unread: null, placed: state.missing ? [] : ['a'], unplaced: state.missing ? ['a'] : [], approximate: options.approximate ? ['a'] : [], missing: state.missing && state.missing !== 'none' ? {a: state.missing} : {}, pictureMissing: false, tapped: null, position: null});
   const map = {
-    available: vi.fn(async () => options.available ?? true),
+    available: vi.fn(async (): Promise<boolean | null> => options.available ?? true),
     ways: vi.fn(async (): Promise<MapWays | null> => (options.available === false ? null : {allowed: yes, company: 'Mapmakers'})),
     allowWays: vi.fn(async (allowed: boolean) => { yes = allowed; }),
     show: vi.fn(async () => base(maps = Math.max(maps, 1))),
@@ -352,7 +352,93 @@ describe('the way to the next record', () => {
     expect(cards.prepareMessage).not.toHaveBeenCalled();
   });
 
-  it('opens without a map on a device that has none, with the message, navigation and the next step', async () => {
+  it('stays on the card where the shell has no map and opens neither directions nor messages, as on Android and a desktop', async () => {
+    vi.spyOn(messageHost, 'onPhone').mockResolvedValue(false);
+    const device = phone({available: false, apps: []});
+    const {cards} = await mount(device, body('planned'), {go: body('travelling', {version: 4})});
+    await press('Set off');
+    await settle();
+    expect(cards.runAction).toHaveBeenCalledTimes(1);
+    expect(screen()).toBeNull();
+    for (const name of ['On the way', 'Show the route']) expect(button(name)).toBeUndefined();
+    expect(button('Start')).toBeDefined();
+    // Once the shell opens messages the way is offered, and still does not open by itself.
+    vi.mocked(messageHost.onPhone).mockResolvedValue(true);
+    await show('hidden');
+    await show('visible');
+    expect(button('On the way')).toBeDefined();
+    expect(screen()).toBeNull();
+  });
+
+  it.each([
+    ['directions only', [{id: 'pathfinder', name: 'Pathfinder'}], false, ['Start navigation'], ['Send message again']],
+    ['messages only', [], true, ['Send message again'], ['Start navigation']],
+  ] as [string, NavigationApp[], boolean, string[], string[]][])('opens without a map with the controls that work: %s', async (_name, apps, texts, there, not) => {
+    vi.spyOn(messageHost, 'onPhone').mockResolvedValue(texts);
+    await mount(phone({available: false, apps}), body('travelling'));
+    await press('On the way');
+    for (const name of [...there, 'Start', 'Not going']) expect(button(name, screen() ?? undefined), name).toBeDefined();
+    for (const name of not) expect(button(name, screen() ?? undefined), name).toBeUndefined();
+  });
+
+  it('shows only the controls that work beside a map too', async () => {
+    vi.spyOn(messageHost, 'onPhone').mockResolvedValue(false);
+    await mount(phone({apps: []}), body('travelling'));
+    await press('Show the route');
+    expect(screen()?.querySelector('.today-map__slot')).not.toBeNull();
+    for (const name of ['Send message again', 'Start navigation']) expect(button(name, screen() ?? undefined), name).toBeUndefined();
+  });
+
+  it('reads the card again without a map, when the screen opens and when the app is back in front', async () => {
+    const {cards, answers} = await mount(phone({available: false}), body('travelling'));
+    answers(body('travelling', {address: {...place, line1: 'Rua Nova 1'}}));
+    expect(cards.card).toHaveBeenCalledTimes(1);
+    await press('On the way');
+    expect(cards.card).toHaveBeenCalledTimes(2);
+    expect(text()).toContain('Rua Nova 1');
+    answers(body('travelling', {address: {...place, line1: 'Rua Velha 2'}}));
+    await show('hidden');
+    await show('visible');
+    expect(cards.card).toHaveBeenCalledTimes(3);
+    expect(text()).toContain('Rua Velha 2');
+    expect(text()).not.toContain('Rua Nova 1');
+  });
+
+  it('does not take a map that did not answer for none, and asks again', async () => {
+    const device = phone();
+    device.map.available.mockResolvedValueOnce(null);
+    await mount(device, body('travelling'));
+    expect(button('On the way')).toBeUndefined();
+    await settle(700);
+    expect(button('Show the route')).toBeDefined();
+    act(() => root?.unmount());
+    container?.remove();
+    // Silent for longer: what works is offered, and the app back in front asks again.
+    const silent = phone();
+    silent.map.available.mockResolvedValue(null);
+    await mount(silent, body('travelling'));
+    await settle(3_000);
+    expect(button('On the way')).toBeDefined();
+    silent.map.available.mockResolvedValue(true);
+    await show('hidden');
+    await show('visible');
+    expect(button('Show the route')).toBeDefined();
+  });
+
+  it('says that the yes could not be read, and reads it again', async () => {
+    const device = phone();
+    agreed();
+    device.map.ways.mockRejectedValueOnce(new DeviceMapError('failed'));
+    await mount(device, body('travelling'));
+    await press('Show the route');
+    expect(text()).toContain('The route could not be worked out');
+    expect(device.map.route).not.toHaveBeenCalled();
+    await press('Try again');
+    expect(device.map.route).toHaveBeenCalledTimes(1);
+    expect(text()).not.toContain('could not be worked out');
+  });
+
+  it('opens on an iPhone without a map, with the message, navigation and the next step', async () => {
     agreed();
     const device = phone({available: false});
     const {cards} = await mount(device, body('planned'), {go: body('travelling', {version: 4}), start: body('started', {version: 5})});

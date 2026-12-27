@@ -83,7 +83,8 @@ export type MapWays = {allowed: boolean; company: string};
 
 export type DeviceMapClient = {
   /** Whether this device draws maps; `false` whenever it does not say so. */
-  available(signal?: AbortSignal): Promise<boolean>;
+  /** Whether this device draws maps; `null` when the shell gave no answer, which is not a no. */
+  available(signal?: AbortSignal): Promise<boolean | null>;
   /**
    * Whether this member said yes, in this workspace, to the phone sending
    * where it is for a way they ask for, and to whom; `null` when it draws no
@@ -179,16 +180,12 @@ export function createDeviceMapClient(fetcher: typeof fetch = (...args) => fetch
       try {
         return record(await read(await send(mapPath, {signal}))).available === true;
       } catch {
-        return false;
+        return null;
       }
     },
     async ways(signal) {
-      try {
-        const {available, ways_allowed: allowed, company} = record(await read(await send(mapPath, {signal})));
-        return available === true && typeof company === 'string' && company !== '' ? {allowed: allowed === true, company: company.slice(0, 100)} : null;
-      } catch {
-        return null;
-      }
+      const {available, ways_allowed: allowed, company} = record(await read(await send(mapPath, {signal})));
+      return available === true && typeof company === 'string' && company !== '' ? {allowed: allowed === true, company: company.slice(0, 100)} : null;
     },
     async allowWays(allowed) {
       await send(mapWaysPath, {method: 'PUT'}, {allowed});

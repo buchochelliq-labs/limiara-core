@@ -74,6 +74,8 @@ pub const MAP_ROUTE_PATH: &str = "/api/device/map/route";
 /// The member's yes to ways from where they are.
 pub const MAP_WAYS_PATH: &str = "/api/device/map/ways";
 
+/// The longest the maps have to say whether they draw.
+const STATE_WAIT: Duration = Duration::from_secs(3);
 /// How long a request for the next change waits.
 const NEXT_WAIT: Duration = Duration::from_secs(25);
 /// The longest the phone's own question is waited for: it may stay on
@@ -260,7 +262,7 @@ async fn waited<T: Send + 'static>(
     match tokio::time::timeout(most, tokio::task::spawn_blocking(ask)).await {
         Ok(Ok(Ok(answer))) => Some(answer),
         Ok(Ok(Err(error))) => {
-            eprintln!("the way could not be drawn: {error}");
+            eprintln!("the maps did not answer: {error}");
             None
         }
         Ok(Err(_)) | Err(_) => None,
@@ -318,7 +320,14 @@ impl Maps {
         let maps = controller.local_services().maps();
         let path = request.uri().path();
         if (request.method(), path) == (&Method::GET, MAP_PATH) {
-            let available = maps.is_open() && self.draws().await;
+            let available = if maps.is_open() {
+                match self.draws().await {
+                    Some(draws) => draws,
+                    None => return unavailable(),
+                }
+            } else {
+                false
+            };
             let allowed = available && maps.ways_allowed();
             let company = self
                 .surface
@@ -469,13 +478,14 @@ impl Maps {
         Ok(answered.map_or(Route::none(RouteOutcome::Failed), Route::checked))
     }
 
-    /// Whether the phone says it draws maps.
-    async fn draws(&self) -> bool {
+    /// Whether the phone says it draws maps; `None` when it does not say
+    /// within [`STATE_WAIT`], which is not a no.
+    async fn draws(&self) -> Option<bool> {
         let Some(native) = self.surface.clone() else {
-            return false;
+            return Some(false);
         };
-        tokio::task::spawn_blocking(move || native.state())
+        waited(STATE_WAIT, move || native.state())
             .await
-            .is_ok_and(|state| state.is_ok_and(|state| state.available))
+            .map(|state| state.available)
     }
 }

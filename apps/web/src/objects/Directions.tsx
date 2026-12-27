@@ -52,8 +52,13 @@ export function DirectionsProvider({children}: {children: React.ReactNode}) {
     setHere(false);
     if (!client) return;
     const controller = new AbortController();
-    void client.apps(controller.signal).then(apps => { if (!controller.signal.aborted) { seen.current = apps; setHere(apps.length > 0); } });
-    return () => controller.abort();
+    let found = false;
+    const read = () => { void client.apps(controller.signal).then(apps => { if (!controller.signal.aborted && apps.length > 0) { found = true; seen.current = apps; setHere(true); } }); };
+    read();
+    // None, or no answer: asked again once the app is back in front.
+    const onShown = () => { if (!found && document.visibilityState === 'visible') read(); };
+    document.addEventListener('visibilitychange', onShown);
+    return () => { controller.abort(); document.removeEventListener('visibilitychange', onShown); };
   }, [client]);
 
   const starting = useRef(false);

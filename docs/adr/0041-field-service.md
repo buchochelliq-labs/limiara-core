@@ -1156,9 +1156,19 @@ Android are not offered.
     trait (`Surface`) for a map, a route and its time, distance or reason,
     and the page is told only what the engine's company is called. The line
     is drawn by the engine and never handed over, since it begins where the
-    phone is. On a device with no engine the screen opens without a map: the
-    message, Start navigation, Start and Not going work, and nothing is asked
-    or said to be wrong. A browser does not open it.
+    phone is. A second engine needs two things first: the member's yes must
+    record the company it was given for, and an engine that does not find the
+    phone itself needs a source of positions.
+  - *What the device can do* decides the screen, never which platform it is.
+    Send message again is there only where the shell opens messages, and
+    Start navigation only where it opens directions. Without a map the screen
+    opens for either of the two, and nothing is asked or said to be wrong;
+    with none of the three, On my way stays on the card. So an iPhone
+    without a map has the screen, and the Android and desktop shells, which
+    can do none of it, do not. A shell gains the screen by gaining an
+    ability. One that did not answer has not said no: the page asks again.
+    Without a map the card is read again as the screen opens and whenever
+    the app is back in front. A browser does not open the screen.
   - *One route* is asked for when the screen opens, or when the member
     asks again: at most six for one showing of the map, all to the same
     record, twenty in an hour whatever is shown, and twenty seconds each.

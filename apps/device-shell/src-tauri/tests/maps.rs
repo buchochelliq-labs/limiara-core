@@ -37,6 +37,8 @@ impl Browser for NoBrowser {
 /// A phone that records what it draws.
 struct Phone {
     phone: bool,
+    /// How long it keeps silent, once, before it fails to say what it can do.
+    silent: Mutex<Option<Duration>>,
     answers: Shown,
     /// How many of the next drawings fail.
     failing: Mutex<usize>,
@@ -59,6 +61,7 @@ impl Phone {
     fn new(answers: Shown) -> Arc<Self> {
         Arc::new(Self {
             phone: true,
+            silent: Mutex::new(None),
             answers,
             failing: Mutex::new(0),
             drawn: Mutex::new(Vec::new()),
@@ -79,6 +82,11 @@ impl Surface for Phone {
     }
 
     fn state(&self) -> Result<State, MapsError> {
+        let silent = self.silent.lock().expect("silent").take();
+        if let Some(silent) = silent {
+            std::thread::sleep(silent);
+            return Err(MapsError::Platform("busy".into()));
+        }
         Ok(State {
             available: self.phone,
         })
@@ -490,6 +498,29 @@ async fn a_way_worked_out_for_a_map_that_ended_is_not_told() {
     let (status, gone) = route(&shell, &asked).await;
     assert_eq!((status, &gone["code"]), (410, &json!("device.map_gone")));
     assert_eq!(phone.ways.lock().expect("ways").len(), 1);
+    shell.controller().shut_down().await;
+}
+
+#[tokio::test]
+async fn maps_that_do_not_answer_are_not_taken_for_none() {
+    let directory = tempfile::tempdir().expect("dir");
+    let phone = Phone::new(Shown::Shown);
+    let shell = shell(directory.path(), Some(phone.clone()));
+    shell.controller().resume().await;
+    open(&shell, "Tuga").await;
+    // An error, then a silence longer than the shell waits.
+    for silent in [Duration::ZERO, Duration::from_secs(5)] {
+        *phone.silent.lock().expect("silent") = Some(silent);
+        let asked = std::time::Instant::now();
+        let (status, refused) = call(&shell, "GET", MAP_PATH, None).await;
+        assert_eq!(
+            (status, &refused["code"]),
+            (503, &json!("device.map_unavailable"))
+        );
+        assert!(asked.elapsed() < Duration::from_millis(4500));
+    }
+    let (status, answered) = call(&shell, "GET", MAP_PATH, None).await;
+    assert_eq!((status, &answered["available"]), (200, &json!(true)));
     shell.controller().shut_down().await;
 }
 

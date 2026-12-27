@@ -525,6 +525,8 @@ position.
   workspace is open; and `ways_allowed`: the member said yes, in this
   workspace, to the phone sending where it is for a route they ask for; and
   `company`, who the device's maps send that to, or `null` without maps.
+  `503 device.map_unavailable` when the maps did not say within 3 seconds,
+  which is not a no: ask again.
 - `PUT /api/device/map/ways` with `{"allowed": bool}` keeps that yes, or
   takes it back, with the stored session or the local workspace's entry.
   `204`, or `500 device.map_not_saved`; a no counts at once either way, ends a

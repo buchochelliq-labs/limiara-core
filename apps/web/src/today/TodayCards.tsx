@@ -3,14 +3,14 @@ import React, {useCallback, useContext, useEffect, useId, useLayoutEffect, useMe
 import {ArrowDown, ArrowsOutCardinal, ArrowUp, CaretDown, CaretUp, ChatText, CheckCircle, Circle, Equals, LockSimple, MapPin, MapTrifold, Minus, PencilSimple, Phone, Plus, PushPin, SpinnerGap, SquaresFour, Trash, UsersThree} from '@phosphor-icons/react';
 import {Button, Modal, Select, Skeleton} from '../components/ui';
 import {quote, useLanguage, useT, type MessageId} from '../i18n';
-import {DirectionsLink} from '../objects/Directions';
+import {DirectionsLink, useDirections} from '../objects/Directions';
 import {addressLines, mapsDirectionsUrl, mapsWebUrl, readAddress} from '../objects/address';
 import type {DeviceMapClient} from '../device/map';
 import {DeviceMapContext} from '../device/mapContext';
 import {ObjectsApiError, type ObjectDescription, type ObjectSummary, type Report, type ValidationIssue} from '../objects/api';
 import {telHref} from '../objects/callTarget';
 import {issueMessage} from '../objects/issues';
-import {messageNotices, PreparedMessageNotice, usePreparedMessage, type PreparedMessages, type PrepareMessage} from '../objects/PreparedMessage';
+import {messageNotices, PreparedMessageNotice, useMessagesOpen, usePreparedMessage, type PreparedMessages, type PrepareMessage} from '../objects/PreparedMessage';
 import {routeObject} from '../shell/apps';
 import {formatCell} from '../objects/QueryConsole';
 import {ReportChartView} from '../objects/Reports';
@@ -873,6 +873,9 @@ function useNextWork(prepare: PrepareMessage | undefined, unanswered: Unanswered
   return {...rest, of: record => work?.record === record ? work : fresh(record), unanswered, said, say, messages, hadFocus, way, setWay, memory};
 }
 
+/** How long to wait before asking again a shell that did not say whether it draws maps. */
+const MAP_AGAIN_MS = [500, 2_000] as const;
+
 function TodayCard({card, client, lookups, unanswered, memory, onNavigate, onMissing, revision = 0}: {card: AppCardContribution; client: DashboardCardsClient; lookups: CardLookups; unanswered: Unanswered; memory: Ways; onNavigate: Navigate; onMissing: (id: string) => void; revision?: number}) {
   const t = useT();
   const {active} = useAppearance();
@@ -953,14 +956,29 @@ function TodayCard({card, client, lookups, unanswered, memory, onNavigate, onMis
   const deviceMap = useContext(DeviceMapContext);
   const listed = state.status === 'ready' && state.shown.presentation === 'list' ? state.shown : undefined;
   const mappable = deviceMap !== null && (listed?.map !== undefined || next?.journey !== undefined);
-  /** Whether the device draws maps; undefined until it says, and in a browser. */
+  /** Whether the device draws maps; undefined until it says or has kept silent for long, and in a browser. */
   const [hasMap, setHasMap] = useState<boolean>();
   const [mapOpen, setMapOpen] = useState(false);
   useEffect(() => {
     if (!deviceMap || !mappable) { setHasMap(undefined); return; }
     const controller = new AbortController();
-    void deviceMap.available(controller.signal).then(available => { if (!controller.signal.aborted) setHasMap(available); });
-    return () => controller.abort();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let silent = false;
+    const ask = (tried: number) => {
+      silent = false;
+      void deviceMap.available(controller.signal).then(available => {
+        if (controller.signal.aborted) return;
+        // No answer is not a no: asked again soon, then whenever the app is back in front.
+        const wait = available === null ? MAP_AGAIN_MS[tried] : undefined;
+        if (wait !== undefined) { timer = setTimeout(() => ask(tried + 1), wait); return; }
+        silent = available === null;
+        setHasMap(available === true);
+      });
+    };
+    ask(0);
+    const onShown = () => { if (silent && document.visibilityState === 'visible') ask(MAP_AGAIN_MS.length); };
+    document.addEventListener('visibilitychange', onShown);
+    return () => { controller.abort(); clearTimeout(timer); document.removeEventListener('visibilitychange', onShown); };
   }, [deviceMap, mappable]);
   // Reading the card failed for good, or its records are no longer for a map: it does not open again by itself.
   useEffect(() => { if (mapOpen && state.status !== 'loading' && !mappable) setMapOpen(false); }, [mapOpen, mappable, state.status]);
@@ -1200,8 +1218,17 @@ function NextRecord({record, actions, checklist, journey, map, client, work, onN
       fail(error);
     }
   };
+  // The way's screen follows what the device can do: without a map, it opens for the directions or the message, and not at all for neither.
+  const directionsHere = useDirections().here;
+  const textsHere = useMessagesOpen(journey?.message === true && client.prepareMessage !== undefined);
+  const texts = textsHere === true;
+  const opens = map !== undefined && (map !== null || directionsHere || texts);
+  const {setWay} = work;
+  // It stays on the card, and does not open by itself later.
+  const stays = journey !== undefined && map === null && !opens && (!journey.message || client.prepareMessage === undefined || textsHere === false);
+  useEffect(() => { if (stays) setWay(null); }, [stays, setWay]);
   // The way to the record, on its own screen, while it is open and the record says it is one.
-  const way = journey && map !== undefined && work.way?.record === record.id && work.way.action === journey.action ? work.way : null;
+  const way = journey && opens && work.way?.record === record.id && work.way.action === journey.action ? work.way : null;
   const ways = work.memory;
   useEffect(() => { if (!journey) ways.delete(record.id); }, [journey, ways, record.id]);
   // Closed, focus goes to what opens it again when what it opened from is gone.
@@ -1255,7 +1282,7 @@ function NextRecord({record, actions, checklist, journey, map, client, work, onN
         </div>;
       })}
     </div>}
-    {journey && map !== undefined && <JourneyOpener journey={journey} record={record.id} ways={ways} map={map !== null} onOpen={() => work.setWay({record: record.id, action: journey.action, message: false})} />}
+    {journey && opens && <JourneyOpener journey={journey} record={record.id} ways={ways} map={map !== null} onOpen={() => work.setWay({record: record.id, action: journey.action, message: false})} />}
     {(directions || maps || call || offered.length > 0) && <div className={`today-next__actions${offered.length > 0 ? ' today-next__actions--quick' : ''}`}>
       {(directions || call) && <div className="today-next__go">
         {directions && <DirectionsLink address={record.address} label={t(offered.length > 0 ? 'today.card.navigate' : 'today.card.directions')} className="ui-button ui-button--primary ui-button--medium today-action today-action--navigate" />}
@@ -1270,7 +1297,7 @@ function NextRecord({record, actions, checklist, journey, map, client, work, onN
     </div>}
     {!way && failure(failureId)}
     {!way && <PreparedMessageNotice messages={messages} record={record.id} className="today-next__message" />}
-    {way && journey && map !== undefined && <Journey map={map} journey={journey} record={record} period={record.period ? periodText(record.period, t) : ''} ways={ways} left={way.left} message={way.message}
+    {way && journey && map !== undefined && <Journey key={map ? 'map' : 'no-map'} map={map} texts={texts} journey={journey} record={record} period={record.period ? periodText(record.period, t) : ''} ways={ways} left={way.left} message={way.message}
       start={offered.find(action => action.fields.length === 0 && action.confirm !== true && action.name !== journey.undo?.name)} busy={busy}
       failure={<>{failure()}{messages.outcome?.state !== 'ready' && <PreparedMessageNotice messages={messages} record={record.id} className="today-next__message" />}</>}
       onStart={action => { void run(action, true); }} onUndo={action => { void run(action, true); }}

@@ -2381,11 +2381,12 @@ apply: `records` for `list` (at most 10), `count` for `count`, `record`
 (or `null`) for `next`, with the record's first readable address, and
 `report`, `columns` and `rows` for `report`. A card that does not exist,
 one of a plugin that is not enabled, and one the caller may not use are all
-`404 resource.unavailable`. On a device with a map, a `next` answer may also
+`404 resource.unavailable`. In the device apps a `next` answer may also
 carry `journey`, while the record is one the member is travelling to:
 `{"object", "action", "address", "to", "message", "undo"}`, the action that
 started it, the key of the address it leads to (as a map's `address`) and
-the address itself, whether the action prepares a
+the address itself, as the member reads it (the record's own, or the one
+that stands in for it; left out when there is none), whether the action prepares a
 message, and the action that takes it back when the member may run it. The
 server's own answer never has it. The route needs a signed-in member, like the UI
 contributions; API clients are refused. See

@@ -80,7 +80,7 @@ export type CardJourney = {
   /** The record's object, and the action that started it. */
   object: string;
   action: string;
-  /** The address field the member travels to, and what it holds, as they read it. */
+  /** The address the member travels to, as a key the card gives, and what it holds, as they read it: the record's own, or the one that stands in for it. */
   address: string;
   to?: unknown;
   /** Whether the action prepares a message, which may be sent again. */

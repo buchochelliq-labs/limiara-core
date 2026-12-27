@@ -29,8 +29,10 @@ describe('the phone\'s map client', () => {
   });
 
   it('says there is no map whenever the shell does not say there is one', async () => {
-    for (const answer of [async () => json({available: false}), async () => json({}, 404), async () => new Response('x'), async () => { throw new Error('off'); }]) {
-      expect(await createDeviceMapClient(answer as unknown as typeof fetch).available()).toBe(false);
+    expect(await createDeviceMapClient((async () => json({available: false})) as unknown as typeof fetch).available()).toBe(false);
+    // No answer is not a no.
+    for (const answer of [async () => json({}, 503), async () => new Response('x'), async () => { throw new Error('off'); }]) {
+      expect(await createDeviceMapClient(answer as unknown as typeof fetch).available()).toBeNull();
     }
     expect(await createDeviceMapClient((async () => json({available: true})) as unknown as typeof fetch).available()).toBe(true);
   });
@@ -42,7 +44,7 @@ describe('the phone\'s map client', () => {
     // Without a map, an answer, or who it is sent to, there is nothing to allow.
     expect(await allowed({available: true, ways_allowed: true})).toBeNull();
     expect(await allowed({available: false, ways_allowed: true, company: 'Mapmakers'})).toBeNull();
-    expect(await allowed({}, 503)).toBeNull();
+    await expect(allowed({}, 503)).rejects.toThrow('failed');
     const fetcher = vi.fn(async (_path: string, _init: RequestInit) => new Response(null, {status: 204}));
     await createDeviceMapClient(fetcher as unknown as typeof fetch).allowWays(false);
     const [path, init] = fetcher.mock.calls[0]!;

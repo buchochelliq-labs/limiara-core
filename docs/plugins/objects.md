@@ -495,7 +495,9 @@ journey = { address = "address", undo = "not_going" }
 
 The member is on the way for as long as the record holds every value the
 action set, so the action sets at least one. A member who cannot read the
-address field gets no journey, not even to the address that stands in for it. The plugin gets nothing back: no position, no
+address field gets no journey, not even to the address that stands in for it. The app
+opens the way's screen where it can draw a map, open directions or open the
+message, with only what it can do. The plugin gets nothing back: no position, no
 route and no arrival time.
 
 ### Messages

@@ -5,7 +5,7 @@ import {Button, Modal} from '../components/ui';
 import {noDeviceMap, type DeviceMapClient, type MapPin, type MapRoute, type MapRouteMissing, type MapWays} from '../device/map';
 import {useT, type MessageId} from '../i18n';
 import {addressLines, isMaskedValue, readAddress} from '../objects/address';
-import {DirectionsLink} from '../objects/Directions';
+import {DirectionsLink, useDirections} from '../objects/Directions';
 import type {CardAction, CardJourney} from './api';
 import type {ShownRecord} from './format';
 import {LookupOff, mapFailures, useOnline} from './TodayMap';
@@ -88,11 +88,14 @@ type Asked = {status: 'asking'} | {status: 'none'; why: MapRouteMissing} | {stat
  * arrive, and what to do on the way. The route is asked for once each time
  * the screen opens, or when the member asks again; the phone alone knows
  * where it starts. Without one, or on a device with no maps to draw with,
- * navigation still opens from the address and the rest is as it is.
+ * the rest is as it is. Only what the shell can do is offered: directions
+ * and the message each where it opens them.
  */
-export function Journey({map: drawing, journey, record, period, ways, left, message, start, busy, failure, onStart, onUndo, onMessage, onChanged, onClose}: {
+export function Journey({map: drawing, texts, journey, record, period, ways, left, message, start, busy, failure, onStart, onUndo, onMessage, onChanged, onClose}: {
   /** The device's maps, whichever they are; `null` where it has none. */
   map: DeviceMapClient | null;
+  /** Whether the shell opens the message again. */
+  texts: boolean;
   journey: CardJourney;
   record: ShownRecord;
   period: string;
@@ -114,6 +117,7 @@ export function Journey({map: drawing, journey, record, period, ways, left, mess
 }) {
   const t = useT();
   const client = drawing ?? noDeviceMap;
+  const directions = useDirections();
   const online = useOnline();
   const back = useBack(message);
   const now = useNow();
@@ -123,14 +127,30 @@ export function Journey({map: drawing, journey, record, period, ways, left, mess
   const titleRef = useRef<HTMLHeadingElement>(null);
   const [asked, setAsked] = useState<Asked | null>(null);
   /** The member's yes to the phone sending where it is, as the shell keeps it; undefined until it says. */
-  const [yes, setYes] = useState<MapWays | null>();
+  const [yes, setYes] = useState<MapWays>();
   const agreed = yes?.allowed;
+  /** The yes could not be read: said, and read again when the member asks. */
+  const [unread, setUnread] = useState(false);
+  const [reads, setReads] = useState(0);
   const [notKept, setNotKept] = useState(false);
   useEffect(() => {
+    if (!drawing) return;
     const controller = new AbortController();
-    void client.ways(controller.signal).then(ways => { if (!controller.signal.aborted) setYes(ways); });
+    void drawing.ways(controller.signal).catch(() => null).then(ways => {
+      if (controller.signal.aborted) return;
+      setUnread(ways === null);
+      if (ways) setYes(ways);
+    });
     return () => controller.abort();
-  }, [client]);
+  }, [drawing, reads]);
+  // No map says that the record changed: the card is read again as the screen opens and as the app comes back.
+  useEffect(() => {
+    if (drawing) return;
+    onChanged();
+    const onShown = () => { if (document.visibilityState === 'visible') onChanged(); };
+    document.addEventListener('visibilitychange', onShown);
+    return () => document.removeEventListener('visibilitychange', onShown);
+  }, [drawing, onChanged]);
   const [undoing, setUndoing] = useState(false);
   useState(() => { if (left !== undefined) setOff(ways, record.id, journey, left); });
   const name = record.name || t('today.card.unnamed');
@@ -220,6 +240,7 @@ export function Journey({map: drawing, journey, record, period, ways, left, mess
     if (missing === 'waiting') return {text: t('today.way.failed'), action: <Button size="small" variant="secondary" onClick={lookAgain}>{t('common.try_again')}</Button>};
     if (missing === 'not_found') return {text: t('today.way.not_on_map')};
     if (missing) return {text: t('today.way.no_position')};
+    if (unread) return {text: t('today.way.failed'), action: <Button size="small" variant="secondary" onClick={() => setReads(count => count + 1)}>{t('common.try_again')}</Button>};
     if (asked?.status === 'none' && asked.why !== 'lookup_off' && asked.why !== 'not_allowed') return {text: t(whyNot[asked.why]), ...(asked.why === 'not_found' || asked.why === 'no_pin' || asked.why === 'too_many' ? {} : {action: again})};
     return null;
   })();
@@ -268,8 +289,8 @@ export function Journey({map: drawing, journey, record, period, ways, left, mess
       {gone && <Button size="medium" variant="secondary" onClick={ask}>{t('today.way.open')}</Button>}
       {failure}
       <div className="today-way__actions">
-        <DirectionsLink address={journey.to} label={t('today.way.navigate')} className="ui-button ui-button--primary ui-button--medium today-way__navigate" />
-        {journey.message && <Button size="medium" variant="secondary" aria-disabled={busy !== null || undefined} onClick={press(onMessage)}>{t('today.way.send_again')}</Button>}
+        {directions.here && <DirectionsLink address={journey.to} label={t('today.way.navigate')} className="ui-button ui-button--primary ui-button--medium today-way__navigate" />}
+        {journey.message && texts && <Button size="medium" variant="secondary" aria-disabled={busy !== null || undefined} onClick={press(onMessage)}>{t('today.way.send_again')}</Button>}
         {start && <Button size="medium" variant="secondary" aria-disabled={busy !== null || undefined} aria-busy={busy === start.name || undefined} onClick={press(() => onStart(start))}>{start.label}</Button>}
       </div>
     </div>

@@ -29,7 +29,7 @@ export function useWays(): [MapWays | null | undefined, (ways: MapWays | null) =
   useEffect(() => {
     if (!client) { setWays(null); return; }
     const controller = new AbortController();
-    void client.ways(controller.signal).then(next => { if (!controller.signal.aborted) setWays(next); });
+    void client.ways(controller.signal).catch(() => null).then(next => { if (!controller.signal.aborted) setWays(next); });
     return () => controller.abort();
   }, [client]);
   return [ways, setWays];
@@ -59,7 +59,7 @@ export function NavigationSettingsPage({onNavigate, headingRef}: {onNavigate: (r
       setKept(true);
     } catch {
       // A no counts at once in the shell, kept or not.
-      const now = await map.ways();
+      const now = await map.ways().catch(() => null);
       setKept(!allowed && now?.allowed === false ? 'for_now' : false);
       setWays(now);
     } finally {

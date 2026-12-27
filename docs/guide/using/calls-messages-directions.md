@@ -76,7 +76,8 @@ about your location. The route also needs **Map positions** on, in **Settings**,
 **Address lookup**. Without one of these, or without a signal, the screen says why
 there is no route. **Start navigation** still works.
 
-On a device without a map of its own, the screen opens without the route.
+If the app has no map to draw, the screen opens without the route. On an Android phone
+or a computer the screen does not open: you stay on **Today**.
 
 The arrival time is a good guess from when the route was shown. It does not follow
 you on the way.
