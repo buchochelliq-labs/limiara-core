@@ -1,6 +1,7 @@
 //! Address lookup for guided create (ADR 0046 §4): suggestions while the
 //! member types, and the parts of the address they pick, from the
-//! platform's own maps (Apple Maps on iOS, through `device-places`).
+//! platform's address engine ([`crate::address_engines`]). Nothing here
+//! knows which engine that is.
 //!
 //! - `GET /api/device/address-lookup` answers whether lookup can be used
 //!   here, whether the workspace has it on, who
@@ -17,7 +18,14 @@
 //!   ([`LookupSwitch`]): on unless the open workspace's setting for this
 //!   platform is off ([`WorkspaceSwitch`]); off when no workspace is open.
 //! - **Only what the member typed is sent**: text of at least three
-//!   characters, at most 200, with no control characters.
+//!   characters, at most 200, with no control characters. Suggestions also
+//!   take the workspace's country, with a broad region for it
+//!   ([`crate::country_region`]), so that a street and its number are found
+//!   there first. The country is the one of the time zone the workspace
+//!   chose or, while it has chosen none, the one the device is set to
+//!   ([`crate::device_region`]); never the phone's zone or position. The
+//!   page can neither give nor read it: it is told whether one is used.
+//!   Finding an address never takes it, whatever the engine.
 //! - **Paced and capped**: at most a few lookups a second, and a daily
 //!   cap for the device's member, counted across restarts. The cap, the
 //!   rate and the pause are configuration ([`Limits`]), read from the
@@ -26,8 +34,8 @@
 //! - **Results are untrusted**: each part is trimmed, stripped of control
 //!   characters and cut to the address field's limits, the country is
 //!   checked against ISO 3166-1, and coordinates out of range are dropped.
-//!   The coordinates are for showing the pin only: Apple's terms do not
-//!   let them be stored (§4.4), which the caller must respect.
+//!   The coordinates are for showing the pin only: an engine's terms may
+//!   not let them be stored (§4.4), which the caller must respect.
 //! - Nothing is kept: no suggestion, query or result is written anywhere.
 //!   Only today's count is.
 //!
@@ -58,38 +66,51 @@ pub const PLACE_PATH: &str = "/api/device/address-lookup/place";
 pub const MIN_CHARS: usize = 3;
 /// The most characters sent.
 pub const MAX_CHARS: usize = 200;
-/// The most suggestions answered for one text.
-pub const MOST_SUGGESTIONS: usize = 10;
+/// The most suggestions answered for one text, whatever the engine gives.
+/// An engine may give fewer: Apple Maps gives up to 15.
+pub const MOST_SUGGESTIONS: usize = 100;
+/// The most characters of a suggestion's own id. A longer one is left out:
+/// cut, it would name something else.
+pub const MOST_ID_CHARS: usize = 512;
+/// How long an engine may take to answer: longer than the phone's maps
+/// wait for themselves.
+const ANSWER_WITHIN: Duration = Duration::from_secs(15);
 
 /// One address as the platform found it, before it is checked.
 pub use device_places::Place;
+/// A broad region to suggest addresses in first.
+pub use device_places::Region;
 /// One suggestion, as the platform words it.
 pub use device_places::Suggestion;
 /// Why a lookup failed.
 pub use device_places::{PlacesError, Trouble};
 
-/// Where addresses come from: the phone's maps. Calls block.
-pub trait AddressSource: Send + Sync {
-    /// The provider's name, as the step shows it ("Suggestions from Apple
-    /// Maps").
-    fn provider(&self) -> &'static str;
-    fn suggest(&self, text: &str) -> Result<Vec<Suggestion>, PlacesError>;
-    fn find(&self, text: &str) -> Result<Option<Place>, PlacesError>;
-}
+pub use crate::address_engines::{AddressSource, Near};
+use crate::device_region::{DeviceRegion, NoRegion};
 
 /// What the workspace decided about address lookup on this platform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
-    /// Turned on: lookups may be made.
-    On,
+    /// Turned on: lookups may be made, for a workspace in `country` (ISO
+    /// 3166-1 alpha-2) or, when it chose none, on a device set to it.
+    On { country: Option<&'static str> },
     /// Turned off, or there is no workspace to decide.
     Off,
+}
+
+/// Whether a decision is asked for with the country, which may have to be
+/// read from the device: only suggestions and the state use one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Country {
+    Wanted,
+    NotRead,
 }
 
 /// Whether the workspace has turned address lookup on.
 #[async_trait::async_trait]
 pub trait LookupSwitch: Send + Sync {
-    async fn decision(&self) -> Decision;
+    /// The decision, with the country only where it is [`Country::Wanted`].
+    async fn decision(&self, wanted: Country) -> Decision;
 }
 
 /// Lookup stays off, whatever the workspace says: a device with no maps.
@@ -97,7 +118,7 @@ pub struct Off;
 
 #[async_trait::async_trait]
 impl LookupSwitch for Off {
-    async fn decision(&self) -> Decision {
+    async fn decision(&self, _: Country) -> Decision {
         Decision::Off
     }
 }
@@ -105,19 +126,17 @@ impl LookupSwitch for Off {
 /// Where the open workspace's address lookup setting is read.
 #[async_trait::async_trait]
 pub trait OpenSettings: Send + Sync {
-    /// The open workspace's setting; `None` when no workspace is open or
-    /// its settings cannot be read.
-    async fn address_lookup(&self) -> Option<platform_objects::AddressLookup>;
+    /// The open workspace's settings; `None` when no workspace is open or
+    /// they cannot be read.
+    async fn settings(&self) -> Option<platform_objects::WorkspaceSettings>;
 }
 
 /// The controller reads the open workspace's settings as its member, as
 /// the bridge's settings route would: any member may read them.
 #[async_trait::async_trait]
 impl OpenSettings for platform_device::app::Controller {
-    async fn address_lookup(&self) -> Option<platform_objects::AddressLookup> {
-        self.workspace_settings()
-            .await
-            .map(|settings| settings.address_lookup)
+    async fn settings(&self) -> Option<platform_objects::WorkspaceSettings> {
+        self.workspace_settings().await
     }
 }
 
@@ -126,21 +145,40 @@ impl OpenSettings for platform_device::app::Controller {
 pub struct WorkspaceSwitch {
     settings: Arc<dyn OpenSettings>,
     platform: &'static str,
+    region: Arc<dyn DeviceRegion>,
 }
 
 impl WorkspaceSwitch {
     pub fn new(settings: Arc<dyn OpenSettings>, platform: &'static str) -> Self {
-        Self { settings, platform }
+        Self {
+            settings,
+            platform,
+            region: Arc::new(NoRegion),
+        }
+    }
+
+    /// The country the device is set to, for a workspace that has chosen no
+    /// time zone.
+    pub fn with_region(mut self, region: Arc<dyn DeviceRegion>) -> Self {
+        self.region = region;
+        self
     }
 }
 
 #[async_trait::async_trait]
 impl LookupSwitch for WorkspaceSwitch {
-    async fn decision(&self) -> Decision {
-        match self.settings.address_lookup().await {
+    async fn decision(&self, wanted: Country) -> Decision {
+        match self.settings.settings().await {
             None => Decision::Off,
             // On by default; off only when the workspace turned it off.
-            Some(lookup) if lookup.on(self.platform) => Decision::On,
+            Some(settings) if settings.address_lookup.on(self.platform) => Decision::On {
+                // A chosen zone always comes first, one of no country too.
+                country: match settings.time_zone {
+                    _ if wanted == Country::NotRead => None,
+                    Some(_) => settings.chosen_country(),
+                    None => crate::device_region::country(self.region.as_ref()).await,
+                },
+            },
             Some(_) => Decision::Off,
         }
     }
@@ -248,6 +286,8 @@ pub struct Lookups {
     ledger: Mutex<Ledger>,
     /// Where today's count is kept; `None` keeps it in memory only.
     file: Option<PathBuf>,
+    /// How long the source may take to answer.
+    within: Duration,
 }
 
 impl Lookups {
@@ -278,7 +318,23 @@ impl Lookups {
                 recent: VecDeque::new(),
             }),
             file,
+            within: ANSWER_WITHIN,
         }
+    }
+
+    /// Waits for the source's `answer`, and drops it when it takes too long.
+    async fn answered<T>(
+        &self,
+        answer: impl std::future::Future<Output = Result<T, PlacesError>>,
+    ) -> Result<T, PlacesError> {
+        tokio::time::timeout(self.within, answer)
+            .await
+            .unwrap_or_else(|_| {
+                Err(PlacesError {
+                    trouble: Trouble::NoAnswer,
+                    message: "no answer in time".into(),
+                })
+            })
     }
 
     /// A device with no maps: lookup is never available.
@@ -368,13 +424,22 @@ impl Lookups {
             };
         };
         if path == LOOKUP_PATH {
-            let decision = self.switch.decision().await;
+            let engine = source.engine();
+            let decision = self.switch.decision(engine.wants()).await;
             return crate::json_response(
                 StatusCode::OK,
                 &json!({
                     "available": true,
-                    "on": decision == Decision::On,
-                    "provider": source.provider(),
+                    "on": decision != Decision::Off,
+                    "engine": engine.id,
+                    "provider": engine.name,
+                    "company": engine.company,
+                    "listsNumbers": engine.lists_numbers,
+                    "needsConnection": engine.needs_connection,
+                    "countryUsed": match decision {
+                        Decision::On { country } => engine.near(country).is_some(),
+                        Decision::Off => false,
+                    },
                     "pauseMs": self.limits.pause_ms,
                     "minChars": MIN_CHARS,
                     "remainingToday": self.remaining(today),
@@ -384,13 +449,18 @@ impl Lookups {
         if path != SUGGESTIONS_PATH && path != PLACE_PATH {
             return crate::plain(StatusCode::NOT_FOUND);
         }
-        if self.switch.decision().await != Decision::On {
+        let wanted = if path == SUGGESTIONS_PATH {
+            source.engine().wants()
+        } else {
+            Country::NotRead
+        };
+        let Decision::On { country } = self.switch.decision(wanted).await else {
             return crate::problem(
                 StatusCode::FORBIDDEN,
                 "address_lookup.off",
                 "address lookup is turned off for this workspace; type the address",
             );
-        }
+        };
         let Some(text) = typed(request) else {
             return crate::problem(
                 StatusCode::BAD_REQUEST,
@@ -415,30 +485,24 @@ impl Lookups {
                 )
             }
         }
-        let provider = source.provider();
-        let suggesting = path == SUGGESTIONS_PATH;
-        let answered = tokio::task::spawn_blocking(move || {
-            if suggesting {
-                source
-                    .suggest(&text)
-                    .map(|found| json!({"suggestions": suggestions(found), "provider": provider}))
-            } else {
-                source
-                    .find(&text)
-                    .map(|found| json!({"place": found.and_then(checked), "provider": provider}))
-            }
-        })
-        .await;
+        let engine = source.engine();
+        let provider = engine.name;
+        let answered = if path == SUGGESTIONS_PATH {
+            self.answered(source.suggest(&text, engine.near(country)))
+                .await
+                .map(|found| json!({"suggestions": suggestions(found), "provider": provider}))
+        } else {
+            let id = picked(request);
+            self.answered(source.find(&text, id.as_deref()))
+                .await
+                .map(|found| json!({"place": found.and_then(checked), "provider": provider}))
+        };
         match answered {
-            Ok(Ok(body)) => crate::json_response(StatusCode::OK, &body),
-            Ok(Err(error)) => {
+            Ok(body) => crate::json_response(StatusCode::OK, &body),
+            Err(error) => {
                 if error.trouble == Trouble::NotSent {
                     self.uncount(today);
                 }
-                eprintln!("address lookup failed: {error}");
-                failed(provider)
-            }
-            Err(error) => {
                 eprintln!("address lookup failed: {error}");
                 failed(provider)
             }
@@ -477,7 +541,7 @@ impl PositionSource for Positions {
     }
 
     async fn find(&self, text: &str) -> Result<Option<Found>, NotLookedUp> {
-        if self.lookups.switch.decision().await != Decision::On {
+        if self.lookups.switch.decision(Country::NotRead).await == Decision::Off {
             return Err(NotLookedUp::Off);
         }
         let Some(text) = sendable(text) else {
@@ -490,11 +554,10 @@ impl PositionSource for Positions {
                 Refusal::TooFast => NotLookedUp::TooFast,
                 Refusal::DailyLimit => NotLookedUp::DailyLimit,
             })?;
-        let source = self.source.clone();
-        match tokio::task::spawn_blocking(move || source.find(&text)).await {
-            Ok(Ok(place)) => Ok(place.and_then(position)),
+        match self.lookups.answered(self.source.find(&text, None)).await {
+            Ok(place) => Ok(place.and_then(position)),
             // What failed names no address, but nothing of it is logged.
-            Ok(Err(error)) => Err(match error.trouble {
+            Err(error) => Err(match error.trouble {
                 Trouble::NotSent => {
                     self.lookups.uncount(today);
                     NotLookedUp::Unreachable
@@ -502,7 +565,6 @@ impl PositionSource for Positions {
                 Trouble::NoAnswer => NotLookedUp::Unreachable,
                 Trouble::Other => NotLookedUp::Failed,
             }),
-            Err(_) => Err(NotLookedUp::Failed),
         }
     }
 }
@@ -559,6 +621,20 @@ fn typed(request: &Request<Vec<u8>>) -> Option<String> {
     sendable(&text)
 }
 
+/// The picked suggestion's own id from `?id=`, when it has one.
+fn picked(request: &Request<Vec<u8>>) -> Option<String> {
+    let query = request.uri().query()?;
+    url::form_urlencoded::parse(query.as_bytes())
+        .find(|(key, _)| key == "id")
+        .and_then(|(_, value)| whole_id(value.into_owned()))
+}
+
+/// `id` as it is, or `None` when it cannot be carried whole.
+fn whole_id(id: String) -> Option<String> {
+    let length = id.chars().count();
+    ((1..=MOST_ID_CHARS).contains(&length) && !id.chars().any(char::is_control)).then_some(id)
+}
+
 /// `text` trimmed, when it is one a lookup may send.
 fn sendable(text: &str) -> Option<String> {
     let text = text.trim();
@@ -585,7 +661,11 @@ fn suggestions(found: Vec<Suggestion>) -> Vec<Value> {
         .filter_map(|suggestion| {
             let title = part(Some(suggestion.title), LINE_MAX)?;
             let subtitle = part(Some(suggestion.subtitle), LINE_MAX).unwrap_or_default();
-            Some(json!({"title": title, "subtitle": subtitle}))
+            let mut answer = json!({"title": title, "subtitle": subtitle});
+            if let Some(id) = suggestion.id.and_then(whole_id) {
+                answer["id"] = json!(id);
+            }
+            Some(answer)
         })
         .take(MOST_SUGGESTIONS)
         .collect()
@@ -622,7 +702,7 @@ fn checked(place: Place) -> Option<Value> {
         .filter(|code| is_country(code));
     let street = part(place.street, LINE_MAX);
     let number = part(place.number, LINE_MAX);
-    let line1 = line1(street, number, country.as_deref());
+    let line1 = line1(street.clone(), number.clone(), country.as_deref());
     let postcode = part(place.postcode, POSTCODE_MAX);
     let locality = part(place.locality, LOCALITY_MAX);
     let region = part(place.region, LOCALITY_MAX);
@@ -642,6 +722,8 @@ fn checked(place: Place) -> Option<Value> {
     }
     Some(json!({
         "line1": line1,
+        "street": street,
+        "number": number,
         "postcode": postcode,
         "locality": locality,
         "region": region,
@@ -660,6 +742,10 @@ mod tests {
         suggestions: Vec<Suggestion>,
         place: Option<Place>,
         asked: Mutex<Vec<String>>,
+        /// The hint each suggestion was asked for with.
+        near: Mutex<Vec<Option<Near>>>,
+        /// It never answers.
+        silent: bool,
         /// What stands in the way of every lookup now.
         trouble: Mutex<Option<Trouble>>,
     }
@@ -676,17 +762,36 @@ mod tests {
         }
     }
 
+    #[async_trait::async_trait]
     impl AddressSource for Fake {
-        fn provider(&self) -> &'static str {
-            "Apple Maps"
+        fn engine(&self) -> crate::address_engines::Engine {
+            crate::address_engines::Engine {
+                id: "some-maps",
+                name: "Some Maps",
+                company: "Some Company",
+                lists_numbers: false,
+                needs_connection: true,
+                hint: crate::address_engines::Hint::Country,
+            }
         }
-        fn suggest(&self, text: &str) -> Result<Vec<Suggestion>, PlacesError> {
+        async fn suggest(
+            &self,
+            text: &str,
+            near: Option<Near>,
+        ) -> Result<Vec<Suggestion>, PlacesError> {
+            self.near.lock().expect("near").push(near);
             self.asked.lock().expect("asked").push(text.to_owned());
+            if self.silent {
+                std::future::pending::<()>().await;
+            }
             self.answers()?;
             Ok(self.suggestions.clone())
         }
-        fn find(&self, text: &str) -> Result<Option<Place>, PlacesError> {
+        async fn find(&self, text: &str, _id: Option<&str>) -> Result<Option<Place>, PlacesError> {
             self.asked.lock().expect("asked").push(text.to_owned());
+            if self.silent {
+                std::future::pending::<()>().await;
+            }
             self.answers()?;
             Ok(self.place.clone())
         }
@@ -695,25 +800,30 @@ mod tests {
     struct On;
     #[async_trait::async_trait]
     impl LookupSwitch for On {
-        async fn decision(&self) -> Decision {
-            Decision::On
+        async fn decision(&self, _: Country) -> Decision {
+            Decision::On { country: None }
         }
     }
 
     /// The open workspace's settings: `None` is no workspace open.
-    struct Settings(Mutex<Option<platform_objects::AddressLookup>>);
+    struct Settings(Mutex<Option<platform_objects::WorkspaceSettings>>);
     #[async_trait::async_trait]
     impl OpenSettings for Settings {
-        async fn address_lookup(&self) -> Option<platform_objects::AddressLookup> {
-            *self.0.lock().expect("settings")
+        async fn settings(&self) -> Option<platform_objects::WorkspaceSettings> {
+            self.0.lock().expect("settings").clone()
         }
     }
 
     fn fake() -> Arc<Fake> {
-        Arc::new(Fake {
+        Arc::new(some_maps())
+    }
+
+    fn some_maps() -> Fake {
+        Fake {
             suggestions: vec![Suggestion {
                 title: "Rua das Flores 12".into(),
                 subtitle: "1200-195 Lisboa, Portugal".into(),
+                id: None,
             }],
             place: Some(Place {
                 street: Some("Rua das Flores".into()),
@@ -727,8 +837,10 @@ mod tests {
                 business: false,
             }),
             asked: Mutex::new(Vec::new()),
+            near: Mutex::new(Vec::new()),
             trouble: Mutex::new(None),
-        })
+            silent: false,
+        }
     }
 
     fn get(uri: &str) -> Request<Vec<u8>> {
@@ -757,7 +869,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["available"], json!(true));
         assert_eq!(body["on"], json!(false));
-        assert_eq!(body["provider"], json!("Apple Maps"));
+        assert_eq!(body["provider"], json!("Some Maps"));
         let (status, body) = answer(
             &off,
             "/api/device/address-lookup/suggestions?text=Rua%20das",
@@ -788,7 +900,11 @@ mod tests {
         let read = |body: &Value| body["on"].as_bool().expect("on");
         let suggest = "/api/device/address-lookup/suggestions?text=Rua%20das";
         let set = |lookup: Option<platform_objects::AddressLookup>| {
-            *settings.0.lock().expect("settings") = lookup;
+            *settings.0.lock().expect("settings") =
+                lookup.map(|address_lookup| platform_objects::WorkspaceSettings {
+                    address_lookup,
+                    ..platform_objects::WorkspaceSettings::default()
+                });
         };
         let ios = |decision: Option<bool>| platform_objects::AddressLookup {
             ios: decision,
@@ -831,6 +947,195 @@ mod tests {
         assert_eq!(answer(&lookups, suggest).await.0, StatusCode::FORBIDDEN);
     }
 
+    /// Suggestions look in the workspace's country first; the country is
+    /// the one it chose, and nothing else asks with one.
+    #[tokio::test]
+    async fn only_suggestions_go_with_the_workspaces_country() {
+        let source = fake();
+        let settings = Arc::new(Settings(Mutex::new(None)));
+        let switch = Arc::new(WorkspaceSwitch::new(settings.clone(), "ios"));
+        let limits = Limits {
+            per_second: 100,
+            ..Limits::DEFAULT
+        };
+        let lookups = lookups(source.clone(), switch, limits);
+        let suggest = "/api/device/address-lookup/suggestions?text=Rua%20Garrett%2073";
+        let zone = |zone: Option<&str>| {
+            *settings.0.lock().expect("settings") = Some(platform_objects::WorkspaceSettings {
+                time_zone: zone.map(str::to_owned),
+                ..platform_objects::WorkspaceSettings::default()
+            });
+        };
+        let region = crate::country_region::region;
+        let portugal = Some(Near {
+            country: "PT",
+            region: region("PT"),
+        });
+        assert!(region("PT").is_some() && region("JP").is_none());
+        let japan = Some(Near {
+            country: "JP",
+            region: None,
+        });
+        // None chosen, though this machine has a zone of its own, and a
+        // zone of no country: nothing is sent.
+        for (chosen, sent) in [
+            (Some("Europe/Lisbon"), portugal),
+            (None, None),
+            (Some("UTC"), None),
+            (Some("Asia/Tokyo"), japan),
+            (Some("Atlantic/Azores"), portugal),
+        ] {
+            zone(chosen);
+            // What the page asks for makes no difference.
+            for uri in [
+                suggest.to_owned(),
+                format!("{suggest}&region=FR&country=FR"),
+            ] {
+                let (status, body) = answer(&lookups, &uri).await;
+                assert_eq!(status, StatusCode::OK);
+                assert!(body.get("region").is_none() && body.get("country").is_none());
+                assert_eq!(source.near.lock().expect("near").pop(), Some(sent));
+            }
+        }
+        // The text goes as it was typed: the country is not added to it.
+        let asked = source.asked.lock().expect("asked").clone();
+        assert!(asked.iter().all(|text| text == "Rua Garrett 73"));
+        // Neither the picked address nor the map's positions take a region.
+        zone(Some("Europe/Lisbon"));
+        source.near.lock().expect("near").clear();
+        answer(
+            &lookups,
+            "/api/device/address-lookup/place?text=Rua+Garrett",
+        )
+        .await;
+        let positions = Positions::over(&lookups, "ios").expect("maps");
+        assert!(positions.find("Rua Garrett 45").await.is_ok());
+        assert!(source.near.lock().expect("near").is_empty());
+    }
+
+    struct SetTo(Mutex<Option<&'static str>>, Mutex<u32>);
+    #[async_trait::async_trait]
+    impl DeviceRegion for SetTo {
+        async fn region(&self) -> Option<String> {
+            *self.1.lock().expect("reads") += 1;
+            self.0.lock().expect("region").map(str::to_owned)
+        }
+    }
+
+    /// The country the phone is set to stands in for a zone not chosen, and
+    /// only for that.
+    #[tokio::test]
+    async fn the_devices_region_is_used_only_while_no_time_zone_is_chosen() {
+        let source = fake();
+        let settings = Arc::new(Settings(Mutex::new(None)));
+        let region = Arc::new(SetTo(Mutex::new(None), Mutex::new(0)));
+        let switch = WorkspaceSwitch::new(settings.clone(), "ios").with_region(region.clone());
+        let limits = Limits {
+            per_second: 100,
+            ..Limits::DEFAULT
+        };
+        let lookups = lookups(source.clone(), Arc::new(switch), limits);
+        let suggest = "/api/device/address-lookup/suggestions?text=Rua%20Garrett%2073";
+        for (zone, set_to, used) in [
+            (None, Some("PT"), Some("PT")),
+            // A chosen zone comes first, one of no country too.
+            (Some("Europe/London"), Some("PT"), Some("GB")),
+            (Some("UTC"), Some("PT"), None),
+            // A phone set to no country, or to the world.
+            (None, None, None),
+            (None, Some("001"), None),
+        ] {
+            let chosen = platform_objects::WorkspaceSettings {
+                time_zone: zone.map(str::to_owned),
+                ..platform_objects::WorkspaceSettings::default()
+            };
+            *settings.0.lock().expect("settings") = Some(chosen.clone());
+            *region.0.lock().expect("region") = set_to;
+            *region.1.lock().expect("reads") = 0;
+            assert_eq!(answer(&lookups, suggest).await.0, StatusCode::OK);
+            let near = source.near.lock().expect("near").pop().expect("asked");
+            assert_eq!(near.map(|near| near.country), used, "{zone:?} {set_to:?}");
+            assert_eq!(
+                *region.1.lock().expect("reads"),
+                u32::from(zone.is_none()),
+                "not even read under a chosen zone"
+            );
+            let body = answer(&lookups, LOOKUP_PATH).await.1;
+            assert_eq!(body["countryUsed"], json!(used.is_some()));
+            // The workspace's settings stay as they were.
+            assert_eq!(*settings.0.lock().expect("settings"), Some(chosen));
+        }
+        // One address is asked for without a country, so none is read.
+        *settings.0.lock().expect("settings") = Some(Default::default());
+        *region.1.lock().expect("reads") = 0;
+        let place = "/api/device/address-lookup/place?text=Rua%20Garrett%2073";
+        assert_eq!(answer(&lookups, place).await.0, StatusCode::OK);
+        let positions = Positions::over(&lookups, "ios").expect("maps");
+        assert!(positions.find("Rua Garrett 73, Lisboa").await.is_ok());
+        assert_eq!(*region.1.lock().expect("reads"), 0, "only suggestions");
+        // Off, or with no workspace open, it is not read either, and
+        // nothing is asked.
+        let off = platform_objects::WorkspaceSettings {
+            address_lookup: platform_objects::AddressLookup {
+                ios: Some(false),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        source.asked.lock().expect("asked").clear();
+        for none in [Some(off), None] {
+            *settings.0.lock().expect("settings") = none;
+            for uri in [suggest, place] {
+                let (status, body) = answer(&lookups, uri).await;
+                assert_eq!(status, StatusCode::FORBIDDEN);
+                assert_eq!(body["code"], json!("address_lookup.off"));
+            }
+            let body = answer(&lookups, LOOKUP_PATH).await.1;
+            assert_eq!(
+                (&body["on"], &body["countryUsed"]),
+                (&json!(false), &json!(false))
+            );
+        }
+        assert!(source.asked.lock().expect("asked").is_empty());
+        assert_eq!(*region.1.lock().expect("reads"), 0);
+    }
+
+    #[test]
+    fn a_street_without_a_number_says_so() {
+        let street = |number: Option<&str>| {
+            checked(Place {
+                street: Some("Rua Garrett".into()),
+                number: number.map(str::to_owned),
+                locality: Some("Lisboa".into()),
+                ..Place::default()
+            })
+            .expect("a street")
+        };
+        assert_eq!(street(None)["street"], json!("Rua Garrett"));
+        // A blank number is none.
+        assert_eq!(street(None)["number"], Value::Null);
+        assert_eq!(street(Some(" \u{0} "))["number"], Value::Null);
+        assert_eq!(street(Some("73"))["number"], json!("73"));
+    }
+
+    /// An engine that never answers is given up on, and the call dropped.
+    #[tokio::test]
+    async fn an_engine_may_not_take_for_ever() {
+        let silent = Fake {
+            silent: true,
+            ..some_maps()
+        };
+        let mut on = Lookups::new(Some(Arc::new(silent)), Arc::new(On), Limits::DEFAULT, None);
+        on.within = Duration::from_millis(20);
+        let on = Arc::new(on);
+        let (status, body) = answer(&on, "/api/device/address-lookup/place?text=Rua+Garrett").await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(body["code"], json!("address_lookup.failed"));
+        let positions = Positions::over(&on, "ios").expect("maps");
+        let find = positions.find("Rua Garrett 45").await;
+        assert_eq!(find, Err(NotLookedUp::Unreachable));
+    }
+
     #[tokio::test]
     async fn only_typed_text_of_three_characters_or_more_is_sent() {
         let source = fake();
@@ -856,7 +1161,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             body,
-            json!({"suggestions": [{"title": "Rua das Flores 12", "subtitle": "1200-195 Lisboa, Portugal"}], "provider": "Apple Maps"})
+            json!({"suggestions": [{"title": "Rua das Flores 12", "subtitle": "1200-195 Lisboa, Portugal"}], "provider": "Some Maps"})
         );
         assert_eq!(*source.asked.lock().expect("asked"), ["Rua das"]);
         // Writes are refused.
@@ -884,7 +1189,8 @@ mod tests {
         assert_eq!(
             body["place"],
             json!({
-                "line1": "Rua das Flores 12", "postcode": "1200-195", "locality": "Lisboa",
+                "line1": "Rua das Flores 12", "street": "Rua das Flores", "number": "12",
+                "postcode": "1200-195", "locality": "Lisboa",
                 "region": "Lisboa", "country": "PT", "latitude": 38.7101, "longitude": -9.1427,
                 "business": false
             })

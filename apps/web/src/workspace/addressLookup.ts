@@ -12,8 +12,14 @@ export type AddressLookupState = {
   available: boolean;
   /** Lookup is on for this platform: the default, unless the workspace turned it off. */
   on: boolean;
-  /** Who suggests addresses ("Apple Maps"), as the shell names it. */
+  /** Who suggests addresses ("Apple Maps"), as the shell names it: `null` only where lookup is not available. */
   provider: string | null;
+  /** The provider knows a street's house numbers, so they are asked for before one is typed. */
+  listsNumbers: boolean;
+  /** The provider cannot be asked offline; one that works on the device can. */
+  needsConnection: boolean;
+  /** Suggestions are asked with a country to look in first. The shell says whether, never which. */
+  countryUsed: boolean;
   /** How long to wait after the last key before asking, as the shell's configuration says. */
   pauseMs: number;
   /** The fewest characters the shell sends. */
@@ -24,7 +30,7 @@ export type AddressLookupState = {
 export const defaultPauseMs = 300;
 export const defaultMinChars = 3;
 
-export const notAvailable: AddressLookupState = {available: false, on: false, provider: null, pauseMs: defaultPauseMs, minChars: defaultMinChars};
+export const notAvailable: AddressLookupState = {available: false, on: false, provider: null, listsNumbers: false, needsConnection: true, countryUsed: false, pauseMs: defaultPauseMs, minChars: defaultMinChars};
 
 export const addressLookupStatePath = '/api/device/address-lookup';
 export const addressSuggestionsPath = '/api/device/address-lookup/suggestions';
@@ -35,12 +41,16 @@ export async function readAddressLookupState(fetcher: typeof fetch = (...args) =
   try {
     const response = await fetcher(addressLookupStatePath, {signal, headers: {accept: 'application/json'}});
     if (!response.ok) return notAvailable;
-    const body = await response.json() as {available?: unknown; on?: unknown; provider?: unknown; pauseMs?: unknown; minChars?: unknown};
-    if (body.available !== true) return notAvailable;
+    const body = await response.json() as {available?: unknown; on?: unknown; provider?: unknown; listsNumbers?: unknown; needsConnection?: unknown; countryUsed?: unknown; pauseMs?: unknown; minChars?: unknown};
+    // What is typed goes to whoever the shell names, so one it does not name is not used.
+    if (body.available !== true || typeof body.provider !== 'string' || body.provider === '') return notAvailable;
     return {
       available: true,
       on: body.on === true,
-      provider: typeof body.provider === 'string' && body.provider !== '' ? body.provider.slice(0, 100) : null,
+      provider: body.provider.slice(0, 100),
+      listsNumbers: body.listsNumbers === true,
+      needsConnection: body.needsConnection !== false,
+      countryUsed: body.countryUsed === true,
       pauseMs: whole(body.pauseMs, 200, 2_000) ?? defaultPauseMs,
       minChars: whole(body.minChars, 1, 20) ?? defaultMinChars,
     };
@@ -54,15 +64,28 @@ function whole(value: unknown, least: number, most: number): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value >= least && value <= most ? value : null;
 }
 
-/** One suggestion for what the member typed, as the maps word it. */
-export type AddressSuggestion = {title: string; subtitle: string};
+/**
+ * One suggestion for what the member typed, as the maps word it. `id` is
+ * the provider's own, when it has one: it goes back as it came when the
+ * suggestion is picked, and is never shown or read.
+ */
+export type AddressSuggestion = {title: string; subtitle: string; id?: string};
 
 /**
  * The address a suggestion names, part by part, for the address box. The
- * coordinates are left out: the provider's terms do not let them be
+ * coordinates are left out: a provider's terms may not let them be
  * stored (ADR 0046 §4.4), and the step stores what it fills in.
  */
-export type FoundAddress = {line1: string; postcode: string; locality: string; region: string; country: string};
+export type FoundAddress = {line1: string; postcode: string; locality: string; region: string; country: string} & SavedDoor;
+
+/** The parts only an address of the workspace's own has: the maps never give them. */
+type SavedDoor = {line2?: string; building?: string; unit?: string; floor?: string};
+
+/**
+ * A place as the shell answers it: the address, with its street and house
+ * number apart. A street without a number has `street` and no `number`.
+ */
+export type FoundPlace = FoundAddress & {street: string; number: string};
 
 /** Why a lookup gave nothing: the shell's codes, or `unavailable` for anything else. */
 export type AddressLookupProblem = 'off' | 'text_invalid' | 'too_fast' | 'daily_limit' | 'failed' | 'unavailable';
@@ -78,14 +101,23 @@ export class AddressLookupError extends Error {
 export type AddressLookupClient = {
   state: (signal?: AbortSignal) => Promise<AddressLookupState>;
   suggest: (text: string, signal?: AbortSignal) => Promise<AddressSuggestion[]>;
-  place: (text: string, signal?: AbortSignal) => Promise<FoundAddress | null>;
+  place: (text: string, signal?: AbortSignal, id?: string) => Promise<FoundPlace | null>;
 };
 
 const problems: readonly AddressLookupProblem[] = ['off', 'text_invalid', 'too_fast', 'daily_limit', 'failed', 'unavailable'];
 
-/** The most suggestions shown, and each part's longest, as the address field allows. */
-const MOST_SUGGESTIONS = 10;
-const LIMITS = {line1: 200, postcode: 20, locality: 100, region: 100, title: 200, subtitle: 200} as const;
+/** The most suggestions shown, as the shell's own, and each part's longest, as the address field allows. */
+const MOST_SUGGESTIONS = 100;
+const LIMITS = {line1: 200, street: 200, number: 200, postcode: 20, locality: 100, region: 100, title: 200, subtitle: 200} as const;
+
+/** The most characters of a suggestion's own id, as the shell's. */
+const MOST_ID_CHARS = 512;
+
+/** A suggestion's id whole, or none: cut or cleaned, it would name something else. */
+function wholeId(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value === '' || [...value].length > MOST_ID_CHARS) return undefined;
+  return /[\u0000-\u001f\u007f-\u009f]/.test(value) ? undefined : value;
+}
 
 /** A part of an answer as text: a string, without control characters, trimmed and cut to `most`. */
 function text(value: unknown, most: number): string {
@@ -101,20 +133,23 @@ export function suggestionsFrom(body: unknown): AddressSuggestion[] {
   for (const item of list) {
     const title = text((item as {title?: unknown} | null)?.title, LIMITS.title);
     if (!title) continue;
-    found.push({title, subtitle: text((item as {subtitle?: unknown}).subtitle, LIMITS.subtitle)});
+    const id = wholeId((item as {id?: unknown}).id);
+    found.push({title, subtitle: text((item as {subtitle?: unknown}).subtitle, LIMITS.subtitle), ...(id === undefined ? {} : {id})});
     if (found.length === MOST_SUGGESTIONS) break;
   }
   return found;
 }
 
 /** A place answer checked as untrusted data; `null` when it names nothing usable. */
-export function placeFrom(body: unknown): FoundAddress | null {
+export function placeFrom(body: unknown): FoundPlace | null {
   const place = (body as {place?: unknown} | null)?.place as Record<string, unknown> | null | undefined;
   if (!place || typeof place !== 'object') return null;
   // The whole value must be a code: "Portugal" cut to two letters is not one.
   const country = text(place.country, 8).toUpperCase();
-  const found: FoundAddress = {
+  const found: FoundPlace = {
     line1: text(place.line1, LIMITS.line1),
+    street: text(place.street, LIMITS.street),
+    number: text(place.number, LIMITS.number),
     postcode: text(place.postcode, LIMITS.postcode),
     locality: text(place.locality, LIMITS.locality),
     region: text(place.region, LIMITS.region),
@@ -125,8 +160,8 @@ export function placeFrom(body: unknown): FoundAddress | null {
 
 /** The device shell's lookup routes; nothing is cached or kept. */
 export function createAddressLookupClient(fetcher: typeof fetch = (...args) => fetch(...args)): AddressLookupClient {
-  const ask = async (path: string, typed: string, signal?: AbortSignal): Promise<unknown> => {
-    const response = await fetcher(`${path}?${new URLSearchParams({text: typed})}`, {signal, headers: {accept: 'application/json'}});
+  const ask = async (path: string, typed: string, signal?: AbortSignal, id?: string): Promise<unknown> => {
+    const response = await fetcher(`${path}?${new URLSearchParams({text: typed, ...(id === undefined ? {} : {id})})}`, {signal, headers: {accept: 'application/json'}});
     if (response.ok) return response.json();
     let code = '';
     try {
@@ -140,18 +175,30 @@ export function createAddressLookupClient(fetcher: typeof fetch = (...args) => f
   return {
     state: signal => readAddressLookupState(fetcher, signal),
     suggest: async (typed, signal) => suggestionsFrom(await ask(addressSuggestionsPath, typed, signal)),
-    place: async (typed, signal) => placeFrom(await ask(addressPlacePath, typed, signal)),
+    place: async (typed, signal, id) => placeFrom(await ask(addressPlacePath, typed, signal, id)),
   };
 }
 
 /**
  * Each platform's maps provider, and who what is typed is sent to (ADR
- * 0046 §4, §4.3). Only the iPhone has one yet; the others come with their
- * platforms.
+ * 0046 §4, §4.3), for the settings only: an administrator may set the
+ * iPhone's lookup from another device, which has no shell to ask. The
+ * address box goes by what its own shell answers. A test of the shell
+ * holds the two to the same platforms, names and countries. Only the
+ * iPhone has one yet.
  */
 export const addressLookupProviders: Partial<Record<AddressLookupPlatform, {provider: string; company: string}>> = {
   ios: {provider: 'Apple Maps', company: 'Apple'},
 };
 
-/** The platforms the settings offer now: those with a provider. */
-export const offeredAddressLookupPlatforms: readonly AddressLookupPlatform[] = ['ios'];
+/**
+ * The countries that can be sent for suggestions there first: those listed
+ * where the provider takes an area, since not every country has one, `any`,
+ * or `none` where it takes no country. Every provider has an entry.
+ */
+export const addressLookupCountries: Partial<Record<AddressLookupPlatform, readonly string[] | 'any' | 'none'>> = {
+  ios: ['AU', 'CA', 'DE', 'ES', 'FR', 'GB', 'IE', 'IT', 'NL', 'NZ', 'PT', 'US'],
+};
+
+/** The platforms the settings offer: those with a provider. */
+export const offeredAddressLookupPlatforms = Object.keys(addressLookupProviders) as readonly AddressLookupPlatform[];

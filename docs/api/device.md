@@ -180,24 +180,37 @@ that came back with it.
 
 ## Address lookup on a device
 
-Guided create's place step can fill in an address from the phone's own
-maps (ADR 0046 §4): Apple Maps on iPhone, through MapKit. Like local
+Guided create's place step can fill in an address from the platform's
+address engine (ADR 0046 §4): Apple Maps on iPhone, through MapKit, and
+none elsewhere yet. Like local
 workspaces, this is not part of the server's HTTP API: the app shell
 serves it to its own web view only, and plugins cannot reach it.
 
 - `GET /api/device/address-lookup` answers `{"available", "on",
-  "provider", "pauseMs", "minChars", "remainingToday"}`: `available` is
-  false where the device has no maps to ask (then only `on: false`
-  follows), `on` says whether lookup is on for this platform in the open
-  workspace, and `pauseMs` is how long to wait after the member's last
-  key.
+  "engine", "provider", "company", "listsNumbers",
+  "needsConnection", "countryUsed", "pauseMs", "minChars",
+  "remainingToday"}`: `available` is false where the device has no engine
+  to ask (then only `on: false` follows), `on` says whether lookup is on
+  for this platform in the open workspace, and `pauseMs` is how long to
+  wait after the member's last key. `provider` is the engine's name and
+  `company` who receives what is typed. `listsNumbers` says that it knows
+  a street's house numbers, so it can be asked before one is typed; Apple
+  Maps does not. `needsConnection` says that it cannot be asked offline.
+  `countryUsed` says whether suggestions are asked with a country now, and
+  never which. `engine` is its stable id: a page must not decide
+  anything by it.
 - `GET /api/device/address-lookup/suggestions?text=` answers
-  `{"suggestions": [{"title", "subtitle"}], "provider"}`, at most 10.
-- `GET /api/device/address-lookup/place?text=` answers `{"place",
-  "provider"}`, where `place` is `null` or `{"line1", "postcode",
-  "locality", "region", "country", "latitude", "longitude",
+  `{"suggestions": [{"title", "subtitle", "id"}], "provider"}`, at most 100
+  (Apple Maps gives up to 15), those in one country first (below). `id` is
+  the engine's own, only where it has one; Apple Maps has none. One of over
+  512 characters is left out.
+- `GET /api/device/address-lookup/place?text=&id=` answers `{"place",
+  "provider"}`, where `place` is `null` or `{"line1", "street", "number",
+  "postcode", "locality", "region", "country", "latitude", "longitude",
   "business"}`. `line1` puts the number where the country writes it
-  ("Rua das Flores 12", "12 Main Street").
+  ("Rua das Flores 12", "12 Main Street"). `street` and `number` are the
+  same parts on their own: a street with a null `number` is one whose
+  house number the member still has to give.
 - **On by default, off where the workspace turns it off.** Lookup is on
   unless the open workspace's `address_lookup` setting
   ([workspace settings](objects.md#workspace-settings)) is `false` for the platform
@@ -207,8 +220,22 @@ serves it to its own web view only, and plugins cannot reach it.
   sending nothing. A synced device reads its replica's copy, which a sync
   brings up to date. The map's positions need a yes of their own,
   `saved_ios` ([the map](#the-map-on-a-device)).
-- **Only what was typed is sent:** text of 3 to 200 characters without
+- **Only what was typed or tapped is sent:** text of 3 to 200 characters without
   control characters, else `400 address_lookup.text_invalid`.
+- **Suggestions look in one country first.** The shell gives the engine
+  the country or, for an engine that takes one, a broad region as wide as
+  the country: a fixed table of its own for AU, CA, DE, ES, FR, GB, IE, IT,
+  NL, NZ, PT and US. The country is the one of the workspace's chosen
+  `time_zone`; a zone of no single country gives none. While no zone is
+  chosen, it is the country the device itself is set to: Region in the
+  iPhone's Settings, read by the shell when it is needed, checked against
+  ISO 3166-1 and not stored. It is read for suggestions and for
+  `countryUsed`, and for nothing else. The device's position, time zone and language,
+  its network and its SIM are never used. Nothing is sent for a device with
+  no Region, or for a country not in the table when the engine takes only
+  regions, as Apple Maps does. A request cannot give a country, and no
+  answer names one. `place` and the map's positions send none, with any
+  engine.
 - **Paced and capped.** At most a few lookups a second
   (`429 address_lookup.too_fast`) and a daily cap for the device's member
   (`429 address_lookup.daily_limit`), counted across restarts. One that was
@@ -233,6 +260,63 @@ serves it to its own web view only, and plugins cannot reach it.
   (`503`, the device has no maps), `address_lookup.text_invalid`,
   `address_lookup.too_fast`, `address_lookup.daily_limit` and
   `address_lookup.failed` (`502`, the provider did not answer).
+
+### Adding an address engine
+
+An engine is one adapter and one entry, both in the shell's
+`apps/device-shell/src-tauri/src/address_engines.rs`:
+
+1. Implement `AddressSource`: `engine()` says who it is (a stable `id`,
+   its `name` and the `company` that receives what is typed) and what it
+   can do (`lists_numbers`, `needs_connection`, and the `hint` it takes: a
+   region, a country or nothing), `suggest` answers suggestions and `find` the parts of
+   one address. Both wait, so an engine may run on the device or ask the
+   server's route (ADR 0046 §4.1). The shell drops a call that takes over
+   15 seconds.
+2. Add it to `engine_for`, the only place that chooses an engine. A
+   platform without an entry has no suggestions, and addresses are typed.
+   For a platform that has none yet, also: give `address_offers` in the
+   shell's `app.rs` what the engine is built from and the platform's
+   `DeviceRegion`, or `NoRegion`; and see that `ADDRESS_PLATFORM` there
+   names it. The rest of the wiring is the same everywhere. A desktop first
+   needs a name in `ADDRESS_LOOKUP_PLATFORMS`, which is a decision (ADR
+   0046 §4.3).
+3. Run the `contract` tests on it: give `contract::holds` a way to build
+   the engine over canned answers.
+4. Name it in `addressLookupProviders` in
+   `apps/web/src/workspace/addressLookup.ts`, which the settings page uses
+   on devices that have no such engine. Settings then offer that platform.
+   In `addressLookupCountries`, list the countries of an engine that takes
+   regions, and say `any` for one that takes a country or `none` for one that
+   takes neither, so that Settings say what is sent. The shell's tests compare
+   both with the engines.
+5. Check the engine's terms, and get the consent that ADR 0046 §4.3 ("The
+   engine contract") asks for, before it is switched on for anyone. That
+   holds for the first engine on a platform too: a workspace that has
+   lookup on has not agreed to a new company. The test
+   `every_engines_company_is_one_agreed_to` fails until that is done.
+
+What an engine may count on, and must do:
+
+- The shell checks that lookup is on, waits, paces and caps before it
+  calls, and checks every part of an answer after. An engine repeats none
+  of it.
+- `near`, a country with its region, is a hint, given only when the engine
+  says it uses it. `find` gets none, whatever the engine: that is a privacy
+  rule, so do not work a country out for it either.
+- A suggestion may have an `id`, up to 512 characters, for an engine that
+  finds a place by one. `find` gets it back as it was. It passes through the
+  page, so it holds nothing secret. The shell checks its length and
+  characters only: it does not remember which ids it handed out, so one may
+  come back that it never gave, and an engine must treat it as untrusted.
+  Apple Maps drops them. An id must not carry the country it was suggested
+  with, plainly or not: `find` must not know it. Leave out an id that does.
+- Say what stood in the way: `NotSent` for no connection or too many
+  requests, which is not counted; `NoAnswer`; or `Other`, such as a
+  refused key. The message goes to the log, so it holds no key and nothing
+  the member typed. The page gets `address_lookup.failed`.
+- A key stays inside the engine. On a phone or in a page a key can be read
+  out, so an engine that needs one belongs behind the server's route.
 
 ## Pick from Contacts on a device
 
