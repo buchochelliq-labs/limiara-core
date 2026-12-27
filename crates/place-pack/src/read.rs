@@ -273,6 +273,9 @@ pub struct Pack {
     common: BTreeSet<u32>,
     /// The names, with where they are, of more than one town.
     twins: BTreeSet<(u32, u32)>,
+    /// The names that need a region beside them. A parish of its own town's
+    /// name does not make that one of two towns.
+    unclear: BTreeSet<u32>,
     more: More,
 }
 
@@ -544,10 +547,12 @@ impl Pack {
             others,
             common: BTreeSet::new(),
             twins: BTreeSet::new(),
+            unclear: BTreeSet::new(),
             more: More::default(),
         };
         pack.common = repeated(pack.towns.iter().map(|town| town.name));
         pack.twins = repeated(pack.towns.iter().map(|town| (town.name, town.within)));
+        let pattern = more.as_ref().map(|(pattern, _, _)| *pattern);
         if let Some((pattern, words, more)) = more {
             pack.more = more;
             pack.more.pattern = Pattern::of(pack.text(pattern))
@@ -555,6 +560,10 @@ impl Pack {
             pack.more.words = pack.read_words(&words)?;
             pack.check_details()?;
         }
+        let parishes = pack.more.areas_are == AreaKind::Parish;
+        let towns = pack.towns.iter();
+        let towns = towns.filter(|town| !parishes || town.kind != Kind::Suburb);
+        pack.unclear = repeated(towns.map(|town| town.name));
         // Names are shown on one line: only characters that are seen, and the line
         // breaks of the pack's own statements.
         for n in 0..pack.ends.len() {
@@ -600,6 +609,7 @@ impl Pack {
             .iter()
             .for_each(|(_, name)| used(*name, NAME));
         pack.more.suffixes.iter().for_each(|n| used(*n, NAME));
+        pattern.iter().for_each(|n| used(*n, TEXT));
         for (n, how) in uses.iter().enumerate().filter(|(_, how)| **how != 0) {
             let text = pack.text(u32::try_from(n).unwrap_or_default());
             if text.len() > MOST_NAME || text.contains('\n') {
@@ -699,21 +709,41 @@ impl Pack {
     }
 
     fn details_of_street(&self, street: StreetId) -> Result<Read, PackError> {
-        let street = street.0 as usize;
-        if street >= self.street_names.len() {
-            return Err(PackError::NoSuchStreet);
+        let mut read = self.details_of_streets(&[street])?;
+        Ok(read.pop().map(|(_, read)| read).unwrap_or_default())
+    }
+
+    /// The area and the details of each of `streets`, which are in order. An
+    /// area is read once, however many of them it has.
+    fn details_of_streets(&self, streets: &[StreetId]) -> Result<Vec<(usize, Read)>, PackError> {
+        let mut found = Vec::with_capacity(streets.len());
+        let mut open: Option<(usize, Run<'_>, usize)> = None;
+        for street in streets {
+            let street = street.0 as usize;
+            if street >= self.street_names.len() {
+                return Err(PackError::NoSuchStreet);
+            }
+            // The areas' streets follow one another.
+            let area = self.areas.partition_point(|a| a.streets.end <= street);
+            if !self.has_doors() {
+                found.push((area, Read::new()));
+                continue;
+            }
+            let (mut run, mut at) = match open.take() {
+                Some((own, run, at)) if own == area && at <= street => (run, at),
+                _ => {
+                    let row = self.areas.get(area).ok_or(PackError::NoSuchStreet)?;
+                    (self.details_of(area)?.0, row.streets.start)
+                }
+            };
+            while at < street {
+                run.street()?;
+                at += 1;
+            }
+            found.push((area, run.street()?));
+            open = Some((area, run, at + 1));
         }
-        if !self.has_doors() {
-            return Ok(Read::new());
-        }
-        // The areas' streets follow one another.
-        let area = self.areas.partition_point(|a| a.streets.end <= street);
-        let row = self.areas.get(area).ok_or(PackError::NoSuchStreet)?;
-        let (mut run, _) = self.details_of(area)?;
-        for _ in row.streets.start..street {
-            run.street()?;
-        }
-        run.street()
+        Ok(found)
     }
 
     /// The postcodes of a street. One is that of all of it, as far as the
@@ -763,18 +793,18 @@ impl Pack {
         if text.chars().count() > MOST_TEXT {
             return Err(PackError::TextTooLong);
         }
-        let wanted = squeezed(text);
+        let wanted = groups(text);
         let mut found: BTreeMap<(u32, &str), BTreeSet<u32>> = BTreeMap::new();
         for (_, doors) in self.details_of_street(street)? {
             for (digits, suffix) in doors {
                 let suffix = self.suffix(suffix);
-                if squeezed(&written(digits, suffix)).starts_with(&wanted) {
+                if begins(&groups(&written(digits, suffix)), &wanted) {
                     found.entry((digits, suffix)).or_default();
                 }
             }
         }
-        for namesake in self.namesakes(street)? {
-            for (code, doors) in self.details_of_street(namesake)? {
+        for (_, namesake) in self.details_of_streets(&self.namesakes(street)?)? {
+            for (code, doors) in namesake {
                 for (digits, suffix) in doors {
                     if let Some(own) = found.get_mut(&(digits, self.suffix(suffix))) {
                         own.insert(code);
@@ -823,19 +853,17 @@ impl Pack {
             }
             PostcodesOf::Street(street) | PostcodesOf::Door(street, _) => {
                 let number = match of {
-                    PostcodesOf::Door(_, number) => Some(squeezed(number)),
+                    PostcodesOf::Door(_, number) => Some(groups(number)),
                     _ => None,
                 };
                 let mut seen = BTreeSet::new();
-                let others = self.namesakes(street)?.into_iter();
-                let others = others.filter(|other| *other != street);
-                for street in std::iter::once(street).chain(others) {
-                    let at = street.0 as usize;
-                    let area = self.areas.partition_point(|a| a.streets.end <= at);
-                    for (code, doors) in self.details_of_street(street)? {
-                        let has = |number: &String| {
+                let own = self.details_of_streets(&[street])?;
+                let others = self.details_of_streets(&self.namesakes(street)?)?;
+                for (area, read) in own.into_iter().chain(others) {
+                    for (code, doors) in read {
+                        let has = |number: &Vec<String>| {
                             doors.iter().any(|(digits, suffix)| {
-                                squeezed(&written(*digits, self.suffix(*suffix))) == *number
+                                groups(&written(*digits, self.suffix(*suffix))) == *number
                             })
                         };
                         if number.as_ref().is_none_or(has) && seen.insert(code) {
@@ -863,16 +891,26 @@ impl Pack {
             .map_or("", |n| self.text(*n))
     }
 
-    /// Every street of this one's name in its town, itself too.
+    /// A street's name as it is told from others. With postcodes at stake,
+    /// "Rua Flores" and "Rua das Flores" are one.
+    fn alike(&self, name: u32) -> Alike {
+        match self.has_doors() {
+            true => Alike::Read(self.more.words.read(&fold(self.text(name))).into_owned()),
+            false => Alike::Written(name),
+        }
+    }
+
+    /// Every street of this one's name in its town, itself too, in order.
     fn namesakes(&self, street: StreetId) -> Result<Vec<StreetId>, PackError> {
         let at = street.0 as usize;
         let name = |street: usize| self.street_names.get(street).map(|n| n & !OUTSIDE);
         let own = self.areas.partition_point(|a| a.streets.end <= at);
         let place = self.areas.get(own).ok_or(PackError::NoSuchStreet)?.place;
         let areas = self.areas.iter().filter(|area| area.place == place);
+        let wanted = name(at).map(|name| self.alike(name));
         Ok(areas
             .flat_map(|area| area.streets.clone())
-            .filter(|street| name(*street) == name(at))
+            .filter(|street| name(*street).map(|name| self.alike(name)) == wanted)
             .filter_map(|street| u32::try_from(street).ok().map(StreetId))
             .collect())
     }
@@ -1101,7 +1139,7 @@ impl Pack {
         Ok(paged(&found, page, |(_, name, n, street)| {
             let area = self.areas.get(*n as usize)?;
             let code = *self.street_codes.get(*street)?;
-            let copies = copies.get(&(*name, area.place));
+            let copies = copies.get(&(self.alike(*name), area.place));
             let of_code = |code: u16| {
                 let copies = copies.into_iter().flatten();
                 copies.filter(|other| **other == code).count()
@@ -1125,17 +1163,17 @@ impl Pack {
 
     /// The codes of every street with one of these names in the same town,
     /// by name and town. The streets are given by name and area.
-    fn copies(&self, streets: &[(u32, u32)]) -> BTreeMap<(u32, u32), Vec<u16>> {
+    fn copies(&self, streets: &[(u32, u32)]) -> BTreeMap<(Alike, u32), Vec<u16>> {
         let place = |area: u32| self.areas.get(area as usize).map_or(0, |area| area.place);
-        let mut codes: BTreeMap<(u32, u32), Vec<u16>> = streets
+        let mut codes: BTreeMap<(Alike, u32), Vec<u16>> = streets
             .iter()
-            .map(|(name, area)| ((*name, place(*area)), Vec::new()))
+            .map(|(name, area)| ((self.alike(*name), place(*area)), Vec::new()))
             .collect();
         let places: BTreeSet<u32> = codes.keys().map(|(_, place)| *place).collect();
         for area in self.areas.iter().filter(|a| places.contains(&a.place)) {
             for street in area.streets.clone() {
                 let name = self.street_names.get(street).map_or(0, |n| n & !OUTSIDE);
-                if let Some(seen) = codes.get_mut(&(name, area.place)) {
+                if let Some(seen) = codes.get_mut(&(self.alike(name), area.place)) {
                     seen.extend(self.street_codes.get(street));
                 }
             }
@@ -1148,7 +1186,7 @@ impl Pack {
     fn within(&self, areas: impl Iterator<Item = u32>) -> BTreeMap<u32, u32> {
         let areas: BTreeMap<u32, u32> = areas
             .filter_map(|n| Some((n, self.areas.get(n as usize)?.place)))
-            .filter(|(_, place)| self.common.contains(place))
+            .filter(|(_, place)| self.unclear.contains(place))
             .collect();
         let places: BTreeSet<u32> = areas.values().copied().collect();
         let mut within = BTreeMap::new();
@@ -1194,7 +1232,44 @@ fn written(digits: u32, suffix: &str) -> String {
     }
 }
 
-/// A number or postcode as it is compared: "12-a" is `12a`.
+/// A street's name as it is told from others: as it is written, or as its
+/// words are read.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Alike {
+    Written(u32),
+    Read(String),
+}
+
+/// The numbers and letters of a door, each apart: "12-a" is 12 and a, and
+/// "2-4" is 2 and 4, never 24.
+fn groups(door: &str) -> Vec<String> {
+    let mut groups: Vec<String> = Vec::new();
+    let mut last = None;
+    for c in fold(door).chars() {
+        let kind = (c != ' ').then(|| c.is_numeric());
+        match groups.last_mut().filter(|_| kind == last) {
+            Some(group) if kind.is_some() => group.push(c),
+            _ if kind.is_some() => groups.push(c.into()),
+            _ => {}
+        }
+        last = kind;
+    }
+    groups
+}
+
+/// Whether a door begins with what is typed: all of it but the end is there
+/// as it is.
+fn begins(door: &[String], typed: &[String]) -> bool {
+    let Some((last, whole)) = typed.split_last() else {
+        return true;
+    };
+    door.starts_with(whole)
+        && door
+            .get(whole.len())
+            .is_some_and(|own| own.starts_with(last))
+}
+
+/// A postcode as it is compared, however its parts are set apart.
 fn squeezed(text: &str) -> String {
     fold(text).replace(' ', "")
 }

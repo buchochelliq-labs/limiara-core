@@ -61,7 +61,7 @@ pub struct Words(pub HashMap<String, String>);
 impl Words {
     /// `text`, which is folded, with each word as it is read. The last one is
     /// never passed over: "rua e" may be a street called E, or go on.
-    fn read<'a>(&self, text: &'a str) -> Cow<'a, str> {
+    pub fn read<'a>(&self, text: &'a str) -> Cow<'a, str> {
         if self.0.is_empty() || !text.split(' ').any(|word| self.0.contains_key(word)) {
             return text.into();
         }

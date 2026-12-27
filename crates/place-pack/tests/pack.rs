@@ -999,3 +999,147 @@ fn a_pack_without_numbers_is_still_the_first_version() {
     let digest = "f849a9c34efa3246ce280a19f13403259d75c0d0625fb020b89c6677dae42e22";
     assert_eq!(Pack::digest(&bytes), digest);
 }
+
+/// "2-4" is two numbers, and no other door: neither 24 nor one that begins
+/// with it.
+#[test]
+fn two_numbers_are_never_read_as_one() {
+    let mut draft = numbered();
+    let mut range = street("Rua Nova", "1000");
+    range.postcodes = vec![doors(1_000_300, &["24", "240", "1214", "12 A", "3 AB"])];
+    draft.areas[1].streets.push(range);
+    let pack = Pack::read(&write(&draft).expect("written")).expect("read");
+    let nova = a_street(&pack, "rua nova");
+    let numbers = |text| -> Vec<String> {
+        let found = pack.doors(nova, text, ALL).expect("doors").rows;
+        found.into_iter().map(|door| door.number).collect()
+    };
+    for text in ["2-4", "2/4", "2 4", "12-14", "12 14", "12 A 1", "1-2A"] {
+        assert!(numbers(text).is_empty(), "{text}");
+        let of = PostcodesOf::Door(nova, text);
+        assert_eq!(pack.postcodes(of, "", ALL).expect("codes").total, 0);
+    }
+    for text in ["12A", "12 A", "12-a", " 12 a "] {
+        assert_eq!(numbers(text), ["12 A"], "{text}");
+        let of = PostcodesOf::Door(nova, text);
+        assert_eq!(pack.postcodes(of, "", ALL).expect("codes").total, 1);
+    }
+    assert_eq!(numbers("24"), ["24", "240"]);
+    assert_eq!(numbers("3a"), ["3 AB"]);
+    // A postcode is one number however it is typed.
+    for text in ["1000-3", "10003", "1000 300"] {
+        let of = PostcodesOf::Street(nova);
+        assert_eq!(pack.postcodes(of, text, ALL).expect("codes").total, 1);
+    }
+}
+
+/// Two ways of writing one name, each in its own area, may be one street:
+/// neither has a sure postcode.
+#[test]
+fn a_street_is_the_same_with_and_without_its_small_words() {
+    let mut draft = numbered();
+    for (area, name, code) in [(1, "Rua do Porto", 1_000_300), (2, "Rua Porto", 1_000_777)] {
+        let mut own = street(name, "1000");
+        own.postcodes = vec![doors(code, &["1"])];
+        draft.areas[area].place = "Oldport".into();
+        draft.areas[area].streets.push(own);
+    }
+    let pack = Pack::read(&write(&draft).expect("written")).expect("read");
+    let mut names = Vec::new();
+    for area in 0..3 {
+        let found = pack.streets(Scope::Area(AreaId(area)), "porto", ALL);
+        for street in found.expect("streets").rows {
+            names.push(street.name);
+            assert!(street.twice, "{street:?}");
+            let door = &pack.doors(street.id, "1", ALL).expect("doors").rows[0];
+            assert_eq!(door.postcode, None, "{door:?}");
+            let of = PostcodesOf::Street(street.id);
+            assert_eq!(pack.postcodes(of, "", ALL).expect("codes").total, 2);
+        }
+    }
+    names.sort_unstable();
+    assert_eq!(names, ["Rua Porto", "Rua do Porto"]);
+}
+
+/// A town with a part of its own name is still the only town of that name.
+#[test]
+fn a_parish_of_a_towns_name_does_not_make_two_towns() {
+    let mut draft = numbered();
+    let mut alone = area("Pinhal", "", "Pinhal", vec![street("Rua Sol", "1000")]);
+    alone.streets[0].postcodes = vec![doors(1_000_300, &["1"])];
+    draft.areas.push(alone);
+    let last = draft.areas.len() - 1;
+    draft
+        .towns
+        .push(town("Pinhal", "Shire", Kind::District, vec![last]));
+    draft
+        .towns
+        .push(town("Pinhal", "Pinhal", Kind::Suburb, vec![last]));
+    let within = |draft: &Draft| {
+        let pack = Pack::read(&write(draft).expect("written")).expect("read");
+        let rows = pack.towns("pinhal", ALL).expect("towns").rows;
+        assert!(rows.iter().all(|town| town.same_name));
+        let of = Scope::Town(rows[0].id);
+        let street = &pack.streets(of, "sol", ALL).expect("streets").rows[0];
+        assert_eq!(
+            pack.street(street.id).expect("street").1.within,
+            street.within
+        );
+        street.within.to_owned()
+    };
+    assert_eq!(within(&draft), "");
+    // Where areas are not parishes, all are towns, as before.
+    draft.areas_are = AreaKind::Area;
+    assert_eq!(within(&draft), "Shire");
+}
+
+/// A list where one area has the same name thousands of times takes no
+/// longer than reading it a few times.
+#[test]
+fn many_streets_of_one_name_are_read_once() {
+    let streets = (0..12_000).map(|n| {
+        let mut own = street("Rua A", &n.to_string());
+        own.postcodes = vec![doors(1, &["1"])];
+        own
+    });
+    let draft = Draft {
+        postcodes: "000".into(),
+        areas: vec![area("A", "", "T", streets.collect())],
+        ..numbered_info()
+    };
+    let pack = Pack::read(&write(&draft).expect("written")).expect("read");
+    let start = std::time::Instant::now();
+    let found = pack.doors(StreetId(5), "", ALL).expect("doors");
+    let of = PostcodesOf::Door(StreetId(5), "1");
+    let codes = pack.postcodes(of, "", ALL).expect("codes");
+    assert_eq!((found.total, codes.total), (1, 1));
+    assert!(start.elapsed().as_millis() < 1_500, "{:?}", start.elapsed());
+}
+
+fn numbered_info() -> Draft {
+    Draft {
+        info: draft().info,
+        ..Draft::default()
+    }
+}
+
+/// How a postcode is written is a name like any other: short, on one line.
+#[test]
+fn a_pattern_as_long_as_a_statement_is_refused() {
+    let mut draft = numbered();
+    draft.info.notice = format!("0000-000{}\nmore", "y".repeat(2_000));
+    let mut bytes = write(&draft).expect("written");
+    // The statement's and the pattern's places in the table of texts.
+    let number = |bytes: &[u8], at: usize| {
+        u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four")) as usize
+    };
+    let [texts, text_bytes, codes, towns, town_areas, areas, streets, others] =
+        [8, 12, 16, 20, 24, 28, 32, 36].map(|at| number(&bytes, at));
+    let info = 40 + texts * 4 + text_bytes;
+    let notice = number(&bytes, info + 12) as u32;
+    let tables = codes * 4 + towns * 24 + town_areas * 4 + areas * 20 + streets * 6 + others * 8;
+    let pattern = info + 24 + tables + 16;
+    bytes[pattern..pattern + 4].copy_from_slice(&notice.to_le_bytes());
+    let error = Pack::read(&bytes).err().expect("refused");
+    assert_eq!(error, PackError::Damaged("a name is too long"));
+}
