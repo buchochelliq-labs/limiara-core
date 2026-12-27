@@ -37,6 +37,7 @@
 //! The page hears back by asking ([`MapService::next`]): which records are
 //! on the map, that a pin was tapped, and that the picture is missing.
 
+use crate::activity::{Destination, Way};
 use crate::positions::{Known, Missing, PositionService, Wanted};
 use platform_objects::record_places::RecordPlace;
 use platform_objects::{ObjectError, ObjectService};
@@ -461,6 +462,9 @@ struct Shown {
     /// The records without a position, and why, where that is known.
     unplaced: Vec<String>,
     missing: BTreeMap<String, Missing>,
+    /// The address of each record with a pin, as it was before the pin's
+    /// place was read.
+    addresses: BTreeMap<String, Destination>,
 }
 
 /// What was found, or why it is not known.
@@ -1095,6 +1099,21 @@ impl MapService {
         Ok(to)
     }
 
+    /// The record `record` of the map `map`, with the object and the address
+    /// its page asked for, and what that address held when its pin was read.
+    /// Asked for before [`Self::route`], it is never newer than the pin the
+    /// way leads to.
+    pub fn leads(&self, map: u64, record: &str) -> Option<(Way, Destination)> {
+        let state = locked(&self.0.state);
+        let open = state.open.as_ref().filter(|open| open.id == map)?;
+        let way = Way {
+            object: open.request.object.clone(),
+            address: open.request.address.clone(),
+            record: record.to_owned(),
+        };
+        Some((way, open.shown.addresses.get(record)?.clone()))
+    }
+
     /// Whether `map` is the one the page has open.
     pub fn is_shown(&self, map: u64) -> bool {
         locked(&self.0.state)
@@ -1265,6 +1284,10 @@ fn pins(request: &MapRequest, places: &[RecordPlace], found: &BTreeMap<String, K
             .filter(|character| !character.is_control())
             .take(MAX_NAME)
             .collect();
+        if let Some(address) = &place.address {
+            let address = Destination(place.path.clone(), address.clone());
+            shown.addresses.insert(asked.record.clone(), address);
+        }
         let number_text = number.to_string();
         let detail = asked.detail.trim();
         let label = [number_text.as_str(), name.trim(), detail, nearly]
@@ -1396,6 +1419,7 @@ mod tests {
             name: name.to_owned(),
             path: AddressPath::own("example.work:place"),
             at,
+            address: None,
         }
     }
 

@@ -42,6 +42,8 @@ pub struct RecordPlace {
     pub path: AddressPath,
     /// Latitude and longitude, in degrees.
     pub at: Option<(f64, f64)>,
+    /// What the address held when that was read.
+    pub address: Option<Value>,
 }
 
 /// Says neither who nor where, wherever it is logged.
@@ -386,10 +388,31 @@ impl ObjectService {
                 record: record.record.public_id.clone(),
                 name: record.record.name.clone(),
                 at: coordinates(at.as_ref()),
+                address: at,
                 path,
             });
         }
         Ok(places)
+    }
+
+    /// Where the record `id` is, as [`Self::record_places`] finds it: which
+    /// address, and what that holds. `None` when the member cannot read it.
+    pub async fn record_destination(
+        &self,
+        object_name: &str,
+        address: &str,
+        id: &str,
+    ) -> Result<Option<(AddressPath, Value)>, ObjectError> {
+        let mut reads = Reads::default();
+        let record = match self.readable(&mut reads, object_name, id).await {
+            Ok(Some(record)) => record,
+            Ok(None) => return Ok(None),
+            Err(error) if not_for_member(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let paths = PlaceAddress::parse(address).paths();
+        let found = self.first_address(&mut reads, &record, &paths).await?;
+        Ok(found.and_then(|(path, at)| Some((path, at?))))
     }
 
     /// The address at `path` of the record `id`, as the member reads it at

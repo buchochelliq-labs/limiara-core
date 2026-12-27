@@ -1205,7 +1205,8 @@ Android are not offered.
     could give it too. The rounding and the limits make working out the
     position from there coarser and slower, not impossible.
   - *The arrival time* is worked out from each route found, and always said
-    with "about". When a later route cannot be shown for want of a signal,
+    with "about". The shell holds it, for the card, this screen and the lock
+    screen alike (ADR 0054, "The arrival time"). When a later route cannot be shown for want of a signal,
     the screen says that the time is from before. It is kept in memory only, never on the record, and is gone
     once it has passed, the address changes or the visit is no longer on
     the way.

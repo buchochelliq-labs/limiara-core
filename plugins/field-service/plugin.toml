@@ -766,6 +766,12 @@ since = "set_off_at"
 en = "On the way"
 pt-PT = "A caminho"
 
+# While the phone knows it, from a route the member asked for: about when they
+# arrive, on their own clock.
+[progress_activities.earlier.arrival]
+en = "Arrive about {time}"
+pt-PT = "Chegada cerca das {time}"
+
 # A reminder before the next visit (ADR 0054 §5): on a phone whose member
 # turned it on, one notice the chosen minutes before each of their own
 # visits not yet started. It says these words and nothing else: no client,
