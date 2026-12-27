@@ -227,6 +227,8 @@ describe('the number refines the street without undoing what the member typed be
     await type('House number', '73 2.º Dto');
     await wait(250);
     await type('Building or house name', 'Aurora');
+    // The address tapped has a postcode, which is the one meant.
+    await type('Postcode', '1200-999');
     await click('Rua Garrett 73Lisboa, Portugal');
     expect(await value()).toEqual({...typed, postcode: '1200-205', floor: '2.º', unit: 'Dto', building: 'Aurora'});
   });
