@@ -699,6 +699,9 @@ Built: every workspace file on a device is encrypted with SQLCipher.
     completely protected: a server may order a wipe while the phone is
     locked, when no file can be made under complete protection. A mark
     holds nothing but the workspace's id in its name.
+  - Marks that cannot be read are logged, and the workspace opens. Refusing
+    would lock the member out for as long as the fault lasts, with changes
+    not sent yet and no way to sign out.
   - A sign-in clears the old replica, and an old mark with the session it
     was for, before it stores the new session.
 - **Threat model.** This protects a lost or stolen device and a copy of
@@ -1126,9 +1129,13 @@ looks at it:
 - A file that holds tables is never replaced. The workspace is put back in
   the list, with its name and owner from the backup, and the restore answers
   `local.workspace_found`. The member opens it, or deletes it in the usual
-  way and restores the backup then.
+  way and restores the backup then. What each device chooses for itself is
+  off in that entry, as in a restored one.
 - A file that its key does not open stays, and the restore answers
   `local.files_unreadable`.
+- While the keystore does not answer or the phone is locked, nothing is
+  known about the file. It stays, and the restore answers
+  `local.storage_unavailable`.
 
 ### Automatic backups
 

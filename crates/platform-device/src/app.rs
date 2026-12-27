@@ -601,9 +601,9 @@ pub enum LocalError {
     BackupTooNew,
     #[error("this workspace is already on this device; delete it first, then restore the backup")]
     AlreadyHere,
-    #[error("this workspace was already on this device, but missing from the list; it is listed again, and nothing in it was changed. Open it, or delete it and then restore the backup")]
+    #[error("this workspace was already on this device, but missing from the list; it is listed again, unchanged, with automatic backups and reminders off. Open it, or delete it and then restore the backup with its recovery key")]
     Found,
-    #[error("this device has files of this workspace that cannot be opened, so the backup was not restored; nothing was deleted. Restart the app and try again")]
+    #[error("the backup was not restored: this device has files of this workspace that it cannot open, and they were left alone. Restore the backup on another device, and do not delete the app before you have asked for help")]
     FilesUnreadable,
     #[error("this app does not carry that plugin")]
     UnknownPlugin,
@@ -4797,6 +4797,7 @@ impl Controller {
         workspace.arrival = None;
         workspace.activity = None;
         workspace.reminders = None;
+        workspace.ways_from_here = false;
         // The backup it comes from is one it has; a clock set ahead when
         // it was made does not make it newer than now.
         workspace.exported_at = Some(manifest.made_at.min(Utc::now()));
@@ -5493,6 +5494,43 @@ mod tests {
             controller.wipe(generation).await;
         })
         .await;
+    }
+
+    /// A sign-out and a wipe are marked before they wait for anything: the
+    /// session is held here, which both need before they delete a file.
+    #[tokio::test]
+    async fn a_wipe_is_marked_before_it_waits() {
+        for ordered in [false, true] {
+            let directory = tempfile::tempdir().expect("dir");
+            let workspace = Uuid::now_v7();
+            let (controller, _keys) = offline(directory.path(), workspace).await;
+            let sink = {
+                let active = controller.active.lock().await;
+                active.as_ref().expect("open").sink.clone()
+            };
+            let held = sink.stored.lock().await;
+            let closing = {
+                let controller = controller.clone();
+                tokio::spawn(async move {
+                    if ordered {
+                        let generation = controller.generation.load(Ordering::SeqCst);
+                        controller.wipe(generation).await;
+                    } else {
+                        controller.sign_out().await;
+                    }
+                })
+            };
+            let marked = tokio::time::timeout(Duration::from_secs(5), async {
+                while !controller.wiping.holds(workspace).expect("looked") {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            });
+            marked.await.expect("marked while it waits");
+            assert_ne!(files_of(directory.path(), workspace), Vec::<String>::new());
+            drop(held);
+            closing.await.expect("closed");
+            assert!(!controller.wiping.holds(workspace).expect("looked"));
+        }
     }
 
     #[tokio::test]

@@ -122,9 +122,9 @@ enum Moment {
     After(u32),
 }
 
-/// The app restores the backup beside `phone` and is killed at `moment`.
-/// How long it ran from the start of the restore, and whether it ended by
-/// itself.
+/// The app restores the backup beside `phone` and is killed at `moment`, if
+/// it has not finished by then; without a moment it must finish. Answers how
+/// long it ran from the start of the restore.
 fn restore_killed(phone: &Path, id: Uuid, moment: Option<Moment>, whole: Duration) -> Duration {
     use std::io::BufRead as _;
     let mut app = Command::new(std::env::current_exe().expect("this test"))

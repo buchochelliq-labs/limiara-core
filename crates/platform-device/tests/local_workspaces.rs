@@ -106,6 +106,8 @@ impl DatabaseKeys for HeldKeys {
 struct Stop {
     step: Mutex<Option<&'static str>>,
     reached: tokio::sync::Notify,
+    /// The keystore does not answer for the local keys it is asked for.
+    no_keys: std::sync::atomic::AtomicBool,
 }
 
 impl Stop {
@@ -170,6 +172,9 @@ impl LocalKeyStore for Stopping<MemoryLocalKeys> {
     }
 
     async fn existing(&self, workspace: Uuid) -> Result<Option<DatabaseKey>, KeyError> {
+        if self.1.no_keys.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(KeyError::Unavailable);
+        }
         self.0.existing(workspace).await
     }
 
@@ -5474,6 +5479,7 @@ async fn a_restored_workspace_starts_with_every_device_choice_off() {
         "arrival": {"on": true},
         "activity": {"on": ["example.trips:visit"]},
         "reminders": {"on": ["example.trips:next_visit"]},
+        "ways_from_here": true,
         "exported_at": "2031-01-01T09:00:00Z",
         "last_backup_earlier_key": true,
     });
@@ -5486,12 +5492,22 @@ async fn a_restored_workspace_starts_with_every_device_choice_off() {
         .restore_backup(&source, Some(&recovery.display()))
         .await
         .expect("restored");
-    let kept = kept(&controller, restored.id).await;
-    for name in claims.as_object().expect("object").keys() {
-        if name != "exported_at" {
-            assert!(kept[name].is_null(), "{name}: {kept}");
+    let all_off = async |when: &str| {
+        let kept = kept(&controller, restored.id).await;
+        for name in claims.as_object().expect("object").keys() {
+            if name != "exported_at" {
+                assert!(kept[name].is_null(), "{when}, {name}: {kept}");
+            }
         }
-    }
+    };
+    all_off("restored").await;
+    // Nor does it when the backup only puts the workspace back in the list.
+    phone.local_workspaces.inner.save(&[]).await.expect("lost");
+    let again = controller
+        .restore_backup(&source, Some(&recovery.display()))
+        .await;
+    assert_eq!(again.err(), Some(LocalError::Found));
+    all_off("listed again").await;
     let last = restored.last_backup_at().expect("the one it came from");
     assert!(last <= chrono::Utc::now());
     assert!(chrono::Utc::now() - last < chrono::Duration::minutes(5));
@@ -5770,6 +5786,29 @@ async fn a_restore_lists_an_unlisted_workspace_with_data_again() {
     let next = phone.launch().await;
     assert!(next.local_workspaces().await.expect("list").is_empty());
     let restore = async || next.restore_backup(&backup.path, None).await.err();
+    // The keystore does not answer, or the phone is locked: that says
+    // nothing about the file, so it stays, as its key does.
+    let local = phone.directory.path().join("local");
+    let file = local.join(format!("{}.sqlite", made.id));
+    let before = std::fs::read(&file).expect("file");
+    let key = phone.local_keys.existing(made.id).await.expect("read");
+    let key = *key.expect("key").as_bytes();
+    let refused = async |why: &str| {
+        let error = restore().await.expect("refused");
+        assert_eq!(error.code(), "local.storage_unavailable", "{why}: {error}");
+        assert!(std::fs::read(&file).expect("file") == before, "{why}");
+        let kept = phone.local_keys.existing(made.id).await.expect("read");
+        assert_eq!(kept.expect("key").as_bytes(), &key, "{why}");
+        assert!(next.local_workspaces().await.expect("list").is_empty());
+    };
+    let no_keys = &phone.stop.no_keys;
+    no_keys.store(true, std::sync::atomic::Ordering::SeqCst);
+    refused("no keystore").await;
+    no_keys.store(false, std::sync::atomic::Ordering::SeqCst);
+    next.suspend_local().await;
+    refused("locked").await;
+    next.resume_local().await;
+
     // The list cannot be saved: nothing else changes.
     let refuse = &phone.local_workspaces.refuse_saves;
     refuse.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -6048,6 +6087,22 @@ async fn silent_server() -> String {
 /// A server that signs devices in to `workspace`, or refuses them and has
 /// their copy wiped; and how many devices it signed out.
 async fn server(workspace: Uuid, wipes: bool) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("port");
+    let address = listener.local_addr().expect("address");
+    (
+        format!("http://{address}"),
+        serve(listener, workspace, wipes),
+    )
+}
+
+/// [`server`] on a port that is already open.
+fn serve(
+    listener: tokio::net::TcpListener,
+    workspace: Uuid,
+    wipes: bool,
+) -> Arc<std::sync::atomic::AtomicUsize> {
     use axum::http::StatusCode;
     use axum::routing::{get, post};
     let device = Uuid::now_v7();
@@ -6084,12 +6139,8 @@ async fn server(workspace: Uuid, wipes: bool) -> (String, Arc<std::sync::atomic:
                 StatusCode::NO_CONTENT
             }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("port");
-    let address = listener.local_addr().expect("address");
     tokio::spawn(async move { axum::serve(listener, app).await });
-    (format!("http://{address}"), signed_out)
+    signed_out
 }
 
 impl Phone {
@@ -6216,6 +6267,67 @@ async fn a_copy_that_could_not_be_deleted_is_not_said_to_be() {
     std::fs::remove_dir_all(&file).expect("cleared");
     phone.assert_signed_out(workspace).await;
     assert!(!phone.wiping_mark(workspace).exists());
+}
+
+/// The app that signs out, or is wiped, says itself whether the copy went.
+#[tokio::test]
+async fn a_sign_out_and_a_wipe_say_whether_the_copy_was_deleted() {
+    for (ordered, blocked) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("ordered {ordered}, blocked {blocked}");
+        // Open, but answering nobody until the test serves it.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("port");
+        let address = format!("http://{}", listener.local_addr().expect("address"));
+        let server = if ordered {
+            address
+        } else {
+            "http://127.0.0.1:1".into()
+        };
+        let (phone, workspace) = Phone::signed_in(server).await;
+        let controller = phone.launch().await;
+        assert_eq!(controller.status().await.phase, Phase::Ready, "{case}");
+        let file = phone.directory.path().join(format!("{workspace}.sqlite"));
+        if blocked {
+            // Neither a file nor empty, so nothing deletes it.
+            std::fs::remove_file(&file).expect("file");
+            std::fs::create_dir_all(file.join("in the way")).expect("directory");
+        }
+        if ordered {
+            serve(listener, workspace, true);
+        } else {
+            controller.sign_out().await;
+        }
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                let status = controller.status().await;
+                if status.phase == Phase::SignedOut {
+                    break status.notice;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        });
+        let notice = ended.await.expect("signed out").expect("a notice");
+        let kept = notice.contains("could not be deleted");
+        let deleted = notice.contains("was deleted");
+        assert_eq!((kept, deleted), (blocked, !blocked), "{case}: {notice}");
+        assert_eq!(phone.wiping_mark(workspace).exists(), blocked, "{case}");
+        phone.shut_down().await;
+    }
+}
+
+/// Marks that cannot be read do not lock the member out, and a sign-out
+/// then still leaves nothing to open.
+#[tokio::test]
+async fn marks_that_cannot_be_read_do_not_lock_the_member_out() {
+    let (phone, workspace) = Phone::signed_in("http://127.0.0.1:1".into()).await;
+    let marks = phone.directory.path().join("wiping");
+    std::fs::write(&marks, "not a directory").expect("in the way");
+    let controller = phone.launch().await;
+    assert_eq!(controller.status().await.phase, Phase::Ready);
+    controller.sign_out().await;
+    phone.shut_down().await;
+    phone.assert_signed_out(workspace).await;
 }
 
 #[tokio::test]

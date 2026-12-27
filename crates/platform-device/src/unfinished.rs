@@ -82,9 +82,22 @@ impl Unfinished {
 
     /// The workspaces marked. Only a name spelled as [`begin`](Self::begin)
     /// spells it counts: any other could not be removed by its id.
+    ///
+    /// A directory that cannot be read counts as one without marks, and the
+    /// workspace opens. Refusing would lock the member out, with changes
+    /// not sent yet, for as long as the fault lasts, and nothing could then
+    /// be signed out either. A wipe begun meanwhile cannot be marked, so it
+    /// deletes the session first and needs no mark.
     pub(crate) fn all(&self) -> Vec<Uuid> {
-        let Ok(entries) = std::fs::read_dir(&self.directory) else {
-            return Vec::new();
+        let entries = match std::fs::read_dir(&self.directory) {
+            Ok(entries) => entries,
+            Err(error) => {
+                if error.kind() != ErrorKind::NotFound {
+                    let kind = self.suffix;
+                    tracing::warn!(%error, kind, "the marks of unfinished work could not be read");
+                }
+                return Vec::new();
+            }
         };
         entries
             .filter_map(Result::ok)

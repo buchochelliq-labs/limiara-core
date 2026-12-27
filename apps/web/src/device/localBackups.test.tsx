@@ -324,16 +324,16 @@ describe('restoring a backup of a workspace the device still had', () => {
     const device = actions({restoreBackup: vi.fn(async () => { throw new DeviceSessionError('local.workspace_found', 'found'); })});
     await act(async () => root.render(<RestoreBackup actions={device} onRestored={() => undefined} onFound={found} />));
     await click('Restore from a backup');
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe('This workspace was already on this device, but missing from the list. It is listed again, and nothing in it was changed. Open it, or delete it and then restore the backup.');
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('This workspace was already on this device, but missing from the list. It is listed again, unchanged, with automatic backups and reminders off. Open it, or delete it and then restore the backup with its recovery key.');
     expect(found).toHaveBeenCalledOnce();
   });
 
-  it('says when its files cannot be opened, and that nothing was deleted', async () => {
+  it('says when its files cannot be opened, and that they were left alone', async () => {
     const found = vi.fn();
     const device = actions({restoreBackup: vi.fn(async () => { throw new DeviceSessionError('local.files_unreadable', 'files'); })});
     await act(async () => root.render(<RestoreBackup actions={device} onRestored={() => undefined} onFound={found} />));
     await click('Restore from a backup');
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Nothing was deleted.');
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('The backup was not restored: this device has files of this workspace that it cannot open. They were left alone. Restore the backup on another device, and do not delete the app before you have asked for help.');
     expect(found).not.toHaveBeenCalled();
   });
 });
