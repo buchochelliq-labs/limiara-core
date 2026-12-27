@@ -273,6 +273,21 @@ describe('another provider', () => {
     expect(filled).toEqual([{line1: 'Rua Garrett 73', postcode: '1200-203', locality: 'Lisboa', region: 'Lisboa', country: 'PT'}]);
   });
 
+  it('is not said to lack a number before one is typed, nor beside those that begin with it', async () => {
+    suggest = asked => asked === 'Rua Garrett' ? streets : asked === 'Rua Garrett, Lisboa' ? [] : houses.slice(0, 3);
+    await show();
+    await pickStreet();
+    await wait(250);
+    expect(suggested).toHaveLength(2);
+    expect(text()).not.toContain('does not suggest');
+    // 70 and 73 are there, 7 is not: it can still be used as typed.
+    await type('7');
+    await wait(250);
+    expect(rows()).toHaveLength(2);
+    expect(text()).not.toContain('does not suggest');
+    expect(button('Use 7 as typed')).toBeDefined();
+  });
+
   it('keeps the number picked, not the one typed, when the address leaves it out', async () => {
     place = () => garrett;
     await show();
