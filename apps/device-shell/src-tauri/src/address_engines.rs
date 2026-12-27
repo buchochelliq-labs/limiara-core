@@ -23,14 +23,46 @@ pub struct Engine {
     pub name: &'static str,
     /// The company that receives what is typed.
     pub company: &'static str,
+    /// It cannot answer without a connection. One that works from data on
+    /// the device can be asked offline.
+    pub needs_connection: bool,
+    /// Which part of [`Near`] it uses. It is given nothing it does not use.
+    pub hint: Hint,
     /// It knows which house numbers a street has, so it can be asked for a
     /// street's addresses before a number is typed. One that only says back
     /// the number it is given does not.
     pub lists_numbers: bool,
 }
 
-/// Where the workspace is, for an engine to suggest addresses there first.
-/// It comes from the workspace's settings, never from where a member is.
+/// What an engine does with the country to look in first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hint {
+    /// It takes the country's region, and nothing for a country without one.
+    Region,
+    /// It takes the country.
+    Country,
+    /// It takes neither.
+    Nothing,
+}
+
+impl Engine {
+    /// What this engine is given of a country: `None` when it would use
+    /// none of it, so nothing is sent that does nothing.
+    pub fn near(&self, country: Option<&'static str>) -> Option<Near> {
+        let country = country?;
+        let region = crate::country_region::region(country);
+        let used = match self.hint {
+            Hint::Region => region.is_some(),
+            Hint::Country => true,
+            Hint::Nothing => false,
+        };
+        used.then_some(Near { country, region })
+    }
+}
+
+/// The country for an engine to suggest addresses in first. It comes from
+/// the workspace's settings or the device's own ([`crate::device_region`]),
+/// never from where a member is.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Near {
     /// ISO 3166-1 alpha-2, for an engine that takes a country.
@@ -58,9 +90,14 @@ pub trait AddressSource: Send + Sync {
     async fn suggest(&self, text: &str, near: Option<Near>)
         -> Result<Vec<Suggestion>, PlacesError>;
     /// The address `text` names: the words of a suggestion, or an address
-    /// saved in a record. It is given no hint, ever: with one, some maps
-    /// answer a house number that does not exist as if it did.
-    async fn find(&self, text: &str) -> Result<Option<Place>, PlacesError>;
+    /// saved in a record. `id` is the suggestion's own, for an engine that
+    /// gave one; it came back through the page, so it is untrusted.
+    ///
+    /// It is given no hint, whatever the engine: that is a privacy rule.
+    /// An address is sent as it is, without a country Limiara knows from
+    /// elsewhere. (With one, some maps also answer a house number that
+    /// does not exist as if it did.)
+    async fn find(&self, text: &str, id: Option<&str>) -> Result<Option<Place>, PlacesError>;
 }
 
 /// What the platform the app runs on offers to build an engine from.
@@ -87,7 +124,8 @@ pub trait DeviceMaps: Send + Sync {
 }
 
 /// Apple Maps, through the `device-places` plugin. It takes a region and no
-/// country, and only says back the number it is given.
+/// country, only says back the number it is given, and knows a suggestion
+/// by its words.
 struct AppleMaps(Arc<dyn DeviceMaps>);
 
 #[async_trait::async_trait]
@@ -97,6 +135,8 @@ impl AddressSource for AppleMaps {
             id: "apple-maps",
             name: "Apple Maps",
             company: "Apple",
+            needs_connection: true,
+            hint: Hint::Region,
             lists_numbers: false,
         }
     }
@@ -111,7 +151,7 @@ impl AddressSource for AppleMaps {
         blocking(move || maps.suggest(&text, region)).await
     }
 
-    async fn find(&self, text: &str) -> Result<Option<Place>, PlacesError> {
+    async fn find(&self, text: &str, _id: Option<&str>) -> Result<Option<Place>, PlacesError> {
         let (maps, text) = (self.0.clone(), text.to_owned());
         blocking(move || maps.find(&text)).await
     }
@@ -138,7 +178,7 @@ async fn blocking<T: Send + 'static>(
 mod contract {
     use super::*;
     use crate::address::{
-        Decision, Limits, LookupSwitch, Lookups, Off, LOOKUP_PATH, MOST_SUGGESTIONS,
+        Decision, Limits, LookupSwitch, Lookups, Off, LOOKUP_PATH, MOST_ID_CHARS, MOST_SUGGESTIONS,
     };
     use http::{Request, StatusCode};
     use serde_json::{json, Value};
@@ -153,6 +193,7 @@ mod contract {
         sent: Mutex<Vec<String>>,
         regions: Mutex<Vec<Option<Region>>>,
         countries: Mutex<Vec<Option<&'static str>>>,
+        ids: Mutex<Vec<Option<String>>>,
     }
 
     const KEY: &str = "a-key-the-page-never-sees";
@@ -202,6 +243,8 @@ mod contract {
                 id: "town-register",
                 name: "Town Register",
                 company: "Example Registers",
+                needs_connection: false,
+                hint: Hint::Country,
                 lists_numbers: true,
             }
         }
@@ -217,7 +260,9 @@ mod contract {
             self.far.answer(text)?;
             Ok(self.far.suggestions.clone())
         }
-        async fn find(&self, text: &str) -> Result<Option<Place>, PlacesError> {
+        async fn find(&self, text: &str, id: Option<&str>) -> Result<Option<Place>, PlacesError> {
+            let id = id.map(str::to_owned);
+            self.far.ids.lock().expect("ids").push(id);
             self.far.answer(text)?;
             Ok(self.far.place.clone())
         }
@@ -272,6 +317,7 @@ mod contract {
                 .map(|n| Suggestion {
                     title: format!(" {markup}\u{0} {n} "),
                     subtitle: "x".repeat(5_000),
+                    id: None,
                 })
                 .collect(),
             place: Some(Place {
@@ -315,6 +361,11 @@ mod contract {
         assert_eq!(state["provider"], json!(engine.name));
         assert_eq!(state["company"], json!(engine.company));
         assert_eq!(state["listsNumbers"], json!(engine.lists_numbers));
+        assert_eq!(state["needsConnection"], json!(engine.needs_connection));
+        assert_eq!(
+            state["countryUsed"],
+            json!(engine.near(Some("PT")).is_some())
+        );
 
         // The neutral shape, within the limits, as inert text; and only
         // what was typed is sent.
@@ -394,17 +445,77 @@ mod contract {
         for (country, region) in [
             (Some("PT"), crate::country_region::region("PT")),
             // No box for it: the country still reaches an engine that takes one.
-            (Some("JP"), None),
+            (Some("BR"), None),
             (None, None),
         ] {
             let far = Arc::new(Far::default());
-            for source in [apple(far.clone()), register(far.clone())] {
+            // Whether a country is used is said as it is, engine by engine.
+            for (source, used) in [
+                (apple(far.clone()), region.is_some()),
+                (register(far.clone()), country.is_some()),
+            ] {
                 let switch = Arc::new(In(country));
                 let on = Arc::new(Lookups::new(Some(source), switch, Limits::DEFAULT, None));
                 assert_eq!(ask(&on, SUGGEST).await.0, StatusCode::OK);
+                let state = ask(&on, LOOKUP_PATH).await.1;
+                assert_eq!(state["countryUsed"], json!(used), "{country:?}");
+                // The page is told yes or no, never which.
+                assert!(state.get("country").is_none() && state.get("region").is_none());
             }
             assert_eq!(*far.regions.lock().expect("regions"), [region]);
             assert_eq!(*far.countries.lock().expect("countries"), [country]);
+        }
+    }
+
+    /// A suggestion's id goes to the page and back as it is. One too long
+    /// to carry is left out rather than cut, and none is asked for.
+    #[tokio::test]
+    async fn a_suggestions_id_comes_back_as_it_was() {
+        let long = "x".repeat(MOST_ID_CHARS);
+        let far = Arc::new(Far {
+            suggestions: [
+                Some("a b/&=é"),
+                None,
+                Some(long.as_str()),
+                Some(&format!("{long}x")),
+                Some("a\nb"),
+                Some(""),
+            ]
+            .into_iter()
+            .map(|id| Suggestion {
+                title: "Rua Garrett 73".into(),
+                subtitle: String::new(),
+                id: id.map(str::to_owned),
+            })
+            .collect(),
+            ..Far::default()
+        });
+        let on = Arc::new(Lookups::new(
+            Some(register(far.clone())),
+            Arc::new(In(None)),
+            Limits {
+                per_second: 100,
+                ..Limits::DEFAULT
+            },
+            None,
+        ));
+        let body = ask(&on, SUGGEST).await.1;
+        let ids: Vec<_> = (0..6)
+            .map(|n| body["suggestions"][n].get("id").cloned())
+            .collect();
+        let kept = [Some(json!("a b/&=é")), None, Some(json!(long)), None, None];
+        assert_eq!(ids[..5], kept);
+        assert_eq!(ids[5], None);
+        for (query, id) in [
+            ("&id=a%20b%2F%26%3D%C3%A9", Some("a b/&=é")),
+            ("", None),
+            ("&id=", None),
+            ("&id=a%0Ab", None),
+            (&format!("&id={long}x"), None),
+        ] {
+            assert_eq!(ask(&on, &format!("{PLACE}{query}")).await.0, StatusCode::OK);
+            let given = far.ids.lock().expect("ids").pop();
+            assert_eq!(given, Some(id.map(str::to_owned)), "{query}");
         }
     }
 
@@ -422,16 +533,30 @@ mod contract {
         }
     }
 
-    /// The settings page names each platform's engine and company from a
-    /// table of its own, since an administrator may be on another device.
+    /// The settings page offers every platform with an engine, and names it
+    /// and its company, from a table of its own, since an administrator may
+    /// be on another device. The table holds nothing else.
     #[test]
-    fn the_settings_page_names_the_same_company() {
-        let table = include_str!("../../../web/src/workspace/addressLookup.ts");
-        let engine = apple(Arc::new(Far::default())).engine();
-        let entry = format!(
-            "ios: {{provider: '{}', company: '{}'}}",
-            engine.name, engine.company
-        );
-        assert!(table.contains(&entry), "{entry}");
+    fn settings_offer_every_platform_with_an_engine() {
+        let source = include_str!("../../../web/src/workspace/addressLookup.ts");
+        let start = source
+            .find("export const addressLookupProviders")
+            .expect("table");
+        let table = &source[start..start + source[start..].find("\n};").expect("end")];
+        for platform in platform_objects::ADDRESS_LOOKUP_PLATFORMS {
+            let offers = Platform {
+                maps: Some(Arc::new(Far::default())),
+            };
+            match engine_for(platform, offers).map(|source| source.engine()) {
+                Some(engine) => {
+                    let entry = format!(
+                        "{platform}: {{provider: '{}', company: '{}'}}",
+                        engine.name, engine.company
+                    );
+                    assert!(table.contains(&entry), "{entry}");
+                }
+                None => assert!(!table.contains(&format!("{platform}: {{")), "{platform}"),
+            }
+        }
     }
 }

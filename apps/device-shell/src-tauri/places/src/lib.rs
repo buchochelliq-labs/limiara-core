@@ -64,6 +64,10 @@ pub struct Suggestion {
     pub title: String,
     #[serde(default)]
     pub subtitle: String,
+    /// What the provider knows it by, given back when it is picked. MapKit
+    /// has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 /// A broad region to suggest addresses in first, in degrees: its centre and
@@ -245,6 +249,7 @@ mod tests {
             [Suggestion {
                 title: "Rua das Flores 12".into(),
                 subtitle: "1200-195 Lisboa, Portugal".into(),
+                id: None,
             }]
         );
         // A missing list or part reads as empty, not as a failure.

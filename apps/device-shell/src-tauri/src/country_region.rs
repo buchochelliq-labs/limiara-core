@@ -62,6 +62,16 @@ mod tests {
             && (longitude - near.longitude).abs() <= near.longitude_span / 2.0
     }
 
+    /// The settings page says which countries can be sent, from a list of
+    /// its own, since an administrator may be on another device.
+    #[test]
+    fn the_settings_page_lists_the_same_countries() {
+        let source = include_str!("../../../web/src/workspace/addressLookup.ts");
+        let codes: Vec<_> = BOXES.iter().map(|(code, _)| format!("'{code}'")).collect();
+        let entry = format!("ios: [{}],", codes.join(", "));
+        assert!(source.contains(&entry), "{entry}");
+    }
+
     /// Towns near each country's edges, and one that is not in it.
     #[test]
     fn a_region_holds_the_countrys_towns() {
