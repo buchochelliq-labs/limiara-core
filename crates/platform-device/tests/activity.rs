@@ -558,7 +558,9 @@ async fn about_when_the_member_arrives_is_shown_until_it_is_not_true() {
     assert_eq!(words, "Chegada cerca das {time}");
 
     // It passes: nothing claims it, and the way goes on.
-    route_to(&activity, &boiler, 1).await;
+    // Whether it is still held when the call answers is not asked: on a slow
+    // phone the second can be over by then.
+    asked(&activity, &boiler, 1).await;
     tokio::time::timeout(Duration::from_secs(20), async {
         while shows().arrival.is_some() {
             tokio::time::sleep(Duration::from_millis(50)).await;
