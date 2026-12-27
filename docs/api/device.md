@@ -192,12 +192,15 @@ serves it to its own web view only, and plugins cannot reach it.
   workspace, and `pauseMs` is how long to wait after the member's last
   key.
 - `GET /api/device/address-lookup/suggestions?text=` answers
-  `{"suggestions": [{"title", "subtitle"}], "provider"}`, at most 10.
+  `{"suggestions": [{"title", "subtitle"}], "provider"}`, at most 15,
+  those in the workspace's country first (below).
 - `GET /api/device/address-lookup/place?text=` answers `{"place",
-  "provider"}`, where `place` is `null` or `{"line1", "postcode",
-  "locality", "region", "country", "latitude", "longitude",
+  "provider"}`, where `place` is `null` or `{"line1", "street", "number",
+  "postcode", "locality", "region", "country", "latitude", "longitude",
   "business"}`. `line1` puts the number where the country writes it
-  ("Rua das Flores 12", "12 Main Street").
+  ("Rua das Flores 12", "12 Main Street"). `street` and `number` are the
+  same parts on their own: a street with a null `number` is one whose
+  house number the member still has to give.
 - **On by default, off where the workspace turns it off.** Lookup is on
   unless the open workspace's `address_lookup` setting
   ([workspace settings](objects.md#workspace-settings)) is `false` for the platform
@@ -209,6 +212,14 @@ serves it to its own web view only, and plugins cannot reach it.
   `saved_ios` ([the map](#the-map-on-a-device)).
 - **Only what was typed is sent:** text of 3 to 200 characters without
   control characters, else `400 address_lookup.text_invalid`.
+- **Suggestions look in the workspace's country first.** The shell adds a
+  broad region, as wide as the country: a fixed table of its own for AU,
+  CA, DE, ES, FR, GB, IE, IT, NL, NZ, PT and US. The country is the one of
+  the workspace's chosen `time_zone`. With none chosen, or a country not
+  in the table, no region is sent; the phone's own time zone and position
+  are never used. A request cannot give a region, and no answer holds one.
+  `place` and the map's positions send none: with one, Apple Maps answers
+  a house number that does not exist as if it did.
 - **Paced and capped.** At most a few lookups a second
   (`429 address_lookup.too_fast`) and a daily cap for the device's member
   (`429 address_lookup.daily_limit`), counted across restarts. One that was

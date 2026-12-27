@@ -10,7 +10,7 @@ A workspace on your phone stays on your phone, except when:
 
 | When you | What goes | To |
 | --- | --- | --- |
-| Type in **Find the address**, or tap a suggestion | What you typed, and the suggestion | Apple |
+| Type in **Find the address** or **House number**, or tap a suggestion | What you typed, the suggestion, and the country your workspace is in | Apple |
 | Tap **Navigate**, **Directions** or **Open in Maps** | The address or its map position | Apple Maps |
 | Open the **Map** of today's visits | The area the map shows | Apple |
 | Have **Map positions** on, and open the map or use **Ask when I arrive** | The addresses of your visits, today's and later ones | Apple |
@@ -37,6 +37,11 @@ They are on from the start. To turn them off:
 2. Choose **Off** and tap **Save**.
 
 You can still type addresses yourself.
+
+The country lets Apple show addresses near you first. It comes from the time zone
+chosen for the workspace, never from where the phone is. If streets from other
+countries come first, go to **Settings**, then **Time zone**, and choose where you
+work. Until you do, no country is sent.
 
 **Map positions** in the same place is off until you turn it on. The phone then
 sends the saved addresses of your visits, today's and later ones, to Apple, to

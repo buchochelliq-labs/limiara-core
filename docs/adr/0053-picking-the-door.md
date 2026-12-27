@@ -5,8 +5,9 @@
 ## Status
 
 Built in part (proposed 2026-12-22): slice 1 (#501), the parts and the
-reference on the address value; the other slices are not built and wait for
-confirmation. Builds on ADR 0041 (§2 the address field), ADR 0046 (§4
+reference on the address value; and slice 2 (2026-12-27), the house number
+after the street, on iPhone, as ADR 0046 §4.3's note of that day says. The
+other slices are not built and wait for confirmation. Builds on ADR 0041 (§2 the address field), ADR 0046 (§4
 filling in from the address, and its notes on the **Find the address**
 box), ADR 0038 (personal data) and ADR 0040 (local capabilities).
 

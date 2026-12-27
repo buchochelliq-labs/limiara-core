@@ -312,7 +312,8 @@ capability that plugins can declare or be granted.
 - **It is a purpose and the provider a processor** under ADR 0038:
   "Find addresses", with Apple, Google or the configured map provider
   named as processor. The settings page says what is sent and to whom.
-- **Only what the member types in the address box is sent**, or their
+- **Only what the member types in the address box is sent** (since
+  2026-12-27 with the workspace's country: the note below), or their
   position for **Use where I am now**. Never names, telephone numbers,
   notes or any other field. Lookups start after three characters and a
   short pause, not on every key.
@@ -373,6 +374,74 @@ in the full form's New and Edit, and in quick actions. A found address
 fills the parts in and keeps a second line the member typed. A place
 step keeps its own box beside **Type in the address**, and the new
 place's address input then leaves its box out, so there is only ever one.
+
+Note (2026-12-27): **the country as a hint, and the house number after
+the street** (iPhone only, Apple Maps only). The owner asked for a
+drop-down of a street's addresses to pick from. Apple Maps cannot list
+them, and the owner decided to use Apple Maps only for now, and agreed
+that Apple is told which country the workspace is in.
+
+What was measured with MapKit on a Mac (2026-12-26):
+
+| Asked | Answer |
+| --- | --- |
+| "Rua Garrett 73", no region | no suggestion |
+| the same, a region the size of Portugal | the right ones; the same for "Av. da Liberdade 210" and "Rua Dr. Eduardo Burnay 2" |
+| "Rua Garrett 7" | number 7 only, never 70 or 73, in several towns |
+| most suggestions for one text | 15 |
+| a number that does not exist, 999, as a suggestion | usually none on that street |
+| 999 looked up as an address, with a region near the street | answered as if it existed |
+| the same without a region | the street, with no number |
+
+So:
+
+- **Suggestions go with a broad region.** The shell turns the workspace's
+  country into a box as wide as the country, from a table of twelve, and
+  the native half passes the numbers on. The boxes come from Natural
+  Earth, which is in the public domain. The table and its rules are in the
+  shell's `country_region.rs`.
+- **The country is the one of the time zone the workspace chose**, the
+  setting phone numbers are read by. Unlike there, the phone's own zone
+  never stands in for a missing one: it follows the person who carries the
+  phone, so sending it would say where a member is. Without a chosen zone
+  nothing is sent, and Settings → Address lookup says so.
+- **Only suggestions take it.** Looking up the picked address, and the
+  map's positions (§4.4), never do, because of the invented 999.
+- **This changes "Only what the member types in the address box is
+  sent"** above: the country's region now goes with it. Settings, the
+  security page and the guide say so.
+- **A street without a number keeps the box open.** Whether it lacks one
+  is read from the answer's parts, never from its text. The street stays
+  with **Change**, and a **House number** box takes the focus. Each number
+  typed is suggested as "Rua Garrett 73, Lisboa", or "10 Downing Street,
+  London" where the number comes first, the picked street in the picked
+  town on top. Picking one fills in the whole address.
+- **When the maps do not suggest the number**, the member can use it as
+  typed. The postcode is then left empty: a street often has several, and
+  the one the maps gave belongs to one stretch of it. **There is no
+  number** uses the street alone. Neither asks the maps anything.
+- **No more lookups than the typing asks for:** one for each pause in the
+  number, one for a tapped address, and none for Change, which shows the
+  list as it was. One the shell refused as too fast was never sent, and is
+  asked again up to twice.
+- **Addresses saved on the street** are listed below in guided create.
+  They come from global search (ADR 0020) and each record is then read as
+  the member, so sharing, field permissions and the workspace's bounds
+  hold. No new route or index was needed. Nothing of them goes to Apple,
+  and a saved map position is not copied. The search index leaves out a
+  field with a read permission, so those addresses are not offered.
+
+Rejected, or left for later:
+
+- **MapKit's `addressFilter`.** With it, including addresses or postcodes
+  found less, and leaving areas out changed nothing.
+- **An official address list** (§4.5), which could show a street's numbers
+  before anything is typed. Later, and not before the owner asks for it.
+- **Looking up a range of numbers** to build a list. It is the bulk lookup
+  §4.4 rules out, it would use up the day's lookups, and Apple Maps
+  answers numbers that do not exist.
+- **The country chosen on the address form.** It is the page's to say, and
+  the shell should not take a region from the page.
 
 #### 4.4. What the providers' terms allow us to keep
 

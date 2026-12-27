@@ -29,6 +29,10 @@ Check the date as well as the time.
 Type the address in the boxes. Check your signal, and **Address lookup** in
 **Settings**.
 
+**The suggestions are in another country**
+
+Go to **Settings**, then **Time zone**, and choose where you work.
+
 **I cannot find my customers**
 
 In **Jobs**, tap **More**, then **People** or **Organisations**. If they are not
