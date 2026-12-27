@@ -29,14 +29,16 @@ export type AddressLookupState = {
 };
 
 /** What a step picks, in the order they come (ADR 0046 §4.5). */
-export type PlaceStep = 'town' | 'area' | 'street';
-const placeSteps: readonly PlaceStep[] = ['town', 'area', 'street'];
+export type PlaceStep = 'town' | 'area' | 'street' | 'number' | 'postcode';
+const placeSteps: readonly PlaceStep[] = ['town', 'area', 'street', 'number', 'postcode'];
 
 /** A list of places on the device, as the shell describes it. Asking it sends nothing. */
 export type PlaceLists = {
   /** The country its places are in, ISO 3166-1 alpha-2. */
   country: string;
   steps: PlaceStep[];
+  /** Its areas are parishes and its towns municipalities, which have words of their own. */
+  parishes?: boolean;
   /** Whose data it is ("Ordnance Survey"). */
   credit: string;
   /** What the data's licence asks to be shown. */
@@ -59,9 +61,19 @@ export type ListedPlace = {
   shared: boolean;
   /** It has another in this very district, or this one goes on in another area: a postcode may be the other's. */
   twice: boolean;
+  /** The rest is only of a list with numbers. The area it is in. */
+  area?: string;
+  number?: string;
+  /** The whole postcode, when it is the only one it can be. */
+  postcode?: string;
+  /** All the postcodes of a street. */
+  postcodes?: string[];
 };
 
-/** One row of a list. It leads to another step, or it is a street. */
+/** What people call a place, where the list says. */
+export type PlaceKind = 'municipality' | 'parish';
+
+/** One row of a list. It leads to another step, or it is of an address, or both: a street with numbers, and a number with several postcodes. */
 export type PlaceRow = {
   title: string;
   /** Its name in the place's other language, or empty. */
@@ -74,7 +86,10 @@ export type PlaceRow = {
   around: boolean;
   /** Another in this step has its title. */
   shared: boolean;
-} & ({leads: {id: string; step: PlaceStep}; place: null} | {leads: null; place: ListedPlace});
+  /** The other name it was found by. */
+  foundBy?: string;
+  kind?: PlaceKind;
+} & ({leads: {id: string; step: PlaceStep}; place: null} | {leads: {id: string; step: PlaceStep} | null; place: ListedPlace});
 
 /** The rows of a step, under the row picked before it. */
 export type PlaceQuestion = {step: PlaceStep; under?: string; text: string; skip: number};
@@ -218,19 +233,46 @@ export function placeFrom(body: unknown): FoundPlace | null {
   return found.line1 || found.postcode || found.locality ? found : null;
 }
 
+const placeKinds: readonly PlaceKind[] = ['municipality', 'parish'];
 const isStep = (value: unknown): value is PlaceStep => placeSteps.some(step => step === value);
 
 /** The lists the shell describes, checked as untrusted data; `null` for none, or one with no credit to show. */
 function listsFrom(value: unknown): PlaceLists | null {
-  const lists = value as {country?: unknown; steps?: unknown; credit?: unknown; statements?: unknown; licence?: unknown; minChars?: unknown} | null | undefined;
+  const lists = value as {country?: unknown; steps?: unknown; areas?: unknown; credit?: unknown; statements?: unknown; licence?: unknown; minChars?: unknown} | null | undefined;
   if (!lists || !Array.isArray(lists.steps)) return null;
   const steps = placeSteps.filter(step => (lists.steps as unknown[]).includes(step));
   const credit = text(lists.credit, 100);
   const country = text(lists.country, 8);
-  if (steps.length === 0 || steps[steps.length - 1] !== 'street' || credit === '' || !/^[A-Z]{2}$/.test(country)) return null;
+  if (!steps.includes('street') || (steps.includes('postcode') && !steps.includes('number')) || credit === '' || !/^[A-Z]{2}$/.test(country)) return null;
   const statements = Array.isArray(lists.statements) ? lists.statements.map(line => text(line, 500)).filter(Boolean).slice(0, 10) : [];
-  return {country, steps, credit, statements, licence: text(lists.licence, 200), minChars: whole(lists.minChars, 1, 20) ?? 2};
+  return {country, steps, ...(lists.areas === 'parish' && {parishes: true}), credit, statements, licence: text(lists.licence, 200), minChars: whole(lists.minChars, 1, 20) ?? 2};
 }
+
+/** The parts of an address in a row; `null` when it has none. Only a row of the postcodes may have no street. */
+function listedFrom(value: unknown): ListedPlace | null {
+  const place = value as Record<string, unknown> | null | undefined;
+  if (!place || typeof place !== 'object') return null;
+  const [street, country] = [text(place.street, LIMITS.street), text(place.country, 8)];
+  const [area, number, postcode] = [text(place.area, LIMITS.locality), text(place.number, LIMITS.number), text(place.postcode, LIMITS.postcode)];
+  if (!street && !postcode) return null;
+  const postcodes = Array.isArray(place.postcodes) ? place.postcodes.slice(0, MOST_POSTCODES).map(code => text(code, LIMITS.postcode)).filter(Boolean) : [];
+  return {
+    street,
+    locality: text(place.locality, LIMITS.locality),
+    region: text(place.region, LIMITS.region),
+    country: /^[A-Z]{2}$/.test(country) ? country : '',
+    district: text(place.district, LIMITS.postcode),
+    shared: place.shared === true,
+    twice: place.twice === true,
+    ...(area && {area}),
+    ...(number && {number}),
+    ...(postcode && {postcode}),
+    ...(postcodes.length > 0 && {postcodes}),
+  };
+}
+
+/** The most postcodes taken of one street. */
+const MOST_POSTCODES = 1_000;
 
 /** The most rows taken from one answer, as the shell's own. */
 const MOST_ROWS = 200;
@@ -243,22 +285,15 @@ export function placeRowsFrom(body: unknown): PlaceRows {
     const row = (item ?? {}) as Record<string, unknown>;
     const title = text(row.title, LIMITS.title);
     if (!title) continue;
-    const said = {title, other: text(row.other, LIMITS.title), line: text(row.line, LIMITS.subtitle), near: row.near === true, around: row.around === true, shared: row.shared === true};
+    const foundBy = text(row.foundBy, LIMITS.title);
+    const kind = placeKinds.find(name => name === row.kind);
+    const said = {title, other: text(row.other, LIMITS.title), line: text(row.line, LIMITS.subtitle), near: row.near === true, around: row.around === true, shared: row.shared === true, ...(foundBy && {foundBy}), ...(kind && {kind})};
     const id = wholeId(row.id);
-    const place = row.place as Record<string, unknown> | null | undefined;
-    if (id !== undefined && isStep(row.leadsTo)) read.push({...said, leads: {id, step: row.leadsTo}, place: null});
-    else if (place && typeof place === 'object' && text(place.street, LIMITS.street)) {
-      const country = text(place.country, 8);
-      read.push({...said, leads: null, place: {
-        street: text(place.street, LIMITS.street),
-        locality: text(place.locality, LIMITS.locality),
-        region: text(place.region, LIMITS.region),
-        country: /^[A-Z]{2}$/.test(country) ? country : '',
-        district: text(place.district, LIMITS.postcode),
-        shared: place.shared === true,
-        twice: place.twice === true,
-      }});
-    }
+    const leads = id !== undefined && isStep(row.leadsTo) ? {id, step: row.leadsTo} : null;
+    const place = listedFrom(row.place);
+    if (place) read.push({...said, leads, place});
+    // A number or a postcode is of an address, so a row to them says which.
+    else if (leads && leads.step !== 'number' && leads.step !== 'postcode') read.push({...said, leads, place: null});
   }
   return {rows: read, total: whole(total, read.length, 10_000_000) ?? read.length};
 }

@@ -598,9 +598,11 @@ impl PackList {
             ),
         };
         let found = self.pack.postcodes(of, text, page)?;
-        // The one area asked about is not said again.
-        let one = matches!(under, Picked::Place(Scope::Area(_)))
-            || matches!(under, Picked::Place(Scope::Town(town)) if self.pack.areas(*town, "", Page::first(1))?.total == 1);
+        // The area is said where it helps to tell them apart.
+        let all = self.pack.postcodes(of, "", Page::first(MOST_ROWS))?;
+        let mut areas = all.rows.iter().map(|row| row.home.area_name);
+        let first = areas.next();
+        let one = all.total <= MOST_ROWS && areas.all(|area| Some(area) == first);
         let row = |postcode: Postcode<'_>| Row {
             title: postcode.postcode.clone(),
             line: if one { "" } else { postcode.home.area_name }.to_owned(),

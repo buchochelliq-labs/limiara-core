@@ -347,10 +347,7 @@ async fn a_street_with_numbers_leads_to_them_and_to_their_postcodes() {
     let codes = ask(&device, &format!("step=postcode&under={twelve}"))
         .await
         .1;
-    assert_eq!(
-        lines(&codes),
-        ["1000-001 | Beach | -", "1000-002 | Beach | -"]
-    );
+    assert_eq!(lines(&codes), ["1000-001 |  | -", "1000-002 |  | -"]);
     assert_eq!(codes["rows"][1]["place"], place("12", Some("1000-002")));
     let begins = ask(&device, &format!("step=number&under={mill}&text=12"))
         .await
@@ -377,18 +374,12 @@ async fn a_street_with_numbers_leads_to_them_and_to_their_postcodes() {
 async fn an_area_leads_to_the_postcodes_of_what_has_no_street() {
     let device = device_with_numbers();
     let towns = ask(&device, "step=town&text=oldport").await.1;
-    for (n, line) in [(0, "Beach"), (2, "")] {
+    for n in [0, 2] {
         let under = id(&towns, n);
         let codes = ask(&device, &format!("step=postcode&under={under}"))
             .await
             .1;
-        assert_eq!(
-            lines(&codes),
-            [
-                format!("1000-008 | {line} | -"),
-                format!("1000-009 | {line} | -")
-            ]
-        );
+        assert_eq!(lines(&codes), ["1000-008 |  | -", "1000-009 |  | -"]);
         assert_eq!(
             codes["rows"][0]["place"],
             json!({"street": "", "locality": "Oldport", "region": "Shire", "country": "PT",
