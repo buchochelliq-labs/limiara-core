@@ -169,10 +169,10 @@ fn a_borough_without_a_town_of_its_name_is_one_too() {
     let pack = pack();
     let (name, _, streets) = town(&pack, "trafford");
     assert_eq!(name, "Trafford | Greater Manchester");
-    // A road on the edge stays in its own borough.
+    // A road on the edge stays in its own borough, and keeps its own town.
     assert_eq!(
         streets,
-        ["Border Road (Sale, Sale)", "Station Road (Sale, Sale)"]
+        ["Border Road (Sale, Stockport)", "Station Road (Sale, Sale)"]
     );
     assert_eq!(town(&pack, "sale").0, "Sale | Trafford, Greater Manchester");
     let found = pack.towns("greater manchester", ALL).expect("towns");
@@ -193,7 +193,7 @@ fn the_capital_is_all_of_its_boroughs() {
         streets,
         [
             "Garden Road (Inner Green, London)",
-            "Palace Road (City of Westminster, City of Westminster)"
+            "Palace Road (City of Westminster, London)"
         ]
     );
     assert_eq!(town(&pack, "camden").1, ["Inner Green"]);

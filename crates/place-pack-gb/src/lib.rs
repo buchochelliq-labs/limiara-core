@@ -12,7 +12,9 @@
 //! - **Areas** are the source's places. A suburb belongs to the town that
 //!   most of the roads around it name.
 //! - **Streets** go to the nearest area of their town by distance between
-//!   points, in their own borough where there is one. One that names no town
+//!   points, in their own borough where there is one. Where the town has no
+//!   place in that borough, the street goes to the nearest area there and
+//!   keeps its own town, for its address. One that names no town
 //!   goes to the nearest place of its district and is marked as outside.
 //!   So the edges of an area are not exact, and a town's own list is.
 //!
@@ -52,7 +54,8 @@ pub struct Report {
     pub roads: usize,
     /// Roads that name no town.
     pub roads_outside: usize,
-    /// Roads whose own town has no place in their borough.
+    /// Roads whose own town has no place in their borough. They are in the
+    /// nearest area there, under their own town's name.
     pub roads_elsewhere: usize,
     /// Roads with neither a town nor a place in their district, left out.
     pub roads_dropped: usize,
@@ -311,13 +314,22 @@ fn parents(places: &[Place], roads: &[Road], report: &mut Report) -> Vec<usize> 
     parents
 }
 
+/// The streets of a place, by the town their address is written with, as a
+/// position in the places.
+type Streets = BTreeMap<usize, Vec<DraftStreet>>;
+
 /// The streets of each place.
 fn streets(
     places: &[Place],
     parents: &[usize],
     roads: &[Road],
     report: &mut Report,
-) -> Vec<Vec<DraftStreet>> {
+) -> Vec<Streets> {
+    let named: BTreeMap<&str, usize> = places
+        .iter()
+        .enumerate()
+        .map(|(n, place)| (place.id.as_str(), n))
+        .collect();
     // The capital is not an area of itself: its streets go to its areas.
     let mut by_town: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     let mut by_district: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
@@ -333,7 +345,7 @@ fn streets(
         let own = in_district.entry((county, district, town)).or_default();
         own.push(n);
     }
-    let mut streets = vec![Vec::new(); places.len()];
+    let mut streets = vec![Streets::new(); places.len()];
     for road in roads {
         let (county, district) = (road.county.as_str(), road.district.as_str());
         let town = road.place.as_str();
@@ -355,11 +367,14 @@ fn streets(
                 .filter_map(|n| Some((apart(places.get(*n)?.point, road.point), *n)))
                 .min()
         });
-        let Some(area) = nearest.and_then(|(_, n)| streets.get_mut(n)) else {
+        let Some((n, area)) = nearest.and_then(|(_, n)| Some((n, streets.get_mut(n)?))) else {
             report.roads_dropped += 1;
             continue;
         };
-        area.push(DraftStreet {
+        let parent = parents.get(n).copied().unwrap_or(n);
+        // The town the road names is its address's, wherever the area is.
+        let written = named.get(town).copied().unwrap_or(parent);
+        area.entry(written).or_default().push(DraftStreet {
             name: road.name.clone(),
             other_name: other(&road.name, &road.other_name),
             code: road.code.clone(),
@@ -415,7 +430,7 @@ fn within(place: &Place) -> String {
 fn towns(
     places: &[Place],
     parents: &[usize],
-    streets: Vec<Vec<DraftStreet>>,
+    streets: Vec<Streets>,
     report: &mut Report,
 ) -> (Vec<DraftTown>, Vec<DraftArea>) {
     let mut areas = Vec::new();
@@ -424,30 +439,35 @@ fn towns(
     let mut own: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     let mut boroughs: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
     let mut whole_capital = Vec::new();
-    let mut alone: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut alone: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (n, ((place, parent), streets)) in places.iter().zip(parents).zip(streets).enumerate() {
         if streets.is_empty() {
             report.areas_empty += usize::from(!capital(place));
             continue;
         }
-        let at = areas.len();
-        own.entry(*parent).or_default().push(at);
-        alone.insert(n, at);
-        if place.borough {
-            let key = (place.county.as_str(), place.district.as_str());
-            boroughs.entry(key).or_default().push(at);
+        for (written, streets) in streets {
+            let at = areas.len();
+            own.entry(*parent).or_default().push(at);
+            if written != *parent {
+                own.entry(written).or_default().push(at);
+            }
+            alone.entry(n).or_default().push(at);
+            if place.borough {
+                let key = (place.county.as_str(), place.district.as_str());
+                boroughs.entry(key).or_default().push(at);
+            }
+            if place.county == CAPITAL_REGION {
+                whole_capital.push(at);
+            }
+            areas.push(DraftArea {
+                name: place.name.clone(),
+                other_name: other(&place.name, &place.other_name),
+                code: place.code.clone(),
+                place: places.get(written).unwrap_or(place).name.clone(),
+                streets,
+            });
+            report.areas += 1;
         }
-        if place.county == CAPITAL_REGION {
-            whole_capital.push(at);
-        }
-        areas.push(DraftArea {
-            name: place.name.clone(),
-            other_name: other(&place.name, &place.other_name),
-            code: place.code.clone(),
-            place: places.get(*parent).unwrap_or(place).name.clone(),
-            streets,
-        });
-        report.areas += 1;
     }
 
     let mut towns = Vec::new();
@@ -489,7 +509,7 @@ fn towns(
         } else if taken.contains(&n) {
             continue;
         } else if place.kind.is_none() {
-            alone.get(&n).map(|at| vec![*at]).unwrap_or_default()
+            alone.get(&n).cloned().unwrap_or_default()
         } else {
             own.get(&n).cloned().unwrap_or_default()
         };
