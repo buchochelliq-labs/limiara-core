@@ -267,8 +267,8 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
   };
   const pick = (row: PlaceRow) => {
     if (row.place) { take(listedStreet(row.place), latest.current); return; }
-    // A place around the one typed is under it; any other was found by its own name.
-    if (!crumb) setStartedAt(row.around ? text : '');
+    // A place around the one typed is under it, as the list writes it; any other was found by its own name.
+    if (!crumb) setStartedAt(row.around ? places.rows.find(({title}) => sameText(title, text))?.title ?? text : '');
     step([...trail, {name: row.title, ...row.leads}]);
   };
   /** The maps named a town and no street: goes on from it where the list has it. */

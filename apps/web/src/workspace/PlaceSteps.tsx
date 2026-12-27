@@ -24,7 +24,7 @@ export function Trail({id, start, crumbs, disabled, onBack}: {id: string; start:
       {[start, ...crumbs.map(said)].map((name, at) => <li key={`${at}:${name}`}>
         {at === crumbs.length
           ? <span id={id} tabIndex={-1} aria-current="step">{name}</span>
-          : <Button type="button" variant="quiet" className="address-finder__change" disabled={disabled} onClick={() => onBack(at)}>{name}</Button>}
+          : <Button type="button" variant="quiet" className="address-finder__step" disabled={disabled} onClick={() => onBack(at)}>{name}</Button>}
       </li>)}
     </ol>
   </nav>;

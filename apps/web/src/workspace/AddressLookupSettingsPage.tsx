@@ -94,7 +94,6 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
   const sent = (platform: AddressLookupPlatform) => [
     t('address_lookup.settings.sent', {company: addressLookupProviders[platform]?.company ?? ''}),
     addressLookupCountries[platform] !== 'none' && t('address_lookup.settings.sent_country', {platform: legend(platform)}),
-    t('address_lookup.settings.listed', {company: addressLookupProviders[platform]?.company ?? ''}),
   ].filter(Boolean).join(' ');
 
   const positionsLegend = t('address_lookup.settings.positions', {platform: legend('ios')});
@@ -102,7 +101,9 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
   const savedOn = settings.addressLookup.saved_ios === true && settings.addressLookup.ios !== false;
 
   // The country that goes with what is typed (ADR 0046 §4.3): which ones can, where it comes from without a time zone, and whether this device sends one now.
-  const country = <>{offeredAddressLookupPlatforms.filter(platform => settings.addressLookup[platform] !== false && addressLookupCountries[platform] !== 'none').map(platform => {
+  // Before it, what is not sent where the app has a list of places of its own (§4.5).
+  const country = <>{offeredAddressLookupPlatforms.filter(platform => settings.addressLookup[platform] !== false).map(platform => <p key={platform} className="appearance__note-line">{t('address_lookup.settings.listed', {company: addressLookupProviders[platform]?.company ?? ''})}</p>)}
+  {offeredAddressLookupPlatforms.filter(platform => settings.addressLookup[platform] !== false && addressLookupCountries[platform] !== 'none').map(platform => {
     const taken = addressLookupCountries[platform];
     const countries = typeof taken === 'object' ? taken.map(code => names.of(code) ?? code) : undefined;
     return <Fragment key={platform}>

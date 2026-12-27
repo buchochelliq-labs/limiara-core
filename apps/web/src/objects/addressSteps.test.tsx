@@ -149,18 +149,18 @@ describe('finding an address step by step', () => {
   it('goes back by the places picked, and by Change to the same list', async () => {
     await show();
     await type('oldport');
-    // Elm was found by where it is, so what was typed is before it.
+    // Elm was found by where it is, so the town typed is before it.
     await click('ElmOldport · choose an area');
-    expect(trail()).toEqual(['oldport', 'Elm']);
+    expect(trail()).toEqual(['Oldport', 'Elm']);
     await click('Beach');
     await click('Mill Lane');
-    expect(trail()).toEqual(['oldport', 'Elm', 'Beach']);
+    expect(trail()).toEqual(['Oldport', 'Elm', 'Beach']);
     await click('Change');
     expect(rows()).toEqual(['Mill Lane', 'Far LaneNear Beach']);
     await click('Mill Lane');
     await click('Elm');
     expect(label()).toBe('Area in Elm');
-    await click('oldport');
+    await click('Oldport');
     expect([label(), box().value, document.activeElement]).toEqual(['Find the address', 'oldport', box()]);
     expect(trail()).toEqual([]);
   });

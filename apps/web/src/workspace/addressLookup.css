@@ -25,8 +25,8 @@
 /* The places picked on the way to a street, and the rows that lead on (ADR 0046 §4.5). */
 .address-finder__trail ol { display: flex; flex-wrap: wrap; align-items: center; margin: 0; padding: 0; list-style: none; }
 .address-finder__trail li { display: flex; align-items: center; min-width: 0; max-width: 100%; min-height: 44px; overflow-wrap: anywhere; }
-.address-finder__trail li + li::before { content: "\203A" / ""; margin-inline: var(--space-1); color: var(--text-muted); }
-.address-finder__trail [aria-current] { padding-inline: var(--space-2); font-weight: 600; }
-.address-finder__trail .ui-button { max-width: 100%; white-space: normal; text-align: start; }
+.address-finder__trail li + li::before { content: "\203A" / ""; margin-inline: var(--space-2); color: var(--text-muted); }
+.address-finder__trail [aria-current] { font-weight: 600; }
+.ui-button.address-finder__step { min-width: 44px; max-width: 100%; min-height: 44px; padding-inline: 0; justify-content: flex-start; text-decoration: underline; text-underline-offset: 0.2em; white-space: normal; text-align: start; }
 .address-finder__suggestion[data-leads]::after { content: ""; flex: none; width: 0.5rem; height: 0.5rem; margin-inline-start: auto; border-block-start: 2px solid var(--text-muted); border-inline-end: 2px solid var(--text-muted); transform: rotate(45deg); }
 [dir="rtl"] .address-finder__suggestion[data-leads]::after { transform: rotate(-45deg); }

@@ -93,7 +93,7 @@ describe('Settings → Address lookup', () => {
     expect(container.querySelector('input[type="radio"]')).toBeNull();
     expect(text(container.querySelector(`label[for="${CSS.escape(select.id)}"]`) as Element)).toBe('Suggestions on iPhone');
     const described = container.querySelector(`#${CSS.escape(select.getAttribute('aria-describedby') ?? '')}`);
-    expect(text(described as Element)).toBe('What is typed in the address box goes to Apple, and so does the suggestion a member taps. With a house number go the street and town picked before it. Names, phone numbers, notes and other fields are never sent. With what is typed goes a country, so that addresses there come first: the one of the workspace’s time zone or, while no time zone is chosen, the one picked as Region in the settings of that iPhone. It never comes from where the iPhone is, its own time zone, its network or its SIM. Some countries have a list of towns, areas and streets inside the app. There, what is typed is looked up in the list first, and nothing picked from it is sent by itself: only what the list has no town for goes to Apple, and what a member taps “Search the maps” for, with the town picked. With a house number also goes the first part of the postcode, where the town has two streets of that name.');
+    expect(text(described as Element)).toBe('What is typed in the address box goes to Apple, and so does the suggestion a member taps. With a house number go the street and town picked before it. Names, phone numbers, notes and other fields are never sent. With what is typed goes a country, so that addresses there come first: the one of the workspace’s time zone or, while no time zone is chosen, the one picked as Region in the settings of that iPhone. It never comes from where the iPhone is, its own time zone, its network or its SIM.');
     expect([...select.options].map(option => text(option))).toEqual(['Apple Maps (default)', 'Off']);
     // Nothing chosen yet is the default: on.
     expect(select.value).toBe('platform');
@@ -190,7 +190,10 @@ describe('Settings → Address lookup', () => {
     for (const statement of lists.statements) expect(text(container)).toContain(statement);
     await act(async () => { root.render(page(null)); });
     expect(text(container)).not.toContain('Places in the app');
-    // What is sent, and what is not, is said on any device.
+  });
+
+  it.each([true, false])('says on any device what a list in the app keeps from being sent (managing: %s)', async canManage => {
+    await act(async () => { root.render(<AddressLookupSettingsPage workspaceId={workspaceId} canManage={canManage} client={workspace().client} />); });
     expect(text(container)).toContain('nothing picked from it is sent by itself');
   });
 
