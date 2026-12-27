@@ -137,6 +137,19 @@ async fn sqlite_store_passes_the_record_places_conformance_suite() {
     conformance::record_places::run(store, uuid::Uuid::now_v7()).await;
 }
 
+#[test]
+fn sqlite_store_passes_the_job_customer_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let databases = Arc::new(SqliteTenantDatabases::new(
+            directory.path(),
+            SQLITE_MIGRATIONS,
+        ));
+        let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+        conformance::job_customer::run(store, uuid::Uuid::now_v7()).await;
+    });
+}
+
 #[tokio::test]
 async fn sqlite_store_keeps_the_earliest_pinned_records_under_the_cap() {
     let directory = tempfile::tempdir().expect("temp dir");
@@ -326,6 +339,7 @@ async fn sqlite_0074_keeps_the_quick_actions_a_file_already_holds() {
         close.message,
         Some(platform_objects::ActionMessage {
             to: vec!["phone".into()],
+            names: Vec::new(),
             defaults: [("en".to_owned(), "On the way".to_owned())].into(),
             body: Some("Coming".into()),
         }),
@@ -2231,3 +2245,43 @@ fn sqlite_store_keeps_what_was_deleted_again_from_deleting_for_good() {
         conformance::bin_removal_meanwhile::deleted_again(store, uuid::Uuid::now_v7()).await;
     });
 }
+
+/// Each rule of who a record is for and where it is, in its own workspace.
+macro_rules! who_and_where {
+    ($($rule:ident),* $(,)?) => {
+        mod who_and_where {
+            use super::*;
+            $(
+                #[test]
+                fn $rule() {
+                    conformance::on_large_stack(|| async {
+                        let directory = tempfile::tempdir().expect("temp dir");
+                        let databases = Arc::new(SqliteTenantDatabases::new(
+                            directory.path(),
+                            SQLITE_MIGRATIONS,
+                        ));
+                        let store: Arc<dyn ObjectStore> =
+                            Arc::new(SqliteObjectStore::new(databases));
+                        conformance::who_and_where::$rule(store, uuid::Uuid::now_v7()).await;
+                    });
+                }
+            )*
+        }
+    };
+}
+
+who_and_where!(
+    one_person_everywhere,
+    a_name_goes_with_its_number,
+    how_each_is_greeted,
+    a_private_customer,
+    a_second_address_field,
+    which_address,
+    where_the_way_leads,
+    contacts_suspended,
+    a_third_reference,
+    digits_in_a_text,
+    an_object_taken_out,
+    a_long_text_is_cut,
+    a_day_reads_each_record_once,
+);

@@ -143,7 +143,9 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         answer["map"],
         json!({
             "object": VISIT,
-            "address": ADDRESS,
+            // Its own address, or else its job's (`job_customer`): a key
+            // the page hands back as it is.
+            "address": format!("{ADDRESS}|{PLUGIN}:job>{PLUGIN}:site_address"),
             "starts": field("scheduled_start"),
             "ends": field("scheduled_end"),
             "status": field("status"),
@@ -194,6 +196,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let place = |record: &Record, at| RecordPlace {
         record: record.public_id.clone(),
         name: record.name.clone(),
+        path: AddressPath::own(ADDRESS),
         at,
     };
     assert_eq!(
@@ -290,10 +293,37 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .await
         .expect("a site");
     assert_eq!(sited.public_id, job.public_id);
-    let site = address(&ana, &second, &through, noon(0), 7)
+    let site = address(&ana, &third, &through, noon(0), 7)
         .await
         .expect("the site");
     assert_eq!(site.address["line1"], json!("Rua do Local 1"));
+    // Only while the visit's own is empty, and only as the plugin declares.
+    assert_eq!(address(&ana, &second, &through, noon(0), 7).await, None);
+    // Nor another address field of its own that no map or prompt declares.
+    office
+        .create_field(
+            VISIT,
+            super::field("parking", FieldType::Address),
+            context(),
+        )
+        .await
+        .expect("parking");
+    let parked = body(json!({"custom:parking": {"line1": "Rua do Estacionamento 1"}}));
+    let second = office
+        .update_record(VISIT, &second.public_id, second.version, &parked, context())
+        .await
+        .expect("parked");
+    let parking = AddressPath::own("custom:parking");
+    assert_eq!(address(&ana, &second, &parking, noon(0), 7).await, None);
+    let undeclared = AddressPath {
+        through: Some(field("customer")),
+        field: field("site_address"),
+    };
+    assert_eq!(address(&ana, &third, &undeclared, noon(0), 7).await, None);
+    for odd in ["", ">", "a|b>c", "a>b>c"] {
+        let odd = AddressPath::from_key(odd);
+        assert_eq!(address(&ana, &third, &odd, noon(0), 7).await, None);
+    }
     // Finished: not of the coming days any more, and told apart only on its
     // own day.
     let finished = office
@@ -332,6 +362,10 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         Err(ObjectError::NotFound)
     ));
     assert_eq!(address(&ana, &second, &own, noon(0), 7).await, None);
+    // Nor does the job's stand in for one she may not read.
+    assert_eq!(address(&ana, &third, &through, noon(0), 7).await, None);
+    install(hiding("job", "site_address")).await;
+    assert_eq!(address(&ana, &third, &through, noon(0), 7).await, None);
     // When it is or how far along is not hers to read: it is not a coming
     // one, whatever it holds.
     for name in ["status", "scheduled_start"] {

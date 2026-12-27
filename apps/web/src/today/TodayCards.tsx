@@ -1,6 +1,6 @@
 import {arrivalStartedEvent} from '../device/arrival';
 import React, {useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState} from 'react';
-import {ArrowDown, ArrowsOutCardinal, ArrowUp, CaretDown, CaretUp, ChatText, CheckCircle, Circle, Equals, LockSimple, MapPin, MapTrifold, Minus, PencilSimple, Plus, PushPin, SpinnerGap, SquaresFour, Trash, UsersThree} from '@phosphor-icons/react';
+import {ArrowDown, ArrowsOutCardinal, ArrowUp, CaretDown, CaretUp, ChatText, CheckCircle, Circle, Equals, LockSimple, MapPin, MapTrifold, Minus, PencilSimple, Phone, Plus, PushPin, SpinnerGap, SquaresFour, Trash, UsersThree} from '@phosphor-icons/react';
 import {Button, Modal, Select, Skeleton} from '../components/ui';
 import {quote, useLanguage, useT, type MessageId} from '../i18n';
 import {DirectionsLink} from '../objects/Directions';
@@ -8,6 +8,7 @@ import {addressLines, mapsDirectionsUrl, mapsWebUrl, readAddress} from '../objec
 import type {DeviceMapClient} from '../device/map';
 import {DeviceMapContext} from '../device/mapContext';
 import {ObjectsApiError, type ObjectDescription, type ObjectSummary, type Report, type ValidationIssue} from '../objects/api';
+import {telHref} from '../objects/callTarget';
 import {issueMessage} from '../objects/issues';
 import {messageNotices, PreparedMessageNotice, usePreparedMessage, type PreparedMessages, type PrepareMessage} from '../objects/PreparedMessage';
 import {routeObject} from '../shell/apps';
@@ -1087,7 +1088,8 @@ function periodText(period: {start: string; end: string}, t: ReturnType<typeof u
 /**
  * The `next` card's record (ADR 0041 §8): its name, the fields it shows
  * through its lookup (a long text as a note), its fields and address on
- * one line (its period is on the card's label row); Navigate, the handoff to the member's maps (ADR 0041 §3); the
+ * one line (its period is on the card's label row); Navigate, the handoff to the member's maps (ADR 0041 §3), and
+ * Call, which opens the dialler as the record page's does; the
  * quick actions its object declares and the engine offers the member on it
  * now; and, while the card shows one, its checklist to tick. Actions and
  * ticks run as the member through the engine, which refuses what they may
@@ -1113,6 +1115,10 @@ function NextRecord({record, actions, checklist, journey, map, client, work, onN
   const address = readAddress(record.address);
   const maps = address ? mapsWebUrl(address) : null;
   const directions = address ? mapsDirectionsUrl(address) : null;
+  const call = telHref(record.call?.number);
+  // Whose number it is: said to everyone, and shown when it is nobody the card names.
+  const callee = record.call?.name ?? record.call?.number ?? '';
+  const calleeShown = callee === record.name || record.through?.some(field => field.text === callee) === true;
   const object = record.route ? routeObject(record.route) : undefined;
   const version = record.version;
   // Only what this host can run, on a record whose version the card read.
@@ -1249,8 +1255,11 @@ function NextRecord({record, actions, checklist, journey, map, client, work, onN
       })}
     </div>}
     {journey && map && <JourneyOpener journey={journey} record={record.id} ways={ways} onOpen={() => work.setWay({record: record.id, action: journey.action, message: false})} />}
-    {(directions || maps || offered.length > 0) && <div className={`today-next__actions${offered.length > 0 ? ' today-next__actions--quick' : ''}`}>
-      {directions && <DirectionsLink address={record.address} label={t(offered.length > 0 ? 'today.card.navigate' : 'today.card.directions')} className="ui-button ui-button--primary ui-button--medium today-action today-action--navigate" />}
+    {(directions || maps || call || offered.length > 0) && <div className={`today-next__actions${offered.length > 0 ? ' today-next__actions--quick' : ''}`}>
+      {(directions || call) && <div className="today-next__go">
+        {directions && <DirectionsLink address={record.address} label={t(offered.length > 0 ? 'today.card.navigate' : 'today.card.directions')} className="ui-button ui-button--primary ui-button--medium today-action today-action--navigate" />}
+        {call && <a className="ui-button ui-button--secondary ui-button--medium today-action today-action--call" href={call} aria-label={t.accessibleName('objects.record.call_name', {name: callee})}><span><Phone aria-hidden="true" weight="bold" />{calleeShown ? t('objects.record.call') : t('objects.record.call_name', {name: callee})}</span></a>}
+      </div>}
       {maps && offered.length === 0 && <a className="ui-button ui-button--secondary ui-button--medium today-action" href={maps} target="_blank" rel="noopener noreferrer" aria-describedby={newTabId}><span><MapPin aria-hidden="true" />{t('today.card.open_in_maps')}</span></a>}
       {maps && offered.length === 0 && <span id={newTabId} hidden>{t('today.card.new_tab')}</span>}
       {offered.length > 0 && <div className="today-next__quick">

@@ -23,7 +23,7 @@
 //! - **Only an honest answer** is a position ([`found::judge`]).
 //! - **Kept no longer than needed**: gone after [`KEEP_DAYS`] days, when the
 //!   day of a finished record ends, when the record is deleted, moved, given
-//!   coordinates or no longer the member's to read, when lookup is turned
+//!   coordinates or another address, or no longer the member's to read, when lookup is turned
 //!   off, and with the workspace. A finished record stays on the map of its
 //!   day, but nothing is looked up for it any more.
 //!
@@ -497,7 +497,12 @@ impl PositionService {
             return nothing();
         };
         let _reading = self.0.gate.read().await;
-        let table = locked(&self.0.state).table.clone();
+        // Of the workspace open now: what is read of it is written back only
+        // while it still is.
+        let (table, session) = {
+            let state = locked(&self.0.state);
+            (state.table.clone(), state.session)
+        };
         let Some(table) = table.filter(|table| table.workspace() == engine.caller().tenant_id())
         else {
             return nothing();
@@ -513,17 +518,18 @@ impl PositionService {
                 record: wanted.record.clone(),
                 path: wanted.path.clone(),
             };
-            known.push(match self.place(engine, &table, decision, key).await {
-                Ok(known) => known,
-                Err(error) => {
-                    tracing::debug!(%error, "a position was not read");
-                    unread = true;
-                    Some(Known::Missing(Missing::Waiting))
-                }
-            });
+            known.push(
+                match self.place(engine, &table, session, decision, key).await {
+                    Ok(known) => known,
+                    Err(error) => {
+                        tracing::debug!(%error, "a position was not read");
+                        unread = true;
+                        Some(Known::Missing(Missing::Waiting))
+                    }
+                },
+            );
         }
         if unread {
-            let session = locked(&self.0.state).session;
             self.tell_after(self.timing().retry[0], session);
         }
         self.work(source);
@@ -534,6 +540,7 @@ impl PositionService {
         &self,
         engine: &ObjectService,
         table: &Table,
+        session: u64,
         decision: Option<bool>,
         key: Key,
     ) -> Result<Option<Known>, Box<dyn std::error::Error + Send + Sync>> {
@@ -560,7 +567,7 @@ impl PositionService {
         let digest = digest(table.workspace(), &text);
         if let Some((kept, taken_over)) = table.find(&key, &digest, self.now()).await? {
             if let Some(at) = taken_over {
-                self.take_over(table.clone(), key, digest, kept, at);
+                self.take_over(table.clone(), session, key, digest, (kept, at));
             }
             return Ok(Some(match kept {
                 Kept::Nothing => Known::Missing(Missing::NotFound),
@@ -597,10 +604,17 @@ impl PositionService {
     }
 
     /// Keeps the answer for another record's same address for this one too,
-    /// beside whoever reads it: the write may have to wait.
-    fn take_over(&self, table: Table, key: Key, digest: String, kept: Kept, at: DateTime<Utc>) {
+    /// beside whoever reads it: the write may have to wait. `session` is the
+    /// one it was read in.
+    fn take_over(
+        &self,
+        table: Table,
+        session: u64,
+        key: Key,
+        digest: String,
+        (kept, at): (Kept, DateTime<Utc>),
+    ) {
         let service = self.clone();
-        let session = locked(&self.0.state).session;
         tokio::spawn(async move {
             let write = async {
                 let _reading = service.0.gate.read().await;
@@ -886,6 +900,16 @@ impl PositionService {
         table.rows().await.ok().map(|rows| rows.len())
     }
 
+    /// The keys of the addresses answers are kept under, in order, for tests.
+    #[doc(hidden)]
+    pub async fn kept_under(&self) -> Option<Vec<String>> {
+        let table = locked(&self.0.state).table.clone()?;
+        let rows = table.rows().await.ok()?;
+        let mut paths: Vec<String> = rows.iter().map(|row| row.key.path.key()).collect();
+        paths.sort();
+        Some(paths)
+    }
+
     async fn gone_through(
         &self,
         engine: &ObjectService,
@@ -949,5 +973,42 @@ mod tests {
             assert!(!text.contains("38") && !text.contains("9.14"), "{text}");
         }
         assert_eq!(format!("{:?}", Kept::Nothing), "Nothing");
+    }
+
+    /// A workspace closed between reading a known position and writing it
+    /// for another record gets nothing back.
+    #[tokio::test]
+    async fn what_was_read_before_a_close_is_not_written_after_it() {
+        let directory = tempfile::tempdir().expect("directory");
+        let files = SqliteTenantDatabases::new(directory.path(), &store::file_migrations());
+        let files = Arc::new(files);
+        let workspace = Uuid::now_v7();
+        let service = PositionService::default();
+        let table = Table::new(workspace, files.clone());
+        let write = |session, record: &str| {
+            let key = Key {
+                object: "example.work:visit".into(),
+                record: record.into(),
+                path: AddressPath::own("example.work:address"),
+            };
+            let known = (Kept::Nothing, Utc::now());
+            service.take_over(table.clone(), session, key, "d".into(), known);
+        };
+        let before = locked(&service.0.state).session;
+        service.forget().await;
+        write(before, "read before");
+        // Writes go one after another, so once this one is there the other
+        // has had its turn.
+        write(locked(&service.0.state).session, "read since");
+        let mut rows = Vec::new();
+        for _ in 0..500 {
+            rows = table.rows().await.expect("read");
+            if rows.iter().any(|row| row.key.record == "read since") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let records: Vec<&str> = rows.iter().map(|row| row.key.record.as_str()).collect();
+        assert_eq!(records, ["read since"]);
     }
 }

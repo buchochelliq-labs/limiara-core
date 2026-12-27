@@ -351,8 +351,9 @@ Directions open in the member's own maps app
 served to its own web view only; only the iPhone app has it, and it has not
 yet been checked on an iPhone.
 
-- `GET /api/device/navigation` answers `{"available", "apps"}`: which of
-  `apple`, `google` and `waze` the phone has. The Android and desktop
+- `GET /api/device/navigation` answers `{"available", "apps"}`: the
+  `{"id", "name"}` of those of `apple`, `google` and `waze` the phone has,
+  named by the shell. The Android and desktop
   shells answer `available` false, without `apps`.
 - `POST /api/device/navigation` with `{"app", "to"}` opens directions by car
   in that app and answers `{"opened": bool}`, false for an app the phone
@@ -522,14 +523,16 @@ position.
 
 - `GET /api/device/map` answers `available`: this device draws maps and a
   workspace is open; and `ways_allowed`: the member said yes, in this
-  workspace, to the phone sending where it is for a route they ask for.
+  workspace, to the phone sending where it is for a route they ask for; and
+  `company`, who the device's maps send that to, or `null` without maps.
 - `PUT /api/device/map/ways` with `{"allowed": bool}` keeps that yes, or
   takes it back, with the stored session or the local workspace's entry.
   `204`, or `500 device.map_not_saved`; a no counts at once either way, ends a
   route under way, and, when it was not kept, may be a yes again once the
   app is opened anew.
 - `POST /api/device/map` takes `page` (a word the page makes up for its
-  session), `object`, `address` (the address field) and `pins`, up to 50 of
+  session), `object`, `address` (an address field, or the key the card's
+  `map.address` gave, handed back as it is) and `pins`, up to 50 of
   `{"record", "look", "detail"}` in the order they are numbered: `look` is
   `next`, `finished`, `stopped` or `other`, and `detail` up to 120
   characters VoiceOver says after the record's name. It may take

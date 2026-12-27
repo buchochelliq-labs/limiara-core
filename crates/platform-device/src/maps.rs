@@ -38,7 +38,7 @@
 //! on the map, that a pin was tapped, and that the picture is missing.
 
 use crate::positions::{Known, Missing, PositionService, Wanted};
-use platform_objects::record_places::{AddressPath, RecordPlace};
+use platform_objects::record_places::RecordPlace;
 use platform_objects::{ObjectError, ObjectService};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -859,7 +859,7 @@ impl MapService {
             .map(|place| Wanted {
                 object: request.object.clone(),
                 record: place.record.clone(),
-                path: AddressPath::own(&request.address),
+                path: place.path.clone(),
             })
             .collect();
         if wanted.is_empty() {
@@ -1369,6 +1369,7 @@ impl MapHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use platform_objects::record_places::AddressPath;
 
     fn asked(record: &str, detail: &str) -> AskedPin {
         AskedPin {
@@ -1393,6 +1394,7 @@ mod tests {
         RecordPlace {
             record: record.to_owned(),
             name: name.to_owned(),
+            path: AddressPath::own("example.work:place"),
             at,
         }
     }

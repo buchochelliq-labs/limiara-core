@@ -219,7 +219,8 @@ pub struct QuickActionDecl {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct JourneyDecl {
-    /// Short name of the object's address field the member travels to.
+    /// Short name of the object's address field the member travels to. While
+    /// it is empty, the card's `address_fallback` stands in for it.
     pub address: String,
     /// The object's quick action that takes the journey back, offered beside
     /// the way while the member may run it.

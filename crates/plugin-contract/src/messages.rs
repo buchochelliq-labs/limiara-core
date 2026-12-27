@@ -8,13 +8,16 @@
 //! - `{{workspace.name}}`;
 //! - `{{record.<field>}}`: a field of the action's record, and
 //!   `{{record.<reference>.<field>}}`: a field of the record one of its
-//!   lookups points at. `name` is the record name.
+//!   references leads to, through at most two of them. A reference is a
+//!   lookup, or a related-to field, followed to the objects its allowlist
+//!   names. `name` is the record name.
 //!
 //! A field is named by its API name, or by its short name when it has the
 //! namespace of the object it is on, as a plugin's own fields do.
 //!
 //! A merge field may end in `|first_word`, which keeps the value's first
-//! word: `{{record.job.client_name|first_word}}`.
+//! word: `{{record.job.client_name|first_word}}`. Of whoever the message is
+//! to, it says how they are called ([`RecipientNameDecl`]).
 //!
 //! A part in double square brackets is *optional*: it is left out when a
 //! merge field in it has nothing to show, so a text reads well without it:
@@ -49,12 +52,32 @@ pub const MESSAGE_FALLBACK_LOCALE: &str = "en";
 #[serde(deny_unknown_fields)]
 pub struct ActionMessageDecl {
     /// Phone fields tried in order, the preferred first (a mobile before a
-    /// landline): `<field>` on the action's record, or
-    /// `<reference>.<field>` on the record one of its lookups points at.
+    /// landline): `<field>` on the action's record, or a path through at
+    /// most two references, as merge fields have.
     pub to: Vec<String>,
+    /// Whose each number of `to` is, in the same order, or none at all. A
+    /// merge field of the record that names any of these names says the one
+    /// that goes with the number the message is sent to, whatever it asks
+    /// for: a message never greets one person at another's number.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<RecipientNameDecl>,
     /// The starting text by language (`en`, `pt-PT`), which each workspace
     /// may replace with its own. `en` is always given.
     pub template: BTreeMap<String, String>,
+}
+
+/// Who has one of a message's numbers, as paths from the action's record.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RecipientNameDecl {
+    /// Their whole name: a merge field's path after `record.`.
+    pub name: String,
+    /// The field that holds a person's first name, which `|first_word`
+    /// shows. Without `first`, when it is empty or hidden, or on a record of
+    /// an object without that field, as an organisation's is, they are
+    /// called by their whole name: right for a person and a business alike.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<String>,
 }
 
 /// One piece of a template.
@@ -252,8 +275,8 @@ pub fn valid_message_locale(locale: &str) -> bool {
         })
 }
 
-/// Whether `path` is one or two segments, each a short field name or an
-/// API name: a field of the record, or of the record a lookup points at.
+/// Whether `path` is dotted segments, each a short field name or an API
+/// name: a field of the record, or of one its references lead to.
 pub fn valid_message_field_path(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= 400
@@ -269,6 +292,17 @@ pub fn validate_action_message(message: &ActionMessageDecl) -> Result<(), &'stat
     }
     if !message.to.iter().all(|path| valid_message_field_path(path)) {
         return Err("a message is sent to a phone field: <field> or <reference>.<field>");
+    }
+    if !message.names.is_empty() && message.names.len() != message.to.len() {
+        return Err("a message names whose each of its numbers is, in their order, or none");
+    }
+    if !message
+        .names
+        .iter()
+        .flat_map(|named| std::iter::once(&named.name).chain(&named.first))
+        .all(|path| valid_message_field_path(path))
+    {
+        return Err("a recipient's name is a text field: <field> or <reference>.<field>");
     }
     if message.template.len() > MAX_MESSAGE_LOCALES
         || !message.template.contains_key(MESSAGE_FALLBACK_LOCALE)
@@ -358,6 +392,7 @@ mod tests {
     fn a_declared_message_is_checked() {
         let message = |to: &[&str], templates: &[(&str, &str)]| ActionMessageDecl {
             to: to.iter().map(|path| (*path).to_owned()).collect(),
+            names: Vec::new(),
             template: templates
                 .iter()
                 .map(|(locale, text)| ((*locale).to_owned(), (*text).to_owned()))
@@ -375,6 +410,26 @@ mod tests {
             validate_action_message(&message(&["phone"], &[("en", "x"), ("PT", "x")])).is_err()
         );
         assert!(validate_action_message(&message(&["phone"], &[("en", "{{x")])).is_err());
+        let named = |names: &[(&str, Option<&str>)]| {
+            validate_action_message(&ActionMessageDecl {
+                names: names
+                    .iter()
+                    .map(|(name, first)| RecipientNameDecl {
+                        name: (*name).to_owned(),
+                        first: first.map(str::to_owned),
+                    })
+                    .collect(),
+                ..message(&["job.customer.phone", "job.phone"], &[("en", "x")])
+            })
+            .is_ok()
+        };
+        let customer = ("job.customer.name", Some("job.customer.first_name"));
+        assert!(named(&[customer, ("job.client", None)]));
+        // One for each number, and each a path.
+        assert!(!named(&[customer]));
+        assert!(!named(&[customer, customer, customer]));
+        assert!(!named(&[customer, ("Job", None)]));
+        assert!(!named(&[customer, ("job.client", Some("a b"))]));
     }
 
     #[test]

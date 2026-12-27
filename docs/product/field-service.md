@@ -73,7 +73,7 @@ answered as them; the Next visit card always comes first:
 
 | Card | Shows |
 | --- | --- |
-| Next visit | Your first visit today that is not done or cancelled, with its time, status and address, **Navigate**, and the visit's quick actions you may use now; once started, its checklist and **Done**. |
+| Next visit | Your first visit today that is not done or cancelled, with its time, client and address, **Navigate**, **Call**, and the visit's quick actions you may use now; once started, its checklist and **Done**. |
 | Done today | How many of your visits today are Done, with yesterday's number under it. |
 | Today's visits | Up to ten of your visits today, in order. In the iPhone app, **Map** shows them [on a map](#todays-visits-on-a-map). |
 | Requests to assess | How many requests are New or Assessing. |
@@ -89,8 +89,19 @@ Each card loads on its own. A card you may not use is simply not there; a
 card that fails to load says so, with **Try again**; a card with nothing
 to show says that too. On the Next visit card, **Navigate** opens
 directions to the visit in Apple Maps in a new tab on the web, and in the maps
-app you chose in the iPhone app; on a phone
+app you chose in the iPhone app; **Call** opens the phone's dialler with the
+client's number; on a phone
 the cards stack in one column with full-width buttons.
+
+The client and the number are the job's Customer's, as they are in Contacts
+now, or else the Client name and Client phone typed on the job. When the
+Customer has no number and the typed contact has one, Call says that contact's
+name. Call at the top of a visit's, a job's or a request's page dials the same
+person. A visit with
+no address of its own is at its job's site address, on this card, in Today's
+visits and on the map; type an address on the visit when it is somewhere
+else. What you may not read is not shown, and with no number you may read
+there is no Call.
 
 Under Navigate, the Next visit card offers the visit's quick actions you
 may use now, at most three, as you: **On my way** and **Start** on a
@@ -167,7 +178,7 @@ Everyone who may read jobs sees them all.
 | Title | What the work is. Required. |
 | Status | The job's path: Unscheduled (the default), Scheduled, In progress, then Done or Cancelled. |
 | Customer | Who the work is for: one of Contacts' people or organisations, once they are in service, as on a request. |
-| Client name, Client phone | Who the work is for, typed. |
+| Client name, Client phone | Who the work is for, typed. On my way greets them by the whole name as typed. |
 | Site address | Where the work is done. |
 | Description | The work, as long text. |
 | Instructions | What the technician needs to know on a visit. |
@@ -222,7 +233,9 @@ permissions, with the change in the visit's history as the action's:
 **On my way's text.** In the iPhone app, once the status is saved, On my
 way opens Messages with a text to the client's phone number, ready for you
 to read, change and send: "Hi Maria, this is Ada from Northstar. I am on
-my way." Limiara sends nothing and records nothing as sent. The text uses
+my way." It greets a person by first name, and an organisation or a client
+typed on the job by the whole name; with no name, it says just "Hi".
+Limiara sends nothing and records nothing as sent. The text uses
 only what you can see, and a detail that is missing is left out with the
 words around it, so it still reads well. With no phone number you can
 see, the status is still saved and the card says no message could be
@@ -358,7 +371,8 @@ says how to turn it on. How it behaves:
   again only when the member has left and come back after the start.
 - On the lock screen it names no client and no address, and Start needs the phone
   unlocked. If two visits are due at one place, the app asks which one.
-- It needs coordinates on the visit's address or its job's site address. Address
+- It asks at the address the Next visit card shows, which needs coordinates: the
+  visit's own or, only when that is empty, its job's site address. Address
   lookup does not fill them in yet.
 - The circles are removed when the member turns it off, signs out or closes the
   workspace, and when a visit is done, cancelled or no longer theirs.
@@ -413,8 +427,10 @@ How it behaves:
 
 - Pins are numbered in the order of the day. The next visit is solid; the others
   are outlined; Done ones are grey with a tick and Cancelled ones grey with a dash.
-- A visit whose address has no map position is only in the list. Limiara does not
-  guess where it is, and address lookup does not fill the position in yet.
+- A visit without an address of its own is shown at its job's site address.
+- A visit whose address has no map position is only in the list, unless **Map
+  positions** is on: then the iPhone looks the address up, its job's too when the
+  visit is there. Limiara does not guess where it is.
 - **Show where I am** draws the member on the phone's own map. Limiara never
   receives, stores or sends that position, and the map does not move to it.
   **Hide where I am** takes it off again.
@@ -429,8 +445,9 @@ take them from a plugin:
 - converting a request into a job in one step;
 - counts of a job's visits and its next visit's start, and setting a job to
   Scheduled when its first visit is made;
-- a visit's address filled from its job's site address, and the client's name and
-  phone from the job's customer;
+- the job's site address on the visit's own page, when the visit has none
+  (Today and the map show it), and the picked customer in the Unscheduled
+  jobs report;
 - checklist items that follow their visit's sharing;
 - in the Jobs app, a map of more than today's visits;
 - areas and the Office and Technician role templates;

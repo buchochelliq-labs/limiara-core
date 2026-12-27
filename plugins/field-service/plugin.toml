@@ -427,9 +427,19 @@ journey = { address = "address", undo = "not_going" }
 # change and send; the platform sends nothing (ADR 0041 §9). It is written
 # as the member: a field they cannot read is left out, and so is each part
 # in [[ ]] whose merge field has nothing to say. Each workspace may replace
-# the text with its own.
+# the text with its own. A job's customer, picked from Contacts, comes
+# before a client typed on it, so a number corrected in Contacts is the one
+# used; Contacts names both a person's and an organisation's `telephone`.
 [objects.quick_actions.message]
-to = ["job.client_phone"]
+to = ["job.customer.telephone", "job.client_phone"]
+# Whose each number is: the greeting never names one person at another's
+# number. A person is greeted by first name; an organisation, which has no
+# such field, by its whole name. A client typed on the job may be either, so
+# they are greeted by the whole name as typed.
+names = [
+  { name = "job.customer.name", first = "job.customer.first_name" },
+  { name = "job.client_name" },
+]
 
 [objects.quick_actions.message.template]
 en = "Hi[[ {{record.job.client_name|first_word}}]][[, this is {{member.first_name}}]][[ from {{workspace.name}}]]. I am on my way."
@@ -580,6 +590,30 @@ description = "Jobs with no visit scheduled yet, oldest first"
 query = "SELECT name, platform.fieldservice:client_name, created_at FROM platform.fieldservice:job WHERE platform.fieldservice:status = 'unscheduled' ORDER BY created_at"
 chart = "table"
 
+# Who Call dials, on the pages of these records and on the Next visit card:
+# the picked customer, then a client typed on the record, each by their own
+# name. For a visit, the number On my way's message goes to (ADR 0041 §8).
+[[record_calls]]
+object = "visit"
+numbers = [
+  { phone = "job.customer.telephone", name = "job.customer.name" },
+  { phone = "job.client_phone", name = "job.client_name" },
+]
+
+[[record_calls]]
+object = "job"
+numbers = [
+  { phone = "customer.telephone", name = "customer.name" },
+  { phone = "client_phone", name = "client_name" },
+]
+
+[[record_calls]]
+object = "request"
+numbers = [
+  { phone = "customer.telephone", name = "customer.name" },
+  { phone = "client_phone", name = "client_name" },
+]
+
 # Today cards (ADR 0041 §5, §7) for the Jobs app's home. Each is answered as
 # the member who looks at it: `$me` is that member, visits stay private to
 # their owner, and a card reading something the member cannot read is not
@@ -595,9 +629,12 @@ presentation = "next"
 query = "SELECT name, platform.fieldservice:scheduled_start, platform.fieldservice:scheduled_end, platform.fieldservice:status FROM platform.fieldservice:visit WHERE owner = $me AND platform.fieldservice:scheduled_start = TODAY AND platform.fieldservice:status NOT IN ('done', 'cancelled') ORDER BY platform.fieldservice:scheduled_start"
 fields = ["platform.fieldservice:scheduled_start", "platform.fieldservice:scheduled_end"]
 target = { object = "visit", view = "calendar" }
-# The client and the job's instructions, read through the visit's job as
-# the member (ADR 0041 §8).
-through = { lookup = "job", fields = ["client_name", "instructions"] }
+# The client, the picked customer's name before one typed on the job, and
+# the job's instructions, read through the visit's job as the member (ADR
+# 0041 §8).
+through = { lookup = "job", fields = ["client_name", "instructions"], prefer = { client_name = ["customer.name"] } }
+# A visit with no address of its own is at its job's.
+address_fallback = "job.site_address"
 # The card's quick actions (On my way, Start, Done), each shown while it is
 # offered from the statuses before it; once the visit is in progress, the
 # card shows its checklist to tick.
@@ -623,7 +660,8 @@ target = { object = "visit", view = "calendar" }
 # The same visits on a map (ADR 0041 §10), on a device that has one: where
 # each is, when, how far along, and its client, read as the member.
 map = { address = "address", starts = "scheduled_start", ends = "scheduled_end", status = "status" }
-through = { lookup = "job", fields = ["client_name"] }
+through = { lookup = "job", fields = ["client_name"], prefer = { client_name = ["customer.name"] } }
+address_fallback = "job.site_address"
 
 [[dashboard_cards]]
 name = "requests_to_assess"
@@ -639,6 +677,7 @@ description = "Jobs with no visit scheduled yet, oldest first"
 presentation = "list"
 query = "SELECT name, platform.fieldservice:client_name, created_at FROM platform.fieldservice:job WHERE platform.fieldservice:status = 'unscheduled' ORDER BY created_at"
 fields = ["platform.fieldservice:client_name", "created_at"]
+prefer = { "platform.fieldservice:client_name" = ["customer.name"] }
 target = { report = "unscheduled_jobs" }
 
 # The Jobs app (ADR 0041 §6): Today is its home; then requests, jobs,

@@ -1224,8 +1224,17 @@ async fn my_day(
         (journey.object.as_str(), journey.action.as_str()),
         (VISIT, "on_my_way")
     );
-    assert_eq!(journey.address, field("address"));
-    assert_eq!(journey.to, None, "the visit has no address yet");
+    assert_eq!(
+        journey.address,
+        format!(
+            "{}|{}>{}",
+            field("address"),
+            field("job"),
+            field("site_address")
+        ),
+        "the visit's own, else its job's"
+    );
+    assert_eq!(journey.to, None, "neither has an address yet");
     assert!(journey.message, "the message may be sent again");
     let undo = journey.undo.expect("Ana may take it back");
     assert_eq!(undo.name, "not_going");
