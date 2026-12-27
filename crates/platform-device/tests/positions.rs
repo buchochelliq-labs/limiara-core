@@ -1695,9 +1695,13 @@ async fn a_jobs_address_changed_meanwhile_is_neither_sent_nor_kept() {
         .show(asking_jobs(&[id(&first), id(&second)]))
         .await
         .expect("shown");
-    while maps.count() == 0 {
-        tokio::time::sleep(Duration::from_millis(5)).await;
+    for _ in 0..200 {
+        if maps.count() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    assert_eq!(maps.count(), 1);
     // The first is being asked about, and the second waits its turn.
     leave(&shown).await;
     move_job(&controller, workspace, &first_job, Value::Null).await;
