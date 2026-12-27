@@ -382,6 +382,30 @@ class SystemPlugin: Plugin {
         #endif
     }
 
+    /// Creates `path` if needed and gives it the class whose files the app
+    /// can create while the phone is locked, once it was unlocked since it
+    /// started. A directory made inside a protected one would otherwise take
+    /// complete protection, under which no file can be created then. Only
+    /// for files that hold nothing: what is already inside keeps its class.
+    @objc public func writableWhileLocked(_ invoke: Invoke) throws {
+        let args = try invoke.parseArgs(PathArgs.self)
+        let manager = FileManager.default
+        do {
+            if !manager.fileExists(atPath: args.path) {
+                try manager.createDirectory(
+                    atPath: args.path, withIntermediateDirectories: false)
+            }
+            try manager.setAttributes(
+                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                ofItemAtPath: args.path)
+        } catch {
+            Self.log("writable_failed", error)
+            invoke.reject("set_failed")
+            return
+        }
+        invoke.resolve()
+    }
+
     /// The system's error for a failed step, for the device's log: its
     /// domain and code, which carry no path.
     private static func log(_ step: String, _ error: Error) {

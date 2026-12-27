@@ -313,7 +313,10 @@ pub(crate) fn local_problem(error: &LocalError) -> Response<Vec<u8>> {
         LocalError::InvalidName | LocalError::InvalidOwnerName => StatusCode::BAD_REQUEST,
         LocalError::NotFound => StatusCode::NOT_FOUND,
         LocalError::Storage(_) => StatusCode::SERVICE_UNAVAILABLE,
-        LocalError::NotOpen | LocalError::AlreadyHere => StatusCode::CONFLICT,
+        LocalError::NotOpen
+        | LocalError::AlreadyHere
+        | LocalError::Found
+        | LocalError::FilesUnreadable => StatusCode::CONFLICT,
         LocalError::RecoveryKeyInvalid => StatusCode::BAD_REQUEST,
         LocalError::RecoveryKeyNeeded | LocalError::NotABackup | LocalError::BackupTooNew => {
             StatusCode::UNPROCESSABLE_ENTITY
