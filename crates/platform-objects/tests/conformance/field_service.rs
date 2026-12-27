@@ -1234,7 +1234,11 @@ async fn my_day(
         ),
         "the visit's own, else its job's"
     );
-    assert_eq!(journey.to, None, "neither has an address yet");
+    assert_eq!(
+        journey.to.expect("its job's")["line1"],
+        json!("Rua Augusta 100"),
+        "the visit has no address of its own yet"
+    );
     assert!(journey.message, "the message may be sent again");
     let undo = journey.undo.expect("Ana may take it back");
     assert_eq!(undo.name, "not_going");
@@ -1254,7 +1258,7 @@ async fn my_day(
         run_action(ana, &back, "not_going", json!({})).await,
         Err(ObjectError::Conflict("quick_actions.not_offered"))
     ));
-    let place = json!({"line1": "Rua Augusta 100", "locality": "Lisboa", "country": "PT"});
+    let place = json!({"line1": "Rua da Prata 8", "locality": "Lisboa", "country": "PT"});
     let placed = ana
         .update_record(
             VISIT,
@@ -1272,7 +1276,7 @@ async fn my_day(
         .await
         .and_then(|journey| journey.to)
         .expect("where to");
-    assert_eq!(to["line1"], json!("Rua Augusta 100"));
+    assert_eq!(to["line1"], json!("Rua da Prata 8"));
     // A member who may not read the address is told of no journey, and one
     // who may not set the status is not offered to take it back.
     for (guard, shown) in [("read", false), ("write", true)] {
