@@ -4,7 +4,9 @@
 use super::built::{build, entries, Entry, SOURCE};
 use super::*;
 use crate::address::{Country, Decision, Limits, LookupSwitch, Lookups, LOOKUP_PATH};
-use place_pack::{write, Draft, DraftArea, DraftStreet, DraftTown, Info, Kind};
+use place_pack::{
+    write, AreaKind, Draft, DraftArea, DraftDoor, DraftPostcode, DraftStreet, DraftTown, Info, Kind,
+};
 use std::io::Write as _;
 
 const SHARED: &str = "Church Road";
@@ -75,6 +77,79 @@ fn file(version: &str) -> Vec<u8> {
         ..Draft::default()
     })
     .expect("written")
+}
+
+/// A street with its numbers under each of its postcodes.
+fn numbered(name: &str, postcodes: &[(u32, &[u32])]) -> DraftStreet {
+    let door = |number: &u32| DraftDoor {
+        number: *number,
+        suffix: String::new(),
+    };
+    let code = |(code, doors): &(u32, &[u32])| DraftPostcode {
+        code: *code,
+        doors: doors.iter().map(door).collect(),
+    };
+    DraftStreet {
+        postcodes: postcodes.iter().map(code).collect(),
+        ..street(name, "1000")
+    }
+}
+
+/// A country whose list has numbers and postcodes, and parishes for areas.
+fn file_with_numbers() -> Vec<u8> {
+    let mut beach = area(
+        "Beach",
+        "Oldport",
+        vec![
+            numbered(
+                "Mill Lane",
+                &[(1_000_001, &[2, 12, 120]), (1_000_002, &[12])],
+            ),
+            numbered("Far Lane", &[(1_000_003, &[7])]),
+            numbered(SHARED, &[(1_000_004, &[1])]),
+        ],
+    );
+    beach.known_as = vec!["Old Sands".into()];
+    beach.postcodes = vec![1_000_009, 1_000_008];
+    let north = area(
+        "North End",
+        "Oldport",
+        vec![numbered(SHARED, &[(1_000_005, &[1, 3])])],
+    );
+    let far = area("Far", "Oldport", vec![street("Quay", "2000")]);
+    let suburb = DraftTown {
+        kind: Kind::Suburb,
+        ..town("Beach", "Oldport", "1000", vec![0])
+    };
+    let district = |within: &str, areas| DraftTown {
+        kind: Kind::District,
+        ..town("Oldport", within, "", areas)
+    };
+    write(&Draft {
+        info: Info {
+            country: "PT".into(),
+            version: "1".into(),
+            credit: "Example Survey".into(),
+            notice: "Contains example data.".into(),
+            licence: "Example Licence".into(),
+            left_out: String::new(),
+        },
+        areas: vec![beach, north, far],
+        towns: vec![
+            district("Shire", vec![0, 1]),
+            district("Isle", vec![2]),
+            suburb,
+        ],
+        postcodes: "0000-000".into(),
+        areas_are: AreaKind::Parish,
+        ..Draft::default()
+    })
+    .expect("written")
+}
+
+fn device_with_numbers() -> Arc<Lookups> {
+    let bytes = file_with_numbers();
+    device(Some("PT"), built_in(&bytes, &Pack::digest(&bytes)))
 }
 
 fn built_in(bytes: &[u8], sha256: &str) -> Lists {
@@ -201,6 +276,163 @@ async fn a_town_its_areas_and_their_streets() {
             "Church Road | North End, Oldport | -"
         ]
     );
+}
+
+/// A list with numbers goes on after the street: to its numbers, and to the
+/// postcodes where a number has several.
+#[tokio::test]
+async fn a_street_with_numbers_leads_to_them_and_to_their_postcodes() {
+    let device = device_with_numbers();
+    let state = ask(&device, "").await.1;
+    assert_eq!(
+        state["lists"]["steps"],
+        json!(["town", "area", "street", "number", "postcode"])
+    );
+    assert_eq!(state["lists"]["areas"], "parish");
+    let towns = ask(&device, "step=town&text=oldport").await.1;
+    assert_eq!(
+        lines(&towns),
+        [
+            "Oldport | Shire | area",
+            "Oldport | Isle | street",
+            "Beach | Oldport | street"
+        ]
+    );
+    let kinds = |n: usize| towns["rows"][n]["kind"].clone();
+    assert_eq!(
+        (kinds(0), kinds(2)),
+        (json!("municipality"), json!("parish"))
+    );
+    let sands = ask(&device, "step=town&text=old%20sands").await.1;
+    assert_eq!(sands["rows"][0]["title"], "Beach");
+    assert_eq!(sands["rows"][0]["foundBy"], "Old Sands");
+    assert_eq!(towns["rows"][0].get("foundBy"), None);
+
+    let beach = id(&towns, 2);
+    let streets = ask(&device, &format!("step=street&under={beach}")).await.1;
+    assert_eq!(
+        lines(&streets),
+        [
+            "Church Road | Beach, Oldport | number",
+            "Far Lane | Beach, Oldport | number",
+            "Mill Lane | Beach, Oldport | number"
+        ]
+    );
+    assert_eq!(
+        streets["rows"][2]["place"],
+        json!({"street": "Mill Lane", "locality": "Oldport", "region": "Shire", "country": "PT",
+            "district": "1000", "shared": false, "twice": false, "area": "Beach",
+            "postcodes": ["1000-001", "1000-002"]})
+    );
+    let mill = id(&streets, 2);
+    let numbers = ask(&device, &format!("step=number&under={mill}")).await.1;
+    assert_eq!(numbers["total"], 3);
+    assert_eq!(
+        lines(&numbers),
+        ["2 |  | -", "12 |  | postcode", "120 |  | -"]
+    );
+    let place = |number: &str, postcode: Option<&str>| {
+        let mut place = json!({"street": "Mill Lane", "locality": "Oldport", "region": "Shire",
+            "country": "PT", "district": "", "shared": false, "twice": false, "area": "Beach",
+            "number": number});
+        if let Some(postcode) = postcode {
+            place["postcode"] = json!(postcode);
+        }
+        place
+    };
+    assert_eq!(numbers["rows"][0]["place"], place("2", Some("1000-001")));
+    // One with several says none, and leads to them.
+    assert_eq!(numbers["rows"][1]["place"], place("12", None));
+    let twelve = id(&numbers, 1);
+    let codes = ask(&device, &format!("step=postcode&under={twelve}"))
+        .await
+        .1;
+    assert_eq!(
+        lines(&codes),
+        ["1000-001 | Beach | -", "1000-002 | Beach | -"]
+    );
+    assert_eq!(codes["rows"][1]["place"], place("12", Some("1000-002")));
+    let begins = ask(&device, &format!("step=number&under={mill}&text=12"))
+        .await
+        .1;
+    assert_eq!(begins["total"], 2);
+    // All of a street, for a number it does not have.
+    let codes = ask(&device, &format!("step=postcode&under={mill}")).await.1;
+    assert_eq!(codes["total"], 2);
+    assert_eq!(codes["rows"][0]["place"].get("number"), None);
+    // The street goes on in another area, which its postcodes say.
+    let church = id(&streets, 0);
+    assert_eq!(streets["rows"][0]["place"]["twice"], true);
+    let codes = ask(&device, &format!("step=postcode&under={church}"))
+        .await
+        .1;
+    assert_eq!(
+        lines(&codes),
+        ["1000-004 | Beach | -", "1000-005 | North End | -"]
+    );
+}
+
+/// An address without a street has one of the postcodes of its area.
+#[tokio::test]
+async fn an_area_leads_to_the_postcodes_of_what_has_no_street() {
+    let device = device_with_numbers();
+    let towns = ask(&device, "step=town&text=oldport").await.1;
+    for (n, line) in [(0, "Beach"), (2, "")] {
+        let under = id(&towns, n);
+        let codes = ask(&device, &format!("step=postcode&under={under}"))
+            .await
+            .1;
+        assert_eq!(
+            lines(&codes),
+            [
+                format!("1000-008 | {line} | -"),
+                format!("1000-009 | {line} | -")
+            ]
+        );
+        assert_eq!(
+            codes["rows"][0]["place"],
+            json!({"street": "", "locality": "Oldport", "region": "Shire", "country": "PT",
+                "district": "", "shared": false, "twice": false, "area": "Beach",
+                "postcode": "1000-008"})
+        );
+    }
+    let isle = id(&towns, 1);
+    let (status, none) = ask(&device, &format!("step=postcode&under={isle}")).await;
+    assert_eq!((status, &none["total"]), (StatusCode::OK, &json!(0)));
+}
+
+#[tokio::test]
+async fn a_step_is_only_asked_under_a_row_that_leads_to_it() {
+    let device = device_with_numbers();
+    let towns = ask(&device, "step=town&text=oldport").await.1;
+    let town = id(&towns, 0);
+    let version = town.split('-').next().expect("version").to_owned();
+    for query in [
+        "step=number".to_owned(),
+        "step=postcode".into(),
+        format!("step=number&under={town}"),
+        format!("step=street&under={version}-s0"),
+        format!("step=area&under={version}-s0"),
+        format!("step=number&under={version}-s99"),
+        format!("step=number&under={version}-d0.1"),
+        format!("step=postcode&under={version}-d0"),
+        format!("step=postcode&under={version}-d99.1"),
+        format!("step=postcode&under={version}-dx.1"),
+    ] {
+        let (status, body) = ask(&device, &query).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+        assert_eq!(body["code"], "address_lookup.list_invalid");
+    }
+    // A list without numbers has neither step.
+    let without = self::device(Some("PT"), lists("1"));
+    let town = id(&ask(&without, "step=town&text=long").await.1, 0);
+    let streets = ask(&without, &format!("step=street&under={town}")).await.1;
+    assert_eq!(streets["rows"][0]["id"], Value::Null);
+    let version = town.split('-').next().expect("version").to_owned();
+    for step in ["number", "postcode"] {
+        let query = format!("step={step}&under={version}-s0");
+        assert_eq!(ask(&without, &query).await.0, StatusCode::BAD_REQUEST);
+    }
 }
 
 /// A name that is not the only one says so, and where its town is.
