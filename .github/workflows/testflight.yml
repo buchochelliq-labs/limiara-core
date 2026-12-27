@@ -154,12 +154,33 @@ jobs:
           bash scripts/check-ios-release-build.sh web apps/web/dist
 
       # The lists of places the app offers, from a private store. Without
-      # its two secrets the app is built without them, and the run's summary
-      # says so.
+      # its three secrets the app is built without them, and the run's
+      # summary says so. A GitHub App's key gets a token that reads the one
+      # repository, for this run.
+      - name: Check the place lists' store
+        id: place-store
+        env:
+          PLACE_LISTS_REPOSITORY: ${{ secrets.PLACE_LISTS_REPOSITORY }}
+          PLACE_LISTS_HAS_APP_ID: ${{ secrets.PLACE_LISTS_APP_ID != '' }}
+          PLACE_LISTS_HAS_APP_KEY: ${{ secrets.PLACE_LISTS_APP_KEY != '' }}
+        run: bash scripts/place-lists.sh store
+
+      # Pinned to a commit, since it is handed a private key.
+      - name: Get a token for the place lists' store
+        id: place-token
+        if: ${{ steps.place-store.outputs.name != '' }}
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.PLACE_LISTS_APP_ID }}
+          private-key: ${{ secrets.PLACE_LISTS_APP_KEY }}
+          owner: ${{ steps.place-store.outputs.owner }}
+          repositories: ${{ steps.place-store.outputs.name }}
+          permission-contents: read
+
       - name: Fetch the place lists
         env:
           PLACE_LISTS_REPOSITORY: ${{ secrets.PLACE_LISTS_REPOSITORY }}
-          PLACE_LISTS_TOKEN: ${{ secrets.PLACE_LISTS_TOKEN }}
+          PLACE_LISTS_TOKEN: ${{ steps.place-token.outputs.token }}
         run: bash scripts/place-lists.sh fetch "$RUNNER_TEMP/place-lists"
 
       - name: Install the signing material

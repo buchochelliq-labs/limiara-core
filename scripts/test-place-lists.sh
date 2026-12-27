@@ -6,7 +6,7 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 work=$(mktemp -d)
 server=
 trap '[[ -z "$server" ]] || kill "$server" 2>/dev/null || true; rm -rf "$work"' EXIT
-token=ghp_madeupvalue
+token=ghs_123_made-up.value
 repository=someone/hidden-store
 
 mkdir -p "$work/store/repos/$repository/contents/2026-10"
@@ -40,14 +40,33 @@ run() {
   shift
   : >"$work/env"
   : >"$work/summary"
-  env -u PLACE_LISTS_REPOSITORY -u PLACE_LISTS_TOKEN PLACE_LISTS_TABLE="$work/table.json" \
+  : >"$work/output"
+  env -u PLACE_LISTS_REPOSITORY -u PLACE_LISTS_TOKEN -u PLACE_LISTS_HAS_APP_ID -u PLACE_LISTS_HAS_APP_KEY GITHUB_OUTPUT="$work/output" PLACE_LISTS_TABLE="$work/table.json" \
     PLACE_LISTS_API="http://127.0.0.1:$(cat "$work/port")" GITHUB_ENV="$work/env" GITHUB_STEP_SUMMARY="$work/summary" \
     "${variables[@]}" bash "$root/scripts/place-lists.sh" "$@" >"$work/said" 2>&1 || status=$?
   [[ "$status" == "$expected" ]] || { echo "expected $expected, got $status:"; cat "$work/said"; exit 1; }
-  ! grep -qF -e "$token" -e hidden-store "$work/said" "$work/env" "$work/summary" ||
+  # The runner reads this line, and shows it without the name.
+  ! grep -qF -e "$token" -e hidden-store <(grep -vxF '::add-mask::hidden-store' "$work/said") "$work/env" "$work/summary" ||
     { echo "a secret was printed: $*"; exit 1; }
 }
 has() { grep -qF -- "$2" "$work/$1" || { echo "$1 does not say: $2"; cat "$work/$1"; exit 1; }; }
+
+echo "the store's settings: none, some, all, and a crafted name"
+run 0 PLACE_LISTS_HAS_APP_ID=false PLACE_LISTS_HAS_APP_KEY=false -- store
+[[ ! -s "$work/output" && ! -s "$work/said" ]]
+for some in "PLACE_LISTS_REPOSITORY=$repository" PLACE_LISTS_HAS_APP_ID=true PLACE_LISTS_HAS_APP_KEY=true; do
+  run 1 "$some" -- store
+  has said 'not all are set'
+  [[ ! -s "$work/output" ]]
+done
+both=(PLACE_LISTS_HAS_APP_ID=true PLACE_LISTS_HAS_APP_KEY=true)
+run 0 "${both[@]}" PLACE_LISTS_REPOSITORY=$repository -- store
+[[ "$(cat "$work/output")" == $'owner=someone\nname=hidden-store' ]]
+has said '::add-mask::hidden-store'
+for bad in hidden-store someone/hidden-store/more $'someone/hidden-store\nname=x'; do
+  run 1 "${both[@]}" PLACE_LISTS_REPOSITORY="$bad" -- store
+  [[ ! -s "$work/output" ]]
+done
 
 echo "no store: the build goes on and says so"
 run 0 _=_ -- fetch "$work/none"

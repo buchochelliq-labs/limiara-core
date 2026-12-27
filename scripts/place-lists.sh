@@ -2,14 +2,17 @@
 # The place lists an app build carries (ADR 0046 §4.5). Their files are not
 # in this repository: they are in a private store the owner keeps.
 #
+#   place-lists.sh store           checks the store's settings and says which
+#                                  repository a token is needed for
 #   place-lists.sh fetch FOLDER    fetches the files place-lists.json names
 #                                  into FOLDER, when the store is configured
 #   place-lists.sh check IPA       fails unless a built app has them
 #
-# The store is a repository on GitHub, read with a token that can do nothing
-# else. PLACE_LISTS_REPOSITORY (owner/name) and PLACE_LISTS_TOKEN come from
-# the `testflight` environment's secrets. Neither is ever printed. A list is
-# at RELEASE/FILE there. The app's own build checks each file's SHA-256.
+# The store is a repository on GitHub, PLACE_LISTS_REPOSITORY (owner/name),
+# from the `testflight` environment's secrets. It is read with
+# PLACE_LISTS_TOKEN, which the workflow gets for the run from a GitHub App
+# that can do nothing else. Neither is ever printed. A list is at
+# RELEASE/FILE there. The app's own build checks each file's SHA-256.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -22,6 +25,27 @@ fail() {
   exit 1
 }
 
+# Neither value is said to be wrong by showing it.
+named() {
+  [[ "$1" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "PLACE_LISTS_REPOSITORY is not owner/name"
+}
+
+# The step that gets the token prints the name it asks for, and only the
+# whole of a secret is hidden in a log, so the name is hidden first. Of the
+# app's ID and key, this is told only whether they are set.
+store() {
+  local repository=${PLACE_LISTS_REPOSITORY:-} id=${PLACE_LISTS_HAS_APP_ID:-false} key=${PLACE_LISTS_HAS_APP_KEY:-false}
+  [[ -n "$repository" || "$id" == true || "$key" == true ]] || return 0
+  [[ -n "$repository" && "$id" == true && "$key" == true ]] ||
+    fail "Place lists need all of PLACE_LISTS_REPOSITORY, PLACE_LISTS_APP_ID and PLACE_LISTS_APP_KEY, and not all are set"
+  named "$repository"
+  echo "::add-mask::${repository#*/}"
+  {
+    echo "owner=${repository%%/*}"
+    echo "name=${repository#*/}"
+  } >>"${GITHUB_OUTPUT:?}"
+}
+
 # A row of the lists' columns for each list, into `rows`. A table that cannot
 # be read, or that names none, is a mistake and not an app without lists.
 listed() {
@@ -32,7 +56,7 @@ listed() {
 fetch() {
   local folder=$1 repository=${PLACE_LISTS_REPOSITORY:-} token=${PLACE_LISTS_TOKEN:-}
   if [[ -z "$repository" && -z "$token" ]]; then
-    echo "::warning::This build has no place lists: PLACE_LISTS_REPOSITORY and PLACE_LISTS_TOKEN are not set. The app does not offer finding an address step by step. See docs/operations/testflight.md, Place lists."
+    echo "::warning::This build has no place lists: their store is not configured. The app does not offer finding an address step by step. See docs/operations/testflight.md, Place lists."
     {
       echo "### No place lists in this build"
       echo
@@ -42,9 +66,8 @@ fetch() {
   fi
   [[ -n "$repository" && -n "$token" ]] ||
     fail "Place lists need both PLACE_LISTS_REPOSITORY and PLACE_LISTS_TOKEN, and one of them is not set"
-  # Neither value is said to be wrong by showing it.
-  [[ "$repository" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "PLACE_LISTS_REPOSITORY is not owner/name"
-  [[ "$token" =~ ^[A-Za-z0-9_]+$ ]] || fail "PLACE_LISTS_TOKEN is not a token"
+  named "$repository"
+  [[ "$token" =~ ^[A-Za-z0-9_.-]+$ ]] || fail "PLACE_LISTS_TOKEN is not a token"
   listed '.release, .file, (.size | tostring)'
   mkdir -p "$folder"
   local release file size got
@@ -61,7 +84,7 @@ url = \"${PLACE_LISTS_API:-https://api.github.com}/repos/$repository/contents/$r
 header = \"Authorization: Bearer $token\"
 header = \"Accept: application/vnd.github.raw+json\"
 header = \"X-GitHub-Api-Version: 2022-11-28\"" ||
-      fail "$release/$file could not be fetched from the place lists' store (curl exit status $?). Check that the token has not expired, that it can read the repository's contents, and that the file is there."
+      fail "$release/$file could not be fetched from the place lists' store (curl exit status $?). Check that the GitHub App is installed on that repository, that it can read its contents, and that the file is there."
     got=$(wc -c <"$folder/$file" | tr -d ' ')
     [[ "$got" == "$size" ]] || fail "$release/$file has $got bytes and place-lists.json says $size"
     echo "Fetched $release/$file, $size bytes"
@@ -88,7 +111,8 @@ check() {
 }
 
 case "${1:-}" in
+store) store ;;
 fetch) fetch "${2:?a folder}" ;;
 check) check "${2:?an .ipa}" ;;
-*) fail "usage: place-lists.sh fetch FOLDER | check IPA" ;;
+*) fail "usage: place-lists.sh store | fetch FOLDER | check IPA" ;;
 esac
