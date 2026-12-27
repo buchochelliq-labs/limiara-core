@@ -207,7 +207,8 @@ front.
 The shell's own `device-maps` plugin (iPhone, MapKit) is the only holder,
 and that is enforced as for `device.arrival`. It may show the member's own
 position, at their tap, and answers only whether it does: a position is
-never returned, stored, logged or sent. It is built by CI's iOS job but
+never returned, stored or logged. For the way to a pin, which the member asks
+for, MapKit sends it to Apple, and the plugin answers how long and how far. It is built by CI's iOS job but
 has not yet run on an iPhone. The page's side is
 [`/api/device/map`](../api/device.md#the-map-on-a-device).
 

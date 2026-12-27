@@ -557,6 +557,70 @@ pub async fn which_address(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert!(paths(mapped).await.iter().all(|(_, placed)| !placed));
 }
 
+/// The way to a visit leads where its card shows it and its map places it:
+/// at its own address, else at its job's. Its own hidden, there is no way,
+/// not even to the job's, which would tell that the visit's is another.
+pub async fn where_the_way_leads(store: Arc<dyn ObjectStore>, tenant: Uuid) {
+    let day = Day::new(store, tenant).await;
+    let hotel = day.hotel().await;
+    let job = day.job_for(&hotel).await;
+    let visit = day.visit(&job, 9, Value::Null).await;
+    let visit = day
+        .ana
+        .run_quick_action(
+            VISIT,
+            &visit.public_id,
+            "on_my_way",
+            RunQuickAction {
+                expected_version: visit.version,
+                values: serde_json::Map::new(),
+            },
+            context(),
+        )
+        .await
+        .expect("on the way");
+    let leads_to = |line: Value| {
+        let day = &day;
+        async move {
+            let map = day.card("todays_visits").await["map"]["address"].clone();
+            let card = day.card("next_visit").await;
+            assert_eq!(card["journey"]["address"], map, "{card}");
+            assert_eq!(card["journey"]["to"], card["record"]["address"], "{card}");
+            assert_eq!(card["journey"]["to"]["line1"], line, "{card}");
+        }
+    };
+    leads_to(json!("Rua do Local 1")).await;
+    // The job's hidden, the member is still on the way, and is told of no
+    // address.
+    day.install(hiding(field_service(), "job", "site_address"))
+        .await;
+    leads_to(Value::Null).await;
+    day.install(hiding(field_service(), "visit", "address"))
+        .await;
+    let nowhere = || async {
+        let card = day.card("next_visit").await;
+        assert_eq!(card["record"]["id"], json!(visit.public_id), "{card}");
+        assert!(card.get("journey").is_none(), "{card}");
+        assert!(!card.to_string().contains("Rua "), "{card}");
+    };
+    nowhere().await;
+    day.install(field_service()).await;
+    day.office
+        .update_record(
+            VISIT,
+            &visit.public_id,
+            visit.version,
+            &body(json!({own("address"): at("Rua da Visita 2")})),
+            context(),
+        )
+        .await
+        .expect("an address of its own");
+    leads_to(json!("Rua da Visita 2")).await;
+    day.install(hiding(field_service(), "visit", "address"))
+        .await;
+    nowhere().await;
+}
+
 /// While Contacts is suspended nothing leads to it: a text of the
 /// workspace's own cannot name its fields, and what is sent goes without.
 pub async fn contacts_suspended(store: Arc<dyn ObjectStore>, tenant: Uuid) {

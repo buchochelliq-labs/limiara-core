@@ -1,4 +1,4 @@
-import React, {useRef, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {ChatText} from '@phosphor-icons/react';
 import {useLanguage, useT, type MessageId} from '../i18n';
 import {isMessageBody, isMessageNumber, ObjectsApiError, type PreparedMessage} from './api';
@@ -46,6 +46,22 @@ export type PreparedMessages = {
   /** Prepares the message again after it could not be; the action is not run again. */
   retry(): Promise<void>;
 };
+
+/** Whether the shell opens a prepared message here, asked while `wanted`; undefined until it says. A no is asked again once the app is back in front. */
+export function useMessagesOpen(wanted: boolean): boolean | undefined {
+  const [open, setOpen] = useState<boolean>();
+  useEffect(() => {
+    if (!wanted) { setOpen(undefined); return; }
+    let over = false;
+    let found = false;
+    const read = () => { void messageHost.onPhone().then(here => { if (!over) { found = here; setOpen(here); } }); };
+    read();
+    const onShown = () => { if (!found && document.visibilityState === 'visible') read(); };
+    document.addEventListener('visibilitychange', onShown);
+    return () => { over = true; document.removeEventListener('visibilitychange', onShown); };
+  }, [wanted]);
+  return open;
+}
 
 export function usePreparedMessage(prepare: PrepareMessage | undefined): PreparedMessages {
   const t = useT();

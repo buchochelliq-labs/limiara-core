@@ -50,6 +50,7 @@ fn stored(server: String, workspace: Uuid) -> StoredSession {
         arrival: Default::default(),
         activity: Default::default(),
         reminders: Default::default(),
+        ways_from_here: false,
     }
 }
 
