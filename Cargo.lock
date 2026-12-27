@@ -2480,6 +2480,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "place-pack-pt"
+version = "0.1.0"
+dependencies = [
+ "place-pack",
+ "quick-xml",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "plain"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
