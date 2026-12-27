@@ -150,7 +150,7 @@ describe('photos on a record', () => {
     });
     await act(async () => { button('Take photo').click(); });
     await flush(10);
-    expect(text()).toContain('1 photo is still being saved.');
+    expect(text()).toContain('1 photo is still being saved. Keep the app open until it is saved.');
     shown.state.way = {waiting: [], refused: []};
     shown.put({'custom:photos': [photo(1)]});
     await flush(WAITING_LOOK_MS + 10);
@@ -350,6 +350,65 @@ describe('a signature on a record', () => {
     expect(area()).toBe('Signature area, signed');
   });
 
+  it('reads the record again when what was signed is not what the app holds, so that the next one is taken', async () => {
+    const shown = world();
+    shown.files.sign.mockRejectedValueOnce(new FileProblem('records.shown_version_invalid'));
+    await show(shown);
+    await press('Get signature');
+    await draw();
+    await type('João');
+    shown.state.record = {...shown.state.record, version: 2};
+    await press('Save signature');
+    await press('Visit');
+    await answerYes('Leave without saving');
+    await press('Get signature');
+    await draw();
+    await type('João');
+    await press('Save signature');
+    expect(shown.files.sign.mock.calls[1]?.[1]).toMatchObject({shownVersion: 2});
+  });
+
+  it('asks before it replaces a signature that came meanwhile, and nobody signs again', async () => {
+    const shown = world();
+    shown.files.sign.mockRejectedValue(new FileProblem('records.signature_changed'));
+    await show(shown);
+    await press('Get signature');
+    await draw();
+    await type('Maria');
+    shown.put({'custom:signature': signed});
+    await press('Save signature');
+    expect(text()).toContain('Replace this signature?');
+    expect(text()).toContain('The signature of João Ferreira stays until the new one is saved.');
+    await answerYes('Cancel');
+    expect(area()).toBe('Signature area, signed');
+    // Asked again at the next try, since the answer was no.
+    await press('Save signature');
+    expect(shown.files.sign.mock.calls[1]?.[1]).toMatchObject({replaces: null});
+    shown.files.sign.mockImplementation(async () => { shown.put({'custom:signature': {...signed, id: id(8), signer: 'Maria'}}); });
+    await answerYes('Replace the signature');
+    expect(area()).toBe('Signature area, signed');
+    await press('Save signature');
+    // Still what the person who signed had seen.
+    expect(shown.files.sign.mock.calls[2]?.[1]).toMatchObject({replaces: id(9), signer: 'Maria', shownVersion: 3});
+    expect(document.querySelector('.file-screen')).toBeNull();
+    expect(text()).toContain('Signature saved.');
+  });
+
+  it('replaces nothing when the signature to replace has gone meanwhile', async () => {
+    const shown = world({'custom:signature': signed});
+    shown.files.sign.mockRejectedValueOnce(new FileProblem('records.signature_changed'));
+    await show(shown);
+    await press('Replace the signature of João Ferreira');
+    await answerYes('Get a new signature');
+    await draw();
+    await type('Maria');
+    shown.put({'custom:signature': null});
+    await press('Save signature');
+    expect(area()).toBe('Signature area, signed');
+    await press('Save signature');
+    expect(shown.files.sign.mock.calls.map(call => call[1].replaces)).toEqual([id(9), null]);
+  });
+
   it('does not ask for the signature again when the app keeps it to save later', async () => {
     const shown = world();
     shown.files.sign.mockImplementationOnce(async () => {
@@ -362,7 +421,7 @@ describe('a signature on a record', () => {
     await type('João');
     await press('Save signature');
     expect(document.querySelector('.file-screen')).toBeNull();
-    expect(text()).toContain('The signature is still being saved.');
+    expect(text()).toContain('The signature is still being saved. Keep the app open until it is saved.');
     expect(named('Get signature')).toBeUndefined();
   });
 
@@ -412,7 +471,7 @@ describe('an image refused in the background', () => {
     const shown = world();
     shown.state.way = {waiting: [], refused: [{file: id(1), object: 'custom:visit', record: 'r1', field: 'custom:photos', kind: 'photo', at: '2026-12-24T11:42:00Z', code: 'records.too_many_files'}]};
     const go = vi.fn();
-    await act(async () => { root.render(<LanguageProvider preferred={['en-GB']}><FilesContext.Provider value={shown.files}><RefusedImages routeOf={(object, record) => `/o/${object}/${record}`} onNavigate={go} /></FilesContext.Provider></LanguageProvider>); });
+    await act(async () => { root.render(<LanguageProvider preferred={['en-GB']}><FilesContext.Provider value={shown.files}><RefusedImages routeOf={(object, record) => `/o/${object}/${record}`} nameOf={async () => null} onNavigate={go} /></FilesContext.Provider></LanguageProvider>); });
     await settle();
     expect(document.querySelector('[role="alert"]')?.textContent).toContain('A photo could not be saved');
     expect(text()).toContain('No more photos fit here.');
@@ -482,7 +541,9 @@ describe('adding photos', () => {
 });
 
 describe('a photo that was lost', () => {
-  const both = (shown: World, open = true) => act(async () => { root.render(<LanguageProvider preferred={['en-GB']}><FilesLocked locked={false}><FilesContext.Provider value={shown.files}><RefusedImages routeOf={() => '/o'} onNavigate={() => undefined} />{open && <ObjectRecordPage client={shown.client} apiName="custom:visit" recordId="r1" onNavigate={() => undefined} />}</FilesContext.Provider></FilesLocked></LanguageProvider>); });
+  const both = (shown: World, open = true) => act(async () => { root.render(<LanguageProvider preferred={['en-GB']}><FilesLocked locked={false}><FilesContext.Provider value={shown.files}><RefusedImages routeOf={() => '/o'} nameOf={async (_, record) => names[record] ?? null} onNavigate={() => undefined} />{open && <ObjectRecordPage client={shown.client} apiName="custom:visit" recordId="r1" onNavigate={() => undefined} />}</FilesContext.Provider></FilesLocked></LanguageProvider>); });
+  /** What the records are called that the member can open. */
+  const names: Record<string, string> = {r2: 'Boiler', r3: 'Gate'};
   const notice = () => document.querySelector('.refused-images');
 
   it('is told of where it was added, and not by the notice as well', async () => {
@@ -563,6 +624,41 @@ describe('a photo that was lost', () => {
     clock += 1000;
     await press('Hide this notice');
     expect(shown.files.seen.mock.calls).toEqual([[id(3)], [id(4)]]);
+  });
+
+  it('says which record each notice and its buttons are about', async () => {
+    const shown = world();
+    shown.state.way = {waiting: [], refused: [{...refusedPhoto(3), record: 'r2'}, {...refusedPhoto(4), record: 'r3'}, refusedPhoto(5)]};
+    await both(shown, false);
+    await settle();
+    expect(all('.refused-images .ui-alert').map(one => /Boiler|Gate/.exec(plain(one.textContent))?.[0])).toEqual(['Boiler', 'Gate', undefined]);
+    expect(named('Hide this notice: Boiler')).toBeDefined();
+    expect(named('Hide this notice: Gate')).toBeDefined();
+    expect(all('.refused-images a').map(one => plain(one.getAttribute('aria-label') ?? ''))).toEqual(['Open the record: Boiler', 'Open the record: Gate', '']);
+  });
+
+  it('keeps the focus among the notices, then gives it to the page', async () => {
+    const shown = world();
+    shown.state.way = {waiting: [], refused: [{...refusedPhoto(3), record: 'r2'}, {...refusedPhoto(4), record: 'r3'}]};
+    await act(async () => { root.render(<LanguageProvider preferred={['en-GB']}><FilesContext.Provider value={shown.files}><main id="main-content"><RefusedImages routeOf={() => '/o'} nameOf={async (_, record) => names[record] ?? null} onNavigate={() => undefined} /><h1 tabIndex={-1}>Today</h1></main></FilesContext.Provider></LanguageProvider>); });
+    await settle();
+    for (const [name, next] of [['Boiler', notice()], ['Gate', document.querySelector('h1')]] as const) {
+      clock += 1000;
+      button(`Hide this notice: ${name}`).focus();
+      await press(`Hide this notice: ${name}`);
+      expect(document.activeElement).toBe(next);
+    }
+  });
+
+  it('says that a notice could not be hidden on that notice alone', async () => {
+    const shown = world();
+    shown.state.way = {waiting: [], refused: [{...refusedPhoto(3), record: 'r2'}, {...refusedPhoto(4), record: 'r3'}]};
+    shown.files.seen.mockRejectedValueOnce(new Error('no answer'));
+    await both(shown, false);
+    await settle();
+    clock += 1000;
+    await press('Hide this notice: Gate');
+    expect(all('.refused-images .ui-alert').map(one => plain(one.textContent).includes('could not be hidden'))).toEqual([false, true]);
   });
 });
 

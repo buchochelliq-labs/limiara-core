@@ -30,7 +30,7 @@ export function SignatureSection({files, client, object, record, field, canEdit,
   const place: FilePlace = {object: object.apiName, record: record.id, field: field.apiName};
   const signature = signatureOf(record.values[field.apiName]);
   /** The record as it was on the screen when the space to sign was opened, and the signature it then had. */
-  const [signing, setSigning] = useState<{version: number; replaces: string | null; title: string; date?: string; opener: Element | null} | null>(null);
+  const [signing, setSigning] = useState<{version: number; replaces: string | null; title: string; date?: string; opener: Element | null; /** The app has another signature than that; and what had the focus when it said so. */ moved?: {focus: Element | null}} | null>(null);
   const [asking, setAsking] = useState<{act: 'replace' | 'remove'; signature: Signature; opener: Element | null} | null>(null);
   const [said, setSaid] = useState<MessageId | null>(null);
   const [refused, setRefused] = useState<MessageId | null>(null);
@@ -46,8 +46,10 @@ export function SignatureSection({files, client, object, record, field, canEdit,
   const sign = (replaces: string | null, opener: Element | null) => { pressed.current = opener; setSaid(null); setRefused(null); setSigning({version: record.version, replaces, title: record.name, date, opener}); };
   const save = async (image: string, signer: string): Promise<MessageId | null> => {
     if (!signing) return null;
+    // Gone meanwhile: there is nothing to replace any more.
+    const replaces = signing.moved && !signature ? null : signing.replaces;
     try {
-      await files.sign(place, {image, signer, replaces: signing.replaces, shownVersion: signing.version});
+      await files.sign(place, {image, signer, replaces, shownVersion: signing.version});
       setSigning(null);
       await onChanged();
       setSaid('files.signature.saved');
@@ -55,6 +57,13 @@ export function SignatureSection({files, client, object, record, field, canEdit,
     } catch (reason) {
       // The app has it, and saves it itself: the person need not sign again.
       if (reason instanceof FileProblem && reason.kept) { setSigning(null); filesChanged(); return null; }
+      // What the page shows is not what the app holds: read again, so that the next try can be taken.
+      const code = reason instanceof FileProblem ? reason.code : null;
+      if (code === 'records.signature_changed' || code === 'records.shown_version_invalid') {
+        const focus = document.activeElement;
+        await onChanged();
+        if (code === 'records.signature_changed') setSigning({...signing, moved: {focus}});
+      }
       return refusalText(reason);
     }
   };
@@ -94,6 +103,10 @@ export function SignatureSection({files, client, object, record, field, canEdit,
     {asking && <Question title={t(asking.act === 'replace' ? 'files.signature.replace_title' : 'files.signature.remove_title')} confirm={t(asking.act === 'replace' ? 'files.signature.replace_confirm' : 'files.signature.remove_confirm')} opener={asking.opener} onCancel={() => setAsking(null)}
       onConfirm={() => { setAsking(null); if (asking.act === 'replace') sign(asking.signature.id, asking.opener); else { pressed.current = asking.opener; void remove(asking.signature.id); } }}>
       <p>{t.rich(asking.act === 'replace' ? 'files.signature.replace_body' : 'files.signature.remove_body', {signer: quote(asking.signature.signer)})}</p>
+    </Question>}
+    {/* One that came meanwhile is replaced only if they say so; the person who signed need not sign again. */}
+    {signing?.moved && signature && signature.id !== signing.replaces && <Question title={t('files.signature.replace_title')} confirm={t('files.signature.replace_meanwhile')} opener={signing.moved.focus} onCancel={() => setSigning({...signing, moved: undefined})} onConfirm={() => setSigning({...signing, moved: undefined, replaces: signature.id})}>
+      <p>{t.rich('files.signature.replace_body', {signer: quote(signature.signer)})}</p>
     </Question>}
     {signing && <SignScreen opener={signing.opener} home={heading} label={field.label} back={object.label} title={signing.title} date={signing.date} onSave={save} onClose={() => setSigning(null)} />}
   </section>;

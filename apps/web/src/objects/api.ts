@@ -1668,13 +1668,15 @@ export function resolveObjectsClient(workspaceId: string): ObjectsClient {
 
 /** Photos and a signature where only text fits, and what history says of them (ADR 0055 §8): numbers and the signer, never an id. */
 function fileValueText(value: unknown): string {
-  const photos = (count: number) => `${count} ${count === 1 ? 'photo' : 'photos'}`;
-  if (Array.isArray(value)) return value.length > 0 ? photos(value.length) : '';
+  if (Array.isArray(value)) return value.length > 0 ? activeText('files.value.photos', {count: value.length}) : '';
   if (typeof value !== 'object' || value === null) return '';
   const said = value as Record<string, unknown>;
   if (typeof said.signer === 'string') return said.signer;
-  const count = (key: string) => Array.isArray(said[key]) ? said[key].length : 0;
-  return [count('added') > 0 && `${photos(count('added'))} added`, count('removed') > 0 && `${photos(count('removed'))} removed`, count('captions') > 0 && 'caption changed', count('order') > 0 && 'order changed'].filter(Boolean).join(', ');
+  const parts = [['added', 'files.value.added'], ['removed', 'files.value.removed'], ['captions', 'files.value.captions'], ['order', 'files.value.order']] as const;
+  return parts.flatMap(([key, message]) => {
+    const list = said[key];
+    return Array.isArray(list) && list.length > 0 ? [activeText(message, {count: list.length})] : [];
+  }).join(', ');
 }
 
 /** A field value as display text; lookups show the related record's name when the caller can read it. */
