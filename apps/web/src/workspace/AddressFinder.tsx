@@ -366,7 +366,7 @@ export function AddressFinder({address: draft, onFound}: {address: unknown; onFo
     setTypedNumber('');
     numbers.clear();
   };
-  const retype = () => { focusNext.current = null; setFilled(null); setAsked(null); if (!stopped) setProblem(null); };
+  const retype = () => { setFilled(null); setAsked(null); if (!stopped) setProblem(null); };
 
   const shownProblem = problem && problem !== 'too_fast' && problem !== 'text_invalid' && problem !== 'no_list' ? problemMessage[problem] : null;
   const shownTrail = trail.length > 0 && <Trail id={trailId} start={startedAt || t('address_lookup.steps.search')} crumbs={trail} disabled={filling !== null} onBack={kept => { setStreet(null); setTypedNumber(''); numbers.clear(); step(trail.slice(0, kept)); }} />;
