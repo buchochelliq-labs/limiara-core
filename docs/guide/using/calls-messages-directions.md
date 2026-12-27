@@ -4,9 +4,13 @@ Reach a customer or find the way without copying numbers and addresses.
 
 ## Call
 
-- On a customer, a job, a request or a visit, tap **Call** at the top. On a job or
-  visit the button also says who or what the number belongs to.
+- On **Today**, tap **Call** next to **Navigate**.
+- On a customer, a job, a request or a visit, tap **Call** at the top. On a job,
+  request or visit the button also says whose number it is.
 - In a list, tap **•••** and then **Call**.
+
+On a job or visit, **Call** uses the customer's number. If they have none, it uses the
+**Client phone** on the job, and the button says that person's name.
 
 The iPhone may ask you to confirm. If there is no **Call** button, there is no
 number saved.
@@ -27,10 +31,12 @@ A call is not written down by itself. To keep a note of it, see
 
 If Messages does not open, tap **Open Messages**.
 
-The message goes to the **Client phone** on the job. If the app says there is no
-phone number, open the job, tap **Edit** and add **Client name** and **Client
-phone**. The visit is already
-marked **On the way**, so for that visit write your own message.
+The message goes to the same number as **Call**. It greets a person by first name and a
+business by its whole name. Someone typed on the job is greeted by the whole
+**Client name**, as you typed it.
+
+If the app says there is no phone number, add one on the customer's page. The visit is
+already marked **On the way**, so for that visit write your own message.
 
 ## Change the message
 
