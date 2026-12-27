@@ -28,7 +28,7 @@ export type ActivityOffer = {
 };
 
 /** One state a record is shown in: its label, the values that say so, and since when. */
-export type ActivityStage = {label: string; whenValues: string[]; sinceField: string};
+export type ActivityStage = {label: string; whenValues: string[]; sinceField: string; /** Whether the lock screen also shows about when the member arrives, once known. */ arrival?: boolean};
 
 /** Whether the phone's own settings let the app show an activity. */
 export type ActivitySystem = 'ready' | 'off_in_system';
@@ -84,7 +84,7 @@ const texts = (value: unknown): string[] => Array.isArray(value) ? value.filter(
 function earlierFrom(value: unknown): {earlier?: ActivityStage} {
   const entry = record(value);
   if (!text(entry.label) || !text(entry.since_field)) return {};
-  return {earlier: {label: text(entry.label), whenValues: texts(entry.when_values), sinceField: text(entry.since_field)}};
+  return {earlier: {label: text(entry.label), whenValues: texts(entry.when_values), sinceField: text(entry.since_field), ...(entry.arrival === true ? {arrival: true} : {})}};
 }
 
 function stateFrom(value: unknown): ActivityState {

@@ -41,10 +41,10 @@ export function setOff(ways: Ways, record: string, journey: CardJourney, leftAt:
 }
 
 /**
- * About when the member arrives, worked out from one route. Every arrival
- * time passes here, and only here: what shows it outside the app, such as
- * the phone's lock screen, is handed it from this call.
+ * About when the member arrives, or nothing when it is not known any more.
+ * It is the shell's, worked out from one route and held there, where the
+ * phone's lock screen takes it from too: here is only what was read of it.
  */
-export function arrives(ways: Ways, record: string, journey: CardJourney, arrivesAt: number): void {
+export function arrives(ways: Ways, record: string, journey: CardJourney, arrivesAt: number | undefined): void {
   ways.set(record, {...(wayTo(ways, record, journey) ?? {to: addressOf(journey)}), arrivesAt});
 }

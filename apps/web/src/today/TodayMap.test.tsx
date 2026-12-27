@@ -57,6 +57,7 @@ function phone(options: {available?: boolean; placed?: string[]; position?: MapP
       signal?.addEventListener('abort', () => reject(new Error('aborted')));
     })),
     route: vi.fn(async () => ({outcome: 'failed' as const})),
+    arrival: vi.fn(async () => null),
     position: vi.fn(async (_map: number, shown: boolean): Promise<MapPosition> => shown ? options.position ?? 'shown' : 'off'),
     hide: vi.fn(async (page: string) => { log.push(`hide ${state.pages.get(page) ?? 'unseen'}`); }),
   } satisfies DeviceMapClient;

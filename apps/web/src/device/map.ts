@@ -64,10 +64,11 @@ export type MapPosition = 'shown' | 'off' | 'denied';
  * or why there is none. Where it starts is never said. `later` is one the
  * phone gave up because the app was not in front, `not_allowed` one the
  * member did not say yes to, and `too_many` one more than the shell asks for
- * in a while.
+ * in a while. `arrivesAt` is about when the member arrives, in milliseconds,
+ * as the shell holds it from then on.
  */
 export type MapRouteMissing = 'denied' | 'off' | 'imprecise' | 'not_found' | 'failed' | 'later' | 'lookup_off' | 'no_pin' | 'not_allowed' | 'too_many';
-export type MapRoute = {outcome: 'found'; seconds: number; metres: number} | {outcome: MapRouteMissing};
+export type MapRoute = {outcome: 'found'; seconds: number; metres: number; arrivesAt: number} | {outcome: MapRouteMissing};
 
 /** Why a request came to nothing: the phone ended the map, or did not do as asked. */
 export type MapFailure = 'gone' | 'failed';
@@ -82,7 +83,6 @@ export class DeviceMapError extends Error {
 export type MapWays = {allowed: boolean; company: string};
 
 export type DeviceMapClient = {
-  /** Whether this device draws maps; `false` whenever it does not say so. */
   /** Whether this device draws maps; `null` when the shell gave no answer, which is not a no. */
   available(signal?: AbortSignal): Promise<boolean | null>;
   /**
@@ -109,6 +109,8 @@ export type DeviceMapClient = {
   position(map: number, shown: boolean): Promise<MapPosition>;
   /** Draws the way from where the phone is to `record`'s pin, once. The phone asks the member for their position first, if it has not. */
   route(map: number, record: string): Promise<MapRoute>;
+  /** About when the member arrives at `record`, in milliseconds, as the shell holds it now; `null` when it is not known or has passed. */
+  arrival(record: string, signal?: AbortSignal): Promise<number | null>;
   /** Ends the map shown with the word `page`, also one still being drawn. */
   hide(page: string): Promise<void>;
 };
@@ -155,6 +157,7 @@ export const noDeviceMap: DeviceMapClient = {
   next: async () => null,
   position: async () => 'off',
   route: async () => ({outcome: 'failed'}),
+  arrival: async () => null,
   hide: async () => undefined,
 };
 
@@ -217,9 +220,13 @@ export function createDeviceMapClient(fetcher: typeof fetch = (...args) => fetch
         if (code === 'device.map_too_many_routes') return {outcome: 'too_many'};
         throw error;
       }
-      const {outcome, seconds, metres} = body;
-      if (outcome === 'found' && count(seconds) && count(metres)) return {outcome, seconds, metres};
+      const {outcome, seconds, metres, arrives_at: arrives} = body;
+      if (outcome === 'found' && count(seconds) && count(metres) && count(arrives)) return {outcome, seconds, metres, arrivesAt: arrives * 1000};
       return {outcome: routeMissings.find(reason => reason === outcome) ?? 'failed'};
+    },
+    async arrival(pin, signal) {
+      const known = record(record(await read(await send(`${mapRoutePath}?record=${encodeURIComponent(pin)}`, {signal}))).arrival).arrives_at;
+      return count(known) ? known * 1000 : null;
     },
     async hide(page) {
       await send(`${mapPath}?page=${encodeURIComponent(page)}`, {method: 'DELETE'});

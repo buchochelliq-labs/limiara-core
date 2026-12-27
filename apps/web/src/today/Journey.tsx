@@ -200,7 +200,7 @@ export function Journey({map: drawing, texts, journey, record, period, ways, lef
         setWants(true);
       } else if (found.outcome === 'found') {
         const at = Date.now();
-        arrives(latest.current.ways, record.id, latest.current.journey, at + found.seconds * 1000);
+        arrives(latest.current.ways, record.id, latest.current.journey, found.arrivesAt);
         setAsked({status: 'found', seconds: found.seconds, metres: found.metres, at, map});
       } else if (found.outcome === 'not_allowed') {
         // Taken back since: the member is asked again.

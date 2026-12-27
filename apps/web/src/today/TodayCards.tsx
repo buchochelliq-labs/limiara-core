@@ -24,7 +24,7 @@ import {useAppearance} from '../themes/AppearanceProvider';
 import {HeroOrnament} from '../themes/ornaments';
 import {Journey, JourneyOpener} from './Journey';
 import {TodayMap} from './TodayMap';
-import {waysOf, type Ways} from './ways';
+import {arrives, waysOf, type Ways} from './ways';
 import {WidgetBuilder} from './WidgetBuilder';
 import {MAX_PERSONAL_WIDGETS, WidgetError, type PersonalWidget, type PersonalWidgetInput, type PersonalWidgetsClient, type WidgetFailure} from './widgets';
 import {unansweredOf, type Unanswered} from './unanswered';
@@ -1231,6 +1231,24 @@ function NextRecord({record, actions, checklist, journey, map, client, work, onN
   const way = journey && opens && work.way?.record === record.id && work.way.action === journey.action ? work.way : null;
   const ways = work.memory;
   useEffect(() => { if (!journey) ways.delete(record.id); }, [journey, ways, record.id]);
+  // About when they arrive is the shell's to know: read again with the card, so the two never differ.
+  const [, reread] = useState(0);
+  const going = useRef(journey);
+  going.current = journey;
+  const leadsTo = journey && JSON.stringify(journey.to ?? null);
+  useEffect(() => {
+    if (!map || leadsTo === undefined) return;
+    const controller = new AbortController();
+    const before = ways.get(record.id);
+    void map.arrival(record.id, controller.signal).then(at => {
+      // A route shown meanwhile is newer than this answer.
+      if (controller.signal.aborted || !going.current || ways.get(record.id) !== before) return;
+      if (before === undefined && at === null) return;
+      arrives(ways, record.id, going.current, at ?? undefined);
+      reread(count => count + 1);
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, [map, leadsTo, ways, record.id, record.version]);
   // Closed, focus goes to what opens it again when what it opened from is gone.
   const wayOpen = way !== null;
   const wasOpen = useRef(false);

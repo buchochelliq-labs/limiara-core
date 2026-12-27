@@ -40,7 +40,7 @@ function phone(options: {available?: boolean; missing?: MapMissing | 'none'; app
   let maps = 0;
   let change = 1;
   const said: {next?: {resolve: (answer: MapAnswer) => void; reject: (why: Error) => void}} = {};
-  const state = {missing: options.missing, answer: options.route ?? (async (): Promise<MapRoute> => ({outcome: 'found', seconds: 840, metres: 5230}))};
+  const state = {missing: options.missing, answer: options.route ?? (async (): Promise<MapRoute> => { held = Date.now() + 840_000; return {outcome: 'found', seconds: 840, metres: 5230, arrivesAt: held}; })};
   const base = (map: number): MapAnswer => ({map, change: 1, read: 0, unread: null, placed: state.missing ? [] : ['a'], unplaced: state.missing ? ['a'] : [], approximate: options.approximate ? ['a'] : [], missing: state.missing && state.missing !== 'none' ? {a: state.missing} : {}, pictureMissing: false, tapped: null, position: null});
   const map = {
     available: vi.fn(async (): Promise<boolean | null> => options.available ?? true),
@@ -51,6 +51,7 @@ function phone(options: {available?: boolean; missing?: MapMissing | 'none'; app
     next: vi.fn((_map: number, _after: number, signal?: AbortSignal) => new Promise<MapAnswer | null>((resolve, reject) => { said.next = {resolve, reject}; signal?.addEventListener('abort', () => reject(new Error('aborted'))); })),
     position: vi.fn(async () => 'off' as const),
     route: vi.fn(async (_map: number, _record: string) => state.answer()),
+    arrival: vi.fn(async (_record: string): Promise<number | null> => held),
     hide: vi.fn(async () => undefined),
   } satisfies DeviceMapClient;
   const navigation = {
@@ -74,9 +75,12 @@ let online: ReturnType<typeof vi.spyOn>;
 let visibility: DocumentVisibilityState = 'visible';
 /** The yes the shell keeps, for whoever is asked. */
 let yes = false;
+/** When the member arrives, as the shell holds it. */
+let held: number | null = null;
 beforeEach(() => {
   visibility = 'visible';
   yes = false;
+  held = null;
   online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility);
   vi.spyOn(messageHost, 'onPhone').mockResolvedValue(true);
@@ -258,7 +262,7 @@ describe('the way to the next record', () => {
 
   it('offers the route again whenever the one it found is not shown any more', async () => {
     agreed();
-    const device = phone({route: async () => ({outcome: 'found', seconds: 60, metres: 800})});
+    const device = phone({route: async () => ({outcome: 'found', seconds: 60, metres: 800, arrivesAt: Date.now() + 60_000})});
     await mount(device, body('travelling'));
     await press('Show the route');
     const again = () => button('Show the route', screen() ?? document);
@@ -541,7 +545,7 @@ describe('the way to the next record', () => {
 
   it('says the result once, and takes the arrival away once it has passed', async () => {
     agreed();
-    const device = phone({route: async () => ({outcome: 'found', seconds: 60, metres: 800})});
+    const device = phone({route: async () => ({outcome: 'found', seconds: 60, metres: 800, arrivesAt: Date.now() + 60_000})});
     await mount(device, body('travelling'));
     await press('Show the route');
     const live = Array.from(screen()?.querySelectorAll('[role="status"]') ?? []).filter(item => plain(item.textContent).includes('You arrive at about'));
@@ -679,6 +683,30 @@ describe('directions', () => {
     expect(link.getAttribute('href')).toMatch(/^https:\/\/maps\.apple\.com\//);
     expect(link.target).toBe('_blank');
     expect(link.getAttribute('aria-describedby')).not.toBeNull();
+  });
+});
+
+describe('about when the member arrives', () => {
+  const card = () => plain(document.querySelector('.today-next__way p')?.textContent);
+  it('is read from the shell with the card, and goes when the shell holds none', async () => {
+    held = Date.now() + 600_000;
+    const device = phone();
+    const {answers} = await mount(device, body('travelling'));
+    expect(device.map.route).not.toHaveBeenCalled();
+    const time = plain(new Intl.DateTimeFormat('en', {hour: '2-digit', minute: '2-digit'}).format(held));
+    expect(card()).toContain(time);
+    held = null;
+    answers(body('travelling', {version: 4}));
+    await act(async () => { window.dispatchEvent(new Event(arrivalStartedEvent)); });
+    await settle();
+    expect(card()).toBe('');
+  });
+  it('is not asked for where no phone draws a route', async () => {
+    held = Date.now() + 600_000;
+    const device = phone({available: false});
+    await mount(device, body('travelling'));
+    expect(device.map.arrival).not.toHaveBeenCalled();
+    expect(card()).toBe('');
   });
 });
 

@@ -52,10 +52,18 @@ describe('the phone\'s map client', () => {
     await expect(createDeviceMapClient((async () => json({code: 'device.map_not_saved'}, 500)) as unknown as typeof fetch).allowWays(true)).rejects.toMatchObject({reason: 'failed'});
   });
 
+  it('reads about when the member arrives as the shell holds it', async () => {
+    const fetcher = vi.fn(async () => json({arrival: {arrives_at: 1_800_000_840}}));
+    expect(await createDeviceMapClient(fetcher as unknown as typeof fetch).arrival('a/b')).toBe(1_800_000_840_000);
+    expect((fetcher.mock.calls[0] as unknown as [string])[0]).toBe('/api/device/map/route?record=a%2Fb');
+    expect(await createDeviceMapClient((async () => json({arrival: null})) as unknown as typeof fetch).arrival('a')).toBeNull();
+    await expect(createDeviceMapClient((async () => json({}, 503)) as unknown as typeof fetch).arrival('a')).rejects.toMatchObject({reason: 'failed'});
+  });
+
   it('asks for the way to a record by its id alone, and reads how long and how far', async () => {
-    const fetcher = vi.fn(async () => json({outcome: 'found', seconds: 840, metres: 5230, latitude: 38.7}));
+    const fetcher = vi.fn(async () => json({outcome: 'found', seconds: 840, metres: 5230, arrives_at: 1_800_000_840, latitude: 38.7}));
     const client = createDeviceMapClient(fetcher as unknown as typeof fetch);
-    expect(await client.route(3, 'a')).toEqual({outcome: 'found', seconds: 840, metres: 5230});
+    expect(await client.route(3, 'a')).toEqual({outcome: 'found', seconds: 840, metres: 5230, arrivesAt: 1_800_000_840_000});
     const [path, init] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
     expect([path, init.method, JSON.parse(String(init.body))]).toEqual(['/api/device/map/route', 'POST', {map: 3, record: 'a'}]);
   });
@@ -64,6 +72,7 @@ describe('the phone\'s map client', () => {
     const route = (body: unknown, status = 200) => createDeviceMapClient((async () => json(body, status)) as unknown as typeof fetch).route(1, 'a');
     for (const outcome of ['denied', 'off', 'imprecise', 'not_found', 'failed', 'later']) expect(await route({outcome, seconds: null, metres: null})).toEqual({outcome});
     expect(await route({outcome: 'found', seconds: -1, metres: 3})).toEqual({outcome: 'failed'});
+    expect(await route({outcome: 'found', seconds: 1, metres: 3})).toEqual({outcome: 'failed'});
     expect(await route({outcome: 'teleported'})).toEqual({outcome: 'failed'});
     expect(await route({code: 'device.map_lookup_off'}, 409)).toEqual({outcome: 'lookup_off'});
     expect(await route({code: 'device.map_no_pin'}, 409)).toEqual({outcome: 'no_pin'});
