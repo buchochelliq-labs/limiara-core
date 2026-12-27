@@ -253,6 +253,12 @@ pub fn is_country(code: &str) -> bool {
     COUNTRY_CODES.binary_search(&code).is_ok()
 }
 
+/// `code` as a country code an address accepts: two capitals, nothing else.
+pub fn country_code(code: &str) -> Option<&'static str> {
+    let at = COUNTRY_CODES.binary_search(&code).ok()?;
+    COUNTRY_CODES.get(at).copied()
+}
+
 fn coordinate(value: Option<&Value>, limit: f64) -> Result<Option<f64>, AddressError> {
     match value {
         None | Some(Value::Null) => Ok(None),
@@ -538,6 +544,10 @@ mod tests {
             .iter()
             .all(|code| code.len() == 2 && code.chars().all(|c| c.is_ascii_uppercase())));
         assert!(is_country("FR") && is_country("XK") && !is_country("UK"));
+        assert_eq!(country_code("PT"), Some("PT"));
+        for not in ["pt", "PRT", "PT ", "419", "001", ""] {
+            assert_eq!(country_code(not), None, "{not}");
+        }
     }
 
     #[test]

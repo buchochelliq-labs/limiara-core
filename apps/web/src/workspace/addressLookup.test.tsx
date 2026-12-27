@@ -2,8 +2,9 @@
 import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {AddressLookupContext} from './AddressFinder';
 import {AddressLookupSettingsPage} from './AddressLookupSettingsPage';
-import {notAvailable, readAddressLookupState, type AddressLookupState} from './addressLookup';
+import {addressLookupCountries, notAvailable, readAddressLookupState, type AddressLookupState} from './addressLookup';
 import {createWorkspaceSettingsClient, WorkspaceSettingsError, type AddressLookupChange, type AddressLookupSetting, type WorkspaceSettings, type WorkspaceSettingsClient} from './settings';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
@@ -12,7 +13,7 @@ const workspaceId = '018f0000-0000-7000-8000-000000000001';
 /** The page's text without the isolation marks the formatter puts around values. */
 const text = (node: Element) => (node.textContent ?? '').replace(/[\u2068\u2069]/g, '');
 const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
-const offState: AddressLookupState = {available: true, on: false, provider: 'Apple Maps', pauseMs: 300, minChars: 3};
+const offState: AddressLookupState = {available: true, on: false, provider: 'Apple Maps', listsNumbers: false, needsConnection: true, countryUsed: false, pauseMs: 300, minChars: 3};
 
 /** A workspace's settings, which can be made to conflict or refuse a change. */
 function workspace(addressLookup: AddressLookupSetting = {}) {
@@ -92,7 +93,7 @@ describe('Settings → Address lookup', () => {
     expect(container.querySelector('input[type="radio"]')).toBeNull();
     expect(text(container.querySelector(`label[for="${CSS.escape(select.id)}"]`) as Element)).toBe('Suggestions on iPhone');
     const described = container.querySelector(`#${CSS.escape(select.getAttribute('aria-describedby') ?? '')}`);
-    expect(text(described as Element)).toBe('The address box sends only what is typed in it to Apple. Names, phone numbers, notes and other fields are never sent.');
+    expect(text(described as Element)).toBe('What is typed in the address box goes to Apple, and so does the suggestion a member taps. With a house number go the street and town picked before it. Names, phone numbers, notes and other fields are never sent. With what is typed goes a country, so that addresses there come first: the one of the workspace’s time zone or, while no time zone is chosen, the one picked as Region in the settings of that iPhone. It never comes from where the iPhone is, its own time zone, its network or its SIM.');
     expect([...select.options].map(option => text(option))).toEqual(['Apple Maps (default)', 'Off']);
     // Nothing chosen yet is the default: on.
     expect(select.value).toBe('platform');
@@ -128,6 +129,55 @@ describe('Settings → Address lookup', () => {
     await save();
     expect(client.setAddressLookup).toHaveBeenLastCalledWith({saved_ios: false}, 4);
     expect(state.settings.addressLookup).toEqual({...stored, saved_ios: false});
+  });
+
+  it('offers the iPhone only, the one platform with an engine', async () => {
+    const {client} = workspace();
+    await act(async () => { root.render(<AddressLookupSettingsPage workspaceId={workspaceId} canManage client={client} />); });
+    expect([...container.querySelectorAll('label')].map(text).filter(label => label.startsWith('Suggestions on'))).toEqual(['Suggestions on iPhone']);
+  });
+
+  it.each([true, false])('says nothing of a country where the engine takes none (managing: %s)', async canManage => {
+    const {client} = workspace();
+    const taken = addressLookupCountries.ios;
+    addressLookupCountries.ios = 'none';
+    try {
+      await act(async () => { root.render(<AddressLookupSettingsPage workspaceId={workspaceId} canManage={canManage} client={client} />); });
+      expect(text(container)).toContain('goes to Apple');
+      expect(text(container)).not.toMatch(/country|Region|time zone/);
+      act(() => root.unmount());
+      root = createRoot(container);
+      addressLookupCountries.ios = 'any';
+      await act(async () => { root.render(<AddressLookupSettingsPage workspaceId={workspaceId} canManage={canManage} client={client} />); });
+      expect(text(container)).toContain('With what is typed goes a country');
+      expect(text(container)).not.toContain('only when it is one of these');
+    } finally { if (taken) addressLookupCountries.ios = taken; }
+  });
+
+  it.each([[true, 'a country is sent now'], [false, 'no country is sent now']] as const)('says which countries can be sent, and whether this device sends one: %s', async (countryUsed, said) => {
+    const {client} = workspace();
+    const device = {state: async () => ({...offState, on: true, countryUsed}), suggest: async () => [], place: async () => null};
+    const page = (given: typeof device | null) => <AddressLookupContext.Provider value={given && {client: given}}><AddressLookupSettingsPage workspaceId={workspaceId} canManage client={client} /></AddressLookupContext.Provider>;
+    await act(async () => { root.render(page(device)); });
+    expect(text(container)).toContain('one of these: Australia, Canada, Germany, Spain, France, United Kingdom, Ireland, Italy, Netherlands, New Zealand, Portugal, and United States.');
+    expect(text(container)).toContain(`On this device, ${said}.`);
+    // Not where lookup is off, nor in a browser, which has no shell to ask.
+    await act(async () => { root.render(page({...device, state: async () => offState})); });
+    expect(text(container)).not.toContain('On this device');
+    await act(async () => { root.render(page(null)); });
+    expect(text(container)).not.toContain('On this device');
+  });
+
+  it.each([true, false])('says that the phone’s Region is used until a time zone is chosen (managing: %s)', async canManage => {
+    const {state, client} = workspace();
+    const said = 'No time zone is chosen for this workspace, so each iPhone uses the Region picked in its own settings. One with no Region sends no country.';
+    await act(async () => { root.render(<AddressLookupSettingsPage workspaceId={workspaceId} canManage={canManage} client={client} />); });
+    expect(text(container)).toContain(said);
+    act(() => root.unmount());
+    root = createRoot(container);
+    state.settings = {...state.settings, timeZone: 'Europe/Lisbon'};
+    await act(async () => { root.render(<AddressLookupSettingsPage workspaceId={workspaceId} canManage={canManage} client={client} />); });
+    expect(text(container)).not.toContain(said);
   });
 
   it('has no map positions while lookup is off', async () => {

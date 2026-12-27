@@ -52,12 +52,15 @@ use std::sync::{Arc, RwLock};
 
 pub mod activity;
 pub mod address;
+pub mod address_engines;
 pub mod app;
 pub mod appearance;
 pub mod arrival;
 pub mod backup;
 pub mod contact_add;
 pub mod contact_pick;
+pub mod country_region;
+pub mod device_region;
 pub mod energy;
 pub mod extend;
 pub mod fixture;
@@ -347,11 +350,12 @@ impl Shell {
     }
 
     /// Where `/api/device/address-lookup` looks addresses up.
-    pub fn with_address(mut self, lookups: address::Lookups) -> Self {
+    /// `platform` is its name in the workspace's address lookup setting.
+    pub fn with_address(mut self, lookups: address::Lookups, platform: &'static str) -> Self {
         self.address = Arc::new(lookups);
         // The map and the arrival prompt look addresses up there too, on a
         // phone with maps of its own (ADR 0046 §4.4).
-        if let Some(positions) = address::Positions::over(&self.address, "ios") {
+        if let Some(positions) = address::Positions::over(&self.address, platform) {
             self.controller
                 .local_services()
                 .positions()

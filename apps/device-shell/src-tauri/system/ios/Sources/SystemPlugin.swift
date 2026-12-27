@@ -242,6 +242,21 @@ class SystemPlugin: Plugin {
         invoke.resolve(currentPreferences())
     }
 
+    /// The country chosen as Region in the phone's settings. It is read from
+    /// the locale's region only: never its language, the time zone, the
+    /// position, the network or the SIM.
+    @objc public func region(_ invoke: Invoke) {
+        let code: String?
+        if #available(iOS 16, *) {
+            code = Locale.current.region?.identifier
+        } else {
+            code = Locale.current.regionCode
+        }
+        var answer: JsonObject = [:]
+        if let code = code { answer["region"] = code }
+        invoke.resolve(answer)
+    }
+
     /// Whether the phone has an owner check to ask for: Face ID, Touch ID
     /// or, failing those, the passcode.
     @objc public func ownerCheckAvailable(_ invoke: Invoke) {

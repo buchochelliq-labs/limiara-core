@@ -82,7 +82,7 @@ member signs out. ([ADR 0036](../adr/0036-record-drafts.md))
 
 | What | When | What is sent |
 | --- | --- | --- |
-| Address suggestions | While you type in the address box, unless the workspace turned it off | What is typed there, and the suggestion you choose |
+| Address suggestions | While you type in the address box, unless the workspace turned it off | What is typed there, and the suggestion you tap. With a house number go the street and town you picked before it. With what is typed goes a region as wide as a country: the one of the workspace's time zone or, while none is chosen, the one picked as Region in the iPhone's Settings. It never comes from the phone's position, time zone, network or SIM. No region for a country outside [the twelve](../admin/settings-and-languages.md#for-the-whole-workspace), or a phone with no Region |
 | Map | While a map is open | The area shown, so Apple can draw it. No names |
 | Map positions | Only with it on for the workspace: when a member opens a map of their schedule or uses the arrival question, even with the map closed | The addresses of their visits, today's and later ones. Never a name |
 | Route after On my way | Once for each route you ask for in the iPhone app: only with **Map positions** on for the workspace, and after your own yes | Where the phone is, and the visit's address or its coordinates |
