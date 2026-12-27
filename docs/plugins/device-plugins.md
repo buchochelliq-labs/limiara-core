@@ -17,7 +17,7 @@ so sharing, permissions and the offline lease still decide.
 | `device.replica_changes` | The replica change feed: what changed in the device's copy of the workspace, by id. |
 | `device.route_context` | The current-route context: which object or record the web shell shows, by id. |
 | `device.assistant` | The assistant bridge: the `assistant.v1` operations and the index stream, for a system assistant. |
-| `device.activity` | What the phone shows as in progress on its lock screen ([ADR 0054](../adr/0054-notifications-the-phone-writes.md) §2): a label, a start time, the time from which that is no longer known to be true and an opaque token, or nothing; and reporting that it was tapped. It reads no record, but what it shows comes from the member's records and a tap is taken as the member's, so it is the shell's own: no plugin an app adds may declare it. |
+| `device.activity` | What the phone shows as in progress on its lock screen ([ADR 0054](../adr/0054-notifications-the-phone-writes.md) §2): a label, a start time, about when the member arrives if known, the time from which that is no longer known to be true and an opaque token, or nothing; and reporting that it was tapped. It reads no record, but what it shows comes from the member's records and a tap is taken as the member's, so it is the shell's own: no plugin an app adds may declare it. |
 | `device.notices` | The notices the phone shows at a time of their own ([ADR 0054](../adr/0054-notifications-the-phone-writes.md) §2): a text, a time and an opaque id each; and reporting that one was tapped. It reads no record, but which there are comes from the member's records, so it is the shell's own: no plugin an app adds may declare it. |
 | `device.arrival` | The arrival prompt's circles (ADR 0041 §13): an opaque token, a centre, a radius and a window each, with the question's words; and reporting that one was entered, left or answered. It reads no record, but the centres come from the member's records, so it is the shell's own: no plugin an app adds may declare it. |
 | `device.map` | The phone's own map under a page of the app ([ADR 0041](../adr/0041-field-service.md) §10): numbered pins with a label, a look and a place each, and the rectangle they are drawn in, or nothing; and reporting that a pin was tapped or the picture is missing. It reads no record, but the pins come from the member's records, so it is the shell's own: no plugin an app adds may declare it. |
@@ -94,8 +94,11 @@ the activity's type.
   answer `unavailable`. The Dynamic Island exists on iPhone 14 Pro and
   later; other iPhones show the lock screen only.
 - **Stale.** From iOS 16.2 the activity carries the time the app gives
-  (the end of the workspace's lease) as its stale date, and once it has
-  passed the extension shows only the app's name. iOS 16.1 has none.
+  as its stale date. With an arrival it is that moment, and once it has
+  passed the extension shows the label and the time since without it.
+  Without one it is the end of the workspace's lease, and the extension
+  then shows only the app's name. iOS 16.1 has none, and is given no
+  arrival.
 - **Taken off by the member.** The plugin remembers, in memory only,
   which token it last asked iOS to show and when; if iOS no longer shows
   it before its own eight hours, the member removed it, and it is not

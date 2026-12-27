@@ -536,7 +536,8 @@ answers a record.
   `label` (the plugin's words), `enabled`, and `object`, `when_field`,
   `when_values` and `since_field`, which a record's page uses to show
   the same time. `earlier` is the state before it, with its own `label`,
-  `when_values` and `since_field`, or `null`. `activities` is answered on every device, so that page
+  `when_values` and `since_field`, and `arrival`, whether it also shows
+  about when the member arrives, or `null`. `activities` is answered on every device, so that page
   works where the lock screen does not. With `?language=<tag>` the words
   are in that language; any other query answers `400 activity.invalid`.
 - `PUT /api/device/activity` takes `{"activity", "enabled"}` together,
@@ -665,13 +666,18 @@ position.
   Location Services off), `imprecise` (only a rough
   position is allowed), `not_found`, `failed` or `later` (the app went
   behind, or the map changed meanwhile). Where the way starts is never
-  answered. `409 device.map_lookup_off` says that nobody allowed saved
+  answered. One found also answers `arrives_at`, in seconds since the Unix
+  epoch: about when the member arrives, which the shell holds in memory. `409 device.map_lookup_off` says that nobody allowed saved
   addresses to be looked up (`saved_ios`), `409 device.map_ways_not_allowed` that the
   member did not say yes; both are read again after the phone's question.
   `409 device.map_no_pin` says that the record is not on the map, `409
   device.map_other_route` that this map leads to another record, and `429
   device.map_too_many_routes` that six were asked for on this map, or
   twenty in the last hour.
+- `GET /api/device/map/route?record=` answers `{"arrival"}`: `{"arrives_at"}`
+  as the shell holds it for the record now, the same time the lock screen
+  shows, or `null` when it is not known or not true any more
+  ([ADR 0054](../adr/0054-notifications-the-phone-writes.md#the-arrival-time)).
 - `DELETE /api/device/map?page=` ends the session with that word. It waits
   for no read, and the word opens nothing again.
 

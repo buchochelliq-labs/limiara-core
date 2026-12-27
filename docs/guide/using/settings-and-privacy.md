@@ -76,7 +76,8 @@ Only what you turn on, and never a name or an address:
 
 - "Your next job starts in 30 minutes";
 - "Are you starting your next job?";
-- "On the way" and the time since you set off;
+- "On the way" and the time since you set off, and about when you arrive once you
+  have asked for the route;
 - "Visit in progress" and the time since you started.
 
 To turn them on or off, see [Let the phone help](your-day.md#let-the-phone-help).

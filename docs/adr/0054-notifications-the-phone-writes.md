@@ -108,7 +108,7 @@ when = { field = "status", values = ["scheduled", "on_the_way"] }
   labels: a message with a closed argument set and a length limit of 120
   characters, checked at install and with each new version. A reminder's text takes
   `{minutes}` only, with plural forms; an activity's label takes no
-  argument. **No text can name a record, because no text has a merge
+  argument, and its arrival text takes `{time}` only. **No text can name a record, because no text has a merge
   field.**
 - **A workspace cannot relabel them:** an override would put text a
   workspace wrote on lock screens.
@@ -126,7 +126,7 @@ ordinary quick actions; nothing here changes a record.
 
 | | Handed to iOS | Never |
 | --- | --- | --- |
-| Activity | The label, the start time, the time the lease runs out (its stale date, iOS 16.2), a random token | Any id, name, address or status |
+| Activity | The label, the start time, about when the member arrives once they asked for a route (iOS 16.2, [amendment](#the-arrival-time)), its stale date (that arrival, or the time the lease runs out; iOS 16.2), a random token | Any id, name, address or status |
 | Notice | The text, the time it fires, a random token | The same |
 
 - **Removed while the app runs.** Everything is cleared, delivered
@@ -415,8 +415,8 @@ The build PRs give the steps and update `docs/operations/testflight.md`.
 Decided by the product owner on 25 December 2026, with mock-ups (#539):
 after **On my way**, the lock screen and the Dynamic Island say "On the
 way" and the time since the member set off. On **Start** it becomes "Visit
-in progress". This is the first part of #539; the route and the arrival
-time follow (see [What comes next](#what-comes-next)). Built, and not yet
+in progress". This is the first part of #539; the route (ADR 0041 §10) and
+[the arrival time](#the-arrival-time) followed. Built, and not yet
 checked on an iPhone.
 
 ### One activity with an earlier state
@@ -540,22 +540,66 @@ they made the choice, and the switch turns both off. Anything beyond the
 plugin's words and times, such as the client's name, does not carry over
 and needs its own yes (Deferred).
 
-### What comes next
+### The arrival time
 
-The arrival time ("about 10:18") needs the route, so it is not here and
-nothing estimates it. Its place is **one optional second time**, beside
-`since`: `Showing` in `platform-device`, `Shown` in the `device-notices`
-plugin and `ContentState` in Swift, with the words around it as a text of
-the earlier state in the manifest. In Swift it must be optional, so that
-an activity started by an older version of the app can still be read. No
-empty field was added ahead of it.
+Once the member has asked for the route (ADR 0041 §10), the lock screen and
+the Dynamic Island also show about when they arrive: "Arrive about 10:58".
+Decided by the owner on 27 December 2026. Built, and not yet seen on an
+iPhone.
+
+- **From one route, and nothing else.** The time is worked out when a route
+  the member asked for is found: now, and how long it takes. **Show the
+  route** again makes a new one. The phone is not located again for it, nothing
+  is tracked, and a delay on the road does not move it: hence "about".
+- **One place holds it:** the shell, in memory, beside the rule that decides
+  what is shown (`ActivityService`). The card and the route's screen read it
+  from there and the lock screen is handed it from there. It is not on the
+  record, not synced and not in a log. It holds an address only to tell that
+  the address changed, and no position.
+  Once iOS has ended the app, neither place has a time until the route is
+  shown again; the lock screen keeps the one it has until the app next runs,
+  or it passes.
+- **It goes** when it has passed, the address changes or can no longer be
+  read, the visit starts or is put back, the member takes back their yes to
+  routes, or the workspace closes. Setting off again starts without one.
+- **After it has passed, no arrival is claimed.** The activity goes back to
+  "On the way" and the time since. "Late" would be a guess: the phone does
+  not know where the member is. With the app closed, iOS does this by itself:
+  the stale date it is handed is the arrival, and the extension then leaves
+  the arrival out.
+- **The lease keeps its place.** iOS takes one stale date. While an arrival
+  is shown it is the arrival's, so an arrival is handed over only when the
+  lease outlasts the 12 hours iOS can keep an activity. With less left, the
+  lock screen shows no arrival and goes stale with the lease, as before; the
+  card still says it.
+- **iOS 16.1** has no stale date, so it is given no arrival: nothing would
+  take it away.
+- **No route, no signal or no yes:** the activity is as it was, with no empty
+  space.
+- **The words are the plugin's:** `[progress_activities.earlier.arrival]`,
+  with `{time}` once and no other argument. iOS writes the time, as the
+  phone's own clock is set. A plugin without the text shows no arrival.
+- **In the Dynamic Island** the arrival takes the timer's place beside
+  another symbol, since a clock time can be taken for a timer. Held open, it
+  shows both.
+- **An activity the version before started** can still be read: the arrival
+  is optional in the activity's type.
+- **What it reveals.** Anyone who sees the phone sees about when the member
+  arrives somewhere, never where or to whom. The yes given before carries
+  over as above: it is one more time, and only after the member asked for a
+  route.
+- **Android and desktop** have neither the phone's route nor the lock screen
+  capability, so nothing changes there.
 
 ### Only an iPhone can show
 
 That "Visit in progress" replaces "On the way" in place, with no second
 activity and no flash; that iOS accepts an activity asked for just before
 Messages opens; and how both labels fit the Dynamic Island, in English
-and Portuguese.
+and Portuguese. For the arrival: that it leaves the lock screen when it has
+passed with the app closed, that its time follows the phone's 12- or 24-hour
+clock, that it fits the Dynamic Island, what VoiceOver says, and that an
+activity from the version before survives the update.
 
 ## Deferred
 
