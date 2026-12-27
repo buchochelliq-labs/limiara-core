@@ -387,7 +387,8 @@ says how to turn it on. It needs iOS 16.1 or later. How it behaves:
   visit's name. Tapping it opens the Jobs home, after the phone is unlocked.
 - Once the member has asked for the route, it also shows about when they arrive
   (iOS 16.2 or later), the same time as on the Next visit card. It is not updated
-  on the road, and is taken away once it has passed.
+  on the road, and is taken away once it has passed. A drive of more than 12 hours
+  has none.
 - One switch covers both. A member who had it on for the visit in progress now
   sees both.
 - It starts when the member taps On my way or Start with the app open. A visit

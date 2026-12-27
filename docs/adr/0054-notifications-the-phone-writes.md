@@ -564,9 +564,20 @@ iPhone.
   routes, or the workspace closes. Setting off again starts without one.
 - **After it has passed, no arrival is claimed.** The activity goes back to
   "On the way" and the time since. "Late" would be a guess: the phone does
-  not know where the member is. With the app closed, iOS does this by itself:
-  the stale date it is handed is the arrival, and the extension then leaves
-  the arrival out.
+  not know where the member is. While the app runs, it takes the time away
+  itself. With the app closed, iOS is expected to: the stale date it is
+  handed is the arrival, and the extension leaves out an arrival that is
+  stale or past whenever it is drawn. Apple does not say outright that iOS
+  draws the activity again at that date with the app closed, so this is to be
+  seen on an iPhone. Until it draws again, the old time would stay.
+- **At most 12 hours ahead.** Only a time of the clock is shown, so on a
+  longer way another day's time would look like today's. For a longer way no
+  arrival is held, in the app or on the lock screen; the route is shown with
+  how long and how far.
+- **An answer that comes late** counts for the way it was asked for. One that
+  comes when the visit is not on the way is never the time of a later one, and
+  one worked out for an address that changed meanwhile is dropped: the pin the
+  route leads to carries the address it was read from.
 - **The lease keeps its place.** iOS takes one stale date. While an arrival
   is shown it is the arrival's, so an arrival is handed over only when the
   lease outlasts the 12 hours iOS can keep an activity. With less left, the

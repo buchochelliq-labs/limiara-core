@@ -94,8 +94,10 @@ the activity's type.
   answer `unavailable`. The Dynamic Island exists on iPhone 14 Pro and
   later; other iPhones show the lock screen only.
 - **Stale.** From iOS 16.2 the activity carries the time the app gives
-  as its stale date. With an arrival it is that moment, and once it has
-  passed the extension shows the label and the time since without it.
+  as its stale date. With an arrival it is that moment, and whenever the
+  extension is drawn after it, it shows the label and the time since without
+  it. That iOS draws it again at that moment with the app closed is still to
+  be seen on an iPhone.
   Without one it is the end of the workspace's lease, and the extension
   then shows only the app's name. iOS 16.1 has none, and is given no
   arrival.

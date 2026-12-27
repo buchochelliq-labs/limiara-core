@@ -667,7 +667,9 @@ position.
   position is allowed), `not_found`, `failed` or `later` (the app went
   behind, or the map changed meanwhile). Where the way starts is never
   answered. One found also answers `arrives_at`, in seconds since the Unix
-  epoch: about when the member arrives, which the shell holds in memory. `409 device.map_lookup_off` says that nobody allowed saved
+  epoch: about when the member arrives, which the shell holds in memory. It is
+  left out for a way of more than 12 hours, and when the record is no longer as
+  it was asked for. `409 device.map_lookup_off` says that nobody allowed saved
   addresses to be looked up (`saved_ios`), `409 device.map_ways_not_allowed` that the
   member did not say yes; both are read again after the phone's question.
   `409 device.map_no_pin` says that the record is not on the map, `409
