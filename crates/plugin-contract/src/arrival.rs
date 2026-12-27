@@ -37,8 +37,10 @@
 //! - `address` lists up to three address fields, tried in order: one of
 //!   the object's own (`address`), or one of the record a lookup of the
 //!   object points at (`site.address`), where that record is one of the
-//!   plugin's own objects. The first with coordinates the member may read
-//!   is where the device asks.
+//!   plugin's own objects. The first that is not empty is where the
+//!   device asks, as it is the address a card or a map shows. When it has no
+//!   coordinates, or the member may not read it, nothing is asked: the next
+//!   one may be another place.
 //! - The four texts are given by language, `en` always. `question` is what
 //!   a locked phone shows, so it names no record; `question_here` is asked
 //!   when several records are due at one place.

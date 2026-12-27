@@ -659,6 +659,8 @@ fn standalone_serves(method: &Method, path: &str) -> bool {
         ["objects", name, "records"] if object(name) => get || post,
         ["objects", name, "records", _] if object(name) => get || patch || delete,
         ["objects", name, "records", _, "undelete"] if object(name) => post,
+        // Who its Call button dials (ADR 0041 §8).
+        ["objects", name, "records", _, "call"] if object(name) => get,
         // Archiving (ADR 0035 G1): the file is the authority here, as a
         // server's is, so the engine makes the change itself.
         ["objects", name, "records", _, "archive" | "unarchive"] if object(name) => post,
@@ -1028,6 +1030,17 @@ async fn dashboard_card(
     .await
 }
 
+/// `GET .../objects/{object}/records/{record}/call`: who the record's Call
+/// button dials (ADR 0041 §8), by what the carried plugins declare.
+async fn record_call(
+    State(host): State<DeviceHost>,
+    Path((_workspace, object, record)): Path<(Uuid, String, String)>,
+) -> Response {
+    let manifests = plugins::bundled_manifests();
+    let manifests: Vec<&plugin_contract::Manifest> = manifests.iter().collect();
+    platform_objects_http::record_call(&host, host.caller(), &manifests, &object, &record).await
+}
+
 /// `GET .../apps/{app_id}/layout`: the member's own arrangement of an app
 /// of the carried plugins (ADR 0048 §5). Served in a local workspace; a
 /// synced device leaves arrangements to the server until they sync (slice
@@ -1311,6 +1324,10 @@ impl Bridge {
             .route(
                 "/api/v1/workspaces/:workspace_id/dashboard-cards/:card_id",
                 get(dashboard_card),
+            )
+            .route(
+                "/api/v1/workspaces/:workspace_id/objects/:object/records/:record/call",
+                get(record_call),
             )
             .route(
                 "/api/v1/workspaces/:workspace_id/apps/:app_id/layout",

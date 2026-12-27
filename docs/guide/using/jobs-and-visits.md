@@ -19,16 +19,16 @@ time. Visits are what fill your day.
 
 ![The last step of a new job, listing the customer, the address and the job, each with a Change button](./assets/check-and-create.png){width=320}
 
-## Two things to fill in by hand
+## What you do not need to fill in again
 
-When you make a job this way, two things are not copied for you yet. Add them if
-you want the message and directions on the day.
+- **The phone number.** **Call** and the **On my way** message use the number on
+  the customer's page. Correct it there and every job uses the new one.
+- **The address of the visit.** A visit with no address uses the job's address on
+  Today and on the map. If a visit is somewhere else, open it, tap **Edit** and
+  fill in **Address**.
 
-1. **The phone number for your message.** Open the job, tap **Edit**, and fill in
-   **Client name** and **Client phone**. The **On my way** message goes to
-   that number, not to the number on the customer's page.
-2. **The address of the visit.** Open the visit, tap **Edit**, and fill in
-   **Address**. Without it, **Navigate** is not on your Today page.
+Is there someone else to call, such as a tenant? Put them in **Client name** and
+**Client phone** on the job. They are used when the customer has no number.
 
 ## Add another visit
 
@@ -46,9 +46,8 @@ Is the customer waiting on the phone? Make the job and the visit in one go:
 2. Type the job's title, the client's name and phone, and the address.
 3. Fill in when, and the visit's own address. Tap **Create**.
 
-The phone number is then in the right place for your message. This does not save the
-person as a customer: they are not in **People**. Add them later if they will be
-back.
+**Call** and your message use that phone number. This does not save the person as a
+customer: they are not in **People**. Add them later if they will be back.
 
 ## Change the date
 
