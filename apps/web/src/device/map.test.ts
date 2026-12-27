@@ -72,7 +72,7 @@ describe('the phone\'s map client', () => {
     const route = (body: unknown, status = 200) => createDeviceMapClient((async () => json(body, status)) as unknown as typeof fetch).route(1, 'a');
     for (const outcome of ['denied', 'off', 'imprecise', 'not_found', 'failed', 'later']) expect(await route({outcome, seconds: null, metres: null})).toEqual({outcome});
     expect(await route({outcome: 'found', seconds: -1, metres: 3})).toEqual({outcome: 'failed'});
-    expect(await route({outcome: 'found', seconds: 1, metres: 3})).toEqual({outcome: 'failed'});
+    expect(await route({outcome: 'found', seconds: 108_000, metres: 3})).toEqual({outcome: 'found', seconds: 108_000, metres: 3});
     expect(await route({outcome: 'teleported'})).toEqual({outcome: 'failed'});
     expect(await route({code: 'device.map_lookup_off'}, 409)).toEqual({outcome: 'lookup_off'});
     expect(await route({code: 'device.map_no_pin'}, 409)).toEqual({outcome: 'no_pin'});

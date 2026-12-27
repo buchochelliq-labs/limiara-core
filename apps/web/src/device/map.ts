@@ -65,10 +65,10 @@ export type MapPosition = 'shown' | 'off' | 'denied';
  * phone gave up because the app was not in front, `not_allowed` one the
  * member did not say yes to, and `too_many` one more than the shell asks for
  * in a while. `arrivesAt` is about when the member arrives, in milliseconds,
- * as the shell holds it from then on.
+ * as the shell holds it from then on; none for a way of more than 12 hours.
  */
 export type MapRouteMissing = 'denied' | 'off' | 'imprecise' | 'not_found' | 'failed' | 'later' | 'lookup_off' | 'no_pin' | 'not_allowed' | 'too_many';
-export type MapRoute = {outcome: 'found'; seconds: number; metres: number; arrivesAt: number} | {outcome: MapRouteMissing};
+export type MapRoute = {outcome: 'found'; seconds: number; metres: number; arrivesAt?: number} | {outcome: MapRouteMissing};
 
 /** Why a request came to nothing: the phone ended the map, or did not do as asked. */
 export type MapFailure = 'gone' | 'failed';
@@ -221,7 +221,7 @@ export function createDeviceMapClient(fetcher: typeof fetch = (...args) => fetch
         throw error;
       }
       const {outcome, seconds, metres, arrives_at: arrives} = body;
-      if (outcome === 'found' && count(seconds) && count(metres) && count(arrives)) return {outcome, seconds, metres, arrivesAt: arrives * 1000};
+      if (outcome === 'found' && count(seconds) && count(metres)) return {outcome, seconds, metres, ...(count(arrives) ? {arrivesAt: arrives * 1000} : {})};
       return {outcome: routeMissings.find(reason => reason === outcome) ?? 'failed'};
     },
     async arrival(pin, signal) {

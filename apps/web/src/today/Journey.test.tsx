@@ -701,6 +701,17 @@ describe('about when the member arrives', () => {
     await settle();
     expect(card()).toBe('');
   });
+  it('is left out of a route too long for a time of the clock, which is still shown', async () => {
+    agreed();
+    const device = phone({route: async () => ({outcome: 'found', seconds: 108_000, metres: 2_400_000})});
+    await mount(device, body('travelling'));
+    await press('Show the route');
+    expect(text()).toContain('30 h');
+    expect(text()).toContain('2,400 km by car');
+    expect(text()).not.toMatch(/arrive/i);
+    expect(button('Show the route', screen() as HTMLElement)).toBeUndefined();
+    expect(card()).toBe('');
+  });
   it('is not asked for where no phone draws a route', async () => {
     held = Date.now() + 600_000;
     const device = phone({available: false});
