@@ -838,6 +838,8 @@ when = { field = "status", values = ["on_the_way"] }
 since = "set_off_at"             # an indexed date-and-time field
 [progress_activities.earlier.label]
 en = "On the way"
+[progress_activities.earlier.arrival]   # optional
+en = "Arrive about {time}"
 ```
 
 The declaration is inert: it grants nothing, and nothing is shown until a
@@ -851,7 +853,9 @@ same activity under the same switch: a record in it is shown, with its own
 label and start, only while none is in progress, the last to enter it when
 there are several, and when the record moves on, so does what is shown. It
 is for a state the member sets off in: the settings page says of it "the
-time since you set off". A member who may not read its `since` is shown
+time since you set off". Its optional `arrival` is shown as well while the
+phone knows about when the member arrives, which it does only from a route
+they asked for. A member who may not read its `since` is shown
 the other state only.
 
 Reading a manifest checks that the object and both fields are the
@@ -860,7 +864,8 @@ it offers, each once, that `since` is a date-and-time field, that each
 text has an `en` entry of at most 120 plain characters with no brace, that
 `earlier` follows the same rules with other values of the same picklist and
 an indexed `since`, and that a plugin declares at most two
-(`ManifestError::InvalidProgressActivity`). A text takes no argument and
+(`ManifestError::InvalidProgressActivity`). A text takes no argument, but
+for `arrival`, which has `{time}` exactly once in each language, and
 has no merge field, so it cannot name a record. A workspace cannot
 relabel it: the words on a lock screen are only ever the plugin's, in the
 member's language where the plugin has it and in English otherwise.

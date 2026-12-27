@@ -395,13 +395,37 @@ async fn the_way_to_a_record_is_answered_as_two_numbers_and_only_with_both_yeses
     *phone.why_not.lock().expect("answer") = None;
 
     // No finer than what is shown.
+    let before = chrono::Utc::now().timestamp();
+    let (status, found) = route(&shell, &asked).await;
+    let at = found["arrives_at"]
+        .as_i64()
+        .expect("about when they arrive");
+    assert!((before + 1080..before + 1100).contains(&at), "{found}");
     assert_eq!(
-        route(&shell, &asked).await,
+        (status, found),
         (
             200,
-            json!({"outcome": "found", "seconds": 1080, "metres": 12_000})
+            json!({"outcome": "found", "seconds": 1080, "metres": 12_000, "arrives_at": at})
         )
     );
+    // The shell's to hold, and the same whoever reads it.
+    let path = format!(
+        "{MAP_ROUTE_PATH}?record={}",
+        asked["record"].as_str().expect("id")
+    );
+    let held = json!({"arrival": {"arrives_at": at}});
+    assert_eq!(call(&shell, "GET", &path, None).await, (200, held.clone()));
+    assert_eq!(
+        call(
+            &shell,
+            "GET",
+            &format!("{MAP_ROUTE_PATH}?record=vis_other"),
+            None
+        )
+        .await,
+        (200, json!({"arrival": null}))
+    );
+    assert_eq!(call(&shell, "GET", MAP_ROUTE_PATH, None).await.0, 400);
     assert_eq!(
         *phone.ways.lock().expect("ways"),
         [RouteTo {
@@ -418,6 +442,14 @@ async fn the_way_to_a_record_is_answered_as_two_numbers_and_only_with_both_yeses
             (200, json!({"outcome": "failed"}))
         );
     }
+    // Neither says anything of the way there was; the yes taken back does.
+    assert_eq!(call(&shell, "GET", &path, None).await, (200, held));
+    allow(&shell, false).await;
+    assert_eq!(
+        call(&shell, "GET", &path, None).await,
+        (200, json!({"arrival": null}))
+    );
+    allow(&shell, true).await;
     for (body, status, code) in [
         (json!({"map": map}), 400, "device.map_invalid"),
         (
@@ -480,6 +512,36 @@ async fn what_allows_a_way_is_read_again_after_the_phones_question() {
     let later = route(&shell, &asked).await;
     assert_eq!(later, (200, json!({"outcome": "later"})));
     assert!(phone.ways.lock().expect("ways").is_empty());
+    shell.controller().shut_down().await;
+}
+
+/// What was worked out for one address says nothing of another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_way_to_an_address_that_changed_meanwhile_has_no_arrival() {
+    let directory = tempfile::tempdir().expect("dir");
+    let phone = Phone::new(Shown::Shown);
+    let (shell, workspace, asked) = on_the_way(directory.path(), &phone).await;
+    lookup(&shell, workspace, true).await;
+    allow(&shell, true).await;
+    let record = asked["record"].as_str().expect("id").to_owned();
+    let path = format!("/api/v1/workspaces/{workspace}/objects/{VISIT}/records/{record}");
+    let (_, current) = call(&shell, "GET", &path, None).await;
+    let moved = json!({"expected_version": current["version"],
+        ADDRESS: {"line1": "Rua do Carmo 1", "locality": "Lisboa", "country": "PT",
+                  "latitude": 38.7120, "longitude": -9.1400}});
+    let (app, on) = (shell.clone(), tokio::runtime::Handle::current());
+    *phone.working.lock().expect("working") = Some(Box::new(move || {
+        let (status, _) = on.block_on(call(&app, "PATCH", &path, Some(moved)));
+        assert_eq!(status, 200);
+    }));
+    let (status, found) = route(&shell, &asked).await;
+    assert_eq!((status, &found["outcome"]), (200, &json!("found")));
+    assert_eq!(found.get("arrives_at"), None, "{found}");
+    let held = format!("{MAP_ROUTE_PATH}?record={record}");
+    assert_eq!(
+        call(&shell, "GET", &held, None).await,
+        (200, json!({"arrival": null}))
+    );
     shell.controller().shut_down().await;
 }
 

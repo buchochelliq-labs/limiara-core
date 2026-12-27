@@ -1572,6 +1572,15 @@ impl Controller {
     /// local workspace's entry, never in the workspace. A no counts at once,
     /// also when it could not be kept.
     pub async fn allow_ways(&self, allowed: bool) -> Result<(), MapError> {
+        let kept = self.keep_ways(allowed).await;
+        // After the no counts: nothing is worked out on the old yes.
+        if !allowed {
+            self.local.activity().forget_arrivals().await;
+        }
+        kept
+    }
+
+    async fn keep_ways(&self, allowed: bool) -> Result<(), MapError> {
         let not_saved = |error: &dyn std::fmt::Display| {
             tracing::warn!(%error, "the choice about ways was not kept");
             MapError::NotSaved
