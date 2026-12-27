@@ -1,6 +1,6 @@
 import {addressLines, readAddress, type AddressValue} from './address';
 import type {ObjectsClient} from './api';
-import {words} from '../workspace/houseNumber';
+import {isOnStreet, words} from '../workspace/houseNumber';
 import type {FindSavedAddresses, SavedAddress} from '../workspace/savedAddresses';
 
 /** The most addresses offered, and the most records read to find them. */
@@ -10,11 +10,9 @@ const MOST_RECORDS = 15;
 /** The most characters global search takes. */
 const MOST_SEARCH_CHARS = 200;
 
-/** Whether an address is on `street` in `locality`: every word of the street begins a word of its first line, and the towns are the same. */
+/** Whether an address is on `street` in `locality`: its first line names that street, and the towns are the same. */
 function isOn(address: AddressValue, street: string, locality: string): boolean {
-  const line = words(address.line1 ?? '');
-  const wanted = words(street);
-  return wanted.length > 0 && wanted.every(word => line.some(item => item.startsWith(word)))
+  return isOnStreet(address.line1 ?? '', street)
     && words(address.locality ?? '').join(' ') === words(locality).join(' ');
 }
 
@@ -32,8 +30,9 @@ export function savedAddressesFrom(client: ObjectsClient, locale?: string): Find
     const groups = await client.search(`${street} ${locality}`.slice(0, MOST_SEARCH_CHARS), {limit: RECORDS_PER_OBJECT}, signal);
     const hits = groups.flatMap(group => group.records.map(({id}) => ({object: group.object, id}))).slice(0, MOST_RECORDS);
     const fields = new Map(await Promise.all([...new Set(hits.map(hit => hit.object))].map(async object => {
-      const described = await client.describe(object, signal);
-      return [object, described.fields.filter(field => field.type === 'address').map(field => field.apiName)] as const;
+      // An object that cannot be described gives none, and the others still do.
+      const described = await client.describe(object, signal).catch(() => null);
+      return [object, (described?.fields ?? []).filter(field => field.type === 'address').map(field => field.apiName)] as const;
     })));
     // One that is gone or closed to the member by now is left out, not a failure.
     const records = await Promise.all(hits.filter(hit => (fields.get(hit.object) ?? []).length > 0)

@@ -20,6 +20,7 @@ import {inDeviceShell} from '../device/session';
 import {AddressFinder} from '../workspace/AddressFinder';
 import {VoiceAnswer, type VoiceCheck, type VoiceField} from './VoiceAnswer';
 import type {FoundAddress} from '../workspace/addressLookup';
+import {withFoundAddress, type SameStreet} from './foundAddress';
 import {SavedAddressesContext} from '../workspace/savedAddresses';
 import {savedAddressesFrom} from './savedAddresses';
 
@@ -650,11 +651,11 @@ function ChooseStep({client, step, described, checks, state, errors, placeFields
   const placeObject = canMakePlace ? described[step.object ?? ''] : undefined;
   const placeField = placeObject?.fields.find(item => item.apiName === step.addressField && item.type === 'address' && placeFields.includes(item.apiName));
   /** An address found on the maps fills in the new place's address, keeping what else was typed; the member checks and edits it. */
-  const fillFound = (found: FoundAddress) => {
+  const fillFound = (found: FoundAddress, since?: SameStreet) => {
     if (!placeObject || !placeField) return;
     const draft = state.mode === 'new' ? state.draft : emptyDraft(placeObject, placeFields);
     if (found.country) countriesChosen.add(`${placeObject.apiName}:${placeField.apiName}`);
-    onChange({mode: 'new', draft: {...draft, [placeField.apiName]: addressDraftValue(placeField, {label: '', ...found})}});
+    onChange({mode: 'new', draft: {...draft, [placeField.apiName]: withFoundAddress(draft[placeField.apiName], found, since)}});
   };
   return <div className="guided__choose">
     {step.kind === 'pick_or_create' && fillOption && <PickFromContacts onPicked={fillFrom} />}

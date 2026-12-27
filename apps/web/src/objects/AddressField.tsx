@@ -2,12 +2,13 @@ import {useId, useRef, useState, type ReactNode} from 'react';
 import {MapPin, WarningCircle} from '@phosphor-icons/react';
 import {
   ADDRESS_DRAFT_KEYS, ADDRESS_MAX_CHARS, addressFormat, COUNTRY_CODES, addressLines, addressMessages, countryOptions, draftPart, draftReference,
-  isBlankDraft, isMaskedValue, withoutCarried, mapsWebUrl, readAddress, withDraftPart, withoutReference, withTypedPart, type AddressPart, type DoorPart,
+  isBlankDraft, isMaskedValue, mapsWebUrl, readAddress, withDraftPart, withoutReference, withTypedPart, type AddressPart, type DoorPart,
 } from './address';
 import {Button} from '../components/ui';
 import {useT, type MessageId} from '../i18n';
 import {AddressFinder} from '../workspace/AddressFinder';
 import type {FoundAddress} from '../workspace/addressLookup';
+import {withFoundAddress, type SameStreet} from './foundAddress';
 
 /**
  * An address in a record form (ADR 0041): the country first, since it
@@ -32,9 +33,7 @@ import type {FoundAddress} from '../workspace/addressLookup';
  * Above the parts, the phone's address lookup finds the address as the
  * member types (ADR 0046 §4.3); it shows only in the device app, online,
  * while the workspace has it on. A found address fills the parts in for the
- * member to check, keeping a second line they typed and dropping the
- * building, unit, floor, map position and property reference kept for the
- * old address. `find` false leaves it
+ * member to check ({@link withFoundAddress}). `find` false leaves it
  * out, where the owner offers its own.
  */
 export function AddressInput({label, value, required = false, error, locale, defaultCountry, countryChosen: chosenByOwner, onCountryChosen, position = true, find = true, onChange}: {label: string; value: unknown; required?: boolean; error?: string; locale?: string; defaultCountry?: string; countryChosen?: boolean; onCountryChosen?: () => void; position?: boolean; find?: boolean; onChange: (draft: string[]) => void}) {
@@ -56,21 +55,13 @@ export function AddressInput({label, value, required = false, error, locale, def
   const write = (name: Exclude<typeof ADDRESS_DRAFT_KEYS[number], 'country' | 'extra'>, text: string) =>
     emit(withTypedPart(fallback ? withDraftPart(value, 'country', fallback) : value, name, text));
   const format = addressFormat(country);
-  const fill = (found: FoundAddress) => {
-    let next: unknown = value;
-    for (const name of ['line1', 'postcode', 'locality', 'region'] as const) next = withDraftPart(next, name, found[name] ?? '');
-    // A map position kept for the old address is not the new one's: directions would go there.
-    for (const name of ['latitude', 'longitude'] as const) next = withDraftPart(next, name, '');
-    // Nor are its building, unit, floor and property reference, or a part carried for it. An address of the workspace's own brings its door and second line.
-    for (const name of ['building', 'unit', 'floor'] as const) next = withDraftPart(next, name, found[name] ?? '');
-    if (found.line2 !== undefined) next = withDraftPart(next, 'line2', found.line2);
-    next = withoutCarried(withoutReference(next));
+  const fill = (found: FoundAddress, since?: SameStreet) => {
+    const next = withFoundAddress(value, found, since);
     if (found.country && COUNTRY_CODES.includes(found.country)) {
-      next = withDraftPart(next, 'country', found.country);
       setChosenHere(true);
       onCountryChosen?.();
-    } else if (fallback) next = withDraftPart(next, 'country', fallback);
-    emit(next as string[]);
+    }
+    emit(fallback && !draftPart(next, 'country') ? withDraftPart(next, 'country', fallback) : next);
   };
   const reference = draftReference(value);
   const invalid = error ? true : undefined;

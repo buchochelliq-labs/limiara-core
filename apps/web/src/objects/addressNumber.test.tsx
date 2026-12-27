@@ -11,16 +11,20 @@ import {savedAddressesFrom} from './savedAddresses';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
-const appleMaps: AddressLookupState = {available: true, on: true, provider: 'Apple Maps', listsNumbers: false, pauseMs: 200, minChars: 3};
+const appleMaps: AddressLookupState = {available: true, on: true, provider: 'Apple Maps', listsNumbers: false, needsConnection: true, countryUsed: true, pauseMs: 200, minChars: 3};
 let state: AddressLookupState;
 const garrett: FoundPlace = {line1: 'Rua Garrett', street: 'Rua Garrett', number: '', postcode: '1200-203', locality: 'Lisboa', region: 'Lisboa', country: 'PT'};
 const streets: AddressSuggestion[] = [{title: 'Rua Garrett', subtitle: 'Lisboa, Portugal'}, {title: 'Rua Garrett', subtitle: 'Lagos, Portugal'}];
+
+/** The street as it goes into the address. */
+const street: FoundAddress = {line1: 'Rua Garrett', postcode: '1200-203', locality: 'Lisboa', region: 'Lisboa', country: 'PT'};
 
 let container: HTMLDivElement;
 let root: Root;
 let filled: FoundAddress[];
 let suggested: string[];
 let placed: string[];
+let ids: (string | undefined)[];
 let suggest: (text: string) => AddressSuggestion[] | Error;
 let place: (text: string) => FoundPlace | null | Error;
 
@@ -28,7 +32,7 @@ const answer = <T,>(value: T | Error): T => { if (value instanceof Error) throw 
 const client = {
   state: async () => state,
   suggest: async (text: string) => { suggested.push(text); return answer(suggest(text)); },
-  place: async (text: string) => { placed.push(text); return answer(place(text)); },
+  place: async (text: string, _?: AbortSignal, id?: string) => { placed.push(text); ids.push(id); return answer(place(text)); },
 };
 const wait = (ms: number) => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
 const text = () => (container.textContent ?? '').replace(/[\u2068\u2069]/g, '');
@@ -57,7 +61,7 @@ beforeEach(() => {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
-  [filled, suggested, placed] = [[], [], []];
+  [filled, suggested, placed, ids] = [[], [], [], []];
   state = appleMaps;
   suggest = asked => /\d/.test(asked) ? [{title: 'Rua Garrett 73', subtitle: 'Peniche, Portugal'}, {title: 'Rua Garrett 73', subtitle: 'Lisboa, Portugal'}] : streets;
   place = asked => asked.includes('73') ? {...garrett, line1: 'Rua Garrett 73', number: '73'} : garrett;
@@ -68,7 +72,8 @@ describe('a street picked without a number', () => {
   it('stays, and asks for the number with the focus there', async () => {
     await show();
     await pickStreet();
-    expect(filled).toEqual([]);
+    // The street goes into the address at once.
+    expect(filled).toEqual([street]);
     expect(label()).toBe('House number');
     expect(document.activeElement).toBe(box());
     expect(container.querySelector('.address-finder__street')?.textContent).toBe('Rua GarrettLisboaChange');
@@ -94,7 +99,7 @@ describe('a street picked without a number', () => {
     await click('Rua Garrett 73Lisboa, Portugal');
     await wait(0);
     expect(placed[1]).toBe('Rua Garrett 73, Lisboa, Portugal');
-    expect(filled).toEqual([{line1: 'Rua Garrett 73', postcode: '1200-203', locality: 'Lisboa', region: 'Lisboa', country: 'PT'}]);
+    expect(filled.at(-1)).toEqual({...street, line1: 'Rua Garrett 73'});
     // Back to an empty search, with the focus on the line that says what happened.
     expect(document.activeElement?.textContent?.replace(/[\u2068\u2069]/g, '')).toBe('Filled in from Apple Maps. Check it before you go on.');
     expect([label(), box().value]).toEqual(['Find the address', '']);
@@ -117,8 +122,9 @@ describe('a street picked without a number', () => {
     expect(button('Use 999 as typed')).toBeUndefined();
     await wait(250);
     expect(text()).toContain('Apple Maps does not suggest number 999 on this street. Check it, or use it as typed.');
+    expect(rows()).toEqual(['Rua de Almeida Garrett 999São João da Talha, Portugal']);
     await click('Use 999 as typed');
-    expect(filled).toEqual([{line1: 'Rua Garrett 999', postcode: '', locality: 'Lisboa', region: 'Lisboa', country: 'PT'}]);
+    expect(filled.at(-1)).toEqual({...street, line1: 'Rua Garrett 999', postcode: ''});
     expect(text()).toContain('Filled in with the number you typed. Check it and add the postcode before you go on.');
     // Only the street was looked up: never the number the maps do not know.
     expect(placed).toHaveLength(1);
@@ -128,7 +134,7 @@ describe('a street picked without a number', () => {
     await show();
     await pickStreet();
     await click('There is no number');
-    expect(filled).toEqual([{line1: 'Rua Garrett', postcode: '1200-203', locality: 'Lisboa', region: 'Lisboa', country: 'PT'}]);
+    expect(filled.at(-1)).toEqual(street);
     expect([suggested.length, placed.length]).toEqual([1, 1]);
   });
 
@@ -140,7 +146,7 @@ describe('a street picked without a number', () => {
     await wait(250);
     await click('Rua Garrett 73Lisboa, Portugal');
     await wait(0);
-    expect(filled[0]).toMatchObject({line1: 'Rua Garrett 73', postcode: ''});
+    expect(filled.at(-1)).toMatchObject({line1: 'Rua Garrett 73', postcode: ''});
   });
 
   it('goes back to the search as it was with Change, asking nothing again', async () => {
@@ -152,7 +158,6 @@ describe('a street picked without a number', () => {
     expect(document.activeElement).toBe(box());
     expect(rows()).toHaveLength(2);
     expect(suggested).toEqual(['Rua Garrett']);
-    expect(filled).toEqual([]);
   });
 
   it('does not submit the form around it with Enter, nor take the focus from another field', async () => {
@@ -185,7 +190,7 @@ describe('a street picked without a number', () => {
     expect(suggested).toHaveLength(2);
     expect(text()).toContain('Today’s address suggestions are used up.');
     await click('Use 73 as typed');
-    expect(filled[0]?.line1).toBe('Rua Garrett 73');
+    expect(filled.at(-1)?.line1).toBe('Rua Garrett 73');
   });
 
   it.each([['off', 'Address suggestions are off for this workspace.'], ['failed', 'Apple Maps could not be reached.']] as const)('goes on when a lookup answers %s', async (problem, said) => {
@@ -223,8 +228,70 @@ describe('a street picked without a number', () => {
       expect(suggested).toHaveLength(1);
       expect(text()).toContain('You are offline, so numbers can’t be suggested.');
       await click('Use 73 as typed');
-      expect(filled[0]?.line1).toBe('Rua Garrett 73');
+      expect(filled.at(-1)?.line1).toBe('Rua Garrett 73');
     } finally { spy.mockRestore(); }
+  });
+
+  it('does not call a number unknown when no country was asked for', async () => {
+    state = {...appleMaps, countryUsed: false};
+    suggest = asked => /\d/.test(asked) ? [] : streets;
+    await show();
+    await pickStreet();
+    await type('73');
+    await wait(250);
+    expect(text()).toContain('Apple Maps suggested no number 73 here. That does not mean it is wrong.');
+    expect(text()).not.toContain('does not suggest');
+  });
+
+  it('takes the one exact match with Enter, and nothing when there are two or none', async () => {
+    await show();
+    await pickStreet();
+    const enter = () => act(async () => { box().dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true})); });
+    await type('73');
+    await enter();
+    expect(placed).toHaveLength(1);
+    await wait(250);
+    await enter();
+    await wait(0);
+    expect(placed[1]).toBe('Rua Garrett 73, Lisboa, Portugal');
+    expect(filled.at(-1)?.line1).toBe('Rua Garrett 73');
+    suggest = asked => /\d/.test(asked) ? [{title: 'Rua Garrett 7', subtitle: '1200-203 Lisboa'}, {title: 'Rua Garrett 7', subtitle: '1200-205 Lisboa'}] : streets;
+    await pickStreet();
+    await type('7');
+    await wait(250);
+    await enter();
+    expect(placed).toHaveLength(3);
+  });
+
+  it('asks for the house without its floor and flat, and keeps those', async () => {
+    await show();
+    await pickStreet();
+    await type('73 2.º Dto');
+    await wait(250);
+    expect(suggested[1]).toBe('Rua Garrett 73, Lisboa');
+    expect(filled.at(-1)).toEqual({...street, line1: 'Rua Garrett 73', postcode: '', floor: '2.º', unit: 'Dto'});
+    expect(button('Use 73 2.º Dto as typed')).toBeUndefined();
+    await click('Rua Garrett 73Lisboa, Portugal');
+    await wait(0);
+    expect(filled.at(-1)).toEqual({...street, line1: 'Rua Garrett 73', floor: '2.º', unit: 'Dto'});
+  });
+
+  it('says again where an address came from, in the one live region', async () => {
+    place = () => ({...garrett, line1: 'Rua Garrett 73', number: '73'});
+    await show();
+    const region = container.querySelector('[role="status"]');
+    for (const _ of [1, 2]) {
+      await pickStreet();
+      expect(container.querySelector('[role="status"]')).toBe(region);
+      expect(text()).toContain('Filled in from Apple Maps.');
+      expect(document.activeElement).toBe(region);
+      await type('Rua');
+      expect(region?.textContent).not.toContain('Filled in');
+    }
+    place = asked => asked.includes('73') ? {...garrett, line1: 'Rua Garrett 73', number: '73'} : garrett;
+    await pickStreet();
+    // The same one on the number's step.
+    expect(container.querySelector('[role="status"]')).toBe(region);
   });
 
   it('shows what the maps answer as text', async () => {
@@ -237,6 +304,27 @@ describe('a street picked without a number', () => {
 });
 
 describe('another provider', () => {
+  it('that works on the device is asked offline too', async () => {
+    const spy = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    try {
+      state = {...appleMaps, needsConnection: false};
+      await show();
+      await pickStreet();
+      await type('73');
+      await wait(250);
+      expect(suggested).toHaveLength(2);
+      expect(text()).not.toContain('offline');
+    } finally { spy.mockRestore(); }
+  });
+
+  it('is given back its own id for a suggestion, which is never shown', async () => {
+    suggest = () => [{title: 'Rua Garrett', subtitle: 'Lisboa, Portugal', id: 'reg:77/ã'}];
+    await show();
+    await pickStreet();
+    expect(ids).toEqual(['reg:77/ã']);
+    expect(container.innerHTML).not.toContain('reg:77');
+  });
+
   const houses = ['12', '70', '73', '7'].map(number => ({title: `Rua Garrett ${number}`, subtitle: '1200-203 Lisboa'}));
   beforeEach(() => {
     state = {...appleMaps, provider: 'Town Register', listsNumbers: true};
@@ -270,7 +358,7 @@ describe('another provider', () => {
     expect(button('Use 7 as typed')).toBeUndefined();
     await click('Rua Garrett 731200-203 Lisboa');
     await wait(0);
-    expect(filled).toEqual([{line1: 'Rua Garrett 73', postcode: '1200-203', locality: 'Lisboa', region: 'Lisboa', country: 'PT'}]);
+    expect(filled.at(-1)).toEqual({...street, line1: 'Rua Garrett 73'});
   });
 
   it('is not said to lack a number before one is typed, nor beside those that begin with it', async () => {
@@ -296,7 +384,7 @@ describe('another provider', () => {
     await wait(250);
     await click('Rua Garrett 731200-203 Lisboa');
     await wait(0);
-    expect(filled).toEqual([{line1: 'Rua Garrett 73', postcode: '', locality: 'Lisboa', region: 'Lisboa', country: 'PT'}]);
+    expect(filled.at(-1)).toEqual({...street, line1: 'Rua Garrett 73', postcode: ''});
   });
 
   it('that answers whole addresses fills one in at once', async () => {
@@ -306,7 +394,7 @@ describe('another provider', () => {
     await wait(250);
     await click('Rua Garrett 731200-203 Lisboa');
     await wait(0);
-    expect(filled[0]?.line1).toBe('Rua Garrett 73');
+    expect(filled.at(-1)?.line1).toBe('Rua Garrett 73');
   });
 
   it('offers no box where there is none, and none the shell does not name', async () => {
@@ -315,7 +403,8 @@ describe('another provider', () => {
     expect(container.querySelector('.address-finder')).toBeNull();
     const body = {available: true, on: true, pauseMs: 300};
     expect(await readAddressLookupState(async () => new Response(JSON.stringify(body)))).toEqual(notAvailable);
-    expect(await readAddressLookupState(async () => new Response(JSON.stringify({...body, provider: 'Town Register', listsNumbers: true, engine: 'town-register'})))).toMatchObject({available: true, provider: 'Town Register', listsNumbers: true});
+    expect(await readAddressLookupState(async () => new Response(JSON.stringify({...body, provider: 'Town Register', listsNumbers: true, engine: 'town-register'})))).toMatchObject({available: true, provider: 'Town Register', listsNumbers: true, needsConnection: true, countryUsed: false});
+    expect(await readAddressLookupState(async () => new Response(JSON.stringify({...body, provider: 'Town Register', needsConnection: false, countryUsed: true})))).toMatchObject({needsConnection: false, countryUsed: true});
   });
 });
 
@@ -330,7 +419,7 @@ describe('addresses saved on the picked street', () => {
     await wait(250);
     expect(asked).toHaveLength(1);
     await click('Rua Garrett 12, 2.º Esq, 1200-204 LisboaJoão Ferreira');
-    expect(filled[0]).toMatchObject({line1: 'Rua Garrett 12', floor: '2.º', unit: 'Esq'});
+    expect(filled.at(-1)).toMatchObject({line1: 'Rua Garrett 12', floor: '2.º', unit: 'Esq'});
     expect(text()).toContain('Filled in from a saved address. Check it before you go on.');
     expect(placed).toHaveLength(1);
   });
@@ -384,6 +473,13 @@ describe('finding saved addresses', () => {
     expect(calls).not.toContain('read x:memo m');
     // Not the other town or street, the hidden one, or the one that is gone; no map position goes with it.
     expect(found).toEqual([{record: 'Record a', text: 'Rua Garrett 12, 2.º Esq, 1200-204 Lisboa', address: {line1: 'Rua Garrett 12', line2: '', postcode: '1200-204', locality: 'Lisboa', region: '', country: 'PT', building: '', unit: 'Esq', floor: '2.º'}}]);
+  });
+
+  it('still offers the others when one object cannot be described', async () => {
+    const client = objects([]);
+    const describeObject = client.describe.bind(client);
+    client.describe = async (apiName, signal) => { if (apiName === 'x:memo') throw new ObjectsApiError('denied'); return describeObject(apiName, signal); };
+    expect(await savedAddressesFrom(client)('Rua Garrett', 'Lisboa', new AbortController().signal)).toHaveLength(1);
   });
 
   it('asks nothing without a town', async () => {

@@ -1,7 +1,8 @@
-import {useEffect, useId, useMemo, useState, type RefObject} from 'react';
+import {Fragment, useContext, useEffect, useId, useMemo, useState, type RefObject} from 'react';
 import {Alert, Button, Select, Skeleton} from '../components/ui';
-import {useT, type MessageId} from '../i18n';
-import {addressLookupProviders, offeredAddressLookupPlatforms} from './addressLookup';
+import {useLanguage, useT, type MessageId} from '../i18n';
+import {AddressLookupContext} from './AddressFinder';
+import {addressLookupCountries, addressLookupProviders, offeredAddressLookupPlatforms} from './addressLookup';
 import './addressLookup.css';
 import {createWorkspaceSettingsClient, WorkspaceSettingsError, type AddressLookupChange, type AddressLookupPlatform, type WorkspaceSettings, type WorkspaceSettingsClient} from './settings';
 
@@ -33,6 +34,9 @@ const platformLabel: Record<AddressLookupPlatform, MessageId> = {
  */
 export function AddressLookupSettingsPage({workspaceId, canManage, client: given, headingRef, onNavigate}: {workspaceId: string; canManage: boolean; client?: WorkspaceSettingsClient; headingRef?: RefObject<HTMLHeadingElement | null>; onNavigate?: (route: string) => void}) {
   const t = useT();
+  const {formatLocale} = useLanguage();
+  const names = useMemo(() => new Intl.DisplayNames([formatLocale], {type: 'region'}), [formatLocale]);
+  const listed = useMemo(() => new Intl.ListFormat(formatLocale, {type: 'conjunction'}), [formatLocale]);
   const name = useId();
   const client = useMemo(() => given ?? createWorkspaceSettingsClient(workspaceId), [given, workspaceId]);
   const [settings, setSettings] = useState<WorkspaceSettings | null>(null);
@@ -44,6 +48,8 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  /** Whether this device sends a country now; `null` while it is not known, or lookup is not on here. */
+  const [here, setHere] = useState<boolean | null>(null);
   const adopt = (value: WorkspaceSettings) => {
     setSettings(value);
     setPositions(value.addressLookup.saved_ios === true);
@@ -59,6 +65,15 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
     return () => controller.abort();
   }, [client, attempt]);
 
+  // The device's shell says whether a country is sent, never which; a browser has none to ask.
+  const device = useContext(AddressLookupContext)?.client;
+  useEffect(() => {
+    const controller = new AbortController();
+    setHere(null);
+    if (device && settings) device.state(controller.signal).then(state => { if (!controller.signal.aborted && state.available && state.on) setHere(state.countryUsed); }, () => undefined);
+    return () => controller.abort();
+  }, [device, settings]);
+
   const breadcrumb = onNavigate
     ? <a href="/settings" onClick={event => { event.preventDefault(); onNavigate('/settings'); }}>{t('settings.title')}</a>
     : t('settings.title');
@@ -69,14 +84,21 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
   const legend = (platform: AddressLookupPlatform) => t(platformLabel[platform]);
   const provider = (platform: AddressLookupPlatform) => addressLookupProviders[platform]?.provider ?? '';
   const choiceLabel = (platform: AddressLookupPlatform, choice: Choice) => choice === 'off' ? t('address_lookup.settings.off') : t('address_lookup.settings.default', {provider: provider(platform)});
-  const sent = (platform: AddressLookupPlatform) => t('address_lookup.settings.sent', {company: addressLookupProviders[platform]?.company ?? ''});
+  const sent = (platform: AddressLookupPlatform) => t('address_lookup.settings.sent', {company: addressLookupProviders[platform]?.company ?? '', platform: legend(platform)});
 
   const positionsLegend = t('address_lookup.settings.positions', {platform: legend('ios')});
   const positionsSent = t('address_lookup.settings.positions_sent', {company: addressLookupProviders.ios?.company ?? ''});
   const savedOn = settings.addressLookup.saved_ios === true && settings.addressLookup.ios !== false;
 
-  // Without a chosen time zone there is no country to look in first (ADR 0046 §4.3).
-  const noCountry = settings.timeZone === null && offeredAddressLookupPlatforms.some(platform => settings.addressLookup[platform] !== false) && <p className="appearance__note-line">{t('address_lookup.settings.no_country')}</p>;
+  // The country that goes with what is typed (ADR 0046 §4.3): which ones can, where it comes from without a time zone, and whether this device sends one now.
+  const country = <>{offeredAddressLookupPlatforms.filter(platform => settings.addressLookup[platform] !== false).map(platform => {
+    const countries = addressLookupCountries[platform]?.map(code => names.of(code) ?? code);
+    return <Fragment key={platform}>
+      {countries && <p className="appearance__note-line">{t('address_lookup.settings.countries', {countries: listed.format(countries)})}</p>}
+      {settings.timeZone === null && <p className="appearance__note-line">{t('address_lookup.settings.no_country', {platform: legend(platform)})}</p>}
+    </Fragment>;
+  })}
+  {here !== null && <p className="appearance__note-line">{t(here ? 'address_lookup.settings.here_yes' : 'address_lookup.settings.here_no')}</p>}</>;
 
   if (!canManage) {
     return <div className="content-canvas">
@@ -92,7 +114,7 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
         </div>
       </dl>
       {offeredAddressLookupPlatforms.map(platform => <p key={platform} className="appearance__note-line">{sent(platform)}</p>)}
-      {noCountry}
+      {country}
       <p className="appearance__note-line">{positionsSent}</p>
       <Alert variant="info" title={t('address_lookup.settings.read_only')} />
     </div>;
@@ -134,7 +156,7 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
       {offeredAddressLookupPlatforms.map(platform => <Select key={platform} id={`${name}-${platform}`} label={t('address_lookup.settings.legend', {platform: legend(platform)})} description={sent(platform)} value={chosen[platform] ?? 'platform'} onChange={event => { const choice = event.target.value as Choice; setChosen(current => ({...current, [platform]: choice})); setSaved(false); }}>
         {choices.map(choice => <option key={choice} value={choice}>{choiceLabel(platform, choice)}</option>)}
       </Select>)}
-      {noCountry}
+      {country}
       <Select id={`${name}-positions`} label={positionsLegend} description={positionsSent} value={positions && chosen.ios !== 'off' ? 'on' : 'off'} disabled={chosen.ios === 'off'} onChange={event => { setPositions(event.target.value === 'on'); setSaved(false); }}>
         <option value="off">{t('address_lookup.settings.off')}</option>
         <option value="on">{t('address_lookup.settings.positions_on')}</option>
