@@ -99,6 +99,14 @@ async fn listed(who: &ObjectService) -> Vec<String> {
 }
 
 pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
+    // One after the other: in a debug build either's stack frame is large,
+    // and both at once with the calls below them overflow a test's stack.
+    let report = Box::pin(tracker(store.clone(), tenant)).await;
+    Box::pin(dormant(&store, tenant)).await;
+    report
+}
+
+async fn tracker(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
     let member = Uuid::now_v7();
     let admin = service(&store, caller(tenant, member, &ADMIN_PERMISSIONS, &[]));
     let installer = service(
@@ -755,7 +763,15 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
         .await
         .expect("records are back after reinstalling");
 
-    // --- Dormant objects wait for their plugin to wake them (ADR 0035 G11) --
+    Report {
+        record_ids: vec![apollo.id, launch.id],
+    }
+}
+
+/// Dormant objects wait for their plugin to wake them (ADR 0035 G11).
+async fn dormant(store: &Arc<dyn ObjectStore>, tenant: Uuid) {
+    let member = Uuid::now_v7();
+    let admin = service(store, caller(tenant, member, &ADMIN_PERMISSIONS, &[]));
     let vault_plugin = "example.vault";
     let mut vault = fixture();
     vault.id = vault_plugin.into();
@@ -767,7 +783,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
     .expect("objects");
     assert!(vault.objects[0].dormant && !vault.objects[1].dormant);
     let keeper = service(
-        &store,
+        store,
         ObjectCaller::plugin_installer(tenant, member, vault_plugin),
     );
     keeper
@@ -804,8 +820,8 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
     for refused in [
         admin.clone(),
         keeper.clone(),
-        service(&store, ObjectCaller::system(tenant)),
-        service(&store, caller(tenant, Uuid::now_v7(), &[], &[])),
+        service(store, ObjectCaller::system(tenant)),
+        service(store, caller(tenant, Uuid::now_v7(), &[], &[])),
     ] {
         assert!(matches!(
             refused
@@ -814,7 +830,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
             Err(ObjectError::PermissionDenied)
         ));
     }
-    let migrator = service(&store, ObjectCaller::migrator(tenant, member));
+    let migrator = service(store, ObjectCaller::migrator(tenant, member));
     let granted = migrator
         .grant_imported_object_permission("example.vault:safe", role, reader, context())
         .await
@@ -1002,10 +1018,6 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
         .describe("example.vault:safe")
         .await
         .expect("awake again, with its records");
-
-    Report {
-        record_ids: vec![apollo.id, launch.id],
-    }
 }
 
 fn update_field(version: i64) -> UpdateField {

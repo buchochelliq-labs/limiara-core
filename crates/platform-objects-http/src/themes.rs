@@ -6,6 +6,7 @@
 //! declare. Each is checked again here, as the shell checks it again when
 //! it reads the contributions, so a theme that fails is never offered.
 
+use plugin_contract::languages::Language;
 use plugin_contract::themes::{validate_theme, BUILT_IN_THEME};
 use plugin_contract::Manifest;
 use serde_json::{json, Value};
@@ -17,7 +18,11 @@ use serde_json::{json, Value};
 /// It is the default only while the workspace offers it: one whose plugin
 /// was disabled, or that now fails the check, falls back to the built-in
 /// theme, and comes back if the theme does (§8).
-pub fn theme_contributions(plugins: &[&Manifest], chosen: Option<&str>) -> Value {
+pub fn theme_contributions(
+    plugins: &[&Manifest],
+    chosen: Option<&str>,
+    language: Option<Language>,
+) -> Value {
     let offered: Vec<Value> = plugins
         .iter()
         .flat_map(|manifest| {
@@ -33,6 +38,12 @@ pub fn theme_contributions(plugins: &[&Manifest], chosen: Option<&str>) -> Value
                         Value::String(format!("{}:{}", manifest.id, theme.name)),
                     );
                     object.insert("plugin".into(), Value::String(manifest.id.clone()));
+                    // Its name is the same in every language (ADR 0047 §3).
+                    if let Some(Value::String(description)) = object.get_mut("description") {
+                        let path = format!("themes.{}.description", theme.name);
+                        let own = std::mem::take(description);
+                        *description = manifest.translated(language, &path, &own).to_owned();
+                    }
                     Some(value)
                 })
         })
@@ -81,7 +92,7 @@ mod tests {
         let first = plugin("platform.themes", &[theme("tuga"), failing]);
         let second = plugin("example.more", &[theme("avo")]);
         let none = plugin("example.none", &[]);
-        let block = theme_contributions(&[&first, &second, &none], None);
+        let block = theme_contributions(&[&first, &second, &none], None, None);
         assert_eq!(block["default"], "original");
         let offered = block["offered"].as_array().expect("a list");
         let ids: Vec<&str> = offered
@@ -94,7 +105,7 @@ mod tests {
         assert_eq!(offered[0]["label"], "Original");
         assert_eq!(offered[0]["dark"]["primary"], "#f8e3b8");
         assert_eq!(
-            theme_contributions(&[], None)["offered"],
+            theme_contributions(&[], None, None)["offered"],
             serde_json::json!([])
         );
     }
@@ -102,14 +113,14 @@ mod tests {
     #[test]
     fn a_new_default_leaves_the_revision_part_as_it_was() {
         let plugin = plugin("platform.themes", &[theme("tuga")]);
-        let original = theme_contributions(&[&plugin], None);
-        let tuga = theme_contributions(&[&plugin], Some("platform.themes:tuga"));
+        let original = theme_contributions(&[&plugin], None, None);
+        let tuga = theme_contributions(&[&plugin], Some("platform.themes:tuga"), None);
         assert_ne!(original, tuga);
         assert_eq!(themes_revision_part(&original), themes_revision_part(&tuga));
         // What is offered is part of it.
         assert_ne!(
             themes_revision_part(&original),
-            themes_revision_part(&theme_contributions(&[], None))
+            themes_revision_part(&theme_contributions(&[], None, None))
         );
     }
 
@@ -118,8 +129,9 @@ mod tests {
         let mut failing = theme("faint");
         failing["light"]["line_strong"] = Value::String("#bac1c7".into());
         let plugin = plugin("platform.themes", &[theme("tuga"), failing]);
-        let default =
-            |plugins: &[&Manifest], chosen| theme_contributions(plugins, chosen)["default"].clone();
+        let default = |plugins: &[&Manifest], chosen| {
+            theme_contributions(plugins, chosen, None)["default"].clone()
+        };
         assert_eq!(default(&[&plugin], None), "original");
         assert_eq!(
             default(&[&plugin], Some("platform.themes:tuga")),
@@ -139,7 +151,7 @@ mod tests {
     fn the_first_party_themes_plugin_offers_its_six_themes() {
         let manifest = Manifest::parse_toml(include_str!("../../../plugins/themes/plugin.toml"))
             .expect("the themes plugin");
-        let block = theme_contributions(&[&manifest], None);
+        let block = theme_contributions(&[&manifest], None, None);
         let ids: Vec<&str> = block["offered"]
             .as_array()
             .expect("a list")

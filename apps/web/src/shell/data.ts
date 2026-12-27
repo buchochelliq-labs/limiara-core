@@ -1,6 +1,7 @@
 import {draftsContributionFromApi, type DraftsContribution} from '../drafts/types';
 import {guidedCreatesFromApi, type GuidedCreate} from '../objects/guided';
 import {themesFromApi, type ThemesContribution} from '../themes/contributions';
+import {languageFetch} from '../i18n/request';
 import {within} from './within';
 import type {AppCardContribution, AppCardPresentation, AppContribution, AppItemContribution, AppItemKind, AppItemView, NavigationContribution, SessionUser, ShellViewModel, Workspace} from './types';
 
@@ -19,7 +20,7 @@ export const fixtureNavigation: NavigationContribution[] = [
 ];
 
 async function api<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(`/api/v1${path}`, {headers: {'content-type': 'application/json'}, signal});
+  const response = await languageFetch(`/api/v1${path}`, {headers: {'content-type': 'application/json'}, signal});
   if (!response.ok) {
     const problem = await response.json().catch(() => ({})) as ApiProblem;
     throw {...problem, status: response.status};

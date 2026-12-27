@@ -1,8 +1,9 @@
 manifest_version = 1
 id = "platform.fieldservice"
 name = "Field Service"
-version = "0.1.19"
-description = "Requests, jobs, visits and their checklists, each on a path (ADR 0041)"
+version = "0.1.20"
+source_language = "en"
+description = "Requests, jobs, visits and their checklists, each on a path"
 # A manifest-only plugin, like Sales and Activities (ADR 0033 §3): it links no
 # backend code. Its objects are engine objects the kernel installs through
 # the object engine, so every read and write goes through the engine's
@@ -40,10 +41,10 @@ distribution = "core-oob"
 source_repository = "https://github.com/buchochelliq-labs/limiara-core"
 source_revision = "f503016005d488a5ead676f7aea899b5156703d9"
 build_provenance = "https://github.com/buchochelliq-labs/limiara-core/attestations/platform.fieldservice.intoto.jsonl"
-artifact_digest = "sha256:cdb9d65a53a546da15b8ea6d6899bf24e4dceb151ca6e7deab507a9a7ee8d1a8"
+artifact_digest = "sha256:6656ca3c7d733b77629faafbe2b50394e14d95826890c46760c027ad2666072d"
 artifact_path = "artifact/native.link"
-signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.19/platform.fieldservice.sig"
-sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.19/platform.fieldservice.spdx.json"
+signature = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.20/platform.fieldservice.sig"
+sbom = "https://github.com/buchochelliq-labs/limiara-core/releases/download/platform.fieldservice-0.1.20/platform.fieldservice.spdx.json"
 
 # Its records live in the object engine, which both stores host.
 [storage]
@@ -426,10 +427,12 @@ journey = { address = "address", undo = "not_going" }
 # Messages app with this text to the client's number, for them to read,
 # change and send; the platform sends nothing (ADR 0041 §9). It is written
 # as the member: a field they cannot read is left out, and so is each part
-# in [[ ]] whose merge field has nothing to say. Each workspace may replace
-# the text with its own. A job's customer, picked from Contacts, comes
-# before a client typed on it, so a number corrected in Contacts is the one
-# used; Contacts names both a person's and an organisation's `telephone`.
+# in [[ ]] whose merge field has nothing to say. The member's name and the
+# workspace's are one part: alone beside the client's name, the workspace's
+# would read as where the client works. Each workspace may replace the text
+# with its own. A job's customer, picked from Contacts, comes before a client
+# typed on it, so a number corrected in Contacts is the one used; Contacts
+# names both a person's and an organisation's `telephone`.
 [objects.quick_actions.message]
 to = ["job.customer.telephone", "job.client_phone"]
 # Whose each number is: the greeting never names one person at another's
@@ -442,8 +445,8 @@ names = [
 ]
 
 [objects.quick_actions.message.template]
-en = "Hi[[ {{record.job.client_name|first_word}}]][[, this is {{member.first_name}}]][[ from {{workspace.name}}]]. I am on my way."
-pt-PT = "Olá[[ {{record.job.client_name|first_word}}]][[, daqui fala {{member.first_name}}]][[, da {{workspace.name}}]]. Estou a caminho."
+en = "Hi[[ {{record.job.client_name|first_word}}]][[, this is {{member.first_name}} from {{workspace.name}}]]. I am on my way."
+pt-PT = "Olá[[ {{record.job.client_name|first_word}}]][[, daqui fala {{member.first_name}}, da {{workspace.name}}]]. Estou a caminho."
 
 [[objects.quick_actions]]
 name = "start"

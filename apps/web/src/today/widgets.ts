@@ -3,6 +3,7 @@
 // their widgets; the server plans each query as them when it is saved and
 // every time it is shown.
 
+import {languageFetch} from '../i18n/request';
 import type {WidgetKind} from './widgetQuery';
 
 /** The most widgets a member may make on one app (`MAX_PERSONAL_WIDGETS`). */
@@ -79,7 +80,7 @@ async function failure(response: Response): Promise<WidgetError> {
 }
 
 /** The widget routes over HTTP: the server's, or a local workspace's on the device, which answers the same paths. */
-export function createPersonalWidgetsApiClient(workspaceId: string, fetcher: typeof fetch = (...args) => fetch(...args)): PersonalWidgetsClient {
+export function createPersonalWidgetsApiClient(workspaceId: string, fetcher: typeof fetch = languageFetch): PersonalWidgetsClient {
   const widgets = (appId: string) => `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/apps/${encodeURIComponent(appId)}/widgets`;
   async function send(url: string, init: RequestInit): Promise<unknown> {
     let response: Response;

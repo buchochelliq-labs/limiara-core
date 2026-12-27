@@ -8,6 +8,7 @@ use axum::{
 use platform_db::{PluginCandidateRecord, PluginDesiredState, PluginLifecycleError};
 use platform_objects::service::MutationContext;
 use platform_objects::MutationSource;
+use plugin_contract::languages::Language;
 
 /// A plugin's lifecycle changes its objects as the platform does (#233),
 /// next to the member who asked for it.
@@ -90,7 +91,7 @@ impl PluginActivationProjection {
         })
     }
 
-    pub(crate) fn navigation(&self) -> Vec<NavigationContribution> {
+    pub(crate) fn navigation(&self, language: Option<Language>) -> Vec<NavigationContribution> {
         let mut navigation = self
             .active
             .values()
@@ -107,7 +108,14 @@ impl PluginActivationProjection {
                     })
                     .map(|item| NavigationContribution {
                         id: item.id.clone(),
-                        label: item.label.clone(),
+                        label: plugin
+                            .manifest
+                            .translated(
+                                language,
+                                &format!("ui.navigation.{}.label", item.id),
+                                &item.label,
+                            )
+                            .to_owned(),
                         route: item.route.clone(),
                         icon: item.icon.clone(),
                         order: item.order,
@@ -802,10 +810,7 @@ async fn install_plugin_objects(
                     for issue in issues {
                         tracing::warn!(plugin_id, field = %issue.field, code = issue.code, "plugin object refused");
                     }
-                    (
-                        platform_objects::plugin_objects::PLUGIN_OBJECTS_INVALID,
-                        "the plugin declares objects the object engine refuses",
-                    )
+                    refusal(issues)
                 }
                 other => {
                     tracing::error!(error_type = %std::any::type_name_of_val(other), "plugin object installation failed");
@@ -828,6 +833,26 @@ async fn install_plugin_objects(
             Err(problem(StatusCode::CONFLICT, code, detail).into_response())
         }
     }
+}
+
+/// What refused an installation: a fault in the package's translations by
+/// its own code (ADR 0042 §4), anything else as invalid objects.
+fn refusal(issues: &[platform_objects::ValidationIssue]) -> (&'static str, &'static str) {
+    issues
+        .iter()
+        .find(|issue| issue.code.starts_with("plugin.translation_"))
+        .map_or(
+            (
+                platform_objects::plugin_objects::PLUGIN_OBJECTS_INVALID,
+                "the plugin declares objects the object engine refuses",
+            ),
+            |issue| {
+                (
+                    issue.code,
+                    "the plugin's names in another language are refused",
+                )
+            },
+        )
 }
 
 /// Brings the plugin's objects in line with its new state: in service when
@@ -875,7 +900,16 @@ async fn settle_plugin_objects(
             }
         }
         PluginDesiredState::Disabled | PluginDesiredState::Removed => {
-            engine.suspend_plugin_objects(plugin_id, context).await
+            let suspended = engine.suspend_plugin_objects(plugin_id, context).await;
+            // Its labels in other languages go with a removed plugin (ADR
+            // 0042 §4); its objects and their records stay out of service.
+            match suspended {
+                Ok(_) if desired == PluginDesiredState::Removed => engine
+                    .remove_plugin_translations(plugin_id, context)
+                    .await
+                    .map(|()| Vec::new()),
+                suspended => suspended,
+            }
         }
     };
     match settled {
@@ -1073,7 +1107,7 @@ mod tests {
         assert!(projection.owns_page("platform.contacts.people-directory"));
         assert!(projection.owns_resource("platform.contacts.person"));
         assert_eq!(
-            projection.navigation(),
+            projection.navigation(None),
             vec![NavigationContribution {
                 id: "contacts".into(),
                 label: "People".into(),
@@ -1090,7 +1124,7 @@ mod tests {
         let reduced =
             build_activation_projection(vec![fixture_record()], &permissions(&[PEOPLE_WRITE]));
         assert!(reduced.is_active("platform.contacts"));
-        assert!(reduced.navigation().is_empty());
+        assert!(reduced.navigation(None).is_empty());
         assert_eq!(reduced.permissions(), vec![PEOPLE_WRITE.to_owned()]);
         assert_eq!(
             reduced.permissions_for("platform.contacts"),
@@ -1104,7 +1138,7 @@ mod tests {
             &permissions(&[PEOPLE_READ, PEOPLE_WRITE]),
         );
         assert!(!disabled.is_active("platform.contacts"));
-        assert!(disabled.navigation().is_empty());
+        assert!(disabled.navigation(None).is_empty());
 
         disabled_record.installation_state = Some("enabled".into());
         let re_enabled = build_activation_projection(
@@ -1112,7 +1146,7 @@ mod tests {
             &permissions(&[PEOPLE_READ, PEOPLE_WRITE]),
         );
         assert!(re_enabled.is_active("platform.contacts"));
-        assert_eq!(re_enabled.navigation().len(), 1);
+        assert_eq!(re_enabled.navigation(None).len(), 1);
     }
 
     #[test]
@@ -1147,7 +1181,48 @@ mod tests {
         manifest["ui"]["navigation"][0]["route"] = serde_json::json!("//attacker.invalid");
         let projection = build_activation_projection(vec![record], &permissions(&[PEOPLE_READ]));
         assert!(projection.is_active("platform.contacts"));
-        assert!(projection.navigation().is_empty());
+        assert!(projection.navigation(None).is_empty());
+    }
+
+    #[test]
+    fn a_plugins_navigation_is_named_in_the_language_asked() {
+        let manifest = plugin_contract::Manifest::parse_package(
+            include_str!("../../../plugins/contacts/plugin.toml"),
+            [(
+                "pt",
+                include_str!("../../../plugins/contacts/locales/pt.toml"),
+            )],
+        )
+        .expect("Contacts");
+        let mut record = fixture_record();
+        record.manifest = Some(serde_json::to_value(manifest).expect("serializes"));
+        let projection =
+            build_activation_projection(vec![record], &[PEOPLE_READ.to_owned()].into());
+        let names = |tag| {
+            projection
+                .navigation(Language::exact(tag))
+                .into_iter()
+                .map(|item| (item.id, item.label))
+                .collect::<Vec<_>>()
+        };
+        let people = |label: &str| vec![("contacts".to_owned(), label.to_owned())];
+        assert_eq!(names("en"), people("People"));
+        assert_eq!(names("pt-PT"), people("Pessoas"));
+    }
+
+    #[test]
+    fn a_refused_translation_is_reported_by_its_own_code() {
+        let issue = |code| platform_objects::ValidationIssue::new("locales/pt", code, "refused");
+        let other = issue("objects.name_invalid");
+        let translation = issue("plugin.translation_unknown_key");
+        assert_eq!(
+            refusal(std::slice::from_ref(&other)).0,
+            "plugin.objects_invalid"
+        );
+        assert_eq!(
+            refusal(&[other, translation]).0,
+            "plugin.translation_unknown_key"
+        );
     }
 
     #[tokio::test]

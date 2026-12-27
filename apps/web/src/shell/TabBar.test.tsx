@@ -56,6 +56,15 @@ const storedKey = () => tabPreferenceKey({workspaceId: shellFixture('ready').act
 const click = (target: Element | undefined | null) => act(async () => { (target as HTMLElement).click(); });
 
 describe('the phone tab bar', () => {
+  it('makes room for two lines only for a long name of several words', async () => {
+    await mount(model());
+    expect(bar()?.hasAttribute('data-two-lines')).toBe(false);
+    act(() => root?.unmount());
+    container?.remove();
+    await mount(model([{...contributed[0] as NavigationContribution, label: 'Potenciais clientes'}]));
+    expect(bar()?.hasAttribute('data-two-lines')).toBe(true);
+  });
+
   it('shows home and the first contributed areas, then More, in a labelled nav', async () => {
     await mount(model());
     expect(bar()?.getAttribute('aria-label')).toBe('Tab bar');

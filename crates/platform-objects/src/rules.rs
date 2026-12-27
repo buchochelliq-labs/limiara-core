@@ -711,7 +711,7 @@ impl ObjectService {
         if !self.caller().is_migrator() {
             return Err(ObjectError::PermissionDenied);
         }
-        let mut tx = self.begin().await?;
+        let mut tx = self.begin_source().await?;
         let rule = self
             .import_rule_in(tx.as_mut(), api_name, input, context)
             .await?;
@@ -1046,7 +1046,7 @@ impl ObjectService {
         expected_version: i64,
         context: MutationContext,
     ) -> Result<ValidationRule, ObjectError> {
-        let mut tx = self.begin().await?;
+        let mut tx = self.begin_source().await?;
         let object = self.customisable_object(tx.as_mut(), api_name).await?;
         let rule = tx
             .validation_rules(object.id)

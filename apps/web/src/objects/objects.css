@@ -1,6 +1,8 @@
 /* One column that may shrink below its content, so a wide path or table scrolls inside itself. */
 .object-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-6); align-content: start; }
 .object-page__actions { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }
+/* An action named by a plugin or the workspace can be long: it wraps at 320 px and at 200% text. */
+.object-page__actions .ui-button { max-inline-size: 100%; white-space: normal; overflow-wrap: anywhere; }
 .object-page__state { display: grid; gap: var(--space-4); justify-items: start; }
 .object-page__hint { margin: 0; color: var(--text-secondary); }
 

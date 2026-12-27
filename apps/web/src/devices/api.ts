@@ -1,3 +1,4 @@
+import {languageFetch} from '../i18n/request';
 // Signed-in devices (ADR 0029): a member's own, or everyone's with the
 // Manage devices permission. Served by the kernel, never by a feature plugin.
 
@@ -57,7 +58,7 @@ function failure(status: number): DevicesApiError {
   return new DevicesApiError(status === 403 ? 'denied' : status === 404 ? 'missing' : 'unavailable');
 }
 
-export function createDevicesApiClient(workspaceId: string, fetcher: typeof fetch = (...args) => fetch(...args)): DevicesClient {
+export function createDevicesApiClient(workspaceId: string, fetcher: typeof fetch = languageFetch): DevicesClient {
   const base = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/devices`;
   const send = async (url: string, init: RequestInit, signal?: AbortSignal) => {
     let response: Response;

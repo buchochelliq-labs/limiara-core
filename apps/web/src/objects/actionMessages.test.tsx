@@ -268,7 +268,7 @@ describe('the message template editor (ADR 0041 §9)', () => {
     const updateActionMessage = vi.fn(async (): Promise<ActionMessageTemplate> => { throw new ObjectsApiError('invalid', 'validation.failed', [{field: 'body', code: 'quick_actions.message_field_unknown', detail: 'd'}]); });
     await mount({actionMessages: vi.fn(async () => [template()]), updateActionMessage}, ['pt-PT'], 'Mensagens');
     expect(area()?.value).toBe(portuguese);
-    expect(plain(container?.querySelector(`label[for="${area()?.id}"]`)?.textContent)).toBe('Mensagem de On my way');
+    expect(plain(container?.querySelector(`label[for="${area()?.id}"]`)?.textContent)).toBe('Mensagem de “On my way”');
     expect(Array.from(container?.querySelectorAll('.action-message__chips .action-message__chip-label') ?? []).map(found => plain(found.textContent)).slice(0, 2)).toEqual(['Primeiro nome do membro', 'Nome do espaço de trabalho']);
     expect(plain(container?.textContent)).toContain('A usar o texto da aplicação');
     await type('Olá {{member.password}}');
