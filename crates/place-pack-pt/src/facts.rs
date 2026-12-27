@@ -1,7 +1,7 @@
 //! What is particular to Portugal and not said by the sources.
 
 /// Both sources, in a few words, beside every list.
-pub const CREDIT: &str = "Moradas: INE · Limites: DGT";
+pub const CREDIT: &str = "INE · DGT";
 pub const LICENCE: &str = "CC BY 4.0";
 /// How a postcode is written.
 pub const POSTCODE: &str = "0000-000";

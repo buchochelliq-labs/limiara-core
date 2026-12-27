@@ -232,6 +232,7 @@ impl<'a> Builder<'a> {
         self.report.towns = towns.len() - areas.len();
         self.report.areas = areas.len();
         let draft = Draft {
+            areas_are: place_pack::AreaKind::Parish,
             info: Info {
                 country: "PT".into(),
                 version: self.release,

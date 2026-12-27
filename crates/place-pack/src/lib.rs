@@ -22,8 +22,8 @@ pub use format::{
     write, Draft, DraftArea, DraftDoor, DraftPostcode, DraftStreet, DraftTown, WriteError,
 };
 pub use read::{
-    Area, AreaId, Door, Found, Info, Kind, Pack, PackError, Page, Scope, Street, StreetId, Town,
-    TownId,
+    Area, AreaId, AreaKind, Door, Found, Home, Info, Kind, Pack, PackError, Page, Postcode,
+    PostcodesOf, Scope, Street, StreetId, Town, TownId,
 };
 pub use text::fold;
 

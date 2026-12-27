@@ -26,6 +26,7 @@
 //! | --- | --- |
 //! | counts | 4 × `u32`: words, known names, suffixes, detail bytes |
 //! | postcodes | a `u32` text: how one is written, such as `0000-000` |
+//! | areas are | a `u32`: what people there call an area ([`crate::AreaKind`]) |
 //! | words | a `u32` text and the `u32` text it is read as for each, by word; read as none, it is passed over |
 //! | official names | a `u32` text for each area |
 //! | known names | a `u32` area and a `u32` text for each, by area |
@@ -57,6 +58,7 @@ pub struct Draft {
     pub info: crate::Info,
     pub towns: Vec<DraftTown>,
     pub areas: Vec<DraftArea>,
+    pub areas_are: crate::AreaKind,
     /// How a postcode is written, each `0` a digit: `0000-000`. Empty when
     /// the pack has none.
     pub postcodes: String,
@@ -286,6 +288,7 @@ pub fn write(draft: &Draft) -> Result<Vec<u8>, WriteError> {
     // What only version 2 can hold. Without any of it the file stays what
     // the first version made of the same places, to the byte.
     let more = !draft.postcodes.is_empty()
+        || draft.areas_are != crate::AreaKind::default()
         || !words.is_empty()
         || areas
             .iter()
@@ -385,6 +388,7 @@ pub fn write(draft: &Draft) -> Result<Vec<u8>, WriteError> {
             put(&mut out, count(n, what)?);
         }
         put(&mut out, texts.of(&draft.postcodes));
+        put(&mut out, draft.areas_are as u32);
         for (word, read_as) in &words {
             put(&mut out, texts.of(word));
             put(&mut out, texts.of(read_as));

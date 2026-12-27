@@ -131,7 +131,7 @@ fn names(pack: &Pack, town: TownId, text: &str) -> Vec<String> {
 fn doors(pack: &Pack, street: StreetId) -> Vec<String> {
     let found = pack.doors(street, "", ALL).expect("doors");
     let rows = found.rows.into_iter();
-    rows.map(|door| format!("{} {}", door.number, door.postcode))
+    rows.map(|door| format!("{} {}", door.number, door.postcode.unwrap_or_default()))
         .collect()
 }
 
@@ -368,7 +368,7 @@ fn it_says_whose_data_it_is_and_what_it_made() {
         (info.country.as_str(), info.version.as_str()),
         ("PT", "2026-10")
     );
-    assert_eq!(info.credit, "Moradas: INE · Limites: DGT");
+    assert_eq!(info.credit, "INE · DGT");
     assert_eq!(info.licence, "CC BY 4.0");
     for said in [
         "Instituto Nacional de Estatística",

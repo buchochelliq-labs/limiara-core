@@ -102,6 +102,7 @@ fn numbered() -> Draft {
     let mut draft = draft();
     draft.info.credit = "Addresses: Example Survey · Limits: Example Maps".into();
     draft.postcodes = "0000-000".into();
+    draft.areas_are = AreaKind::Parish;
     draft.words = [("de", ""), ("do", ""), ("dr", "doutor"), ("1o", "1")]
         .map(|(word, read_as)| (word.into(), read_as.into()))
         .into();
@@ -493,33 +494,44 @@ fn a_street_has_its_doors_and_their_postcodes() {
         let found = pack.doors(olmo, text, ALL).expect("doors");
         assert_eq!(found.total, found.rows.len());
         let rows = found.rows.into_iter();
-        rows.map(|door| (door.number, door.postcode)).collect()
+        rows.map(|door| (door.number, door.postcode.unwrap_or_default()))
+            .collect()
     };
     let numbers = |text| -> Vec<String> { doors(text).into_iter().map(|door| door.0).collect() };
     // The street was there twice: both have a part of its doors.
     assert_eq!(
         numbers(""),
-        ["1", "2", "3", "10", "12", "12", "12 A", "12 B", "120"]
+        ["1", "2", "3", "10", "12", "12 A", "12 B", "120"]
     );
-    // One number with two postcodes is two rows, which tell them apart.
-    let twelve = doors("12");
-    assert_eq!(twelve[0], ("12".into(), "1000-004".into()));
-    assert_eq!(twelve[1], ("12".into(), "1000-300".into()));
-    let shared = |street, text| -> Vec<(String, bool)> {
-        let found = pack.doors(street, text, ALL).expect("doors");
-        let rows = found.rows.into_iter();
-        rows.map(|door| (door.number, door.shared)).collect()
-    };
-    let door = |number: &str, shared| (number.to_owned(), shared);
+    // One number with two postcodes is one row, and does not say either.
     assert_eq!(
-        shared(olmo, "12"),
+        doors("12"),
         [
-            door("12", true),
-            door("12", true),
-            door("12 A", false),
-            door("12 B", false),
-            door("120", false),
+            ("12".into(), String::new()),
+            ("12 A".into(), "1000-300".into()),
+            ("12 B".into(), "1000-300".into()),
+            ("120".into(), "1000-300".into()),
         ]
+    );
+    // They are listed for the member to pick.
+    let listed = |of, text| -> Vec<(String, String)> {
+        let found = pack.postcodes(of, text, ALL).expect("postcodes");
+        assert_eq!(found.total, found.rows.len());
+        let rows = found.rows.into_iter();
+        rows.map(|row| (row.postcode, row.home.area_name.to_owned()))
+            .collect()
+    };
+    let beach = |code: &str| (code.to_owned(), "Beach".to_owned());
+    let both = [beach("1000-004"), beach("1000-300")];
+    assert_eq!(listed(PostcodesOf::Door(olmo, "12"), ""), both);
+    assert_eq!(listed(PostcodesOf::Street(olmo), ""), both);
+    assert_eq!(listed(PostcodesOf::Street(olmo), "10003"), both[1..]);
+    assert_eq!(listed(PostcodesOf::Door(olmo, "12 a"), ""), both[1..]);
+    assert!(listed(PostcodesOf::Door(olmo, "13"), "").is_empty());
+    let (name, home) = pack.street(olmo).expect("street");
+    assert_eq!(
+        (name, home.area_name, home.place, home.within),
+        ("Rua de Dr. Olmo", "Beach", "Oldport", "")
     );
     for typed in ["12a", "12 A", " 12-a"] {
         assert_eq!(numbers(typed), ["12 A"], "{typed}");
@@ -540,10 +552,10 @@ fn a_street_has_its_doors_and_their_postcodes() {
     let eglise = pack.streets(scope, "eglise", ALL).expect("streets").rows[0].id;
     let found = pack.doors(eglise, "7", ALL).expect("doors");
     assert_eq!(found.rows[0].number, "7 BIS");
-    assert_eq!(found.rows[0].postcode, "9999-999");
+    assert_eq!(found.rows[0].postcode.as_deref(), Some("9999-999"));
     let page = Page { skip: 1, rows: 2 };
     let found = pack.doors(olmo, "", page).expect("doors");
-    assert_eq!((found.rows.len(), found.total), (2, 9));
+    assert_eq!((found.rows.len(), found.total), (2, 8));
     assert_eq!(found.rows[0].number, "2");
 }
 
@@ -586,11 +598,62 @@ fn a_door_is_shared_with_the_same_street_of_another_area() {
     let shared: Vec<&str> = found
         .rows
         .iter()
-        .filter(|door| door.shared)
+        .filter(|door| door.postcode.is_none())
         .map(|door| door.number.as_str())
         .collect();
     // Number 10 is on both under one postcode, which is certain.
-    assert_eq!(shared, ["2", "12", "12"]);
+    assert_eq!(shared, ["2", "12"]);
+    // Its own first, then the other area's, which says so.
+    let two = pack.postcodes(PostcodesOf::Door(olmo, "2"), "", ALL);
+    let two: Vec<(String, &str)> = two
+        .expect("postcodes")
+        .rows
+        .into_iter()
+        .map(|row| (row.postcode, row.home.area_name))
+        .collect();
+    let own = ("1000-300".to_owned(), "Beach");
+    assert_eq!(two, [own, ("1000-555".to_owned(), "North End")]);
+}
+
+/// Without a street there are the postcodes of an area, or of all of a town.
+#[test]
+fn addresses_without_a_street_have_the_postcodes_of_their_area() {
+    let mut draft = numbered();
+    draft.areas[0].postcodes = vec![1_000_010];
+    let pack = Pack::read(&write(&draft).expect("written")).expect("read");
+    assert_eq!(pack.areas_are(), AreaKind::Parish);
+    let oldport = id(&pack, "Oldport");
+    let codes = |scope, text| -> Vec<(String, String)> {
+        let found = pack.postcodes(PostcodesOf::NoStreet(scope), text, ALL);
+        let rows = found.expect("postcodes").rows.into_iter();
+        rows.map(|row| {
+            (
+                row.postcode,
+                format!("{} {}", row.home.area_name, row.home.place),
+            )
+        })
+        .collect()
+    };
+    let beach = |code: &str| (code.to_owned(), "Beach Oldport".to_owned());
+    let north = ("1000-010".to_owned(), "North End Oldport".to_owned());
+    let all = [beach("1000-001"), north, beach("1000-020")];
+    assert_eq!(codes(Scope::Town(oldport), ""), all);
+    assert_eq!(codes(Scope::Town(oldport), "1000-02"), all[2..]);
+    let page = Page { skip: 2, rows: 1 };
+    let of = PostcodesOf::NoStreet(Scope::Town(oldport));
+    let found = pack.postcodes(of, "", page).expect("postcodes");
+    assert_eq!((found.rows.len(), found.total), (1, 3));
+    for wrong in [Scope::Area(AreaId(99)), Scope::Town(TownId(99))] {
+        assert!(pack
+            .postcodes(PostcodesOf::NoStreet(wrong), "", ALL)
+            .is_err());
+    }
+    // The first version has none, and calls its areas nothing special.
+    let first = self::pack();
+    let scope = Scope::Town(id(&first, "Oldport"));
+    let none = first.postcodes(PostcodesOf::NoStreet(scope), "", ALL);
+    assert_eq!(none.expect("postcodes").total, 0);
+    assert_eq!(first.areas_are(), AreaKind::Area);
 }
 
 /// A pack of the first version answers that it has none.
@@ -827,6 +890,13 @@ fn a_damaged_file_never_panics() {
                     let doors = pack.doors(StreetId(n), "1", ALL).map(|_| ());
                     assert!(doors.is_ok() || doors == none);
                     let codes = pack.street_postcodes(StreetId(n)).map(|_| ());
+                    let _ = pack.street(StreetId(n));
+                    let door = PostcodesOf::Door(StreetId(n), "12");
+                    let open = PostcodesOf::NoStreet(Scope::Area(AreaId(n)));
+                    let town = PostcodesOf::NoStreet(Scope::Town(TownId(n)));
+                    for of in [PostcodesOf::Street(StreetId(n)), door, open, town] {
+                        let _ = pack.postcodes(of, "", ALL);
+                    }
                     assert!(codes.is_ok() || codes == none);
                     let codes = pack.area_postcodes(AreaId(n)).map(|_| ());
                     assert!(codes.is_ok() || codes == Err(PackError::NoSuchArea));
@@ -869,7 +939,7 @@ fn a_table_that_does_not_fit_the_others_is_refused() {
     // suffixes, and two known names.
     let sum = (0..bytes.len() - 45).find(|at| {
         [number(*at), number(at + 4), number(at + 8)] == [4, 2, 3]
-            && at + 20 + 4 * 8 + 4 * 3 + 8 * 2 + 4 * 3 + 4 * 3 + number(at + 12) == bytes.len()
+            && at + 24 + 4 * 8 + 4 * 3 + 8 * 2 + 4 * 3 + 4 * 3 + number(at + 12) == bytes.len()
     });
     let details = number(sum.expect("the counts") + 12);
     let ends = bytes.len() - details - 12;
@@ -882,6 +952,9 @@ fn a_table_that_does_not_fit_the_others_is_refused() {
     let wrong = |what| Some(PackError::Damaged(what));
     let put = |at: usize, n: u8| move |bytes: &mut Vec<u8>| bytes[at] = n;
     assert_eq!(damaged(&put(known, 3)), wrong("an area is missing"));
+    let kind = sum.expect("the counts") + 20;
+    assert_eq!(bytes[kind], 1);
+    assert_eq!(damaged(&put(kind, 2)), wrong("its areas are of no kind"));
     let turned = |bytes: &mut Vec<u8>| bytes[known..known + 16].rotate_left(8);
     assert_eq!(damaged(&turned), wrong("the known names are out of order"));
     let none = |at: usize| move |bytes: &mut Vec<u8>| bytes[at..at + 4].fill(0);
