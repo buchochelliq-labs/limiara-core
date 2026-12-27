@@ -2309,7 +2309,9 @@ async fn a_wipe_deletes_the_members_drafts_with_the_file() {
         .await
         .expect("wipe");
     assert!(!file.exists(), "the file goes, drafts with it");
-    // Opened again, the workspace is a new, empty file under a new key.
+    // Made again, the workspace is a new, empty file under a new key.
+    let made = world.device_files.create(world.workspace).await;
+    made.expect("made again");
     let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(world.device_files.clone()));
     let reopened = ObjectService::new(
         store,
