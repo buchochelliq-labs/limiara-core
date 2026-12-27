@@ -98,6 +98,8 @@ export function backupMessage(reason: unknown): string {
     case 'local.backup_too_new': return activeText('device.backup.error.too_new');
     case 'local.recovery_key_first': return activeText('device.backup.error.key_first');
     case 'local.backup_already_here': return activeText('device.backup.error.already_here');
+    case 'local.workspace_found': return activeText('device.backup.error.found');
+    case 'local.files_unreadable': return activeText('device.backup.error.files_unreadable');
     case 'local.key_sharing_unavailable': return activeText('device.backup.error.keychain');
     default: return sentence(reason.message);
   }
@@ -323,7 +325,7 @@ export function LocalBackups({actions, canAsk, autoBackup, onAutoBackupChanged, 
 const keyCodes = new Set(['local.recovery_key_needed', 'local.recovery_key_invalid', 'local.backup_unreadable']);
 
 /** "Restore from a backup" on the sign-in screen: the device's file picker, then the recovery key if the device has no key for it. */
-export function RestoreBackup({actions, disabled, onRestored}: {actions: BackupActions; disabled?: boolean; onRestored: (restored: RestoredWorkspace) => void}) {
+export function RestoreBackup({actions, disabled, onRestored, onFound}: {actions: BackupActions; disabled?: boolean; onRestored: (restored: RestoredWorkspace) => void; onFound?: () => void}) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   const [needsKey, setNeedsKey] = useState(false);
@@ -356,6 +358,8 @@ export function RestoreBackup({actions, disabled, onRestored}: {actions: BackupA
       setNeedsKey(keyNeeded);
       if (!keyNeeded) setKey('');
       setError(keyNeeded && !retry ? undefined : backupMessage(reason));
+      // The device had the workspace and listed it again.
+      if (reason instanceof DeviceSessionError && reason.code === 'local.workspace_found') onFound?.();
     } finally {
       setBusy(false);
     }
