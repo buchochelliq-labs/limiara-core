@@ -19,11 +19,11 @@ use platform_events::EventEnvelope;
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
 use sqlx::{ConnectOptions, Sqlite, Transaction};
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::Mutex;
 use tracing::Instrument;
@@ -91,7 +91,8 @@ pub enum SqliteStoreError {
     #[error("the workspace file cannot be opened with its key")]
     Key,
     /// The workspace's file is not there, and these databases only open
-    /// files that exist ([`SqliteTenantDatabases::existing_only`]).
+    /// files that exist ([`SqliteTenantDatabases::existing_only`]), or they
+    /// wiped the workspace ([`SqliteTenantDatabases::wipe`]).
     #[error("the workspace file is missing")]
     Missing,
     /// The files are suspended ([`SqliteTenantDatabases::suspend`]): the
@@ -133,8 +134,32 @@ pub enum SqliteStoreError {
     FilesNotCopied,
 }
 
+/// What opening a workspace does when its file is not there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Absent {
+    Refuse,
+    /// Makes it, unless the workspace was wiped.
+    Make,
+    /// Makes it, also after a wipe.
+    MakeAnew,
+}
+
 /// The databases that are open.
 type Pools = HashMap<Uuid, SqlitePool>;
+
+/// How often a workspace's file has begun to be opened or restored in this
+/// process, by any databases. Held while its key is destroyed.
+type Starts = Arc<Mutex<u64>>;
+
+/// The [`Starts`] of the file at `path`. Shared by all databases of the
+/// process: signing in again opens a workspace through new ones, while the
+/// old ones may still be opening it.
+fn starts_of(path: &Path) -> Starts {
+    static ALL: LazyLock<std::sync::Mutex<HashMap<PathBuf, Starts>>> =
+        LazyLock::new(Default::default);
+    let mut all = ALL.lock().unwrap_or_else(PoisonError::into_inner);
+    all.entry(path.to_owned()).or_default().clone()
+}
 
 /// Opens and migrates one database file per workspace, on first use.
 pub struct SqliteTenantDatabases {
@@ -144,6 +169,10 @@ pub struct SqliteTenantDatabases {
     keys: Option<Arc<dyn DatabaseKeys>>,
     /// Whether [`SqliteTenantDatabases::pool`] makes a missing file.
     create_missing: bool,
+    /// The workspaces wiped here and not made again since
+    /// ([`SqliteTenantDatabases::wipe`]). Held while a file is made, so none
+    /// is made between a wipe's mark and its deletion.
+    wiped: Arc<std::sync::Mutex<HashSet<Uuid>>>,
     /// Set by [`SqliteTenantDatabases::suspend`] without waiting for
     /// `pools`, so whoever holds them checks it again before handing one out.
     suspended: Arc<AtomicBool>,
@@ -194,6 +223,7 @@ impl SqliteTenantDatabases {
             pools: Arc::default(),
             keys: None,
             create_missing: true,
+            wiped: Arc::default(),
             suspended: Arc::default(),
             cleared_in_copies: &[],
             cleared_in_restored: &[],
@@ -282,6 +312,11 @@ impl SqliteTenantDatabases {
     /// another workspace is still being opened or wiped, and the open
     /// databases cannot be had. This one's is then deleted while open, and
     /// closed before anyone who asks later gets a database.
+    ///
+    /// From then on these databases answer [`SqliteStoreError::Missing`] for
+    /// the workspace: whoever still holds them cannot bring it back. Only
+    /// [`create`](Self::create) and `import_copy` start it again, and other
+    /// databases over the same directory are not affected.
     pub async fn wipe(&self, tenant_id: Uuid) -> Result<(), SqliteStoreError> {
         // Whoever is saving, reading or erasing a file finishes first, and
         // nobody else starts until the folder is gone.
@@ -296,9 +331,14 @@ impl SqliteTenantDatabases {
             let wiped = self.delete(tenant_id).await;
             // Only closed, not deleted again: a restore may have put a new
             // file there. The turn is kept, so whoever asks from now on
-            // comes after it.
+            // comes after it. Not if the workspace was made again before
+            // that: whoever did closed this one.
+            let marks = self.wiped.clone();
             tokio::spawn(async move {
-                close_one(&mut *turn.await, tenant_id, after(CLOSE_WAIT)).await;
+                let mut pools = turn.await;
+                if marked(&marks).contains(&tenant_id) {
+                    close_one(&mut pools, tenant_id, after(CLOSE_WAIT)).await;
+                }
             });
             return wiped;
         };
@@ -311,6 +351,7 @@ impl SqliteTenantDatabases {
     /// Deletes a workspace's file, its logs and its folder of sealed files,
     /// and destroys its key.
     async fn delete(&self, tenant_id: Uuid) -> Result<(), SqliteStoreError> {
+        self.wiped().insert(tenant_id);
         let path = self.path_for(tenant_id);
         // Every file is tried, and the key destroyed, even when a delete
         // fails: whatever is left of the file is unreadable without it.
@@ -332,6 +373,11 @@ impl SqliteTenantDatabases {
             failed.get_or_insert(error);
         }
         if let Some(keys) = &self.keys {
+            // Whoever starts the workspace again waits, and is given a new
+            // key rather than the one destroyed here. A wipe waits only
+            // briefly for another that is destroying it.
+            let starts = starts_of(&path);
+            let _starts = tokio::time::timeout(CLOSE_WAIT, starts.lock()).await;
             keys.destroy(tenant_id)
                 .await
                 .map_err(|_| SqliteStoreError::Key)?;
@@ -552,8 +598,9 @@ impl SqliteTenantDatabases {
     /// (Self::export_copy) made with `key`, under the workspace's own key,
     /// and opens it, applying the migrations the copy lacks. Returns the
     /// copy's manifest. Refuses a copy holding a migration these databases
-    /// do not know, and a workspace whose file is already there; on any
-    /// failure the new file and its key are gone.
+    /// do not know, and a workspace whose file is already there, unless it
+    /// is empty, as an opening that was cut short leaves it; on any failure
+    /// the new file and its key are gone.
     #[cfg(feature = "encryption")]
     pub async fn import_copy(
         &self,
@@ -566,8 +613,12 @@ impl SqliteTenantDatabases {
         };
         plain_table_names(self.cleared_in_restored)?;
         let destination = self.path_for(tenant_id);
-        if destination.exists() {
-            return Err(SqliteStoreError::Exists);
+        {
+            // Nobody is making the file meanwhile.
+            let _pools = self.pools.lock().await;
+            if !holds_nothing(&destination) {
+                return Err(SqliteStoreError::Exists);
+            }
         }
         if !source.is_file() {
             return Err(SqliteStoreError::NotACopy);
@@ -589,6 +640,7 @@ impl SqliteTenantDatabases {
                 return Err(error);
             }
         };
+        self.starts(tenant_id).await;
         let own = match keys.key(tenant_id).await {
             Ok(own) => own,
             Err(_) => {
@@ -609,7 +661,12 @@ impl SqliteTenantDatabases {
         .await;
         let _ = sqlx::Connection::close(copy).await;
         let opened = match copied {
-            Ok(()) => self.open(tenant_id, false).await.map(|_| ()),
+            Ok(()) => {
+                // Restored after a wipe, the workspace starts again.
+                self.start_again(&mut *self.pools.lock().await, tenant_id)
+                    .await;
+                self.open(tenant_id, Absent::Refuse).await.map(|_| ())
+            }
             Err(error) => Err(error),
         };
         if let Err(error) = opened {
@@ -647,19 +704,93 @@ impl SqliteTenantDatabases {
         manifest
     }
 
-    /// The migrated pool for one workspace.
+    /// The migrated pool for one workspace. One wiped here is
+    /// [`SqliteStoreError::Missing`] until it is made again
+    /// ([`wipe`](Self::wipe)).
     pub async fn pool(&self, tenant_id: Uuid) -> Result<SqlitePool, SqliteStoreError> {
-        self.open(tenant_id, self.create_missing).await
+        let absent = match self.create_missing {
+            true => Absent::Make,
+            false => Absent::Refuse,
+        };
+        self.open(tenant_id, absent).await
     }
 
     /// Makes a workspace's file, or opens it if it is already there, and
     /// returns its migrated pool, whether or not these databases are
-    /// [`existing_only`](SqliteTenantDatabases::existing_only).
+    /// [`existing_only`](SqliteTenantDatabases::existing_only), and also
+    /// after a [`wipe`](Self::wipe).
     pub async fn create(&self, tenant_id: Uuid) -> Result<SqlitePool, SqliteStoreError> {
-        self.open(tenant_id, true).await
+        self.open(tenant_id, Absent::MakeAnew).await
     }
 
-    async fn open(&self, tenant_id: Uuid, create: bool) -> Result<SqlitePool, SqliteStoreError> {
+    fn wiped(&self) -> MutexGuard<'_, HashSet<Uuid>> {
+        marked(&self.wiped)
+    }
+
+    /// Lets a wiped workspace be opened here again. A database a wipe had to
+    /// leave open is closed first.
+    async fn start_again(&self, pools: &mut Pools, tenant_id: Uuid) {
+        if self.wiped().contains(&tenant_id) {
+            close_one(pools, tenant_id, after(CLOSE_WAIT)).await;
+            self.wiped().remove(&tenant_id);
+        }
+    }
+
+    /// Says that a workspace is about to start again, for whoever makes its
+    /// key before [`import_copy`](Self::import_copy): from now on, an
+    /// opening that a wipe gave up on leaves the key alone.
+    pub async fn starting(&self, tenant_id: Uuid) {
+        self.starts(tenant_id).await;
+    }
+
+    /// Counts a start of the workspace, before its key is asked for, and
+    /// answers its number.
+    async fn starts(&self, tenant_id: Uuid) -> u64 {
+        let starts = starts_of(&self.path_for(tenant_id));
+        let mut starts = starts.lock().await;
+        *starts += 1;
+        *starts
+    }
+
+    /// Gives up the opening numbered `start`, whose workspace was wiped
+    /// meanwhile. The keystore may have made a key for it after the wipe
+    /// destroyed the old one, so it is destroyed too, unless the workspace
+    /// has begun again since: the key is then that one's.
+    async fn give_up(&self, tenant_id: Uuid, start: u64) -> SqliteStoreError {
+        if let Some(keys) = &self.keys {
+            let starts = starts_of(&self.path_for(tenant_id));
+            let starts = starts.lock().await;
+            if *starts == start && keys.destroy(tenant_id).await.is_err() {
+                tracing::warn!("the key of a wiped workspace could not be destroyed again");
+            }
+        }
+        SqliteStoreError::Missing
+    }
+
+    /// Makes a workspace's file, empty, which SQLite reads as an empty
+    /// database, unless it is there already or the workspace is wiped. Only
+    /// this makes one: the connections open files that exist. A connection
+    /// is opened on a thread that goes on when whoever asked for it is gone,
+    /// and that no close waits for, so one allowed to make the file could
+    /// make it again after a wipe.
+    fn make_file(&self, tenant_id: Uuid, path: &Path) -> Result<(), SqliteStoreError> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        // What SQLite gives the files it makes.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o644);
+        let wiped = self.wiped();
+        if wiped.contains(&tenant_id) {
+            return Err(SqliteStoreError::Missing);
+        }
+        match options.open(path) {
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(error) => Err(sqlx::Error::Io(error).into()),
+        }
+    }
+
+    async fn open(&self, tenant_id: Uuid, absent: Absent) -> Result<SqlitePool, SqliteStoreError> {
         let suspended = || self.suspended.load(Ordering::SeqCst);
         // Before waiting: a lock holds the pools while it closes them.
         if suspended() {
@@ -669,23 +800,32 @@ impl SqliteTenantDatabases {
         if suspended() {
             return Err(SqliteStoreError::Suspended);
         }
+        // Before the open databases: a wipe that ran out of time leaves this
+        // one among them until it can close it.
+        if absent == Absent::MakeAnew {
+            self.start_again(&mut pools, tenant_id).await;
+        } else if self.wiped().contains(&tenant_id) {
+            return Err(SqliteStoreError::Missing);
+        }
         if let Some(pool) = pools.get(&tenant_id) {
             return Ok(pool.clone());
         }
         let path = self.path_for(tenant_id);
         // Checked while holding the pools, which a wipe holds too.
-        if !create && !path.is_file() {
+        if absent == Absent::Refuse && !path.is_file() {
             return Err(SqliteStoreError::Missing);
         }
         std::fs::create_dir_all(&self.directory).map_err(sqlx::Error::Io)?;
         let mut options = SqliteConnectOptions::from_str("sqlite://")?
-            .filename(path)
-            .create_if_missing(create)
+            .filename(&path)
+            // Never by a connection ([`make_file`](Self::make_file)).
+            .create_if_missing(false)
             .journal_mode(SqliteJournalMode::Wal)
             .foreign_keys(true)
             .busy_timeout(Duration::from_secs(5))
             // Negative: a size in KiB rather than in pages.
             .pragma("cache_size", format!("-{PAGE_CACHE_KIB}"));
+        let start = self.starts(tenant_id).await;
         if let Some(keys) = &self.keys {
             let key = keys
                 .key(tenant_id)
@@ -698,6 +838,14 @@ impl SqliteTenantDatabases {
             options = options
                 .pragma("key", sqlcipher_key(&key))
                 .disable_statement_logging();
+        }
+        if absent != Absent::Refuse {
+            match self.make_file(tenant_id, &path) {
+                Err(SqliteStoreError::Missing) => return Err(self.give_up(tenant_id, start).await),
+                made => made?,
+            }
+        } else if self.wiped().contains(&tenant_id) {
+            return Err(self.give_up(tenant_id, start).await);
         }
         // Writes take the file's lock (`BEGIN IMMEDIATE`), so more
         // connections add little; each keeps up to `PAGE_CACHE_KIB` of
@@ -726,6 +874,11 @@ impl SqliteTenantDatabases {
             }
         }
         self.migrate(&pool).await?;
+        // A wipe that ran out of time deleted the file meanwhile.
+        if self.wiped().contains(&tenant_id) {
+            close_fully(&pool, after(CLOSE_WAIT)).await;
+            return Err(self.give_up(tenant_id, start).await);
+        }
         pools.insert(tenant_id, pool.clone());
         // The device locked meanwhile. The lock closes this one too, once it
         // has the pools ([`suspend`](Self::suspend)).
@@ -815,6 +968,26 @@ const WIPE_WAIT: Duration = Duration::from_secs(10);
 fn deadlines(wait: Duration) -> (tokio::time::Instant, tokio::time::Instant) {
     let start = tokio::time::Instant::now();
     (start + wait - CLOSE_WAIT.min(wait / 2), start + wait)
+}
+
+fn marked(wiped: &std::sync::Mutex<HashSet<Uuid>>) -> MutexGuard<'_, HashSet<Uuid>> {
+    // Each use is one insertion, removal or look, so a panic elsewhere leaves
+    // the set sound.
+    wiped.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether there is no database at `path`: no file, or an empty one with
+/// nothing in its write-ahead log. One that cannot be looked at may hold
+/// something.
+#[cfg(feature = "encryption")]
+fn holds_nothing(path: &Path) -> bool {
+    let mut log = path.as_os_str().to_owned();
+    log.push("-wal");
+    let empty = |file: &Path| match std::fs::symlink_metadata(file) {
+        Ok(found) => found.is_file() && found.len() == 0,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    };
+    empty(path) && empty(Path::new(&log))
 }
 
 fn after(wait: Duration) -> tokio::time::Instant {

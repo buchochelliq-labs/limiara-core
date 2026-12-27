@@ -82,6 +82,10 @@ pub async fn open(directory: &Path) -> Result<DeviceHost, ObjectError> {
         .wipe(WORKSPACE)
         .await
         .map_err(|_| ObjectError::Conflict("storage.key_unavailable"))?;
+    files
+        .create(WORKSPACE)
+        .await
+        .map_err(|_| ObjectError::Conflict("storage.key_unavailable"))?;
     let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(files));
 
     define(&store).await?;

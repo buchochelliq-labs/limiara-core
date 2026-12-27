@@ -1987,6 +1987,11 @@ impl Controller {
             .wipe(workspace)
             .await
             .map_err(|_| "The device's storage is unavailable.".to_owned())?;
+        // Said outright: databases never bring back a workspace they wiped.
+        files
+            .create(workspace)
+            .await
+            .map_err(|_| "The device's storage is unavailable.".to_owned())?;
         self.activate(stored, files, Some(tokens)).await
     }
 
@@ -4591,6 +4596,9 @@ impl Controller {
         if replica == Some(id) || workspaces.iter().any(|local| local.id == id) {
             return Err(LocalError::AlreadyHere);
         }
+        // An opening left over from deleting this workspace must not destroy
+        // the key made here.
+        files.starting(id).await;
         // The key first, as when a workspace is created; the restored file
         // is encrypted with it, never with the backup's.
         self.services
@@ -5220,6 +5228,37 @@ mod tests {
         assert!(controller.active.lock().await.is_none());
         assert_eq!(files_of(directory.path(), workspace), Vec::<String>::new());
         assert!(!keys.holds(workspace), "the key was created again");
+    }
+
+    /// Whoever took the workspace's engine before it closed (a request from
+    /// the web view, the status) may ask it something once the files and
+    /// the key are gone: it gets an error, and neither comes back.
+    async fn nothing_kept_reopens(close: impl AsyncFnOnce(&Arc<Controller>)) {
+        let directory = tempfile::tempdir().expect("dir");
+        let workspace = Uuid::now_v7();
+        let (controller, keys) = offline(directory.path(), workspace).await;
+        let bridge = controller.bridge().expect("open");
+        close(&controller).await;
+        assert_eq!(controller.phase(), Phase::SignedOut);
+        assert_eq!(files_of(directory.path(), workspace), Vec::<String>::new());
+        assert!(bridge.host().engine().lease().await.is_err());
+        assert!(bridge.host().engine().workspace_settings().await.is_err());
+        assert_eq!(files_of(directory.path(), workspace), Vec::<String>::new());
+        assert!(!keys.holds(workspace), "the key was created again");
+    }
+
+    #[tokio::test]
+    async fn no_request_reopens_a_workspace_after_sign_out() {
+        nothing_kept_reopens(async |controller| controller.sign_out().await).await;
+    }
+
+    #[tokio::test]
+    async fn no_request_reopens_a_workspace_after_a_wipe() {
+        nothing_kept_reopens(async |controller| {
+            let generation = controller.generation.load(Ordering::SeqCst);
+            controller.wipe(generation, WIPED).await;
+        })
+        .await;
     }
 
     #[tokio::test]
