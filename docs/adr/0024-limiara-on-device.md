@@ -679,11 +679,37 @@ Built: every workspace file on a device is encrypted with SQLCipher.
   that opens pools until the key is gone, so a request made during the
   wipe opens a fresh workspace under a new key. The app calls it on
   sign-out and on `auth.device_wipe_required`.
+  *(Amended 2026-12-27: a request made during or after a wipe opens
+  nothing; "After a wipe" below says why and how.)*
 - **Threat model.** This protects a lost or stolen device and a copy of
   the app's files, such as an unencrypted backup. It does not protect
   against code running inside the unlocked app, which holds the key while
   the replica is open. It does not replace the OS's own file protection;
   the shells keep that on too.
+
+### After a wipe (2026-12-27)
+
+A test that wipes a phone found the workspace's file there again
+afterwards. It was empty and had no key: a task stopped by the wipe had
+been waiting for a new connection, which SQLx opens on a thread of its own.
+Neither the pool's close nor the wipe can wait for that thread, and it was
+allowed to make a missing file. A request still holding the workspace's
+engine could do more: it opened a whole new, empty workspace under a new
+key. Neither brought data back, but nothing of a wiped workspace may
+remain. So:
+
+- Only `SqliteTenantDatabases` itself makes a workspace's file. Its
+  connections open files that exist, whenever they get to it.
+- Once a workspace is wiped, the databases that wiped it answer
+  `409 storage.workspace_missing` for it, to whoever still holds them. Only
+  `create`, which signing in, a new local workspace and the demonstration
+  call, or restoring a backup starts it again.
+- An opening that a wipe ran out of time waiting for makes no file when it
+  goes on, and its database is closed rather than handed out. A key the
+  keystore made for it that late is destroyed, unless the workspace has
+  been started again meanwhile: the key is then the new one's.
+- A restore goes on over an empty database file, which an earlier opening
+  may have left. It refuses a file that holds anything.
 
 ## Standalone workspaces (2026-12-04)
 
