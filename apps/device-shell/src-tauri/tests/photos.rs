@@ -43,6 +43,19 @@ impl platform_device::FileProtection for Protected {
     }
 }
 
+/// The phone's owner, who agrees.
+struct Owner;
+
+#[async_trait]
+impl device_shell::local::OwnerCheck for Owner {
+    async fn available(&self) -> bool {
+        true
+    }
+    async fn verify(&self, _: &str) -> device_shell::local::OwnerVerdict {
+        device_shell::local::OwnerVerdict::Passed
+    }
+}
+
 /// A phone's camera and picker that answer what they are told.
 #[derive(Default)]
 struct Scripted {
@@ -208,28 +221,69 @@ impl Phone {
             record: String::new(),
             directory,
         };
+        phone.new_workspace().await;
+        phone
+    }
+
+    /// Another workspace, open from now on, with a record of its own.
+    async fn new_workspace(&mut self) {
         let made = json!({"name": "Notebook", "owner_name": "Ada"});
-        phone.ok("POST", "/api/device/local", Some(made)).await;
-        let spaces = phone.ok("GET", "/api/v1/workspaces", None).await;
-        phone.workspace = spaces["data"][0]["id"].as_str().expect("id").to_owned();
-        let objects = format!("/api/v1/workspaces/{}/objects", phone.workspace);
+        self.ok("POST", "/api/device/local", Some(made)).await;
+        let spaces = self.ok("GET", "/api/v1/workspaces", None).await;
+        self.workspace = spaces["data"][0]["id"].as_str().expect("id").to_owned();
+        let objects = format!("/api/v1/workspaces/{}/objects", self.workspace);
         let object = json!({"name": "note", "label": "Note", "plural_label": "Notes"});
-        phone.ok("POST", &objects, Some(object)).await;
+        self.ok("POST", &objects, Some(object)).await;
         for (name, kind) in [("pictures", "photos"), ("mark", "signature")] {
             let field = json!({"name": name, "label": name, "field_type": kind});
             let path = format!("{objects}/custom:note/fields");
-            phone.ok("POST", &path, Some(field)).await;
+            self.ok("POST", &path, Some(field)).await;
         }
-        let record = phone
+        self.new_record().await;
+    }
+
+    async fn new_record(&mut self) {
+        let objects = format!("/api/v1/workspaces/{}/objects", self.workspace);
+        let record = self
             .ok(
                 "POST",
                 &format!("{objects}/custom:note/records"),
                 Some(json!({"name": "Leaking tap"})),
             )
             .await;
-        phone.record = record["id"].as_str().expect("id").to_owned();
-        phone.base = format!("{objects}/custom:note/records/{}", phone.record);
-        phone
+        self.record = record["id"].as_str().expect("id").to_owned();
+        self.base = format!("{objects}/custom:note/records/{}", self.record);
+    }
+
+    /// Chooses ten photos and says how many the picker was told to take.
+    async fn choose_ten(&self) -> usize {
+        self.camera.picks((0..10).map(|_| photo()).collect());
+        let (status, answer) = self.add("library").await;
+        assert_eq!(status, 200, "{answer}");
+        self.camera.taken.lock().expect("taken").clear();
+        let limits = self.camera.limits.lock().expect("limits");
+        *limits.last().expect("asked")
+    }
+
+    /// Neither the camera nor the picker opens for a photo that could not be
+    /// kept.
+    async fn opens_nothing(&self) {
+        let asked = (
+            self.camera.opened.load(Ordering::SeqCst),
+            self.camera.limits.lock().expect("limits").len(),
+        );
+        for from in ["camera", "library"] {
+            let (status, full) = self.add(from).await;
+            assert_eq!(
+                (status, &full["code"]),
+                (409, &json!("files.too_many_waiting"))
+            );
+        }
+        let after = (
+            self.camera.opened.load(Ordering::SeqCst),
+            self.camera.limits.lock().expect("limits").len(),
+        );
+        assert_eq!(after, asked);
     }
 
     async fn send(&self, method: &str, path: &str, body: Option<Value>) -> Response<Vec<u8>> {
@@ -758,6 +812,95 @@ async fn photos_on_their_way_leave_less_room() {
         (status, &full["code"]),
         (409, &json!("files.too_many_waiting"))
     );
+}
+
+/// The workspace's limit counts the photos of its other records as well.
+#[tokio::test]
+async fn photos_on_their_way_to_other_records_leave_less_room() {
+    let mut phone = Phone::new().await;
+    phone.protection.unable.store(true, Ordering::SeqCst);
+    assert_eq!(phone.choose_ten().await, 10);
+    phone.new_record().await;
+    phone.camera.next_ones([photo(), photo(), photo()]);
+    for _ in 0..3 {
+        phone.add("camera").await;
+    }
+    phone.new_record().await;
+    assert_eq!(phone.choose_ten().await, 7);
+    phone.new_record().await;
+    phone.opens_nothing().await;
+}
+
+/// And the app's limit those of its other workspaces, though they are closed.
+#[tokio::test]
+async fn photos_on_their_way_in_other_workspaces_leave_less_room() {
+    let mut phone = Phone::new().await;
+    phone.protection.unable.store(true, Ordering::SeqCst);
+    for others in 0..2 {
+        if others > 0 {
+            phone.new_workspace().await;
+        }
+        for _ in 0..2 {
+            assert_eq!(phone.choose_ten().await, 10);
+            phone.new_record().await;
+        }
+        phone.opens_nothing().await;
+    }
+    phone.new_workspace().await;
+    phone.opens_nothing().await;
+}
+
+/// A chosen photo is the original, with its place. The copy the phone makes
+/// for the app is deleted once read, but the app can end before that.
+#[tokio::test]
+async fn a_photo_left_by_the_picker_is_gone_after_a_launch_and_a_deleted_workspace() {
+    let mut phone = Phone::new().await;
+    let temporary = tempfile::tempdir().expect("dir");
+    let leave = || {
+        for folder in [
+            "device-photos",
+            ".com.apple.Foundation.NSItemProvider.gKZ91u",
+            "TemporaryItems/.com.apple.Foundation.NSItemProvider.MsamKX",
+        ] {
+            let folder = temporary.path().join(folder);
+            std::fs::create_dir_all(&folder).expect("folder");
+            std::fs::write(folder.join("IMG_0001.HEIC"), "a photo").expect("photo");
+        }
+        // Not the picker's: an export on its way out, and a file of iOS's.
+        std::fs::create_dir_all(temporary.path().join("exports")).expect("folder");
+        std::fs::write(temporary.path().join("exports/report.csv"), "").expect("export");
+        std::fs::write(temporary.path().join("com.apple.else"), "").expect("file");
+        std::fs::write(temporary.path().join("TemporaryItems/else"), "").expect("file");
+    };
+    let left = || {
+        let folders = [
+            temporary.path().to_owned(),
+            temporary.path().join("TemporaryItems"),
+        ];
+        let mut names: Vec<String> = folders
+            .iter()
+            .flat_map(|folder| std::fs::read_dir(folder).expect("read"))
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into())
+            .collect();
+        names.sort();
+        names
+    };
+    let kept = ["TemporaryItems", "com.apple.else", "else", "exports"];
+    leave();
+    phone.shell.controller().shut_down().await;
+    phone.shell = Phone::start(
+        phone.directory.path(),
+        &phone.kept,
+        &phone.camera,
+        &phone.protection,
+    )
+    .with_photos(Photos::new(Some(phone.camera.clone())).clearing(temporary.path().to_owned()))
+    .with_owner_check(Arc::new(Owner));
+    assert_eq!(left(), kept);
+    leave();
+    let delete = format!("/api/device/local/{}", phone.workspace);
+    phone.ok("DELETE", &delete, None).await;
+    assert_eq!(left(), kept);
 }
 
 #[tokio::test]

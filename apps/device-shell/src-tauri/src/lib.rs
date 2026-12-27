@@ -504,7 +504,12 @@ impl Shell {
                 unavailable,
                 changed: self.local_changed.as_deref(),
             };
-            return secure(no_store(routes.respond(request).await));
+            let deleting = request.method() == Method::DELETE;
+            let response = routes.respond(request).await;
+            if deleting && response.status().is_success() {
+                self.photos.clear_copies();
+            }
+            return secure(no_store(response));
         }
         if matches!(
             path.as_str(),

@@ -31,6 +31,7 @@
 //! - **It goes on without the page**: a page that is gone loses no photo, nor
 //!   the word that one was lost.
 
+use crate::backup::remove_scratch;
 use crate::images::clean_photo;
 use device_photos::{Available, Chosen, Taken, Unusable, CHOSEN_MAX};
 use http::{Method, Request, Response, StatusCode};
@@ -39,6 +40,7 @@ use platform_device::photos::{FileProblem, PhotoPlace};
 use platform_objects::PhotoSource;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -49,6 +51,15 @@ pub const PHOTOS_PATH: &str = "/api/device/photos";
 pub const FILES_PATH: &str = "/api/device/files";
 /// What a refused image's id is under.
 const REFUSED_PREFIX: &str = "/api/device/files/refused/";
+
+/// The folder in the app's temporary directory where the plugin reads a
+/// chosen photo (`PhotosPlugin.swift` has the same name).
+const OWN_COPIES: &str = "device-photos";
+/// How the folders begin where iOS writes the picker's copy before that:
+/// one for each, in the temporary directory or in `TemporaryItems` there.
+/// The `ios` workflow checks that they still do.
+const PICKER_COPIES: &str = ".com.apple.Foundation.NSItemProvider.";
+const TEMPORARY_ITEMS: &str = "TemporaryItems";
 
 /// The most bytes of a request: four short names.
 const REQUEST_BYTES_MAX: usize = 4 * 1024;
@@ -68,6 +79,7 @@ pub trait Camera: Send + Sync {
 pub struct Photos {
     camera: Option<Arc<dyn Camera>>,
     open: Arc<AtomicBool>,
+    temporary: Option<PathBuf>,
 }
 
 /// Lets the next request open something once this one is over, however it
@@ -121,6 +133,40 @@ impl Photos {
         Self {
             camera,
             open: Arc::new(AtomicBool::new(false)),
+            temporary: None,
+        }
+    }
+
+    /// Where the phone puts the picker's copies: what an earlier run left
+    /// there is deleted now, and whenever [`Self::clear_copies`] is called.
+    pub fn clearing(mut self, temporary: PathBuf) -> Self {
+        self.temporary = Some(temporary);
+        self.clear_copies();
+        self
+    }
+
+    /// Deletes the copies of chosen photos that were left. They are the
+    /// originals, with their places, and one stays when the app ends between
+    /// the picker's writing it and the plugin's reading it. Nothing else in
+    /// the temporary directory is touched.
+    pub fn clear_copies(&self) {
+        let Some(temporary) = &self.temporary else {
+            return;
+        };
+        remove_scratch(&temporary.join(OWN_COPIES));
+        for folder in [temporary.clone(), temporary.join(TEMPORARY_ITEMS)] {
+            let Ok(entries) = std::fs::read_dir(folder) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(PICKER_COPIES)
+                {
+                    remove_scratch(&entry.path());
+                }
+            }
         }
     }
 

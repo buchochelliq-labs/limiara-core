@@ -253,6 +253,18 @@ fi
 services=$(xcrun simctl spawn "$simulator" launchctl list)
 grep -q "$bundle_id" <<<"$services" || { echo "the app exited after the push" >&2; exit 1; }
 
+# Pictures in the app's own files, of every kind that is taken. iOS keeps its
+# pictures of the app's screens in Library/SplashBoard.
+pictures() {
+  find "$container" -path "$container/Library/SplashBoard" -prune -o -type f \( -iname '*.jpg' \
+    -o -iname '*.jpeg' -o -iname '*.heic' -o -iname '*.heif' -o -iname '*.png' -o -iname '*.webp' \) -print
+}
+no_pictures() {
+  local found
+  found=$(pictures)
+  [[ -z "$found" ]] || { printf '%s:\n%s\n' "$1" "$found" >&2; exit 1; }
+}
+
 log "taking a photo through the shell"
 # A debug build makes a local workspace with a photo field when this file
 # appears, and takes a photo into it as the page would. The simulator has no
@@ -272,8 +284,26 @@ echo "${photo_line:-(none: the photo was not taken)}"
 grep -Eq "simulated a photo: [0-9]+ by [0-9]+ in [0-9]+ bytes, preview [0-9]+ bytes, no metadata" <<<"$photo_line" ||
   { echo "the photo was not taken, reduced and cleaned" >&2; exit 1; }
 echo "Photo in the simulator (a made-up picture, not a real one): ${photo_line#*simulated a photo: }." >>"$summary"
-[[ -z "$(find "$container" -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.heic' \) -print -quit)" ]] ||
-  { echo "a photo was left on the disk as an ordinary file" >&2; exit 1; }
+no_pictures "a photo was left on the disk as an ordinary file"
+
+log "launching after a chosen photo was left behind"
+# As when iOS ends the app between the picker's writing its copy, the
+# original with its place, and the plugin's reading it. The launch deletes
+# it, and nothing else that is there.
+xcrun simctl terminate "$simulator" "$bundle_id"
+left_folders=(device-photos .com.apple.Foundation.NSItemProvider.left TemporaryItems/.com.apple.Foundation.NSItemProvider.left)
+for folder in "${left_folders[@]}"; do
+  mkdir -p "$container/tmp/$folder"
+  echo "a photo" >"$container/tmp/$folder/left.heic"
+done
+echo "not a photo" >"$container/tmp/left-alone"
+xcrun simctl launch "$simulator" "$bundle_id" >/dev/null
+for _ in $(seq 1 30); do
+  sleep 1
+  [[ -n "$(pictures)" ]] || break
+done
+no_pictures "a launch kept a chosen photo that was left behind"
+[[ -f "$container/tmp/left-alone" ]] || { echo "the launch deleted a file that is not a photo's" >&2; exit 1; }
 
 log "delivering a simulated route"
 # The route probe (route-probe/, ADR 0034 §9) is a debug-build test plugin
@@ -309,8 +339,11 @@ xcodebuild test -project "$work_root/DeviceShellUITests.xcodeproj" -scheme Devic
   -destination "id=$simulator" -derivedDataPath "$work_root/ui-tests" \
   -resultBundlePath "$work_root/ui-tests.xcresult" CODE_SIGN_IDENTITY=- ||
   { echo "the screens failed their checks; the result bundle has pictures of them" >&2; exit 1; }
-[[ -z "$(find "$container" -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.heic' \) -print -quit)" ]] ||
-  { echo "a chosen photo was left on the disk" >&2; exit 1; }
+no_pictures "a chosen photo was left on the disk"
+picked_in=$(cat "$container/tmp/device-photos.log" 2>/dev/null || true)
+echo "the picker's copy was in: ${picked_in#*"$container"/}"
+grep -Eq '/tmp/(TemporaryItems/)?\.com\.apple\.Foundation\.NSItemProvider\.[^/]+$' <<<"$picked_in" ||
+  { echo "the picker's copy is not where the app looks for one left behind (src/photos.rs)" >&2; exit 1; }
 
 app_size=$(du -sk "$app" | awk '{print $1}')
 binary_size=$(du -k "$app/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")" | awk '{print $1}')

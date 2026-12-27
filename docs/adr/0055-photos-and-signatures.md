@@ -791,6 +791,14 @@ Where capture differs from the text above, or settles what it left open:
   smaller image straight from the file, turned the right way up. It is drawn
   again in sRGB on white, at quality 0.8, or 0.6 when that is over the
   limit. The preview is 320 pixels.
+- **The picker hands a photo over as a file,** the original with its place, in
+  the app's temporary directory: in the simulator, a folder that iOS makes for
+  each under `TemporaryItems`. The plugin moves it to a folder of its own under
+  complete protection, reads it and deletes it. If iOS ends the app before that,
+  the file stays, and iOS does not clear it. So each launch deletes what is left
+  in both places, and so does deleting a workspace. Nothing else in the
+  temporary directory is touched. The `ios` workflow leaves such files before a
+  launch, and checks where the picker's copy was.
 - **The shell checks the copy again, in Rust,** segment by segment: baseline
   JPEG only, with the tables and the picture kept and everything else dropped,
   comments and colour profiles included. A size that is not the picture's, a
@@ -801,7 +809,9 @@ Where capture differs from the text above, or settles what it left open:
   is decoded and written again. An animated or a blank one is refused. The
   `png` crate, already in the shell's lock file, does this.
 - **Photos already on their way count** towards what the field may hold, and
-  the picker offers no more than there is room for, at most 10.
+  towards the most the app keeps waiting, 20 for a workspace and 40 for all. The
+  picker offers no more than there is room for, at most 10. With no room, neither
+  the camera nor the picker opens.
 - **A photo that iCloud does not deliver in a minute** is said not to have
   been fetched, and the rest go on.
 - **While photos are fetched, made safe and saved,** the section says "Adding
@@ -817,7 +827,8 @@ Where capture differs from the text above, or settles what it left open:
   record. The workspace's own sealed database keeps for each, in
   `refused_files` (migration 0088): the image's id, the record's, the field's,
   when it was taken and the refusal's code. It holds the last 100. One goes when it
-  is hidden or its record is purged, and all go with a wipe. It is told only to
+  is hidden or its record is purged, and all go with a wipe. The notice reads the
+  record's name when it is shown, and keeps none. It is told only to
   a member who may read the record and the field, also while the record is in
   the recycle bin, which is often why the photo was refused. While a plugin
   that is turned off hides the record, the notice waits; with its object
@@ -844,6 +855,12 @@ Where capture differs from the text above, or settles what it left open:
 - **A signature carries the version of the record that was on the screen**
   when the space to sign was opened, so that a change made while the person
   signed counts as one after it.
+- **When the app refuses a signature** because it holds another record or
+  signature than the page showed, the page reads the record again and the strokes
+  stay. If a signature came meanwhile, the page asks whether to replace it, and
+  nobody signs again. If the version that was shown is not one of the record's,
+  the person looks at the record and signs again, since what they saw is not what
+  is there.
 - **The screens sit on the ordinary record page,** after Details, one section
   for each field. The way back says what the record is called ("Visit"). The
   signing screen shows the record's name and the day its object says it

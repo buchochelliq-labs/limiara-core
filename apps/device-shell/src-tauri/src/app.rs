@@ -572,7 +572,8 @@ fn phone_photos(app: &tauri::App<tauri::Wry>) -> crate::photos::Photos {
         .map(|photos| {
             Arc::new(PhonePhotos(photos.inner().clone())) as Arc<dyn crate::photos::Camera>
         });
-    crate::photos::Photos::new(camera)
+    // Also in a released app, which has no picker: an earlier build may have.
+    crate::photos::Photos::new(camera).clearing(std::env::temp_dir())
 }
 
 /// Pick from Contacts on the phone: the system's contact picker.

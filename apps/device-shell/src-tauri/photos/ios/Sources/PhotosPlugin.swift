@@ -21,8 +21,10 @@ class ChooseArgs: Decodable {
 ///
 /// Every photo is read by the system's own decoder, under limits taken from
 /// its header first, and only a smaller copy, drawn again, is handed over.
-/// The original is not kept, not written anywhere by the app, and never
-/// added to the phone's library. The native half is thin: it names no
+/// The original is not kept and never added to the phone's library. The
+/// picker hands it over as a file: that copy is protected, read once and
+/// deleted, and the shell clears what an app that ended before that left.
+/// The native half is thin: it names no
 /// record, and the shell (`src/images.rs`) checks and rewrites the copy.
 ///
 /// The deployment target is iOS 14, where the picker appeared; the package
@@ -154,15 +156,23 @@ class PhotosPlugin: Plugin, UIImagePickerControllerDelegate, UINavigationControl
                 answer.give(["outcome": "not_an_image"])
                 return
             }
-            // The file is the picker's copy: read where it is, and gone when
-            // the handler returns.
+            // The file is the picker's copy of the original, its place and
+            // all, and stays the app's to delete.
             let fetching = provider.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
                 guard let url = url else {
                     answer.give(["outcome": "not_fetched"])
                     return
                 }
-                let outcome = self.work.sync { Reduced.read(url) }
-                try? FileManager.default.removeItem(at: url)
+                #if DEBUG && targetEnvironment(simulator)
+                    // For the check in CI that the shell looks there.
+                    try? url.deletingLastPathComponent().path.write(
+                        to: FileManager.default.temporaryDirectory
+                            .appendingPathComponent("device-photos.log"),
+                        atomically: true, encoding: .utf8)
+                #endif
+                let copy = PhotosPlugin.takeOver(url)
+                let outcome = self.work.sync { Reduced.read(copy) }
+                try? FileManager.default.removeItem(at: copy)
                 answer.give(outcome)
             }
             // One that iCloud does not hand over holds the others up no
@@ -174,6 +184,26 @@ class PhotosPlugin: Plugin, UIImagePickerControllerDelegate, UINavigationControl
                 answer.give(["outcome": "not_fetched"])
             }
         }
+    }
+
+    /// Moves the picker's copy to this plugin's own folder, under complete
+    /// protection. Where that fails, it is read where it is.
+    private static func takeOver(_ copy: URL) -> URL {
+        let files = FileManager.default
+        // The shell clears this folder, by this name (`src/photos.rs`).
+        let folder = files.temporaryDirectory.appendingPathComponent(
+            "device-photos", isDirectory: true)
+        let own = folder.appendingPathComponent(UUID().uuidString)
+        let complete: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.complete]
+        do {
+            try files.createDirectory(
+                at: folder, withIntermediateDirectories: true, attributes: complete)
+            try files.moveItem(at: copy, to: own)
+        } catch {
+            return copy
+        }
+        try? files.setAttributes(complete, ofItemAtPath: own.path)
+        return own
     }
 
     @objc public func finish(_ invoke: Invoke) {
