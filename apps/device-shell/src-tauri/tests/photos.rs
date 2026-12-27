@@ -227,6 +227,7 @@ impl Phone {
 
     /// Another workspace, open from now on, with a record of its own.
     async fn new_workspace(&mut self) {
+        self.shell.controller().close_local().await;
         let made = json!({"name": "Notebook", "owner_name": "Ada"});
         self.ok("POST", "/api/device/local", Some(made)).await;
         let spaces = self.ok("GET", "/api/v1/workspaces", None).await;
