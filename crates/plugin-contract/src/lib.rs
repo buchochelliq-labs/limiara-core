@@ -4717,6 +4717,22 @@ en = "Task picked up"
         assert_eq!(earlier.since, "picked_up_at");
         assert_eq!(earlier.when.values, ["picked_up"]);
         assert_eq!(earlier.label["en"], "Task picked up");
+        // About when the member arrives is the plugin's to word, or to leave.
+        assert_eq!(earlier.arrival, None);
+        let arrival = |text: &str| {
+            let words = format!("[progress_activities.earlier.arrival]\nen = \"{text}\"\n");
+            Manifest::parse_toml(&base_manifest(&format!("{ACTIVITY}\n{words}")))
+        };
+        let worded = arrival("There about {time}").expect("an arrival");
+        let earlier = worded.progress_activities[0]
+            .earlier
+            .as_ref()
+            .expect("both");
+        assert!(earlier
+            .arrival
+            .as_ref()
+            .is_some_and(|texts| texts.len() == 1));
+        arrival("There soon").expect_err("no time in it");
         // Stored and read back as declared; without one, nothing is added.
         let json = serde_json::to_value(&parsed).expect("json");
         let again: Manifest = serde_json::from_value(json).expect("read back");

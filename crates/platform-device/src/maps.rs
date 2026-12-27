@@ -37,6 +37,7 @@
 //! The page hears back by asking ([`MapService::next`]): which records are
 //! on the map, that a pin was tapped, and that the picture is missing.
 
+use crate::activity::Way;
 use crate::positions::{Known, Missing, PositionService, Wanted};
 use platform_objects::record_places::RecordPlace;
 use platform_objects::{ObjectError, ObjectService};
@@ -1093,6 +1094,18 @@ impl MapService {
             recent.0.push_back(now);
         }
         Ok(to)
+    }
+
+    /// The record `record` of the map `map`, with the object and the address
+    /// its page asked for.
+    pub fn leads(&self, map: u64, record: &str) -> Option<Way> {
+        let state = locked(&self.0.state);
+        let request = &state.open.as_ref().filter(|open| open.id == map)?.request;
+        Some(Way {
+            object: request.object.clone(),
+            address: request.address.clone(),
+            record: record.to_owned(),
+        })
     }
 
     /// Whether `map` is the one the page has open.

@@ -23,6 +23,13 @@
 //!   while none is in progress. When that record moves on, the activity
 //!   does too, in one step: what is published is replaced, never emptied
 //!   in between.
+//! - **About when the member arrives** is held here, and only here
+//!   ([`ActivityService::arrives`]): worked out once, from a route the member
+//!   asked for, and kept in memory for that record while it leads to the same
+//!   address and has not left the state it was in. The page's card and route
+//!   screen read it ([`ActivityService::arrival`]), and what the phone shows
+//!   for an earlier state carries it, so they never disagree. Once the time
+//!   has passed it is forgotten. No position is ever here.
 //! - **Nothing is shown** once the member turned it off, signed out or
 //!   closed the workspace, the device was wiped, the lease locked, the
 //!   plugin went out of service, or the record is done, deleted, no longer
@@ -38,8 +45,10 @@
 
 use chrono::{DateTime, Utc};
 use platform_objects::progress_activities::{progress_texts, ProgressCandidate, ProgressOffer};
+use platform_objects::record_places::AddressPath;
 use platform_objects::{ObjectError, ObjectService};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -57,6 +66,14 @@ const TAP_RETRY: Duration = Duration::from_millis(300);
 const LEAVING_WAIT: Duration = Duration::from_secs(1);
 /// Declarations a member may have on: far more than plugins declare.
 const MAX_ON: usize = 16;
+
+/// The longest the OS keeps an activity on the lock screen: eight hours, and
+/// up to four more once it ended it. An arrival is handed over only while the
+/// workspace's lease outlasts that, because the OS takes one moment at which
+/// to draw what it shows anew.
+const OS_KEEPS: chrono::TimeDelta = chrono::TimeDelta::hours(12);
+/// Records an arrival is remembered for.
+const MAX_ARRIVALS: usize = 8;
 
 /// The lease error a locked replica answers every read with.
 const LEASE_EXPIRED: &str = "sync.lease_expired";
@@ -108,23 +125,33 @@ impl ActivitySettings {
     }
 }
 
+/// About when the member arrives, with the words around it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Arriving {
+    /// The declaring plugin's words, in the member's language, with `{time}`
+    /// where the OS writes the time as the member's clock does.
+    pub text: String,
+    /// Seconds since the Unix epoch.
+    pub at: i64,
+}
+
 /// What the OS is handed, and all it is handed: the label, when the
-/// record started, when what is shown stops being known to be true, and
-/// a token that says nothing about what it is for.
-///
-/// One optional second time, about when the member arrives, has its place
-/// here after `since` (ADR 0054, "What comes next"): seconds since the Unix
-/// epoch, `None` when it is not known.
+/// record started, about when the member arrives while that is known, when
+/// what is shown stops being known to be true, and a token that says nothing
+/// about what it is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Showing {
     /// The declaring plugin's label, in the member's language.
     pub label: String,
     /// Seconds since the Unix epoch: never after now.
     pub since: i64,
-    /// Seconds since the Unix epoch: when the workspace's lease runs out
-    /// unless the device reaches its server first. From then on the OS
-    /// shows neither the label nor the time. None for a workspace that
-    /// lives on the device only, which has no lease.
+    /// About when the member arrives; only before it is in progress.
+    pub arrival: Option<Arriving>,
+    /// Seconds since the Unix epoch. With an arrival, that moment: from then
+    /// on the OS shows the label and the start without it. Without one, when
+    /// the workspace's lease runs out unless the device reaches its server
+    /// first: from then on the OS shows neither the label nor the time. None
+    /// for a workspace that lives on the device only, which has no lease.
     pub stale_at: Option<i64>,
     /// Thirty-two random hexadecimal digits.
     pub token: String,
@@ -184,6 +211,8 @@ pub struct EarlierState {
     pub label: String,
     pub when_values: Vec<String>,
     pub since_field: String,
+    /// Whether it also shows about when the member arrives, once known.
+    pub arrival: bool,
 }
 
 /// What the settings screen shows.
@@ -239,6 +268,72 @@ struct Shown {
     since: i64,
 }
 
+/// Where a way leads: the record, by the address the member travels to.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Way {
+    /// The object, by API name, and the record's public id.
+    pub object: String,
+    pub record: String,
+    /// The address field, or the key a card's map or journey gave.
+    pub address: String,
+}
+
+/// The address a way led to when it was asked for. It leaves the shell for
+/// nobody.
+#[derive(Clone, PartialEq)]
+pub struct Destination(AddressPath, Value);
+
+/// Says neither which record nor where, wherever it is logged.
+impl fmt::Debug for Destination {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Destination")
+    }
+}
+
+/// About when the member arrives, as the page is told it: seconds since the
+/// Unix epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Arrival {
+    pub arrives_at: i64,
+}
+
+/// An arrival as it was when a read began.
+type Held = (Way, Destination, Arrival);
+
+/// One arrival the shell holds.
+struct Expected {
+    way: Way,
+    to: Destination,
+    arrival: Arrival,
+    /// The start of the earlier state the record was in, once read: when it
+    /// is in it anew, this is of the time before.
+    start: Option<DateTime<Utc>>,
+}
+
+impl Expected {
+    /// Whether it still holds for the record as `candidates` has it.
+    fn holds(&mut self, candidates: &[ProgressCandidate], now: DateTime<Utc>) -> bool {
+        let mut known = candidates
+            .iter()
+            .filter(|known| known.object == self.way.object && known.record == self.way.record)
+            .peekable();
+        let listed = known.peek().is_some();
+        let entered = known.find(|known| known.earlier).map(|known| known.since);
+        self.arrival.arrives_at > now.timestamp()
+            && match (self.start, entered) {
+                (None, Some(entered)) => {
+                    self.start = Some(entered);
+                    true
+                }
+                (Some(start), Some(entered)) => start == entered,
+                // It moved on, or left the state it was in.
+                (Some(_), None) => false,
+                // No declaration says what state it is in.
+                (None, None) => !listed,
+            }
+    }
+}
+
 #[derive(Default)]
 struct State {
     /// The open workspace's engine, acting as its member.
@@ -246,6 +341,8 @@ struct State {
     settings: ActivitySettings,
     offers: Vec<ProgressOffer>,
     shown: Option<Shown>,
+    /// About when the member arrives, by record, the last asked for last.
+    expected: Vec<Expected>,
     /// When the activity was last tapped, until the web shell is told.
     tapped: Option<DateTime<Utc>>,
 }
@@ -372,6 +469,7 @@ impl ActivityService {
             state.offers.clear();
             if !same {
                 state.shown = None;
+                state.expected.clear();
             }
         }
         self.ask();
@@ -396,6 +494,7 @@ impl ActivityService {
         state.engine = None;
         state.offers.clear();
         state.shown = None;
+        state.expected.clear();
     }
 
     /// Waits for the engine reads that began before [`Self::closed`]. The
@@ -513,7 +612,19 @@ impl ActivityService {
             }
             engine
         };
-        let read = self.read(&engine).await;
+        // An arrival that comes while this reads is of a later moment than
+        // what it reads: the next refresh looks at it.
+        let held: Vec<Held> = locked(&self.0.state)
+            .expected
+            .iter()
+            .map(|known| (known.way.clone(), known.to.clone(), known.arrival))
+            .collect();
+        let read = match self.read(&engine).await {
+            Ok(answer) => Self::still_lead(&engine, held)
+                .await
+                .map(|held| (answer, held)),
+            Err(error) => Err(error),
+        };
         let now = self.now();
         let mut state = locked(&self.0.state);
         // The workspace closed while this read: its answer is nobody's.
@@ -521,8 +632,16 @@ impl ActivityService {
             return false;
         }
         let (candidate, stale_at) = match read {
-            Ok((answer, stale_at)) => {
+            Ok(((answer, stale_at), held)) => {
                 state.offers = answer.offers;
+                state.expected.retain_mut(|expected| {
+                    let read = held.iter().find(|((way, to, arrival), _)| {
+                        *way == expected.way && *to == expected.to && *arrival == expected.arrival
+                    });
+                    read.is_none_or(|(_, leads_there)| {
+                        *leads_there && expected.holds(&answer.candidates, now)
+                    })
+                });
                 // The setting as it is now: it may have changed meanwhile.
                 (
                     chosen(&answer.candidates, &state.settings, now).cloned(),
@@ -560,6 +679,20 @@ impl ActivityService {
             &candidate.activity,
             state.settings.language(),
         )?;
+        let arrival = texts
+            .arrival
+            .filter(|_| candidate.earlier)
+            .and_then(|text| {
+                let outlasts = stale_at.is_none_or(|stale_at| stale_at >= now + OS_KEEPS);
+                let expected = state.expected.iter().find(|expected| {
+                    expected.way.object == candidate.object
+                        && expected.way.record == candidate.record
+                })?;
+                outlasts.then_some(Arriving {
+                    text,
+                    at: expected.arrival.arrives_at,
+                })
+            });
         let label = if candidate.earlier {
             texts.earlier?
         } else {
@@ -597,9 +730,110 @@ impl ActivityService {
         Some(Showing {
             label,
             since,
-            stale_at: stale_at.map(|at| at.timestamp()),
+            stale_at: match &arrival {
+                Some(arrival) => Some(arrival.at),
+                None => stale_at.map(|at| at.timestamp()),
+            },
+            arrival,
             token,
         })
+    }
+
+    /// Whether each way of `held` still leads where it did, as the member
+    /// reads it now.
+    async fn still_lead(
+        engine: &ObjectService,
+        held: Vec<Held>,
+    ) -> Result<Vec<(Held, bool)>, ObjectError> {
+        let mut read = Vec::with_capacity(held.len());
+        for known in held {
+            let leads_there = Self::destination(engine, &known.0).await?.as_ref() == Some(&known.1);
+            read.push((known, leads_there));
+        }
+        Ok(read)
+    }
+
+    async fn destination(
+        engine: &ObjectService,
+        way: &Way,
+    ) -> Result<Option<Destination>, ObjectError> {
+        let found = engine
+            .record_destination(&way.object, &way.address, &way.record)
+            .await?;
+        Ok(found.map(|(path, address)| Destination(path, address)))
+    }
+
+    /// Where `way` leads now, read before the way is asked for: what
+    /// [`Self::arrives`] is given is about that address and no other. `None`
+    /// when the member cannot read it, or it cannot be read now.
+    pub async fn leads_to(&self, way: &Way) -> Option<Destination> {
+        let _reading = self.0.gate.read().await;
+        let engine = locked(&self.0.state).engine.clone()?;
+        Self::destination(&engine, way).await.ok().flatten()
+    }
+
+    /// The member asked for the way `way`, it leads to `to` and takes
+    /// `seconds` from now: about when they arrive, held from here on in the
+    /// place of what was known before, and handed to the phone at once.
+    pub async fn arrives(&self, way: Way, to: Destination, seconds: u32) -> Arrival {
+        let arrival = Arrival {
+            arrives_at: self.now().timestamp() + i64::from(seconds),
+        };
+        {
+            let mut state = locked(&self.0.state);
+            if state.engine.is_none() {
+                return arrival;
+            }
+            state.expected.retain(|expected| {
+                expected.way.object != way.object || expected.way.record != way.record
+            });
+            if state.expected.len() >= MAX_ARRIVALS {
+                state.expected.remove(0);
+            }
+            state.expected.push(Expected {
+                way,
+                to,
+                arrival,
+                start: None,
+            });
+        }
+        self.refresh().await;
+        self.when_passed(seconds);
+        arrival
+    }
+
+    /// Reads again once an arrival has passed, for an app that still runs:
+    /// it is forgotten then.
+    fn when_passed(&self, seconds: u32) {
+        let service = Arc::downgrade(&self.0);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(u64::from(seconds) + 1)).await;
+            if let Some(service) = service.upgrade() {
+                Self(service).refresh().await;
+            }
+        });
+    }
+
+    /// About when the member arrives at `record`, read against the record as
+    /// it is now; `None` when that is not known, or has passed.
+    pub async fn arrival(&self, record: &str) -> Option<Arrival> {
+        self.refresh().await;
+        let now = self.now().timestamp();
+        locked(&self.0.state)
+            .expected
+            .iter()
+            .find(|expected| expected.way.record == record)
+            .map(|expected| expected.arrival)
+            .filter(|arrival| arrival.arrives_at > now)
+    }
+
+    /// The member took back their yes to ways from where they are: what one
+    /// said is forgotten with it.
+    pub async fn forget_arrivals(&self) {
+        let held = !std::mem::take(&mut locked(&self.0.state).expected).is_empty();
+        if held {
+            self.refresh().await;
+        }
     }
 
     /// The member's records in progress, and when the workspace's lease
@@ -649,6 +883,7 @@ impl ActivityService {
                         earlier: offer.earlier.as_ref().zip(texts.earlier).map(
                             |(earlier, label)| EarlierState {
                                 label,
+                                arrival: texts.arrival.is_some(),
                                 when_values: earlier.when_values.clone(),
                                 since_field: earlier.since_field.clone(),
                             },

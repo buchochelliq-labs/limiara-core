@@ -392,6 +392,26 @@ impl ObjectService {
         Ok(places)
     }
 
+    /// Where the record `id` is, as [`Self::record_places`] finds it: which
+    /// address, and what that holds. `None` when the member cannot read it.
+    pub async fn record_destination(
+        &self,
+        object_name: &str,
+        address: &str,
+        id: &str,
+    ) -> Result<Option<(AddressPath, Value)>, ObjectError> {
+        let mut reads = Reads::default();
+        let record = match self.readable(&mut reads, object_name, id).await {
+            Ok(Some(record)) => record,
+            Ok(None) => return Ok(None),
+            Err(error) if not_for_member(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let paths = PlaceAddress::parse(address).paths();
+        let found = self.first_address(&mut reads, &record, &paths).await?;
+        Ok(found.and_then(|(path, at)| Some((path, at?))))
+    }
+
     /// The address at `path` of the record `id`, as the member reads it at
     /// `now`, and whether the record is one of the `days` from today on that
     /// is not finished, or a finished one of today, by the schedule the
