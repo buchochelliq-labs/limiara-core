@@ -751,7 +751,7 @@ source that lists places:
 | Step | Answered by | What leaves the phone |
 | --- | --- | --- |
 | Town, area, street | the list on the phone | nothing |
-| Number typed | Apple Maps, for the postcode only | "84 Heaton Moor Road, Stockport", as in §4.3; with "SK4" too where the town has two streets of that name |
+| Number typed | Apple Maps, for the postcode only | "84 Heaton Moor Road, Stockport", as in §4.3; with "SK4" too where the town has two streets of that name, and with where the town is when the list has another of its name |
 | Area or street the list does not have | Apple Maps, when **Search the maps** is tapped | the text and the town picked, with where it is when the list has another of its name |
 | Postcode typed first | Apple Maps | the postcode, as today |
 | Street or anything else typed first | Apple Maps | the text, as today |
@@ -771,8 +771,9 @@ source that lists places:
   the same as picked and the postcode starts with the code the list has for that
   street ("SK4"). Otherwise it is left empty, and the page says to add it. In
   3,149 cases a town has one street name twice in one postcode district: two
-  streets, or one long road through two areas. The list cannot say which, so the
-  postcode is filled in and the page says to check it with the customer. The question
+  streets, or one long road through two areas. The source puts over 500 m between
+  about a third of them. The list cannot say which, so there the maps are not
+  asked, the postcode is left empty and the page says to ask the customer for it. The question
   goes through the pause, rate and cap
   of §4.3.
 - **A postcode goes straight to its street.** The maps' answer names the street,
@@ -781,9 +782,11 @@ source that lists places:
   4HY gives Moor Top Place and is Heaton Moor Road). One whose answer has no
   street fills in the town and the postcode, and the street is picked from the
   list: the postcode stays for a street of its district and is dropped for others.
+  Only the postcode the member tapped counts. The maps also give one for a town or
+  a quarter, that of its middle, and it is not used.
 - **A town the maps name goes on in the list** only when the maps say it is in the
-  list's own country and the list has exactly one of that name. With several, such
-  as Newport, the member picks which from their rows.
+  list's own country and the list has exactly one of that name. With several, such as Newport, or when the list could not be read to
+  its end, the member picks which from their rows.
 - **With the maps off, or no signal,** the listed steps still work and the
   postcode is typed. The setting is the maps' alone, and Settings say what the list
   keeps from being sent.
@@ -823,7 +826,8 @@ or so, and:
   district, whichever page of rows they are on. Where a town is stays with it once
   picked: in the steps, in what the maps are asked and as the address's region.
 - **A road keeps the town the data names for it,** also on the edge of another
-  borough (1,370 roads), and is listed in both. 96 rows for
+  borough (1,370 roads), and is listed under
+  both, also where the town is itself a borough or London. 96 rows for
   towns still look like another one, small places some kilometres apart; the name
   of the nearest town would tell them apart (roadmap).
 - **Not covered:** Northern Ireland, the Isle of Man and the Channel Islands.
