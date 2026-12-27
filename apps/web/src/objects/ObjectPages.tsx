@@ -336,13 +336,16 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
   }, [client, apiName, recordId, attempt]);
 
   // Reads the record again in place, keeping the page, after a save was
-  // refused because the record is no longer as the page showed it.
-  const refreshRecord = async () => {
+  // refused because the record is no longer as the page showed it. Answers
+  // the record, or null when it could not be read.
+  const refreshRecord = async (): Promise<ObjectRecord | null> => {
     try {
       const value = await client.getRecord(apiName, recordId);
       setLoad({status: 'ready', value});
+      return value;
     } catch {
       // The page keeps what it shows; the error already says what happened.
+      return null;
     }
   };
 

@@ -30,7 +30,9 @@ export function SignatureSection({files, client, object, record, field, canEdit,
   const place: FilePlace = {object: object.apiName, record: record.id, field: field.apiName};
   const signature = signatureOf(record.values[field.apiName]);
   /** The record as it was on the screen when the space to sign was opened, and the signature it then had. */
-  const [signing, setSigning] = useState<{version: number; replaces: string | null; title: string; date?: string; opener: Element | null; /** The app has another signature than that; and what had the focus when it said so. */ moved?: {focus: Element | null}} | null>(null);
+  const [signing, setSigning] = useState<{version: number; replaces: string | null; title: string; date?: string; opener: Element | null} | null>(null);
+  /** Another signature came meanwhile: whether to replace that one, while the save waits for the answer. */
+  const [meanwhile, setMeanwhile] = useState<{signature: Signature; opener: Element | null; answer: (yes: boolean) => void} | null>(null);
   const [asking, setAsking] = useState<{act: 'replace' | 'remove'; signature: Signature; opener: Element | null} | null>(null);
   const [said, setSaid] = useState<MessageId | null>(null);
   const [refused, setRefused] = useState<MessageId | null>(null);
@@ -44,12 +46,38 @@ export function SignatureSection({files, client, object, record, field, canEdit,
   }, [waiting]);
 
   const sign = (replaces: string | null, opener: Element | null) => { pressed.current = opener; setSaid(null); setRefused(null); setSigning({version: record.version, replaces, title: record.name, date, opener}); };
+  /**
+   * Saves over the signature the member knows of. One that came meanwhile is
+   * replaced only if they say so, each by its own question, and the person
+   * who signed need not sign again. Answers why nothing was saved, or null.
+   */
+  const signOver = async (image: string, signer: string, from: NonNullable<typeof signing>, opener: Element | null): Promise<MessageId | null> => {
+    let replaces = from.replaces;
+    for (;;) {
+      try {
+        await files.sign(place, {image, signer, replaces, shownVersion: from.version});
+        return null;
+      } catch (reason) {
+        if (!(reason instanceof FileProblem) || reason.kept || reason.code !== 'records.signature_changed') throw reason;
+      }
+      const now = await onChanged();
+      if (!now) return 'files.problem.signature_again';
+      const there = signatureOf(now.values[field.apiName]);
+      if (!there) { setSigning({...from, replaces: null}); return 'files.problem.signature_gone'; }
+      if (there.id === replaces) return 'files.problem.signature_again';
+      const yes = await new Promise<boolean>(answer => setMeanwhile({signature: there, opener, answer}));
+      setMeanwhile(null);
+      if (!yes) return 'files.problem.signature_kept';
+      replaces = there.id;
+      setSigning({...from, replaces});
+    }
+  };
   const save = async (image: string, signer: string): Promise<MessageId | null> => {
     if (!signing) return null;
-    // Gone meanwhile: there is nothing to replace any more.
-    const replaces = signing.moved && !signature ? null : signing.replaces;
+    const opener = document.activeElement;
     try {
-      await files.sign(place, {image, signer, replaces, shownVersion: signing.version});
+      const stopped = await signOver(image, signer, signing, opener);
+      if (stopped) return stopped;
       setSigning(null);
       await onChanged();
       setSaid('files.signature.saved');
@@ -58,12 +86,7 @@ export function SignatureSection({files, client, object, record, field, canEdit,
       // The app has it, and saves it itself: the person need not sign again.
       if (reason instanceof FileProblem && reason.kept) { setSigning(null); filesChanged(); return null; }
       // What the page shows is not what the app holds: read again, so that the next try can be taken.
-      const code = reason instanceof FileProblem ? reason.code : null;
-      if (code === 'records.signature_changed' || code === 'records.shown_version_invalid') {
-        const focus = document.activeElement;
-        await onChanged();
-        if (code === 'records.signature_changed') setSigning({...signing, moved: {focus}});
-      }
+      if (reason instanceof FileProblem && reason.code === 'records.shown_version_invalid') await onChanged();
       return refusalText(reason);
     }
   };
@@ -104,9 +127,8 @@ export function SignatureSection({files, client, object, record, field, canEdit,
       onConfirm={() => { setAsking(null); if (asking.act === 'replace') sign(asking.signature.id, asking.opener); else { pressed.current = asking.opener; void remove(asking.signature.id); } }}>
       <p>{t.rich(asking.act === 'replace' ? 'files.signature.replace_body' : 'files.signature.remove_body', {signer: quote(asking.signature.signer)})}</p>
     </Question>}
-    {/* One that came meanwhile is replaced only if they say so; the person who signed need not sign again. */}
-    {signing?.moved && signature && signature.id !== signing.replaces && <Question title={t('files.signature.replace_title')} confirm={t('files.signature.replace_meanwhile')} opener={signing.moved.focus} onCancel={() => setSigning({...signing, moved: undefined})} onConfirm={() => setSigning({...signing, moved: undefined, replaces: signature.id})}>
-      <p>{t.rich('files.signature.replace_body', {signer: quote(signature.signer)})}</p>
+    {meanwhile && <Question key={meanwhile.signature.id} title={t('files.signature.replace_title')} confirm={t('files.signature.replace_meanwhile')} opener={meanwhile.opener} onCancel={() => meanwhile.answer(false)} onConfirm={() => meanwhile.answer(true)}>
+      <p>{t.rich('files.signature.replace_body', {signer: quote(meanwhile.signature.signer)})}</p>
     </Question>}
     {signing && <SignScreen opener={signing.opener} home={heading} label={field.label} back={object.label} title={signing.title} date={signing.date} onSave={save} onClose={() => setSigning(null)} />}
   </section>;

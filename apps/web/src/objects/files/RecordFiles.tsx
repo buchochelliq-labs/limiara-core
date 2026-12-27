@@ -24,7 +24,7 @@ export default function RecordFiles({client, object, record, canEdit, onSaved, o
   record: ObjectRecord;
   canEdit: boolean;
   onSaved: (record: ObjectRecord) => void;
-  onChanged: () => Promise<void>;
+  onChanged: () => Promise<ObjectRecord | null>;
 }) {
   const t = useT();
   const files = useContext(FilesContext);

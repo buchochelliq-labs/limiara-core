@@ -26,7 +26,7 @@ export type FileSectionProps = {
   /** A save that answered the record. */
   onSaved: (record: ObjectRecord) => void;
   /** The app changed the record itself: read it again. */
-  onChanged: () => Promise<void>;
+  onChanged: () => Promise<ObjectRecord | null>;
 };
 
 type Said = {id: MessageId; count?: number};

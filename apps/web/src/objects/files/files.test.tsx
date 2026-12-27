@@ -368,9 +368,17 @@ describe('a signature on a record', () => {
     expect(shown.files.sign.mock.calls[1]?.[1]).toMatchObject({shownVersion: 2});
   });
 
-  it('asks before it replaces a signature that came meanwhile, and nobody signs again', async () => {
+  /** The app as it takes a signature: only over the one it has. */
+  const strictly = (shown: World) => shown.files.sign.mockImplementation(async (_, {replaces, signer}) => {
+    const held = shown.state.record.values['custom:signature'] as {id: string} | null | undefined;
+    if ((held?.id ?? null) !== replaces) throw new FileProblem('records.signature_changed');
+    shown.put({'custom:signature': {...signed, id: id(8), signer}});
+  });
+  const refusal = () => plain(document.querySelector('.file-screen [role="alert"]')?.textContent);
+
+  it('asks before it replaces a signature that came meanwhile, and saves on yes', async () => {
     const shown = world();
-    shown.files.sign.mockRejectedValue(new FileProblem('records.signature_changed'));
+    strictly(shown);
     await show(shown);
     await press('Get signature');
     await draw();
@@ -379,34 +387,60 @@ describe('a signature on a record', () => {
     await press('Save signature');
     expect(text()).toContain('Replace this signature?');
     expect(text()).toContain('The signature of João Ferreira stays until the new one is saved.');
+    expect(refusal()).toBe('');
     await answerYes('Cancel');
     expect(area()).toBe('Signature area, signed');
+    expect(refusal()).toContain('The signature that is there was kept.');
+    expect(shown.state.record.values['custom:signature']).toMatchObject({id: id(9)});
     // Asked again at the next try, since the answer was no.
     await press('Save signature');
-    expect(shown.files.sign.mock.calls[1]?.[1]).toMatchObject({replaces: null});
-    shown.files.sign.mockImplementation(async () => { shown.put({'custom:signature': {...signed, id: id(8), signer: 'Maria'}}); });
     await answerYes('Replace the signature');
-    expect(area()).toBe('Signature area, signed');
-    await press('Save signature');
-    // Still what the person who signed had seen.
-    expect(shown.files.sign.mock.calls[2]?.[1]).toMatchObject({replaces: id(9), signer: 'Maria', shownVersion: 3});
+    // Still what the person who signed had seen, and no press more.
+    expect(shown.files.sign.mock.calls.map(call => call[1].replaces)).toEqual([null, null, id(9)]);
+    expect(shown.files.sign.mock.calls[2]?.[1]).toMatchObject({signer: 'Maria', shownVersion: 3});
     expect(document.querySelector('.file-screen')).toBeNull();
     expect(text()).toContain('Signature saved.');
   });
 
-  it('replaces nothing when the signature to replace has gone meanwhile', async () => {
+  it('asks again when yet another signature came while it asked', async () => {
+    const shown = world();
+    strictly(shown);
+    await show(shown);
+    await press('Get signature');
+    await draw();
+    await type('Maria');
+    shown.put({'custom:signature': signed});
+    await press('Save signature');
+    shown.put({'custom:signature': {...signed, id: id(7), signer: 'Rui'}});
+    await answerYes('Replace the signature');
+    expect(text()).toContain('The signature of Rui stays until the new one is saved.');
+    expect(shown.state.record.values['custom:signature']).toMatchObject({id: id(7)});
+    await answerYes('Replace the signature');
+    // Each time the one the member was asked about, and never one they were not.
+    expect(shown.files.sign.mock.calls.map(call => call[1].replaces)).toEqual([null, id(9), id(7)]);
+    expect(document.querySelector('.file-screen')).toBeNull();
+  });
+
+  it('says to press Save again when the signature to replace has gone, or the record cannot be read', async () => {
     const shown = world({'custom:signature': signed});
-    shown.files.sign.mockRejectedValueOnce(new FileProblem('records.signature_changed'));
+    strictly(shown);
     await show(shown);
     await press('Replace the signature of João Ferreira');
     await answerYes('Get a new signature');
     await draw();
     await type('Maria');
     shown.put({'custom:signature': null});
+    shown.client.getRecord.mockRejectedValueOnce(new Error('no answer'));
+    await press('Save signature');
+    expect(refusal()).toContain('Tap “Save signature” again.');
     await press('Save signature');
     expect(area()).toBe('Signature area, signed');
+    expect(refusal()).toContain('is no longer there');
+    expect(refusal()).toContain('Tap “Save signature” again.');
+    expect(refusal()).not.toContain('Look at it');
     await press('Save signature');
-    expect(shown.files.sign.mock.calls.map(call => call[1].replaces)).toEqual([id(9), null]);
+    expect(shown.files.sign.mock.calls.map(call => call[1].replaces)).toEqual([id(9), id(9), null]);
+    expect(document.querySelector('.file-screen')).toBeNull();
   });
 
   it('does not ask for the signature again when the app keeps it to save later', async () => {
@@ -464,6 +498,16 @@ describe('a signature on a record', () => {
     await vi.waitFor(async () => { await settle(); expect(text()).toContain('Tirar fotografia'); }, {timeout: 5000});
     expect(document.querySelector('.signature-card img')?.getAttribute('alt')).toContain('Assinatura de João Ferreira, assinada a 24 de dezembro de 2026');
   });
+});
+
+it('says how images that wait in another workspace are saved', async () => {
+  const shown = world();
+  shown.files.add.mockRejectedValue(new FileProblem('files.too_many_waiting'));
+  await show(shown);
+  await press('Take photo');
+  expect(text()).toContain('Those of another workspace are saved when you open it.');
+  await show(shown, {language: 'pt-PT'});
+  await vi.waitFor(async () => { await settle(); expect(text()).toContain('As de outro espaço de trabalho são guardadas quando o abrir.'); }, {timeout: 5000});
 });
 
 describe('an image refused in the background', () => {
