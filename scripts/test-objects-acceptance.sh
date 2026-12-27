@@ -1487,13 +1487,11 @@ call_in() {
 }
 expect 200 "$(call_in en "$workspace/ui/contributions")" "contributions in English"
 english_revision=$(field '.revision')
-[[ "$(field '.navigation[] | select(.id == "contacts") | .label')" == People ]] || fail "English navigation: $(cat "$body")"
+[[ "$(field '.navigation[] | select(.id == "objects.platform.sales:lead") | .label')" == Leads ]] || fail "English navigation: $(cat "$body")"
 expect 200 "$(call_in pt-PT "$workspace/ui/contributions")" "contributions in Portuguese"
-[[ "$(field '.navigation[] | select(.id == "contacts") | .label')" == Pessoas ]] || fail "Portuguese navigation: $(cat "$body")"
+[[ "$(field '.navigation[] | select(.id == "objects.platform.sales:lead") | .label')" == "Potenciais clientes" ]] || fail "Portuguese navigation: $(cat "$body")"
 [[ "$(field '.revision')" != "$english_revision" ]] || fail "the shell takes the navigation again in another language"
 grep -qi '^content-language: pt-PT' "$answer_headers" && grep -qi '^vary:.*accept-language' "$answer_headers" || fail "the answer says its language: $(cat "$answer_headers")"
-expect 200 "$(call_in pt-PT "$workspace/extensions/fields?resource=platform.contacts.person")" "field zones in Portuguese"
-[[ "$(field '[.zones[].label] | index("Destaques") != null')" == true ]] || fail "zone labels: $(cat "$body")"
 expect 200 "$(call_in pt-PT "$lead_api")" "a lead in Portuguese"
 [[ "$(field '.label')" == "Potencial cliente" && "$(field '.api_name')" == platform.sales:lead ]] || fail "the object's Portuguese name: $(cat "$body")"
 expect 200 "$(call_in 'fr, ../../pt' "$lead_api")" "a language that is not shipped"

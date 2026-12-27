@@ -755,7 +755,15 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
         .await
         .expect("records are back after reinstalling");
 
-    // --- Dormant objects wait for their plugin to wake them (ADR 0035 G11) --
+    Box::pin(dormant(&store, tenant, member, &admin)).await;
+    Report {
+        record_ids: vec![apollo.id, launch.id],
+    }
+}
+
+/// Dormant objects wait for their plugin to wake them (ADR 0035 G11). Apart
+/// from [`run`], whose stack frame is large in a debug build.
+async fn dormant(store: &Arc<dyn ObjectStore>, tenant: Uuid, member: Uuid, admin: &ObjectService) {
     let vault_plugin = "example.vault";
     let mut vault = fixture();
     vault.id = vault_plugin.into();
@@ -767,7 +775,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
     .expect("objects");
     assert!(vault.objects[0].dormant && !vault.objects[1].dormant);
     let keeper = service(
-        &store,
+        store,
         ObjectCaller::plugin_installer(tenant, member, vault_plugin),
     );
     keeper
@@ -804,8 +812,8 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
     for refused in [
         admin.clone(),
         keeper.clone(),
-        service(&store, ObjectCaller::system(tenant)),
-        service(&store, caller(tenant, Uuid::now_v7(), &[], &[])),
+        service(store, ObjectCaller::system(tenant)),
+        service(store, caller(tenant, Uuid::now_v7(), &[], &[])),
     ] {
         assert!(matches!(
             refused
@@ -814,7 +822,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
             Err(ObjectError::PermissionDenied)
         ));
     }
-    let migrator = service(&store, ObjectCaller::migrator(tenant, member));
+    let migrator = service(store, ObjectCaller::migrator(tenant, member));
     let granted = migrator
         .grant_imported_object_permission("example.vault:safe", role, reader, context())
         .await
@@ -1002,10 +1010,6 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) -> Report {
         .describe("example.vault:safe")
         .await
         .expect("awake again, with its records");
-
-    Report {
-        record_ids: vec![apollo.id, launch.id],
-    }
 }
 
 fn update_field(version: i64) -> UpdateField {

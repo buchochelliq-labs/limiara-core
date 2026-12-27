@@ -329,6 +329,27 @@ write_permission = "loyalty.read"
     }
 
     #[test]
+    fn zones_are_named_in_the_language_asked() {
+        let contacts = Manifest::parse_package(
+            include_str!("../../../plugins/contacts/plugin.toml"),
+            [(
+                "pt",
+                include_str!("../../../plugins/contacts/locales/pt.toml"),
+            )],
+        )
+        .expect("Contacts");
+        let first = |language| {
+            zones_for([&contacts], PERSON, Language::exact(language))
+                .into_iter()
+                .find(|zone| zone.id == "highlights")
+                .expect("highlights")
+                .label
+        };
+        assert_eq!(first("en"), "Highlights");
+        assert_eq!(first("pt-PT"), "Destaques");
+    }
+
+    #[test]
     fn unarranged_fields_land_in_every_default_zone() {
         let manifests = manifests();
         let catalog = ExtensionCatalog::from_manifests(&manifests);

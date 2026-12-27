@@ -1950,7 +1950,7 @@ impl SqliteObjectTx {
         mut definitions: Vec<T>,
         say: fn(&LabelBook, &mut T),
     ) -> Result<Vec<T>, ObjectError> {
-        if let Some(book) = self.labels().await? {
+        if let Some(book) = Box::pin(self.labels()).await? {
             for definition in &mut definitions {
                 say(&book, definition);
             }
@@ -2650,7 +2650,7 @@ impl SqliteObjectTx {
         .await?
         .into_iter()
         .collect();
-        if let Some(book) = self.labels().await? {
+        if let Some(book) = Box::pin(self.labels()).await? {
             book.object(&mut object);
         }
         Ok(Some(object))

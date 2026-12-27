@@ -1185,6 +1185,32 @@ mod tests {
     }
 
     #[test]
+    fn a_plugins_navigation_is_named_in_the_language_asked() {
+        let manifest = plugin_contract::Manifest::parse_package(
+            include_str!("../../../plugins/contacts/plugin.toml"),
+            [(
+                "pt",
+                include_str!("../../../plugins/contacts/locales/pt.toml"),
+            )],
+        )
+        .expect("Contacts");
+        let mut record = fixture_record();
+        record.manifest = Some(serde_json::to_value(manifest).expect("serializes"));
+        let projection =
+            build_activation_projection(vec![record], &[PEOPLE_READ.to_owned()].into());
+        let names = |tag| {
+            projection
+                .navigation(Language::exact(tag))
+                .into_iter()
+                .map(|item| (item.id, item.label))
+                .collect::<Vec<_>>()
+        };
+        let people = |label: &str| vec![("contacts".to_owned(), label.to_owned())];
+        assert_eq!(names("en"), people("People"));
+        assert_eq!(names("pt-PT"), people("Pessoas"));
+    }
+
+    #[test]
     fn a_refused_translation_is_reported_by_its_own_code() {
         let issue = |code| platform_objects::ValidationIssue::new("locales/pt", code, "refused");
         let other = issue("objects.name_invalid");

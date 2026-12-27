@@ -258,7 +258,7 @@ impl ObjectService {
         if manifest.objects.is_empty() && manifest.extensions.fields.is_empty() {
             let mut tx = self.begin().await?;
             tx.lock_metadata().await?;
-            self.put_plugin_translations(tx.as_mut(), plugin_id, &translations, context)
+            Box::pin(self.put_plugin_translations(tx.as_mut(), plugin_id, &translations, context))
                 .await?;
             // A plugin that once extended others keeps its fields recorded.
             let known = tx
@@ -283,14 +283,14 @@ impl ObjectService {
             renamed: Vec::new(),
         };
         for declared in &manifest.objects {
-            self.put_plugin_object(
+            Box::pin(self.put_plugin_object(
                 tx.as_mut(),
                 plugin_id,
                 declared,
                 &mut progress,
                 &mut installed,
                 context,
-            )
+            ))
             .await?;
         }
         let renamed = progress.renamed;
@@ -306,14 +306,14 @@ impl ObjectService {
                 // An optional dependency's objects wait to join the
                 // allowlist until they are in service (ADR 0035 G18).
                 let (waiting, field) = split_optional(manifest, field);
-                self.put_plugin_field(
+                Box::pin(self.put_plugin_field(
                     tx.as_mut(),
                     plugin_id,
                     &object,
                     &field,
                     &mut installed,
                     context,
-                )
+                ))
                 .await?;
                 if field.field_type == plugin_contract::ObjectFieldType::RelatedTo {
                     let installed_field = tx
@@ -464,7 +464,7 @@ impl ObjectService {
         }
         self.apply_extensions(tx.as_mut(), &mut installed, context)
             .await?;
-        self.put_plugin_translations(tx.as_mut(), plugin_id, &translations, context)
+        Box::pin(self.put_plugin_translations(tx.as_mut(), plugin_id, &translations, context))
             .await?;
         tx.commit().await?;
         Ok(installed)
