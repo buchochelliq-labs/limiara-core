@@ -496,17 +496,25 @@ pt-PT = "Olá[[ {{record.job.client_name|first_word}}]][[, daqui fala {{member.f
 
 | Setting | Rule |
 | --- | --- |
-| `to` | 1 to 4 phone fields, tried in order: one of the object's own (`phone`), or one a reference away (`job.client_phone`, through a lookup or master-detail field). The first the member can read that holds a number is used: an optional `+` and 7 to 15 digits, read up to the first character that is not a digit, a space, `-`, `.`, `(` or `)`, so two numbers in one field are never joined. |
+| `to` | 1 to 4 phone fields, tried in order: one of the object's own (`phone`), or one through at most two references (`job.client_phone`, `job.customer.telephone`). A reference is a lookup, a master-detail or a related-to field, which is followed only to the objects its allowlist names. The first the member can read that holds a number is used: an optional `+` and 7 to 15 digits, read up to the first character that is not a digit, a space, `-`, `.`, `(` or `)`, so two numbers in one field are never joined. |
+| `names` | Optional: whose each number of `to` is, one entry for each, in the same order. `name` is a path to their whole name; `first`, optional, one to a person's first name: `names = [{ name = "job.customer.name", first = "job.customer.first_name" }, { name = "job.client_name" }]`. A merge field that names any of these says the one that goes with the number used, in a workspace's own text too: a `name` their whole name, a `first` how they are called. Any other field of a person with a `first` who does not have that number is left out. So a message never greets one person at another's number. |
 | `template` | A text per language tag, up to 20, `en` among them. Each is one paragraph of plain text, 1 to 500 characters, with at most 12 merge fields. |
 
 Merge fields are <span v-pre>`{{member.first_name}}`</span>, <span v-pre>`{{member.name}}`</span>,
 <span v-pre>`{{workspace.name}}`</span>, <span v-pre>`{{record.<field>}}`</span> and
 <span v-pre>`{{record.<reference>.<field>}}`</span>; `<field>` is a text, email or phone
-field, or `name`. `|first_word` keeps the value's first word. Fields are
+field, or `name`. `|first_word` keeps the value's first word; of someone in
+`names` it is how they are called: their `first`, or their whole name when
+no `first` is declared, the object they are on has no such field, as an
+organisation has none, or it is empty or hidden from the member. Fields are
 short names in the namespace of the object they are on, or full API names,
 another plugin's field on a referenced object among them
 (<span v-pre>`{{record.client.example.loyalty:tier}}`</span>). A path that names no
-such active field refuses the install.
+such active field refuses the install. One that leads to an object not in
+service, or through a related-to field none of whose objects has it, is
+accepted, since an optional plugin may not be enabled yet, and reads as
+empty; a workspace writing its own text is refused it until one in service
+has it.
 
 A part between `[[` and `]]` is optional: it holds at least one merge
 field, holds no other `[[ ]]`, and is left out whole when a merge field in
@@ -718,6 +726,32 @@ plugin's own [dashboard cards](#dashboard-cards) by name, or a
 dependency's or optional dependency's as `<plugin id>:<name>`, at most 8
 and none twice (`ManifestError::InvalidApp`).
 
+## Who a record's Call dials
+
+A plugin may say, at the top level of its manifest, which numbers a record
+of one of its objects is called at, and whose each is
+([ADR 0041 §8](../adr/0041-field-service.md#8-my-day-on-the-phone)):
+
+```toml
+[[record_calls]]
+object = "visit"
+numbers = [
+  { phone = "job.customer.telephone", name = "job.customer.name" },
+  { phone = "job.client_phone", name = "job.client_name" },
+]
+```
+
+`numbers` has 1 to 4 entries, tried in order. `phone` is a path to a phone
+field and `name`, optional, one to a text, as a card's paths are: a field,
+or one through at most two references. The first number the member can read
+is the one dialled, and its name is the one shown and said, or the number
+itself when there is no name to read. One declaration serves the record's
+page and a `next` card that shows the record. Each object is declared once
+(`ManifestError::InvalidRecordCall`). Declare the same order as a message's
+`to`, so the member calls and writes to the same person. An object without
+one keeps the shell's own rule: its first phone field, or that of a record
+it points to.
+
 ## Arrival prompts
 
 A plugin may declare, at the top level of its manifest, what a phone may
@@ -744,8 +778,10 @@ en = "Not now"
 The declaration is inert: it grants nothing, and nothing is asked until a
 member turns the prompt on, on their own phone. The phone asks only about
 the member's own records of today on which the action is offered, at the
-first address path that holds coordinates they may read or, on iPhone, whose
-address was looked up to its door (ADR 0046 §4.4). Reading a
+first address path that is not empty, the address a card with the same
+fallback shows. When the member may not read that one, nothing is asked. It
+needs coordinates or, on iPhone, to have been looked up to its door
+(ADR 0046 §4.4). Reading a
 manifest checks that the object, action and fields are the plugin's own,
 that the action asks for no fields, confirmation or message, that each
 text has an `en` entry of plain characters (120 for a question, 40 for an
@@ -886,9 +922,18 @@ report = "open_pipeline_by_stage"
 | `compare` | For `count`, and only for it: an optional comparison period, `{ query = "…", label = "…" }`. The `query` is another `SELECT COUNT() … FROM …` without `GROUP BY` over the card's own `FROM` object, under the same parameters; usually the card's conditions over an earlier date literal (`YESTERDAY`, `LAST_WEEK`, `LAST_MONTH`). The `label` (1 to 40 characters) says what it counts, as the shell shows it under the number: "2 yesterday". Both keys are required, and no other. |
 | `actions` | For `next`, and only for it: up to 3 of the `FROM` object's own quick actions, by name, each once, that the card offers. Only these are offered on the card, whatever the workspace adds. |
 | `through` | For `next`, and for a `list` with a `map`: `{ lookup = "…", fields = ["…"] }`, one of the `FROM` object's lookups to another of the plugin's objects and 1 to 3 of that object's fields, shown on the card, such as a job's client and instructions. They are read as the member, with field-level security: a field or record they may not read is left out. |
+| `through.prefer` | Optional, with `through`: for one of its `fields`, 1 to 4 paths from the looked-up record read before it, the first with a text shown in its place: `prefer = { client_name = ["customer.name"] }`. A member from whom the field itself is hidden sees neither. |
+| `prefer` | For `list`, and only for it: the same for one of the card's own text `fields`, by its API name, with paths from the card's record. |
+| `address_fallback` | For `next`, and for a `list` with a `map`: `<lookup>.<address field>` of another of the plugin's objects, the address shown, and placed on the map, for a record whose own is empty. Never used when the member may not read the record's own (for `next`, the object's first address field, the plugin's before a workspace's), nor for one that merely lacks coordinates. |
 | `map` | For `list`, and only for it: an optional map of the card's records on a device that has one (the iPhone app, ADR 0041 §10), `{ address, starts, ends, status }`. Each names a field of the card's `FROM` object, which must be the plugin's own: `address` an address field, `starts` and the optional `ends` date and time fields, and `status` a picklist whose options' outcomes say which records are finished. |
 | `checklist` | For `next`, and only for it: an optional checklist of records under the card's record, `{ object, field, done, required, order, shown_when }`. `object` is one of the plugin's own objects; `field` its lookup to the card's `FROM` object; `done` and the optional `required` its boolean fields; the optional `order` a number field to sort by; the optional `shown_when = { field, values }` a picklist of the card's object and some of its values, outside which the checklist is not shown. |
 | `target` | Optional: where the card's heading links, `{ object = "…" }` (with an optional `view`) or `{ report = "…" }`, named as app items name them. By default, the list of the query's `FROM` object, or the card's report. |
+
+A path is a field, or one through at most two references, a card's
+`through` lookup counted, by short names: `customer.name`,
+`job.customer.telephone`. The contract checks each against the plugin's own
+objects; past a reference to another plugin's, the engine reads nothing
+where there is no such field.
 
 A plugin declares at most 12 cards. Unknown keys are refused, and a broken
 rule refuses the manifest when it is read
@@ -918,9 +963,9 @@ What the engine does with them:
   (and the device bridge's, over the replica) runs the card through the
   normal query path, so sharing applies: a list shows, and a count counts,
   only records the member can open. A `list` shows at most 10 records,
-  whatever the query's `LIMIT`; a `next` card's record carries the first
-  address field the member can read, so the shell can offer Open in Maps
-  and Directions. A card that does not exist and one the member may not
+  whatever the query's `LIMIT`; a `next` card's record carries the object's
+  first address field, so the shell can offer Open in Maps and Directions,
+  and no address when the member may not read that one. A card that does not exist and one the member may not
   use are both `404 resource.unavailable`.
 - **Compared as the member.** A `count` card with `compare` is offered
   only when both its queries plan for the member, so a comparison over a
@@ -959,14 +1004,19 @@ The answers, by presentation:
 
 On a device, a `list` card with a `map` also answers `map` (the server,
 whose pages have no such map, answers the plain list), with its `object` and the API
-names of `address`, `starts`, `ends` and `status`; and in each record its
+names of `starts`, `ends` and `status` and, as `address`, a key the shell
+hands back to the device's map as it is (it also says what the card falls
+back to); and in each record its
 `address`, a `map` with the values of `starts`, `ends` and `status`, and
 the fields of `through`. A member who cannot read the address, the start or
 the status gets none of these, and the card is a plain list; an end they
 cannot read is left out. They are fields, not a map: coordinates reach the
 phone's map from the shell ([the map](device-plugins.md#the-map)).
 
-A `next` card's record carries its `version`. Its answer also carries:
+A `next` card's record carries its `version` and, when the member may read
+one of the numbers [its object is called at](#who-a-records-call-dials),
+`call`: the `number`, a leading `+` and digits, and the `name` that goes
+with it when they may read one. Its answer also carries:
 
 - `actions`: those of the card's declared `actions` the member may run
   now, in the card's order: offered on the record (`offered_when`), on a
@@ -1009,8 +1059,9 @@ A `next` card's record carries its `version`. Its answer also carries:
 On the web, the `next` card shows its record's first two date-time fields
 as its period, on the label's row; the record's name; the `through` fields
 (a long text as a note); the address on one line; then **Navigate** (the
-Directions handoff to the member's maps, ADR 0041 §3) across the card,
-with the actions side by side under it; an action that asks for fields
+Directions handoff to the member's maps, ADR 0041 §3) with **Call** (the
+phone's dialler) beside it, and the actions side by side under them, each
+on a line of its own when large text leaves no room; an action that asks for fields
 opens them on the card first, and its button then reads Confirm. With
 actions, the card's description gives way to them. A pressed button stays
 busy, and keeps focus, until the card's new answer is in. A

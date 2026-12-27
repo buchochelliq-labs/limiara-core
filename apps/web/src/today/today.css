@@ -156,20 +156,31 @@
 .today-action > span > svg { width: 1.1rem; height: 1.1rem; }
 
 /* My day (ADR 0041 §8): the next card leads with its label and period,
-   then Navigate across the card and the record's quick actions side by
-   side; once started, its checklist to tick. Everything on the hero keeps
-   the hero's text colour. */
+   then Navigate, with Call beside it while both fit, and the record's
+   quick actions side by side; once started, its checklist to tick.
+   Everything on the hero keeps the hero's text colour. */
 .today-card--next .today-card__title { font-family: inherit; font-size: var(--text-xs, .75rem); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
 .today-card__row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-1) var(--space-3); }
 .today-next__period { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
 .today-next__through { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 .today-next__note { margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: color-mix(in srgb, var(--theme-on-hero) 12%, transparent); font-size: var(--text-sm); line-height: var(--leading-body); white-space: pre-line; overflow-wrap: anywhere; }
-.today-next__note--clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
+/* Clipped at the padding: as a border, the room under the last line shows no part of the next. */
+.today-next__note--clamped { padding-block: 0; border-block: var(--space-2) solid transparent; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
 .today-action[aria-disabled="true"] { opacity: .6; cursor: default; }
 .today-card--next .today-next__name { font-weight: 800; letter-spacing: -0.02em; line-height: 1.15; }
 .today-next__actions--quick { display: grid; gap: var(--space-2); }
-.today-next__actions--quick .today-action--navigate { width: 100%; min-height: 3rem; justify-content: center; }
-.today-next__quick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+/* Large text never pushes a button past the card's edge. */
+.today-next, .today-next__actions--quick { grid-template-columns: minmax(0, 1fr); }
+.today-next__actions .today-action { min-width: 0; padding-block: var(--space-1); padding-inline: min(1rem, 2vw); text-align: center; white-space: normal; overflow-wrap: anywhere; }
+/* With no room beside it, the icon goes above the label before a word is broken. */
+.today-next__actions .today-action > span { flex-wrap: wrap; gap: 0 min(var(--space-2), 1.5vw); min-width: 0; }
+.today-next__go { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+/* Navigate takes the room Call leaves; with large text Call goes under it. */
+.today-next__actions .today-next__go .today-action { flex: 1 1 auto; width: auto; justify-content: center; }
+.today-next__actions .today-next__go .today-action--navigate { flex-grow: 4; }
+.today-next__actions--quick .today-next__go .today-action { min-height: 3rem; }
+/* Two side by side; with large text, one under the other. */
+.today-next__quick { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(min(100%, 6rem), 50% - var(--space-2)), 1fr)); gap: var(--space-2); }
 .today-next__quick .today-action { width: 100%; min-height: 3rem; justify-content: center; }
 .today-next__form { display: grid; gap: var(--space-2); }
 .today-next__notes { min-height: 5rem; resize: vertical; font: inherit; }
@@ -188,7 +199,7 @@
 .today-next__failure { padding: var(--space-2) var(--space-3); border-inline-start: 3px solid currentColor; font-size: var(--text-sm); }
 .today-next__failure p, .today-next__failure ul { margin: 0; }
 .today-next__failure ul { padding-inline-start: var(--space-5); }
-@media (forced-colors: active) { .today-checklist { border: 1px solid CanvasText; } }
+@media (forced-colors: active) { .today-checklist { border: 1px solid CanvasText; } .today-next__note--clamped { border-color: Canvas; } }
 
 .today-report .report-chart, .today-report .report-metric { margin: 0; }
 .today-report__table { font-size: var(--text-sm); }
