@@ -27,7 +27,8 @@ const platformLabel: Record<AddressLookupPlatform, MessageId> = {
  * Settings → Address lookup (ADR 0046 §4.3): where the address box's
  * suggestions come from, per workspace and per platform. It is on by
  * default, from the platform's own maps; only the iPhone, with Apple Maps,
- * is offered yet. Holders of `maps.settings.manage` change it, and the
+ * is offered yet. Whether the phone may also look up saved addresses, for
+ * its map and the arrival prompt, is asked apart (§4.4). Holders of `maps.settings.manage` change it, and the
  * server checks again; every other member sees what was chosen.
  */
 export function AddressLookupSettingsPage({workspaceId, canManage, client: given, headingRef, onNavigate}: {workspaceId: string; canManage: boolean; client?: WorkspaceSettingsClient; headingRef?: RefObject<HTMLHeadingElement | null>; onNavigate?: (route: string) => void}) {
@@ -37,12 +38,15 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
   const [settings, setSettings] = useState<WorkspaceSettings | null>(null);
   const [load, setLoad] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [chosen, setChosen] = useState<Partial<Record<AddressLookupPlatform, Choice>>>({});
+  /** Whether the phone may look up saved addresses: only after a yes of its own. */
+  const [positions, setPositions] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const adopt = (value: WorkspaceSettings) => {
     setSettings(value);
+    setPositions(value.addressLookup.saved_ios === true);
     setChosen(Object.fromEntries(offeredAddressLookupPlatforms.map(platform => [platform, choiceOf(value.addressLookup[platform])])));
   };
   useEffect(() => { document.title = t('shell.document_title', {page: t('settings.address_lookup.title')}); }, [t]);
@@ -67,16 +71,25 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
   const choiceLabel = (platform: AddressLookupPlatform, choice: Choice) => choice === 'off' ? t('address_lookup.settings.off') : t('address_lookup.settings.default', {provider: provider(platform)});
   const sent = (platform: AddressLookupPlatform) => t('address_lookup.settings.sent', {company: addressLookupProviders[platform]?.company ?? ''});
 
+  const positionsLegend = t('address_lookup.settings.positions', {platform: legend('ios')});
+  const positionsSent = t('address_lookup.settings.positions_sent', {company: addressLookupProviders.ios?.company ?? ''});
+  const savedOn = settings.addressLookup.saved_ios === true && settings.addressLookup.ios !== false;
+
   if (!canManage) {
     return <div className="content-canvas">
       {header}
       <dl className="address-lookup-settings__states">
         {offeredAddressLookupPlatforms.map(platform => <div key={platform}>
-          <dt>{legend(platform)}</dt>
+          <dt>{t('address_lookup.settings.legend', {platform: legend(platform)})}</dt>
           <dd>{choiceOf(settings.addressLookup[platform]) === 'off' ? t('address_lookup.settings.off') : provider(platform)}</dd>
         </div>)}
+        <div>
+          <dt>{positionsLegend}</dt>
+          <dd>{savedOn ? t('address_lookup.settings.positions_on') : t('address_lookup.settings.off')}</dd>
+        </div>
       </dl>
       {offeredAddressLookupPlatforms.map(platform => <p key={platform} className="appearance__note-line">{sent(platform)}</p>)}
+      <p className="appearance__note-line">{positionsSent}</p>
       <Alert variant="info" title={t('address_lookup.settings.read_only')} />
     </div>;
   }
@@ -91,6 +104,7 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
       // Back to the platform's maps is back to the default, which is on.
       if (choice !== choiceOf(settings.addressLookup[platform])) change[platform] = choice === 'off' ? false : null;
     }
+    if (chosen.ios !== 'off' && positions !== (settings.addressLookup.saved_ios === true)) change.saved_ios = positions;
     if (Object.keys(change).length === 0) { setSaved(true); return; }
     setSaving(true);
     try {
@@ -116,6 +130,10 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
       {offeredAddressLookupPlatforms.map(platform => <Select key={platform} id={`${name}-${platform}`} label={t('address_lookup.settings.legend', {platform: legend(platform)})} description={sent(platform)} value={chosen[platform] ?? 'platform'} onChange={event => { const choice = event.target.value as Choice; setChosen(current => ({...current, [platform]: choice})); setSaved(false); }}>
         {choices.map(choice => <option key={choice} value={choice}>{choiceLabel(platform, choice)}</option>)}
       </Select>)}
+      <Select id={`${name}-positions`} label={positionsLegend} description={positionsSent} value={positions && chosen.ios !== 'off' ? 'on' : 'off'} disabled={chosen.ios === 'off'} onChange={event => { setPositions(event.target.value === 'on'); setSaved(false); }}>
+        <option value="off">{t('address_lookup.settings.off')}</option>
+        <option value="on">{t('address_lookup.settings.positions_on')}</option>
+      </Select>
       {error && <Alert variant="danger" role="alert" title={error} />}
       <p className="appearance__saved" role="status">{saved ? t('address_lookup.settings.saved') : ''}</p>
       <div className="draft-actions"><Button type="submit" loading={saving}>{t('common.save')}</Button></div>

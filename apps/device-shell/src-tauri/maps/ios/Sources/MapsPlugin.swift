@@ -87,6 +87,10 @@ class MapsPlugin: Plugin, CLLocationManagerDelegate {
     @objc public override func load(webview: WKWebView) {
         DispatchQueue.main.async { [weak self] in
             self?.page = webview
+            // Should the app already be in front, iOS does not say so again.
+            if UIApplication.shared.applicationState == .active {
+                self?.emit(["kind": "active", "active": true])
+            }
         }
     }
 

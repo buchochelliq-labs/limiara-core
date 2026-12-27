@@ -974,7 +974,8 @@ A record in the recycle bin keeps its `archived_at`: `status=deleted` lists
 it, and undeleting it brings it back archived. On a synced device
 archiving and unarchiving are made on the server: the command bridge
 answers `403 sync.server_only`, and the replica takes the server's
-`archived_at` with each record it pulls.
+`archived_at` with each record it pulls. A workspace kept only on a device
+archives and unarchives its own.
 
 ### Recycle bin
 
@@ -1629,9 +1630,14 @@ theme `workspace.settings.manage`, address lookup
   default, from the platform's own maps: a platform left out keeps the
   default, `false` turns it off and `true` is on. A change such as
   `{"address_lookup": {"ios": false}}` sets the platforms it names and
-  keeps the others; `null` for a platform returns it to the default, and
+  keeps the others. `null` for a
+  platform returns it to the default, and
   `"address_lookup": null` returns every platform to it.
-  Another platform, a value other than `true`, `false` or `null`, or an
+  `saved_ios` in the same object is a decision apart (§4.4 there): whether
+  an iPhone also looks up the addresses saved in records, for its map and
+  the arrival prompt. Left out, nobody has decided and none is sent; only
+  `true` allows it, `"ios": true` does not, and it is off while `ios` is
+  `false`. Another platform, a value other than `true`, `false` or `null`, or an
   empty object returns `400 validation.failed` with
   `settings.address_lookup_invalid` on `address_lookup`. Only the iPhone
   has a provider yet (Apple Maps).

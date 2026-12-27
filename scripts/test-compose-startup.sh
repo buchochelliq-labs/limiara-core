@@ -82,11 +82,11 @@ done
 "${compose[@]}" exec --no-TTY postgres \
   psql --username platform_bootstrap --dbname platform --tuples-only --no-align \
   --command="SELECT state || ':' || active_version FROM tenant_plugin_installations WHERE tenant_id = '018f0000-0000-7000-8000-000000000001' AND plugin_id = 'platform.contacts'" |
-  grep -qx 'enabled:0.1.0'
+  grep -qx 'enabled:0.1.1'
 "${compose[@]}" exec --no-TTY postgres \
   psql --username platform_bootstrap --dbname platform --tuples-only --no-align \
-  --command="SELECT verified_digest FROM plugin_versions WHERE plugin_id = 'platform.contacts' AND version = '0.1.0'" |
-  grep -qx 'sha256:8406662dc1ed4d4b13e054767c45ff8fed8740c9f032be0abf66c2672a178554'
+  --command="SELECT verified_digest FROM plugin_versions WHERE plugin_id = 'platform.contacts' AND version = '0.1.1'" |
+  grep -qx 'sha256:49c48ecd4e7002ae49ff80ab9599c725fcaa2f01b582a50fcccaf0868103795c'
 
 persisted_person_id=$(bash scripts/test-contacts-api.sh \
   "$project" "$api_base" "$member_token" \

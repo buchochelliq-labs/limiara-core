@@ -2526,7 +2526,7 @@ async fn every_workspace_setting_reaches_the_device_once_per_change() {
         json!({
             "time_zone": "Europe/Lisbon",
             "default_theme": "platform.themes:tuga",
-            "address_lookup": {"ios": false, "web": true},
+            "address_lookup": {"ios": false, "web": true, "saved_ios": true},
             "contacts_export_ios": true,
         }),
     )
@@ -2539,6 +2539,7 @@ async fn every_workspace_setting_reaches_the_device_once_per_change() {
     assert!(!read.address_lookup.on("ios"));
     assert!(read.address_lookup.on("android"));
     assert!(read.address_lookup.on("web"));
+    assert_eq!(read.address_lookup.saved_ios, Some(true));
     assert!(read.contacts_export_ios);
     assert_eq!(read.version, changed.version);
     assert_eq!(read.updated_by, changed.updated_by);

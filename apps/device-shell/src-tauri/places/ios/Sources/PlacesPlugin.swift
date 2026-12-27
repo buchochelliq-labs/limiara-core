@@ -9,6 +9,38 @@ class TextArgs: Decodable {
 /// How long a lookup may take before the shell is told it failed.
 private let answerWithin: TimeInterval = 10
 
+/// What the shell is told of a lookup besides its message, so that it can
+/// wait instead of trying the next one: nothing was looked up, since there
+/// is no connection or MapKit holds requests back, or the maps gave no
+/// answer. Any other error has no code. `Trouble` in `lib.rs` reads them.
+private let notSent = "not_sent"
+private let noAnswer = "no_answer"
+
+private func code(of error: Error) -> String? {
+    var next: NSError? = error as NSError
+    var depth = 0
+    var server = false
+    while let error = next, depth < 5 {
+        if error.domain == NSURLErrorDomain {
+            switch error.code {
+            case NSURLErrorNotConnectedToInternet, NSURLErrorDataNotAllowed,
+                NSURLErrorInternationalRoamingOff, NSURLErrorCannotFindHost,
+                NSURLErrorCannotConnectToHost, NSURLErrorDNSLookupFailed:
+                return notSent
+            default:
+                return noAnswer
+            }
+        }
+        if let map = error as? MKError {
+            if map.code == .loadingThrottled { return notSent }
+            if map.code == .serverFailure { server = true }
+        }
+        next = error.userInfo[NSUnderlyingErrorKey] as? NSError
+        depth += 1
+    }
+    return server ? noAnswer : nil
+}
+
 /// The most suggestions handed back for one fragment.
 private let mostSuggestions = 10
 
@@ -45,7 +77,7 @@ private final class Completions: NSObject, MKLocalSearchCompleterDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + answerWithin) { [weak self] in
             guard let self = self, self.round == mine, let invoke = self.waiting else { return }
             self.waiting = nil
-            invoke.reject("Apple Maps did not answer in time")
+            invoke.reject("Apple Maps did not answer in time", code: noAnswer)
         }
     }
 
@@ -56,7 +88,7 @@ private final class Completions: NSObject, MKLocalSearchCompleterDelegate {
     func completer(_ completer: MKLocalSearchCompleter, didFailWithError error: Error) {
         guard let invoke = waiting else { return }
         waiting = nil
-        invoke.reject(error.localizedDescription)
+        invoke.reject(error.localizedDescription, code: code(of: error))
     }
 
     private func answer(with results: [MKLocalSearchCompletion]) {
@@ -87,20 +119,33 @@ class PlacesPlugin: Plugin {
         }
     }
 
-    /// The address the text names, part by part, or none.
+    /// The address the text names, part by part, or none. The shell waits
+    /// for it, so it is answered once, whatever MapKit does: a search that
+    /// takes too long is cancelled.
     @objc public func find(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(TextArgs.self)
         DispatchQueue.main.async {
             let request = MKLocalSearch.Request()
             request.naturalLanguageQuery = args.text
             request.resultTypes = .address
-            MKLocalSearch(request: request).start { response, error in
+            let search = MKLocalSearch(request: request)
+            // Read and set on the main thread only, as MapKit answers there.
+            var answered = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + answerWithin) {
+                if answered { return }
+                answered = true
+                search.cancel()
+                invoke.reject("Apple Maps did not answer in time", code: noAnswer)
+            }
+            search.start { response, error in
+                if answered { return }
+                answered = true
                 if let error = error as? MKError, error.code == .placemarkNotFound {
                     invoke.resolve(nothing)
                     return
                 }
                 if let error = error {
-                    invoke.reject(error.localizedDescription)
+                    invoke.reject(error.localizedDescription, code: code(of: error))
                     return
                 }
                 guard let item = response?.mapItems.first else {

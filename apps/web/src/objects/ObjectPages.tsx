@@ -2,7 +2,7 @@ import {Phone} from '@phosphor-icons/react';
 import React, {useEffect, useMemo, useRef, useState, type RefObject} from 'react';
 import {Alert, Badge, Button, EmptyState, Modal, Select, Skeleton, TagInput, TextField} from '../components/ui';
 import {formatRecordTimestamp} from '../plugin-ui/standard-fields/model';
-import {engineNamed, formatValue, holdsReference, isReference, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient, optionOutcome, type PicklistOption, type QuickAction, type RecordLink, type RecordListStatus, type RecordPage, type RelatedList, type ValidationIssue, type LookupRestore, RECYCLE_BIN_RETENTION_DAYS, canCompleteAction, offeredOn, runsAsAction, canEditField, canReadField, canSetField, isShown, readableFields} from './api';
+import {engineNamed, formatValue, holdsReference, isReference, ObjectsApiError, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient, optionOutcome, type PicklistOption, type QuickAction, type RecordLink, type RecordListStatus, type RecordPage, type RelatedList, type ValidationIssue, type LookupRestore, canCompleteAction, offeredOn, runsAsAction, canEditField, canReadField, canSetField, isShown, readableFields} from './api';
 import {PreparedMessageNotice, usePreparedMessage} from './PreparedMessage';
 import {SharingPanel} from './SharingPanel';
 import {HistoryPanel} from './HistoryPanel';
@@ -29,6 +29,8 @@ import {fieldIssueMessage, issueMessage} from './issues';
 import {PhoneInput} from './PhoneInput';
 import {RecordNotes} from './RecordNotes';
 import {RecordRows} from './RecordRows';
+import {useDeleteHelp} from './deleteHelp';
+import {useOnlyHere} from '../shell/onlyHere';
 import {recycleBinRoute} from './binRoute';
 import {activeText, quote, useT} from '../i18n';
 import {telHref, useCallTarget} from './callTarget';
@@ -298,6 +300,9 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
   const object = objectLoad.status === 'ready' ? objectLoad.value : undefined;
   const actions = useQuickActions(client, apiName);
   const t = useT();
+  const deleteHelp = useDeleteHelp();
+  // One member and no server: there is no one to share with (ADR 0024).
+  const onlyHere = useOnlyHere();
   // A draft of this record (ADR 0036 §8): a quiet notice, or opened straight from Drafts.
   const [draftsSeen, setDraftsSeen] = useState(0);
   const drafts = useDraftList(draftsSeen);
@@ -505,7 +510,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
     <ReturnedEditsNotice draft={returnedDraft} onNavigate={onNavigate} />
     {editDraft && !editing && canEdit && <p className="draft-notice">{t.rich('objects.record.draft_from', {time: quote(formatDraftTime(editDraft.meta.changedAt))})} <Button type="button" size="small" variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setEditing(true); }}>{t('objects.record.continue_editing')}</Button></p>}
     {confirmDelete && <div className="object-confirm" role="alertdialog" aria-labelledby="object-confirm-title" aria-describedby="object-confirm-help">
-      <p><strong id="object-confirm-title">{t.rich('objects.rows.delete_confirm', {name: quote(record.name)})}</strong> <span id="object-confirm-help">{t('objects.rows.delete_help', {days: RECYCLE_BIN_RETENTION_DAYS})}</span></p>
+      <p><strong id="object-confirm-title">{t.rich('objects.rows.delete_confirm', {name: quote(record.name)})}</strong> <span id="object-confirm-help">{deleteHelp}</span></p>
       <div className="object-page__actions"><Button variant="danger" onClick={() => void remove()} autoFocus>{t('common.delete')}</Button><Button variant="secondary" onClick={() => setConfirmDelete(false)}>{t('common.cancel')}</Button></div>
     </div>}
     {editing && <RecordModal client={client} object={object} record={record} resume={resume} onNavigate={onNavigate} onClose={() => { setEditing(false); closeForm(); }} onSaved={(saved, next) => {
@@ -558,7 +563,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
       </dl>
     </section>
     {/* After a transfer the caller may no longer see the record; reload to find out. */}
-    <SharingPanel client={client} object={object} record={record} onTransferred={() => setAttempt(value => value + 1)} />
+    {!onlyHere && <SharingPanel client={client} object={object} record={record} onTransferred={() => setAttempt(value => value + 1)} />}
     <HistoryPanel client={client} object={object} record={record} onNavigate={onNavigate} />
   </div>;
 }

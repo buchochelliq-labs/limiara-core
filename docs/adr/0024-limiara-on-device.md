@@ -808,15 +808,26 @@ Everything else answers `local.unavailable` and is hidden, with a "not
 available in a local workspace" state where a page would otherwise be
 empty:
 
-- automations and quick actions;
+- automations (quick actions too in the first slice; served since, see the
+  note below);
 - sharing, object permissions, members and roles (there is one member);
-- reports and dashboards, bulk jobs and imports, archiving;
+- reports and dashboards, bulk jobs and imports (archiving too in the first
+  slice; served since);
 - the worker's recycle-bin purge: the app empties the bins itself, once
   the member was told and the date has come (ADR 0055; see
   [Emptying the recycle bins](../api/device.md#emptying-the-recycle-bins));
 - plugins, the change stream, the audit log page and the assistant
   bridge;
 - backup, sync and publish.
+
+*(Amended 2026-12-25: a standalone workspace behaves as one with a server
+wherever its one member has a use for it. Its quick actions are listed and
+defined, not only run, records are archived and unarchived, and the draft
+settings are its own. Each goes through the same engine and the same checks
+as on a server; only a synced replica still leaves archiving to its server.
+What stays refused is not offered: record pages have no Sharing section,
+Settings no Members or Devices, and the Object Manager no automations,
+assistant access or access by role or field.)*
 
 The engine still writes audit evidence and outbox events into the file in
 the same transaction as each change, as on a server. Nothing publishes the
@@ -897,9 +908,11 @@ The first slice's app, as built (#300 part C):
     Until the phone first reports its power, it counts as on battery.
   - Start in local workspace (off by default): opens the local workspace
     opened last when the app starts with no server session.
-  - Remind me there is no backup (on by default): each time a local
+  - Remind me to back up (on by default): each time a local
     workspace opens, the app says it lives only on this device until the
-    member dismisses the reminder.
+    member dismisses the reminder. *(Renamed 2026-12-25 from "Remind me
+    there is no backup", as it also covers a last backup that is a week old
+    or needs an earlier recovery key.)*
   - Your name: the name the form for a new local workspace starts with.
     A name the form would refuse is not offered. It is the member's own
     name, kept in the app's settings like the server address, not a
@@ -1068,7 +1081,7 @@ backups need the same recovery key.
   in the folder. It deletes older ones only after a new one is complete,
   and touches no other file there.
 - **Feedback:** the workspace's bar shows when the last backup was made,
-  or why it failed. "Remind me there is no backup" stops reminding once
+  or why it failed. "Remind me to back up" stops reminding once
   automatic backups are on.
 
 ### Readable export
@@ -1375,6 +1388,36 @@ follow in the shell and the web app.
     the last backup failed and whether backups stopped.
   - "There is no backup of this workspace" is no longer shown once
     automatic backups are on.
+    *(Amended 2026-12-25: nor after a backup saved from the export sheet.
+    The workspace's entry in the list keeps when that was, never in a
+    backup's own manifest, and a restored workspace takes the time its
+    backup was made. After 7 days the reminder comes back and says when the
+    last backup was. The question before a delete says it too, and that
+    backups stay where they were saved but need their recovery key, since
+    deleting forgets the key here. The reminder says "The app knows of no
+    backup": a backup exported before the date was kept is not known.)*
+  - *(2026-12-25)* **A date ahead of the clock** counts as no backup, where
+    it is read and where the next one is kept: one kept while the device's
+    clock was wrong would hide every backup after it.
+  - *(2026-12-25)* **A new recovery key** leaves the last backup under the
+    earlier one. The workspace's entry keeps that fact
+    (`last_backup_earlier_key`), and nothing about either key; it is not in
+    a backup's manifest. It is kept before the key is replaced, so a key is
+    never replaced without it, and cleared by the first backup under the
+    current key. An automatic backup is made at once, or as soon as one
+    already on its way has ended, since that one is under the earlier key;
+    changes made meanwhile still ask for nothing more. Until then the reminder
+    shows with words of its own, and the question before a delete says that
+    the backup needs the recovery key the member had when it was made.
+  - *(2026-12-25)* **Restoring** takes no device's own choice from the
+    backup, whatever its manifest says: automatic backups, the arrival
+    question, the lock screen and the reminders start off.
+  - *(2026-12-25)* After a restore the app says that what each device
+    chooses for itself is off (automatic backups, reminders, the question
+    on arriving, the lock screen) and where to turn it on. It also names the
+    features that have no records of their own, which are in no backup and
+    so start off (`features_off` in the answer). It turns nothing
+    on by itself.
   - While a local workspace is open, the app reads the status again when
     it comes back to the foreground, and once a minute, since the device
     makes backups on its own.

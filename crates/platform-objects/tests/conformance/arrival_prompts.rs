@@ -173,6 +173,14 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let mut found = names(&answer);
     found.sort_unstable();
     assert_eq!(found, ["Job's address", "Own address"]);
+    // The one without coordinates is told apart, with the address it has.
+    let unplaced: Vec<_> = answer
+        .unplaced
+        .iter()
+        .map(|due| (due.name.as_str(), due.address.key()))
+        .collect();
+    let site = format!("{}>{}", field("job"), field("site_address"));
+    assert_eq!(unplaced, [("Nowhere", site)]);
     let by_name = |answer: &ArrivalAnswer, name: &str| {
         answer
             .candidates

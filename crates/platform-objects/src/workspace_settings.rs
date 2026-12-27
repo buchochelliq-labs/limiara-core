@@ -67,6 +67,11 @@ pub struct AddressLookup {
     pub android: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub web: Option<bool>,
+    /// Whether an iPhone may also look up where the addresses saved in
+    /// records are ([`Self::saved`]): a decision of its own, since the
+    /// others are about what a member types. Undecided is not a yes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_ios: Option<bool>,
 }
 
 impl AddressLookup {
@@ -87,8 +92,21 @@ impl AddressLookup {
         ADDRESS_LOOKUP_PLATFORMS.contains(&platform) && self.decision(platform) != Some(false)
     }
 
+    /// The decision about looking up, on `platform`, where the addresses
+    /// saved in records are (ADR 0046 §4.4): `Some(false)` also while lookup
+    /// itself is off there, and `None` until someone decides, whatever was
+    /// decided about what members type. Only the iPhone has one yet.
+    pub fn saved(&self, platform: &str) -> Option<bool> {
+        match platform {
+            "ios" if self.ios == Some(false) => Some(false),
+            "ios" => self.saved_ios,
+            _ => None,
+        }
+    }
+
     fn slot(&mut self, platform: &str) -> Option<&mut Option<bool>> {
         match platform {
+            "saved_ios" => Some(&mut self.saved_ios),
             "ios" => Some(&mut self.ios),
             "android" => Some(&mut self.android),
             "web" => Some(&mut self.web),
@@ -99,7 +117,8 @@ impl AddressLookup {
     /// `previous` with `change` applied: the change from
     /// [`UpdateWorkspaceSettings::address_lookup`]. `null` makes every
     /// platform undecided; an object sets each platform it names to `true`
-    /// or `false`, or back to undecided with `null`, and keeps the others.
+    /// or `false`, or back to undecided with `null`, and keeps the others;
+    /// `saved_ios` is the decision about saved addresses ([`Self::saved`]).
     /// Anything else is refused with `settings.address_lookup_invalid`.
     fn changed(previous: Self, change: Option<&Value>) -> Result<Self, ObjectError> {
         let invalid = || {
@@ -107,7 +126,7 @@ impl AddressLookup {
                 "address_lookup",
                 "settings.address_lookup_invalid",
                 "turn address lookup on or off by platform, such as {\"ios\": true}; \
-                 the platforms are ios, android and web",
+                 the platforms are ios, android and web, and saved_ios is for saved addresses",
             )
         };
         let Some(change) = change else {
@@ -617,6 +636,46 @@ mod tests {
     }
 
     #[test]
+    fn a_yes_to_what_is_typed_is_none_to_saved_addresses() {
+        let read = |body: serde_json::Value| {
+            serde_json::from_value::<AddressLookup>(body).expect("a setting")
+        };
+        for (stored, saved) in [
+            (serde_json::json!({}), None),
+            // Turned on before saved addresses were ever looked up.
+            (serde_json::json!({"ios": true}), None),
+            (serde_json::json!({"ios": true, "web": true}), None),
+            (serde_json::json!({"saved_ios": true}), Some(true)),
+            (
+                serde_json::json!({"ios": true, "saved_ios": true}),
+                Some(true),
+            ),
+            (serde_json::json!({"saved_ios": false}), Some(false)),
+            // Lookup turned off is off for these too.
+            (
+                serde_json::json!({"ios": false, "saved_ios": true}),
+                Some(false),
+            ),
+            (serde_json::json!({"ios": false}), Some(false)),
+        ] {
+            assert_eq!(read(stored.clone()).saved("ios"), saved, "{stored}");
+        }
+        let every = read(serde_json::json!({"ios": true, "android": true, "saved_ios": true}));
+        assert_eq!(every.saved("android"), None);
+        assert_eq!(every.saved("watch"), None);
+        // It is changed apart from the search, and the search from it.
+        let change =
+            |previous, change| AddressLookup::changed(previous, Some(&change)).expect("a change");
+        let yes = change(every, serde_json::json!({"saved_ios": false}));
+        assert_eq!((yes.ios, yes.saved_ios), (Some(true), Some(false)));
+        let undecided = change(yes, serde_json::json!({"saved_ios": null}));
+        assert_eq!((undecided.ios, undecided.saved_ios), (Some(true), None));
+        // It is no platform.
+        assert!(!every.on("saved_ios"));
+        assert_eq!(every.decision("saved_ios"), None);
+    }
+
+    #[test]
     fn add_to_contacts_is_off_until_turned_on() {
         assert!(!WorkspaceSettings::default().contacts_export_ios);
         let read = |body: &str| serde_json::from_str::<UpdateWorkspaceSettings>(body).expect(body);
@@ -667,6 +726,8 @@ mod tests {
             serde_json::json!({"ios": "true"}),
             serde_json::json!({"ios": 1}),
             serde_json::json!({"ios": true, "mars": false}),
+            serde_json::json!({"saved_ios": "yes"}),
+            serde_json::json!({"saved_web": true}),
         ] {
             match AddressLookup::changed(AddressLookup::default(), Some(&bad)) {
                 Err(ObjectError::Validation(issues)) => {

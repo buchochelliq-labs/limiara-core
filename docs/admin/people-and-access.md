@@ -120,6 +120,9 @@ A record's own page has a **Sharing** panel to share that one record with a
 member or a role. A detail record, such as a checklist item, follows the
 record it belongs to.
 
+A workspace kept only on one device has one member, so its record settings offer
+only the field history.
+
 ## Who reports to whom
 
 **Settings → Members** (needs `members.manage` to change) sets each member's

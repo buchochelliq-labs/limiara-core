@@ -228,10 +228,9 @@ see, the status is still saved and the card says no message could be
 prepared; on a synced phone it says so separately when the client's
 details are not on the device. If Messages does not open by itself, the
 card says the message is written and has an **Open Messages** button; if
-the message could not be prepared, **Prepare message** tries again. On a
-server workspace, On my way does the same from the visit's own page. A
-workspace kept on the device does not serve quick actions on a record's page,
-so there it is on Today only. This has not yet been checked on an iPhone. On
+the message could not be prepared, **Prepare message** tries again. On my way
+does the same from the visit's own page, with a server or without one. This has
+not yet been checked on an iPhone. On
 the web, and in the Android and desktop apps, On my way saves the status only.
 
 Only someone who manages the workspace's objects can change the text,

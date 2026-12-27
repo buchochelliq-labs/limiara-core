@@ -106,12 +106,8 @@ Unlock the phone. The workspace comes back by itself.
 
 **"You do not have permission to change this record"**
 
-You tapped **Archive**. That does not work on a phone yet. Nothing changed.
-
-**"Shares could not be loaded"**
-
-On a workspace kept on your phone, this red box is at the bottom of many pages.
-You can ignore it: there is nobody to share with.
+If your firm uses a server and you tapped **Archive** on the phone: that works only
+on the web. Nothing changed.
 
 ## Still stuck?
 

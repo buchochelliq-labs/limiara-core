@@ -22,9 +22,10 @@ So to find an old visit, open the customer, then the job, then the visit.
 
 - One search across everything is not on the phone yet. On a wider screen it is at
   the top of the page.
-- You cannot put something away in the archive on a phone. The **Archive** button is
-  there, but the app answers "You do not have permission to change this record".
-  With a server, use the web.
+- **Archive** puts something away without deleting it. It leaves the lists and the
+  search. To see it again, choose **Archived records** under **Show** in the list.
+  **Unarchive** on its page brings it back. If your firm uses a server, do this on
+  the web, not on the phone.
 - You cannot save a search or a list with your own filters yet.
 - Finished visits stay in the **Visits** list. They leave Today the next day.
 - To choose the buttons at the bottom of the screen, go to **Settings**, then

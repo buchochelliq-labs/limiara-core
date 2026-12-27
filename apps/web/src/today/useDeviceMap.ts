@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject} from 'react';
-import {DeviceMapError, type DeviceMapClient, type MapAnswer, type MapFrame, type MapPin, type MapPosition, type MapUnread, type MapView} from '../device/map';
+import {DeviceMapError, type DeviceMapClient, type MapAnswer, type MapFrame, type MapMissing, type MapPin, type MapPosition, type MapUnread, type MapView} from '../device/map';
 
 /** How long the page waits before it asks again for what changed, after a request that failed. */
 const RETRY_MS = 3000;
@@ -38,8 +38,8 @@ const newWord = () => `${Date.now().toString(36)}-${Math.random().toString(36).s
 
 export type DeviceMapState =
   | {status: 'loading'}
-  /** `placed` have a pin, `unplaced` no position; one in neither is not read yet. */
-  | {status: 'ready'; placed: ReadonlySet<string>; unplaced: ReadonlySet<string>; pictureMissing: boolean}
+  /** `placed` have a pin, those `approximate` only near their address, and `unplaced` no position, `missing` saying why; one in neither is not read yet. */
+  | {status: 'ready'; placed: ReadonlySet<string>; unplaced: ReadonlySet<string>; approximate: ReadonlySet<string>; missing: ReadonlyMap<string, MapMissing>; pictureMissing: boolean}
   | {status: 'error'; reason: Exclude<MapUnread, 'loading'>};
 
 /** Whether the phone shows the member on its map, as it last said; and what is going on or went wrong. */
@@ -84,11 +84,13 @@ const sameView = (a: MapView | undefined, b: MapView) => a !== undefined && a.co
  * last ones stay. What covers the map, and that it is over, wait for nothing
  * and are said until the phone hears them: the map lies above the page.
  */
-export function useDeviceMap(client: DeviceMapClient, {object, address, pins, selected, hidden, slot, onTapped, onChanged}: {
+export function useDeviceMap(client: DeviceMapClient, {object, address, pins, approximate, selected, hidden, slot, onTapped, onChanged}: {
   object: string;
   address: string;
   /** `null` until they can be worded: nothing is drawn yet. */
   pins: readonly MapPin[] | null;
+  /** What VoiceOver says of a pin that is only near its address. */
+  approximate: string;
   selected: string | null;
   /** Nothing of the records may be seen, on the map either: its pins carry their names. */
   hidden: boolean;
@@ -147,7 +149,7 @@ export function useDeviceMap(client: DeviceMapClient, {object, address, pins, se
     changeRef.current = answer.change;
     if (answer.unread === 'locked') setLocked(true);
     else if (answer.unread === null) setLocked(false);
-    setState(answer.unread === null ? {status: 'ready', placed: new Set(answer.placed), unplaced: new Set(answer.unplaced), pictureMissing: answer.pictureMissing}
+    setState(answer.unread === null ? {status: 'ready', placed: new Set(answer.placed), unplaced: new Set(answer.unplaced), approximate: new Set(answer.approximate), missing: new Map(Object.entries(answer.missing)), pictureMissing: answer.pictureMissing}
       : answer.unread === 'loading' ? {status: 'loading'} : {status: 'error', reason: answer.unread});
     if (answer.read > readRef.current) {
       readRef.current = answer.read;
@@ -164,6 +166,8 @@ export function useDeviceMap(client: DeviceMapClient, {object, address, pins, se
     };
   }, [end]);
 
+  /** The next request also tries again the addresses that could not be looked up. */
+  const again = useRef(false);
   const asked = pins === null ? null : JSON.stringify(pins);
   useEffect(() => {
     if (asked === null) return;
@@ -176,7 +180,9 @@ export function useDeviceMap(client: DeviceMapClient, {object, address, pins, se
       const heard = await tell(async () => {
         let answer: MapAnswer;
         try {
-          answer = await client.show(session, object, address, wanted);
+          const retry = again.current;
+          answer = await client.show(session, object, address, wanted, {approximate, retry});
+          if (retry) again.current = false;
         } catch (error) {
           // It is asked again until the phone answers; the list stays.
           if (needed() && !(error instanceof DeviceMapError && error.reason === 'gone')) setState({status: 'error', reason: 'failed'});
@@ -199,7 +205,7 @@ export function useDeviceMap(client: DeviceMapClient, {object, address, pins, se
       if (heard === 'gone') ended(session);
     });
     return () => { current = false; };
-  }, [client, object, address, asked, attempt, enqueue, take, ended]);
+  }, [client, object, address, asked, approximate, attempt, enqueue, take, ended]);
 
   // Where the page leaves room, measured again whenever the page may have moved or covered it.
   const measure = useRef<() => void>(() => undefined);
@@ -309,5 +315,7 @@ export function useDeviceMap(client: DeviceMapClient, {object, address, pins, se
     })();
   }, [client]);
   const retry = useCallback(() => { reopened.current = false; setState({status: 'loading'}); setAttempt(value => value + 1); }, []);
-  return {state: {...state, locked}, position, showPosition, retry};
+  /** Looks up again what could not be, with the map as it is meanwhile. */
+  const lookAgain = useCallback(() => { again.current = true; setAttempt(value => value + 1); }, []);
+  return {state: {...state, locked}, position, showPosition, retry, lookAgain};
 }

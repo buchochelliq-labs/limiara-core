@@ -19,6 +19,8 @@
 # 5. Delivers a simulated push through the controller's wake (ADR 0030 §5),
 #    and a simulated route through the route probe (ADR 0034 §9): the web
 #    shell's route message reaches the probe's Swift half.
+# 6. Changes light and dark in Settings, by the names VoiceOver reads, and
+#    looks at the screen after each change (apps/device-shell/ui-tests).
 set -Eeuo pipefail
 
 repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -263,6 +265,16 @@ grep -Eq '^route: record [a-z0-9_.]+:[a-z0-9_]+ [0-9a-z]{18}$' <<<"$route_log" |
 services=$(xcrun simctl spawn "$simulator" launchctl list)
 grep -q "$bundle_id" <<<"$services" || { echo "the app exited after the route" >&2; exit 1; }
 
+log "driving the screens, by the names VoiceOver reads"
+# UI tests in a project of their own: they start the installed app by its
+# identifier, so the generated project is left alone.
+xcodegen generate --spec apps/device-shell/ui-tests/project.yml --project "$work_root"
+rm -rf "${work_root:?}/ui-tests.xcresult"
+xcodebuild test -project "$work_root/DeviceShellUITests.xcodeproj" -scheme DeviceShellUITests \
+  -destination "id=$simulator" -derivedDataPath "$work_root/ui-tests" \
+  -resultBundlePath "$work_root/ui-tests.xcresult" CODE_SIGN_IDENTITY=- ||
+  { echo "the screens failed their checks; the result bundle has pictures of them" >&2; exit 1; }
+
 app_size=$(du -sk "$app" | awk '{print $1}')
 binary_size=$(du -k "$app/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")" | awk '{print $1}')
 {
@@ -276,4 +288,4 @@ binary_size=$(du -k "$app/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutabl
   echo
   echo "ADR 0024's budget is for release device builds; a debug simulator build is an upper bound."
 } >>"$summary"
-log "iOS build, simulator tests, app launch, simulated push and route passed"
+log "iOS build, simulator tests, app launch, simulated push and route, and the screens passed"
