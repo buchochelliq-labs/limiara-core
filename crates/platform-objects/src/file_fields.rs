@@ -18,7 +18,9 @@ use crate::automation::Run;
 use crate::events::record_target;
 use crate::field_security::FIELD_NOT_WRITABLE;
 use crate::file_values::{self, FILE_TEXT_INVALID};
-use crate::record_files::{AttachFile, PendingFile, RecordFile, RecordFiles, Unsaved};
+use crate::record_files::{
+    AttachFile, PendingFile, RecordFile, RecordFiles, RefusedImage, Unsaved,
+};
 use crate::recycle_bin::RECYCLE_BIN_RETENTION;
 use crate::service::{MutationContext, ObjectService};
 use crate::{
@@ -125,6 +127,11 @@ impl CleanImage {
             height,
         })
     }
+
+    /// The image as it will be stored.
+    pub fn original(&self) -> &[u8] {
+        &self.original
+    }
 }
 
 /// Where a photo came from.
@@ -161,9 +168,38 @@ pub struct FileTarget {
     field_id: Uuid,
     kind: FieldType,
     version: i64,
+    room: usize,
 }
 
 impl FileTarget {
+    /// The object, the record and the field, as the caller named them.
+    pub fn place(&self) -> (&str, &str, &str) {
+        (&self.object, &self.record, &self.field)
+    }
+
+    /// That a file for this place could not be saved. Its time is the finest
+    /// the database keeps, so it is the same once it is there.
+    pub fn refused(&self, id: Uuid, at: DateTime<Utc>, code: &str) -> RefusedImage {
+        RefusedImage {
+            id,
+            record_id: self.record_id,
+            field_id: self.field_id,
+            at: at.trunc_subsecs(6),
+            code: code.to_owned(),
+        }
+    }
+
+    /// How many more files the field could take when this was asked for; a
+    /// signature can always be replaced.
+    pub fn room(&self) -> usize {
+        self.room
+    }
+
+    /// The refusal of one more file when there is no room.
+    pub fn full(&self) -> Option<ObjectError> {
+        (self.room == 0).then(|| too_many(&self.field))
+    }
+
     /// `Photos` or `Signature`.
     pub fn kind(&self) -> FieldType {
         self.kind
@@ -194,6 +230,22 @@ pub struct RemovedFile {
     /// When it is erased; `None` while the workspace has no removal date,
     /// and so erases nothing yet.
     pub erased_from: Option<DateTime<Utc>>,
+}
+
+/// An image that could not be saved, as a member who may read its record and
+/// its field is told of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedFile {
+    pub id: Uuid,
+    /// The object's API name, the record's public id and the field's API
+    /// name.
+    pub object: String,
+    pub record: String,
+    pub field: String,
+    /// `Photos` or `Signature`.
+    pub kind: FieldType,
+    pub at: DateTime<Utc>,
+    pub code: String,
 }
 
 /// What changed on a record after its signature.
@@ -296,6 +348,14 @@ impl ObjectService {
             .file_field(tx.as_mut(), (object, record, field), Need::Change)
             .await?;
         tx.commit().await?;
+        let room = match found.field.field_type {
+            FieldType::Photos => {
+                let held = found.record.values.get(&found.field.api_name);
+                file_values::photos_max(&found.field)
+                    .saturating_sub(file_values::references(held).len())
+            }
+            _ => 1,
+        };
         Ok(FileTarget {
             object: object.to_owned(),
             record: record.to_owned(),
@@ -304,6 +364,7 @@ impl ObjectService {
             field_id: found.field.id,
             kind: found.field.field_type,
             version: found.record.version,
+            room,
         })
     }
 
@@ -377,6 +438,92 @@ impl ObjectService {
     ) -> Result<FileSave, Unprepared> {
         self.accept_file(target, details, context)?
             .with_image(files, image)
+    }
+
+    /// The images that could not be saved, those in `more` too, which the
+    /// workspace does not keep yet: only of records and fields the caller may
+    /// read. A record in the recycle bin is one of them, since that is often
+    /// why.
+    pub async fn refused_files(
+        &self,
+        more: &[RefusedImage],
+    ) -> Result<Vec<RefusedFile>, ObjectError> {
+        let mut tx = self.begin().await?;
+        let mut all = tx.refused_files().await?;
+        all.extend(
+            more.iter()
+                .filter(|one| !all.iter().any(|other| other.id == one.id))
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+        let mut told = Vec::new();
+        if !all.is_empty() {
+            let access = self.access(tx.as_mut()).await?;
+            for one in all {
+                told.extend(self.refused_file_in(tx.as_mut(), &access, one).await?);
+            }
+        }
+        tx.commit().await?;
+        Ok(told)
+    }
+
+    async fn refused_file_in(
+        &self,
+        tx: &mut dyn ObjectTx,
+        access: &ObjectAccess,
+        refused: RefusedImage,
+    ) -> Result<Option<RefusedFile>, ObjectError> {
+        let Some(record) = tx.record_by_id(refused.record_id).await? else {
+            return Ok(None);
+        };
+        let Some(object) = tx
+            .object_by_id(record.object_id)
+            .await?
+            .filter(ObjectDefinition::is_active)
+        else {
+            return Ok(None);
+        };
+        let field = object
+            .fields
+            .iter()
+            .find(|field| field.id == refused.field_id && field.field_type.holds_files())
+            .filter(|field| access.field(field).read);
+        let Some(field) = field else {
+            return Ok(None);
+        };
+        if !self.rights_on(tx, access, &object, &record).await?.read {
+            return Ok(None);
+        }
+        Ok(Some(RefusedFile {
+            id: refused.id,
+            object: object.api_name.clone(),
+            record: record.public_id,
+            field: field.api_name.clone(),
+            kind: field.field_type,
+            at: refused.at,
+            code: refused.code,
+        }))
+    }
+
+    /// The member saw that this image could not be saved. One they may not
+    /// be told of stays; whether it was theirs to hide is the answer.
+    pub async fn refused_file_seen(
+        &self,
+        id: Uuid,
+        more: &[RefusedImage],
+    ) -> Result<bool, ObjectError> {
+        if !self
+            .refused_files(more)
+            .await?
+            .iter()
+            .any(|one| one.id == id)
+        {
+            return Ok(false);
+        }
+        let mut tx = self.begin().await?;
+        tx.forget_refused_file(id).await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     /// Checks that the caller may read a file the record holds, and answers
@@ -696,6 +843,10 @@ fn refuse_signature(field: &FieldDefinition) -> Result<(), ObjectError> {
     }
 }
 
+fn too_many(field: &str) -> ObjectError {
+    ObjectError::invalid(field, TOO_MANY_FILES, "Remove a photo to add another.")
+}
+
 /// The field's photos as they are now, and one more.
 fn with_photo(
     field: &FieldDefinition,
@@ -707,11 +858,7 @@ fn with_photo(
         _ => Vec::new(),
     };
     if photos.len() >= file_values::photos_max(field) {
-        return Err(ObjectError::invalid(
-            field.api_name.clone(),
-            TOO_MANY_FILES,
-            "Remove a photo to add another.",
-        ));
+        return Err(too_many(&field.api_name));
     }
     photos.push(photo);
     Ok(Value::Array(photos))
@@ -744,6 +891,11 @@ impl AcceptedFile {
     /// The id the file will have.
     pub fn id(&self) -> Uuid {
         self.id
+    }
+
+    /// When it was added or signed.
+    pub fn at(&self) -> DateTime<Utc> {
+        self.at
     }
 
     /// The image on its way to the field, with nothing written yet.

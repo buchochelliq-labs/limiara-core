@@ -393,17 +393,25 @@ pub async fn add_file<H: ObjectsHost>(
         .await
     {
         Ok(file) => (StatusCode::CREATED, Json(json!({"id": file}))).into_response(),
-        Err(NotAdded::Unavailable) => unavailable(),
-        Err(NotAdded::Image) => image_invalid(),
-        Err(NotAdded::Refused(error)) => error_response(error),
-        Err(NotAdded::Failed(error)) => file_problem(error),
-        Err(NotAdded::TooManyWaiting) => problem(
+        Err(error) => not_added(error),
+    }
+}
+
+/// The problem a file that was not added is answered with, whoever brought
+/// it: the page, or the app itself with a photo.
+pub fn not_added(error: NotAdded) -> Response {
+    match error {
+        NotAdded::Unavailable => unavailable(),
+        NotAdded::Image => image_invalid(),
+        NotAdded::Refused(error) => error_response(error),
+        NotAdded::Failed(error) => file_problem(error),
+        NotAdded::TooManyWaiting => problem(
             StatusCode::CONFLICT,
             "files.too_many_waiting",
             "other files are still waiting to be saved",
             Vec::new(),
         ),
-        Err(NotAdded::Kept { file, error }) => kept(file, error),
+        NotAdded::Kept { file, error } => kept(file, error),
     }
 }
 

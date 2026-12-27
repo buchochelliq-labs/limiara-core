@@ -584,7 +584,7 @@ pub(crate) fn remove_scratch(path: &Path) {
     };
     if let Err(error) = removed {
         if error.kind() != std::io::ErrorKind::NotFound {
-            eprintln!("an export's copy could not be deleted: {}", error.kind());
+            eprintln!("a temporary copy could not be deleted: {}", error.kind());
         }
     }
 }

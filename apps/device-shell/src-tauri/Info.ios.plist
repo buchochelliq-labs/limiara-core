@@ -26,6 +26,11 @@
 	<string>Limiara listens when you tap the microphone, to turn what you say into text you can check before anything is saved. Nothing is recorded or kept.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>What you say is turned into text on this iPhone only. It is never sent anywhere to be recognised.</string>
+	<!-- Photos on a record (ADR 0055 §7): asked the first time the member
+	     taps "Take photo". Choosing photos needs no permission. The same
+	     sentence in other languages is in purposes/. -->
+	<key>NSCameraUsageDescription</key>
+	<string>Limiara uses the camera when you take a photo for a record. The photo stays in your workspace and is not added to your library.</string>
 	<!-- The arrival prompt (ADR 0041 §13), off until the member turns it
 	     on: asked then, after the app's own explanation. iOS tells the app
 	     only that the phone entered a circle around an address of today;

@@ -5,8 +5,8 @@
       "country": "GB",
       "file": "gb.places",
       "release": "2026-10",
-      "size": 14505770,
-      "sha256": "1fdded0ddde088464fd6aa6b09eb07c0c315ae8e616f146bd5d96c7931841833",
+      "size": 14506206,
+      "sha256": "be1c57ada296311d6df55af96b0c11eb49ad2e03820d9d7d32a97ec4921571f7",
       "source": {
         "name": "OS Open Names",
         "file": "opname_csv_gb.zip",

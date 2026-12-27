@@ -445,7 +445,7 @@ fn towns(
     // each borough by its county and name.
     let mut own: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     let mut boroughs: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
-    let mut whole_capital = Vec::new();
+    let mut whole_capital: Vec<usize> = Vec::new();
     let mut alone: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (n, ((place, parent), streets)) in places.iter().zip(parents).zip(streets).enumerate() {
         if streets.is_empty() {
@@ -481,7 +481,7 @@ fn towns(
     let mut towns = Vec::new();
     // The place a borough is named after is the borough.
     let mut taken = BTreeSet::new();
-    for ((county, district), own) in boroughs {
+    for ((county, district), mut areas) in boroughs {
         let same = places.iter().enumerate().find(|(_, place)| {
             place.kind.is_some()
                 && (place.county.as_str(), place.district.as_str()) == (county, district)
@@ -491,14 +491,18 @@ fn towns(
             Some(kind @ (Kind::City | Kind::Town)) => kind,
             _ => Kind::District,
         };
-        taken.extend(same.map(|(n, _)| n));
+        if let Some((n, _)) = same {
+            taken.insert(n);
+            // With the areas of other boroughs that have roads of its town.
+            areas.extend(own.get(&n).into_iter().flatten());
+        }
         towns.push(DraftTown {
             name: same.map_or(district, |(_, place)| &place.name).to_owned(),
             other_name: String::new(),
             within: county.to_owned(),
             code: String::new(),
             kind,
-            areas: own,
+            areas,
         });
     }
     // The settlements the source calls "other" are the ones that a larger
@@ -513,7 +517,8 @@ fn towns(
     let mut rest = Vec::new();
     for (n, place) in places.iter().enumerate() {
         let mut areas = if capital(place) {
-            std::mem::take(&mut whole_capital)
+            let edge = own.get(&n).into_iter().flatten();
+            whole_capital.iter().chain(edge).copied().collect()
         } else if taken.contains(&n) {
             continue;
         } else if place.kind.is_none() {

@@ -19,8 +19,12 @@
 # 5. Delivers a simulated push through the controller's wake (ADR 0030 §5),
 #    and a simulated route through the route probe (ADR 0034 §9): the web
 #    shell's route message reaches the probe's Swift half.
-# 6. Changes light and dark in Settings, by the names VoiceOver reads, and
-#    looks at the screen after each change (apps/device-shell/ui-tests).
+# 6. Takes a photo through the shell and checks what was stored (ADR 0055,
+#    slice 3).
+# 7. Drives the screens by the names VoiceOver reads
+#    (apps/device-shell/ui-tests): changes light and dark in Settings and
+#    looks at the screen after each change, then chooses a photo in the
+#    phone's picker and signs.
 set -Eeuo pipefail
 
 repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -133,7 +137,8 @@ python3 scripts/local-workspace-energy.py "$footprint_marks" "$footprint_rusage"
   scripts/battery-model.json "$footprint_energy" >>"$summary"
 
 log "packaging the app shell for the simulator"
-pnpm --filter web build
+# The build that shows photos and signatures (ADR 0055): never a release.
+pnpm --filter web build:development
 (
   cd apps/device-shell/src-tauri
   [[ -d gen/apple ]] || cargo tauri ios init --ci
@@ -143,11 +148,12 @@ pnpm --filter web build
   [[ -n "$entitlements" ]] || { echo "the generated iOS project has no entitlements file" >&2; exit 1; }
   cp Entitlements.ios.plist "$entitlements"
   bash ../../../scripts/ios-app-icon.sh
-  bash ../../../scripts/ios-settings-bundle.sh
+  # With the permission reasons in the languages a build can preview.
+  LIMIARA_PREVIEW_LANGUAGES=1 bash ../../../scripts/ios-settings-bundle.sh
   # The widget extension that draws the activity in progress (ADR 0054):
   # this build is the first place its Swift is compiled.
   bash ../../../scripts/ios-activity-extension.sh
-  cargo tauri ios build --ci --debug --target aarch64-sim
+  cargo tauri ios build --ci --debug --target aarch64-sim --features development-file-fields
 )
 app=$(find apps/device-shell/src-tauri/gen/apple/build -type d -name '*.app' -path '*sim*' | head -n 1)
 [[ -n "$app" ]] || app=$(find apps/device-shell/src-tauri/gen/apple -type d -name '*.app' | head -n 1)
@@ -158,6 +164,13 @@ plutil -lint "$app/Settings.bundle/Root.plist" >/dev/null ||
   { echo "the app has no Settings bundle" >&2; exit 1; }
 /usr/libexec/PlistBuddy -c 'Print :NSFaceIDUsageDescription' "$app/Info.plist" >/dev/null ||
   { echo "the app's Info.plist has no Face ID usage description" >&2; exit 1; }
+# The camera's reason is the committed one, and in Portuguese as well.
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :NSCameraUsageDescription' "$app/Info.plist")" == "$(/usr/libexec/PlistBuddy -c 'Print :NSCameraUsageDescription' apps/device-shell/src-tauri/Info.ios.plist)" ]] ||
+  { echo "the app's Info.plist does not have the committed camera usage description" >&2; exit 1; }
+for language in en pt-PT; do
+  plutil -extract NSCameraUsageDescription raw "$app/$language.lproj/InfoPlist.strings" >/dev/null ||
+    { echo "the app has no camera usage description in $language" >&2; exit 1; }
+done
 # The privacy manifest: the committed file, at the top of the app.
 # Compared as XML: Xcode may rewrite a property list as binary when it
 # copies it into the app.
@@ -240,6 +253,58 @@ fi
 services=$(xcrun simctl spawn "$simulator" launchctl list)
 grep -q "$bundle_id" <<<"$services" || { echo "the app exited after the push" >&2; exit 1; }
 
+# Pictures in the app's own files, of every kind that is taken. iOS keeps its
+# pictures of the app's screens in Library/SplashBoard.
+pictures() {
+  find "$container" -path "$container/Library/SplashBoard" -prune -o -type f \( -iname '*.jpg' \
+    -o -iname '*.jpeg' -o -iname '*.heic' -o -iname '*.heif' -o -iname '*.png' -o -iname '*.webp' \) -print
+}
+no_pictures() {
+  local found
+  found=$(pictures)
+  [[ -z "$found" ]] || { printf '%s:\n%s\n' "$1" "$found" >&2; exit 1; }
+}
+
+log "taking a photo through the shell"
+# A debug build makes a local workspace with a photo field when this file
+# appears, and takes a photo into it as the page would. The simulator has no
+# camera, so the plugin makes a picture up: 4032 by 3024 turned on its side,
+# with a place, a camera and a comment in it. The probe checks what was
+# stored and says its sizes.
+photo_trail="$container/tmp/device-route-probe.log"
+touch "$container/tmp/simulate-photo"
+photo_log=""
+for _ in $(seq 1 90); do
+  sleep 1
+  photo_log=$(cat "$photo_trail" 2>/dev/null || true)
+  grep -Eq "simulated a photo:|the simulated photo failed" <<<"$photo_log" && break
+done
+photo_line=$(grep -E "simulated a photo:|the simulated photo failed" <<<"$photo_log" | tail -n 1 || true)
+echo "${photo_line:-(none: the photo was not taken)}"
+grep -Eq "simulated a photo: [0-9]+ by [0-9]+ in [0-9]+ bytes, preview [0-9]+ bytes, no metadata" <<<"$photo_line" ||
+  { echo "the photo was not taken, reduced and cleaned" >&2; exit 1; }
+echo "Photo in the simulator (a made-up picture, not a real one): ${photo_line#*simulated a photo: }." >>"$summary"
+no_pictures "a photo was left on the disk as an ordinary file"
+
+log "launching after a chosen photo was left behind"
+# As when iOS ends the app between the picker's writing its copy, the
+# original with its place, and the plugin's reading it. The launch deletes
+# it, and nothing else that is there.
+xcrun simctl terminate "$simulator" "$bundle_id"
+left_folders=(device-photos .com.apple.Foundation.NSItemProvider.left TemporaryItems/.com.apple.Foundation.NSItemProvider.left)
+for folder in "${left_folders[@]}"; do
+  mkdir -p "$container/tmp/$folder"
+  echo "a photo" >"$container/tmp/$folder/left.heic"
+done
+echo "not a photo" >"$container/tmp/left-alone"
+xcrun simctl launch "$simulator" "$bundle_id" >/dev/null
+for _ in $(seq 1 30); do
+  sleep 1
+  [[ -n "$(pictures)" ]] || break
+done
+no_pictures "a launch kept a chosen photo that was left behind"
+[[ -f "$container/tmp/left-alone" ]] || { echo "the launch deleted a file that is not a photo's" >&2; exit 1; }
+
 log "delivering a simulated route"
 # The route probe (route-probe/, ADR 0034 §9) is a debug-build test plugin
 # that declares `device.route_context`. A debug build reports a record
@@ -274,6 +339,11 @@ xcodebuild test -project "$work_root/DeviceShellUITests.xcodeproj" -scheme Devic
   -destination "id=$simulator" -derivedDataPath "$work_root/ui-tests" \
   -resultBundlePath "$work_root/ui-tests.xcresult" CODE_SIGN_IDENTITY=- ||
   { echo "the screens failed their checks; the result bundle has pictures of them" >&2; exit 1; }
+no_pictures "a chosen photo was left on the disk"
+picked_in=$(cat "$container/tmp/device-photos.log" 2>/dev/null || true)
+echo "the picker's copy was in: ${picked_in#*"$container"/}"
+grep -Eq '/tmp/(TemporaryItems/)?\.com\.apple\.Foundation\.NSItemProvider\.[^/]+$' <<<"$picked_in" ||
+  { echo "the picker's copy is not where the app looks for one left behind (src/photos.rs)" >&2; exit 1; }
 
 app_size=$(du -sk "$app" | awk '{print $1}')
 binary_size=$(du -k "$app/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")" | awk '{print $1}')

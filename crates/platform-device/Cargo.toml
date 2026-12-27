@@ -8,6 +8,13 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Local workspaces may create photos and signature fields (ADR 0055, slice 3).
+# Development builds of the app shell alone turn it on, by a feature of their
+# own; a release build with it does not compile, and
+# `no_app_turns_file_fields_on` checks who names it.
+file-fields = ["platform-objects/file-fields"]
+
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true

@@ -151,10 +151,12 @@ fn a_borough_and_its_town_are_one() {
     let (name, areas, streets) = town(&pack(), "stockport");
     assert_eq!(name, "Stockport | Greater Manchester");
     // A place without a street is no choice.
-    assert_eq!(areas, ["Millbrook", "Stockport", "Upper Moor"]);
+    // Sale is another borough's, with a road on the edge that is Stockport's.
+    assert_eq!(areas, ["Millbrook", "Sale", "Stockport", "Upper Moor"]);
     assert_eq!(
         streets,
         [
+            "Border Road (Sale, Stockport)",
             "Hill Track (Millbrook, Millbrook)",
             "Market Place (Stockport, Stockport)",
             "Mill Lane (Millbrook, Millbrook)",
@@ -199,6 +201,20 @@ fn the_capital_is_all_of_its_boroughs() {
     assert_eq!(town(&pack, "camden").1, ["Inner Green"]);
     let found = pack.towns("westminster", ALL).expect("towns");
     assert_eq!(found.total, 1);
+}
+
+/// Also when a road of the capital is outside its boroughs.
+#[test]
+fn a_road_on_the_edge_of_the_capital_is_listed_under_it() {
+    let mut rows = rows();
+    let mut edge = rows.remove(rows.iter().position(|row| row.id == 108).expect("row"));
+    edge.place = 10;
+    rows.push(edge);
+    let (draft, _) = build(source(&rows).as_bytes(), "2026-10").expect("built");
+    let pack = Pack::read(&write(&draft).expect("written")).expect("read");
+    assert!(town(&pack, "london")
+        .2
+        .contains(&"Border Road (Sale, London)".to_owned()));
 }
 
 #[test]

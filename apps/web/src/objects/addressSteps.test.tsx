@@ -119,6 +119,7 @@ describe('finding an address step by step', () => {
     expect(isListedPostcode(answer, mill, '84')).toBe(true);
     expect(isListedPostcode({...answer, street: 'Mill Ln'}, mill, '84')).toBe(true);
     for (const wrong of [{postcode: ''}, {postcode: 'OP11 4NZ'}, {postcode: 'XX1 4NZ'}, {street: 'Old Mill Lane'}, {street: ''}, {number: ''}, {number: '2'}, {number: '84A'}]) expect(isListedPostcode({...answer, ...wrong}, mill, '84')).toBe(false);
+    expect(isListedPostcode(answer, {...mill, listed: {district: 'OP1', shared: false, twice: true}}, '84')).toBe(false);
     found = () => ({...answer, postcode: 'OP2 9ZZ'});
     await show();
     await type('old');
@@ -146,7 +147,7 @@ describe('finding an address step by step', () => {
     }
   });
 
-  it('says that a postcode may be another street’s where two cannot be told apart', async () => {
+  it('fills in no postcode where two streets cannot be told apart, asks no maps, and says why', async () => {
     list = ({step}) => {
       const rows = step === 'town' ? towns : step === 'area' ? areas : [road('Mill Lane')].map(row => ({...row, place: row.place && {...row.place, twice: true}}) as PlaceRow);
       return {rows, total: rows.length};
@@ -156,9 +157,92 @@ describe('finding an address step by step', () => {
     await click('Mill Lane');
     await type('84');
     await wait(250);
+    expect(suggested).toEqual([]);
+    expect(status()).toContain('ask the customer for the postcode');
+    await click('Use 84 as typed');
+    expect(filled.at(-1)).toMatchObject({line1: '84 Mill Lane', postcode: ''});
+    expect(status()).toContain('The town may have another street of this name, so ask the customer for the postcode.');
+    await toBeach();
+    await click('Mill Lane');
+    await click('There is no number');
+    expect(status()).toContain('ask the customer for the postcode');
+  });
+
+  it('carries no postcode of a place the maps name that is not the postcode asked for', async () => {
+    found = () => ({line1: '', street: '', number: '', postcode: 'OP1 1AA', locality: 'Oldport', region: 'England', country: 'GB'});
+    await show();
+    await type('harbour quarter');
+    await wait(250);
+    await click('Harbour QuarterOldport');
+    await wait(150);
+    expect([trail(), filled]).toEqual([['Search', 'Oldport'], []]);
+    await click('Beach');
+    await click('Mill Lane');
+    expect(filled.at(-1)).toMatchObject({line1: 'Mill Lane', postcode: ''});
+    await type('84');
+    await wait(250);
+    found = () => ({line1: '84 Mill Lane', street: 'Mill Lane', number: '84', postcode: 'OP1 4NZ', locality: 'Oldport', region: '', country: 'GB'});
     await click('84 Mill LaneOldport, OP1 4NZ');
-    expect(filled.at(-1)).toMatchObject({postcode: 'OP1 4NZ'});
-    expect(status()).toContain('There may be another street of this name here');
+    expect(filled.at(-1)).toMatchObject({line1: '84 Mill Lane', postcode: 'OP1 4NZ'});
+  });
+
+  it('drops an answer that is on its way once the member types something else', async () => {
+    const real = client.place;
+    let answer: (place: FoundPlace) => void = () => undefined;
+    client.place = () => new Promise(resolve => { answer = resolve; });
+    try {
+      await show();
+      await type('zz quarter');
+      await wait(250);
+      await click('Harbour QuarterOldport');
+      await type('zz quarters');
+      await wait(250);
+      expect((button('Harbour QuarterOldport') as HTMLButtonElement).disabled).toBe(false);
+      await act(async () => answer({line1: '84 Mill Lane', street: 'Mill Lane', number: '84', postcode: 'OP1 4NZ', locality: 'Oldport', region: '', country: 'GB'}));
+      await wait(150);
+      expect([box().value, trail(), filled]).toEqual(['zz quarters', [], []]);
+    } finally { client.place = real; }
+  });
+
+  it('lets the member pick the town when the list could not be read to its end', async () => {
+    const many = Array.from({length: 60}, (_, n) => place(n === 0 || n === 55 ? 'Newport' : `Newport ${n}`, 'street', `Shire ${n}`));
+    suggest = () => [{title: 'A town', subtitle: 'Somewhere'}];
+    found = () => ({line1: '', street: '', number: '', postcode: '', locality: 'Newport', region: '', country: 'GB'});
+    list = ({text, skip}) => !text.startsWith('Newport') ? {rows: [], total: 0} : skip ? new AddressLookupError('unavailable') : {rows: many.slice(0, 50), total: 60};
+    await show();
+    await type('zz');
+    await type('zz town');
+    await wait(250);
+    await click('A townSomewhere');
+    await wait(150);
+    expect([trail(), box().value, filled]).toEqual([[], 'Newport', []]);
+    expect(status()).toContain('The list could not be read to its end. Pick the right Newport.');
+    expect(rows()[0]).toBe('NewportShire 0 · choose a street');
+    // Nothing of it could be read: the list's own error, with Try again.
+    list = ({text}) => text.startsWith('Newport') ? new AddressLookupError('unavailable') : {rows: [], total: 0};
+    await again();
+    await type('zz town');
+    await wait(250);
+    await click('A townSomewhere');
+    await wait(150);
+    expect([box().value, filled, button('Try again') !== undefined]).toEqual(['Newport', [], true]);
+    expect(status()).toContain('could not be read');
+  });
+
+  it('starts again in the box when the list is gone after a town was picked', async () => {
+    await show();
+    await type('oldport');
+    await click('Oldport (Hen Borth)Greater Oldport · choose an area');
+    list = () => new AddressLookupError('no_list');
+    const {lists: _, ...without} = maps;
+    state = without;
+    await click('Beach');
+    await wait(150);
+    expect([trail(), document.activeElement]).toEqual([[], box()]);
+    expect(status()).toContain('The list of places is no longer there. Start again.');
+    // The town typed before is not sent to the maps by itself.
+    await wait(400);
+    expect([box().value, suggested]).toEqual(['', []]);
   });
 
   it('goes on from a town the maps name only when it is one in the list’s country, and else lets the member pick', async () => {
@@ -262,6 +346,10 @@ describe('finding an address step by step', () => {
     await click('Try again');
     expect(rows()).toHaveLength(61);
     expect(status()).not.toContain('could not be read');
+    // The rows of another text are not offered as if they fitted this one.
+    list = () => new AddressLookupError('unavailable');
+    await type('elm');
+    expect(rows()).toEqual(['Search the maps for “elm”Sends it to Example Maps']);
     list = works;
   });
 

@@ -28,6 +28,9 @@
 //!   own maps app, on the iPhone app only (`navigation`);
 //! - `/api/device/map` draws records on the phone's own map, in the
 //!   rectangle a page leaves for it, on the iPhone app only (`maps`);
+//! - `/api/device/photos` takes and chooses photos for a record's field, on
+//!   the iPhone app only, and `/api/device/files` says which images are still
+//!   on their way to a record (`photos`);
 //! - `/api/device/energy` answers the phone's battery reports, exports
 //!   them, and turns sharing their daily summaries with the signed-in
 //!   workspace on and off (`energy`);
@@ -64,6 +67,7 @@ pub mod device_region;
 pub mod energy;
 pub mod extend;
 pub mod fixture;
+pub mod images;
 pub mod keychain;
 pub mod local;
 pub mod maps;
@@ -71,6 +75,7 @@ pub mod message_open;
 pub mod navigation;
 #[cfg(any(mobile, test))]
 pub mod phone;
+pub mod photos;
 pub mod place_lists;
 pub mod probe;
 pub mod reminders;
@@ -149,6 +154,9 @@ pub struct Shell {
     /// The map under a page, where the device draws one (ADR 0041 §10):
     /// only the iPhone app.
     maps: Arc<maps::Maps>,
+    /// The camera and the photo picker, where the device has them (ADR 0055
+    /// §7): only the iPhone app.
+    photos: Arc<photos::Photos>,
     /// The platform's file sheets, for manual exports and restore.
     files: backup::FileState,
     /// An automatic backup after a change is on its way: later changes
@@ -264,6 +272,7 @@ impl Shell {
             activity: Arc::new(activity::Activities::none()),
             reminders: Arc::new(reminders::Reminders::none()),
             maps: Arc::new(maps::Maps::default()),
+            photos: Arc::new(photos::Photos::none()),
             files: backup::FileState::none(),
             backup_asked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             appearance: appearance::AppearanceState::default(),
@@ -412,6 +421,12 @@ impl Shell {
         self
     }
 
+    /// Where `/api/device/photos` takes and chooses photos.
+    pub fn with_photos(mut self, photos: photos::Photos) -> Self {
+        self.photos = Arc::new(photos);
+        self
+    }
+
     /// Where `/api/device/navigation` opens directions.
     pub fn with_navigation(mut self, navigation: navigation::Navigation) -> Self {
         self.navigation = Arc::new(navigation);
@@ -506,7 +521,12 @@ impl Shell {
                 unavailable,
                 changed: self.local_changed.as_deref(),
             };
-            return secure(no_store(routes.respond(request).await));
+            let deleting = request.method() == Method::DELETE;
+            let response = routes.respond(request).await;
+            if deleting && response.status().is_success() {
+                self.photos.clear_copies();
+            }
+            return secure(no_store(response));
         }
         if matches!(
             path.as_str(),
@@ -568,6 +588,16 @@ impl Shell {
                 self.controller.local_change();
                 self.back_up_after_change();
             }
+            return secure(no_store(response));
+        }
+        if photos::Photos::answers(&path) {
+            let shell = self.clone();
+            // As after a write through the bridge, for each photo saved.
+            let saved = move || {
+                shell.controller.local_change();
+                shell.back_up_after_change();
+            };
+            let response = self.photos.respond(&self.controller, &request, saved).await;
             return secure(no_store(response));
         }
         if path == energy::SHARING_PATH {
