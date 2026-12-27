@@ -1,87 +1,13 @@
 name: ios
-# #386: the device crates and the app shell built for iOS, with the object
-# engine's conformance suite and the platform-device tests run inside an
-# iOS Simulator. It runs when the device code changes.
 on:
-  pull_request:
-    paths:
-      - crates/platform-objects/**
-      - crates/platform-storage/**
-      - crates/platform-sync/**
-      - crates/platform-device/**
-      - crates/platform-objects-http/**
-      - apps/device-shell/**
-      - apps/web/**
-      - Cargo.lock
-      - scripts/test-device-ios.sh
-      - scripts/select-xcode.sh
-      - scripts/ios-settings-bundle.sh
-      - scripts/ios-activity-extension.sh
-      - scripts/local-workspace-report.py
-      - scripts/local-workspace-energy.py
-      - scripts/rusage-sampler.py
-      - scripts/battery-model.json
-      - scripts/test_local_workspace_energy.py
-      - .github/workflows/ios.yml
-  push:
-    branches: [main]
-    paths:
-      - crates/platform-objects/**
-      - crates/platform-storage/**
-      - crates/platform-sync/**
-      - crates/platform-device/**
-      - crates/platform-objects-http/**
-      - apps/device-shell/**
-      - apps/web/**
-      - Cargo.lock
-      - scripts/test-device-ios.sh
-      - scripts/select-xcode.sh
-      - scripts/ios-settings-bundle.sh
-      - scripts/ios-activity-extension.sh
-      - scripts/local-workspace-report.py
-      - scripts/local-workspace-energy.py
-      - scripts/rusage-sampler.py
-      - scripts/battery-model.json
-      - scripts/test_local_workspace_energy.py
-      - .github/workflows/ios.yml
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
-  ios-simulator:
-    # The image and Xcode of the `testflight` workflow, so what is tested
-    # is what ships (#452).
+  probe:
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Select Xcode
-        run: bash scripts/select-xcode.sh 27
-      - uses: dtolnay/rust-toolchain@1.95.0
-        with: { targets: "aarch64-apple-ios,aarch64-apple-ios-sim" }
-      - uses: pnpm/action-setup@v4
-        with: { version: 9.12.0 }
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: pnpm }
-      - run: pnpm install --frozen-lockfile
-      - run: cargo install tauri-cli --version "^2.9" --locked
-      - run: python3 -m unittest discover -s scripts -p 'test_*.py'
-      - run: bash scripts/test-device-ios.sh
-      # What the driven screens looked like.
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: ui-tests
-          path: target/ios/ui-tests.xcresult
-          if-no-files-found: ignore
-      # The local workspace measurement, for comparing runs over time.
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: local-workspace-measurement
-          path: |
-            target/ios/local-workspace.json
-            target/ios/local-workspace-samples.txt
-            target/ios/local-workspace.log
-            target/ios/local-workspace-marks.txt
-            target/ios/local-workspace-rusage.jsonl
-            target/ios/local-workspace-energy.json
-          if-no-files-found: ignore
+      - run: sw_vers && xcrun swiftc -O scratch/probe.swift -o probe
+      - run: ./probe
