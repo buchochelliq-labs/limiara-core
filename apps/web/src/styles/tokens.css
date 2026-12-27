@@ -82,6 +82,16 @@
   --surface-avatar-3: color-mix(in srgb, var(--theme-danger) 18%, var(--theme-surface));
   --surface-highlight: color-mix(in srgb, var(--theme-primary) 22%, var(--theme-surface));
   --scrim: rgb(0 0 0 / 45%);
+  /* A photo is seen on the dark, and a signature is black on white paper, in
+     every theme (ADR 0055 §7). */
+  --photo-surface: #10201a;
+  --photo-surface-raised: #1d3a30;
+  --photo-veil: rgb(16 32 26 / 75%);
+  --photo-line: rgb(255 255 255 / 60%);
+  --photo-text: #ffffff;
+  --paper: #ffffff;
+  --paper-text: #4b5b54;
+  --paper-line: #5f6f68;
 
   /* Object colours stay host-owned (ADR 0047 §2); white icons sit on them. */
   --object-app: #3e4f5d;

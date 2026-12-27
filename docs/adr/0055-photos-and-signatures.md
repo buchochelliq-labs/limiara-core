@@ -3,12 +3,15 @@
 ## Status
 
 Accepted (2026-12-24). Issues #198, #331, #37. The product owner
-approved the screens and the points under [As decided](#as-decided).
+approved the screens and the points under [As decided](#as-decided), five of
+them on 2026-12-25.
 Slice 1 is built: the file port and storage, and the recycle bin's purge on
 the phone with its notice, with the changes under
 [As built, slice 1](#as-built-slice-1). Slice 2 is built too: the two field
-types with their routes, as [As built, slice 2](#as-built-slice-2) says. No
-released app can create such a field yet.
+types with their routes, as [As built, slice 2](#as-built-slice-2) says. So
+is slice 3, capture, in development builds only, as
+[As built, slice 3](#as-built-slice-3) says. No released app can create, show
+or use such a field yet.
 
 Chosen by the product owner: photos and a customer's signature on a visit,
 on the iPhone first, for one person offline with no server, and behaving
@@ -758,7 +761,8 @@ open:
   key.
 - **A signature is neither put back nor deleted now.** It stays to be seen
   until its day. The text above says the first; the second follows from it,
-  since a member could otherwise hide a signature they replaced.
+  since a member could otherwise hide a signature they replaced
+  (As decided, 13).
 - **"Delete now" is audited** as an act of its own, `records.record.file_erased`,
   with the file's id. It is no change of the record.
 - **No signature is taken yet.** The route is there, but what decodes and
@@ -768,7 +772,129 @@ open:
   it.
 - **The notice still counts by object,** as in slice 1, for whoever may see it:
   it says how many files go, also those of a field that member may not
-  read, and names no field.
+  read, and names no field (As decided, 12).
+
+## As built, slice 3
+
+Where capture differs from the text above, or settles what it left open:
+
+- **Three gates keep it out of a released app.** The engine's `file-fields`
+  feature is on only in the device shell's `development-file-fields`, which
+  does not compile without debug assertions, and a test reads every manifest
+  and the TestFlight workflow. The native plugin starts in debug builds only.
+  The web screens are left out of every build but the development server's
+  and `pnpm build:development`, and the release check looks for them in the
+  web build, in CI as well as before TestFlight.
+- **The picker and the camera give the app a reduced copy only.** ImageIO
+  reads the size from the header, refuses more than 100 MB or 100
+  megapixels and any type but HEIC, HEIF, JPEG, PNG and WebP, and makes a
+  smaller image straight from the file, turned the right way up. It is drawn
+  again in sRGB on white, at quality 0.8, or 0.6 when that is over the
+  limit. The preview is 320 pixels.
+- **The picker hands a photo over as a file,** the original with its place, in
+  the app's temporary directory: in the simulator, a folder that iOS makes for
+  each under `TemporaryItems`. The plugin moves it to a folder of its own under
+  complete protection, reads it and deletes it. If iOS ends the app before that,
+  the file stays, and iOS does not clear it. So each launch deletes what is left
+  in both places, and so do the end of each pick and deleting a workspace, which
+  leaves an open picker alone until it ends. Nothing else in the
+  temporary directory is touched. The `ios` workflow leaves such files before a
+  launch, and checks where the picker's copy was.
+- **The shell checks the copy again, in Rust,** segment by segment: baseline
+  JPEG only, with the tables and the picture kept and everything else dropped,
+  comments and colour profiles included. A size that is not the picture's, a
+  second picture, a segment out of place or bytes after the end refuse it. It
+  does not decode the picture.
+- **A signature is a PNG** of at most 200 KB and 1200 by 600 pixels, read
+  from its header before anything is decoded, with 8 MB for the decoder. It
+  is decoded and written again. An animated or a blank one is refused. The
+  `png` crate, already in the shell's lock file, does this.
+- **Photos already on their way count** towards what the field may hold, and
+  towards the most the app keeps waiting, 20 for a workspace and 40 for all. The
+  picker offers no more than there is room for, at most 10. With no room, neither
+  the camera nor the picker opens.
+- **A photo that iCloud does not deliver in a minute** is said not to have
+  been fetched, and the rest go on.
+- **While photos are fetched, made safe and saved,** the section says "Adding
+  photos…", and its two buttons do nothing until it is over.
+- **A photo that is lost is told of once,** wherever the member is by then. The
+  request that asked for it goes on without its page, and cannot know whether
+  anybody hears its answer. So the app notes every lost photo under an id of its
+  own, and the answer has the same id. A page that shows the answer says so by
+  that id; with no page left, the notice on every page tells of it. While the
+  app cannot hear that, as behind a lock, the page says it again at each look.
+- **The notice stays until the member hides it,** also when the app was closed
+  (As decided, 11). It says what it was, when, why, and has a way to the
+  record. The workspace's own sealed database keeps for each, in
+  `refused_files` (migration 0088): the image's id, the record's, the field's,
+  when it was taken and the refusal's code. It holds the last 100. One goes when it
+  is hidden or its record is purged, and all go with a wipe. The notice reads the
+  record's name when it is shown, and keeps none. It is told only to
+  a member who may read the record and the field, also while the record is in
+  the recycle bin, which is often why the photo was refused. While a plugin
+  that is turned off hides the record, the notice waits; with its object
+  deleted, which nobody can undo, nobody is told.
+- **A refusal while the workspace is closed or locked** waits in memory and is
+  written at the unlock or the next opening. If iOS ends the app before that,
+  nobody is told of that one: the photo and the word of it are both lost. The
+  same holds for an image still waiting to be saved. A restored backup has the
+  notices it was made with, so one that was hidden since can come back. They
+  leave the phone in no other way: the readable export has none, a workspace on
+  the phone does not sync, and no assistant reaches it.
+- **A signature refused after its page has gone is not told of yet,** as when iOS
+  ends the web view during the save: the request goes on without the page and
+  takes its answer for heard. That is on the roadmap. One that waited and was
+  refused later is told of.
+- **A camera that a restriction turns off,** such as Screen Time, has a reason
+  and words of its own, since Settings has nothing to allow then.
+- **Leaving a signature that was begun asks first** (As decided, 10): the way
+  back, Back, a swipe back and Escape alike, when there is a stroke or a name
+  that is not saved. "Keep signing" has the focus. Under the cover of a locked
+  phone nothing can be asked, so the signature stays and Back does nothing.
+- **Back leaves the photo or the space to sign, and never the record,** also the
+  second time, when the first one had to stay for a caption that was not saved.
+- **A signature carries the version of the record that was on the screen**
+  when the space to sign was opened, so that a change made while the person
+  signed counts as one after it.
+- **When the app refuses a signature** because it holds another record or
+  signature than the page showed, the page reads the record again and the strokes
+  stay. If a signature came meanwhile, the page asks whether to replace it and,
+  on yes, saves over that one alone; if yet another came, it asks again. Nobody
+  signs again. If the version that was shown is not one of the record's,
+  the person looks at the record and signs again, since what they saw is not what
+  is there.
+- **The screens sit on the ordinary record page,** after Details, one section
+  for each field. The way back says what the record is called ("Visit"). The
+  signing screen shows the record's name and the day its object says it
+  starts. The completion notes and the client's name wait for a declaration of
+  what a person signs, in slice 5.
+- **Beyond the approved screens:** Previous and Next buttons over a photo, for
+  whoever cannot swipe; Replace and Remove under a signature, which ask first;
+  the removed photos and the earlier signatures, closed until asked for;
+  a photo keeps its whole height and width, with the dark around it.
+- **A caption that cannot be saved keeps the member on the photo,** with a
+  button to leave without it.
+- **Return in the signer's name does not save.** Only the button does.
+- **While the phone is locked** the page holds no image: it takes them out, and
+  asks for them again after the unlock. A long press offers no saving of a
+  picture elsewhere.
+- **The space to sign is one element with a name,** "Signature area, empty" or
+  "signed". A web page cannot ask VoiceOver to let touches through, as
+  a native view can: a member who uses VoiceOver and signs double-taps and
+  holds first.
+- **The camera's reason is in English** in every build, and in draft Portuguese
+  in those that preview languages.
+- **The simulator has no camera,** so a debug build there makes a picture up,
+  with a place, a camera's name and a comment in it, and takes it through all the
+  rest. The `ios` workflow checks what was stored, then drives the picker and
+  the signature by the names VoiceOver reads.
+
+**Still to be shown on an iPhone:** the camera, its permission and a lock while
+it is open; memory with 48-megapixel HEIC photos; and the sizes of real photos,
+which the simulator's made-up one does not tell. The sizes of §3 stay an
+assumption until then. **And that what a real iPhone's JPEG encoder writes passes
+the strict check in Rust:** if it does not, every photo is refused, and only the
+simulator's encoder has shown that it does.
 
 ## Alternatives considered
 
@@ -817,6 +943,20 @@ By the product owner, 2026-12-24, with the screens of §7:
    the fields with the server slices.
 9. **After Done, photos may be added and removed.** History records a
    removal, and it can be put back for 15 days.
+
+And on 2026-12-25:
+
+10. **Leaving a signature that was begun asks first,** with "Keep signing" as
+    the safe answer. A lock asks nothing.
+11. **The notice that an image could not be saved stays until it is hidden,**
+    also when the app is closed. Ids, a time and a code are kept for it, in the
+    workspace's own database.
+12. **The notice before the removal date counts the files of fields the member
+    may not read** as well, by object and without naming the field.
+13. **A replaced or removed signature cannot be deleted early.** It goes after
+    15 days.
+14. **Deleting any field in the Object Manager asks first,** and says how many
+    files go with it. It is built on its own, before slice 5.
 
 ## Checked and assumed
 

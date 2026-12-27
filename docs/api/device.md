@@ -725,3 +725,51 @@ it. The web app in a browser offers no microphone.
   off for the app in Settings), `speech.unavailable` (`503`, the device
   cannot recognise the language on the device), `speech.busy` (`409`) and
   `speech.failed` (`502`, the phone could not listen).
+
+## Photos on a device
+
+A record's photos ([record files](record-files.md), ADR 0055) are taken or
+chosen by the app, never sent by the page. These routes exist on an iPhone with a
+[local workspace](#local-workspaces-on-a-device) open. Elsewhere `GET` answers that
+there is neither a camera nor a library, and `POST` answers `503
+photos.unavailable`. No released app offers them yet.
+
+- `GET /api/device/photos` answers `{"camera": bool, "library": bool}` and
+  asks the member nothing.
+- `POST /api/device/photos` with `{"object", "record", "field", "from"}`, where
+  `from` is `camera` or `library`, first checks that the member may change the
+  field and that it has room. Then it opens the camera or the system's photo
+  picker and answers once the member is done:
+  `{"cancelled": bool, "added": [id], "kept": [id], "not_added": [{"code", "file"}]}`.
+  `kept` ones are held by the app, which saves them itself after the
+  unlock. Those in `not_added` are gone, each with why and an id. Each photo is made smaller, turned the right way up and freed of
+  everything but the picture before it is stored.
+- `GET /api/device/files` answers `{"waiting": [...], "refused": [...]}`: the
+  photos and signatures of the open workspace still to be saved, and those that
+  could not be. Each is `{"file", "object", "record", "field", "kind", "at"}`,
+  and a refused one has its `code` as well. Every photo in a `not_added` is
+  among the refused, since the page that asked may be gone. Only those of a
+  record and a field the member may read are there. While the phone is locked it
+  answers `409 storage.workspace_locked`.
+- `DELETE /api/device/files/refused/{file}` answers `204`: the member saw it, in
+  the notice or in the answer to `POST`. The same id counts for both.
+
+`waiting` is in memory and ends with the app. `refused` is kept in the workspace,
+the last 100, until each is deleted here or its record is purged. One that was
+refused while the workspace was closed or locked is written once it is open
+again, and lost if the app ends first.
+
+| Code | When |
+| --- | --- |
+| `photos.denied` (403) | The member has not allowed the camera; the library still works |
+| `photos.restricted` (403) | A restriction on the phone, such as Screen Time, keeps the camera off; the library still works |
+| `photos.unavailable` (503) | There is no camera or picker here |
+| `photos.busy` (409) | One of them is open already |
+| `photos.failed` (502) | The phone answered nothing usable |
+| `photos.not_fetched` | A chosen photo is kept online and did not come within a minute |
+| `photos.too_large` | It is over 100 MB or 100 megapixels |
+| `photos.not_an_image` | It is not a picture of a type the app takes |
+
+The last three stand in `not_added`, as does the engine's own code for a photo
+it refused. A field without room answers `records.too_many_files`, and with too
+many images waiting `409 files.too_many_waiting`.

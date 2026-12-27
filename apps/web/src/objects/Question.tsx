@@ -53,10 +53,12 @@ export function afterQuestion(run: () => void): () => void {
  * While the phone's files are locked it does not open, and the answer is no;
  * one that was open waits under their cover.
  */
-export function Question({title, confirm, opener, onConfirm, onCancel, children}: {
+export function Question({title, confirm, cancel, opener, onConfirm, onCancel, children}: {
   title: ReactNode;
   /** The act and how much of it. */
   confirm: string;
+  /** What not doing it is called, when that says more than "Cancel". */
+  cancel?: string;
   opener: Element | null;
   onConfirm: () => void;
   onCancel: () => void;
@@ -128,7 +130,7 @@ export function Question({title, confirm, opener, onConfirm, onCancel, children}
       <div ref={body} id={bodyId} className="ui-question__body" tabIndex={scrolls ? 0 : undefined}>{children}</div>
       <div ref={answers} className="ui-question__answers">
         <Button type="button" variant="danger" onClick={event => pressed(event, onConfirm)}>{confirm}</Button>
-        <Button type="button" variant="secondary" onClick={event => pressed(event, onCancel)}>{t('common.cancel')}</Button>
+        <Button type="button" variant="secondary" onClick={event => pressed(event, onCancel)}>{cancel ?? t('common.cancel')}</Button>
       </div>
     </div>
   </dialog>;
