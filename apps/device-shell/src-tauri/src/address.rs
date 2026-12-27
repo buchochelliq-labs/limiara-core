@@ -98,10 +98,19 @@ pub enum Decision {
     Off,
 }
 
+/// Whether a decision is asked for with the country, which may have to be
+/// read from the device: only suggestions and the state use one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Country {
+    Wanted,
+    NotRead,
+}
+
 /// Whether the workspace has turned address lookup on.
 #[async_trait::async_trait]
 pub trait LookupSwitch: Send + Sync {
-    async fn decision(&self) -> Decision;
+    /// The decision, with the country only where it is [`Country::Wanted`].
+    async fn decision(&self, wanted: Country) -> Decision;
 }
 
 /// Lookup stays off, whatever the workspace says: a device with no maps.
@@ -109,7 +118,7 @@ pub struct Off;
 
 #[async_trait::async_trait]
 impl LookupSwitch for Off {
-    async fn decision(&self) -> Decision {
+    async fn decision(&self, _: Country) -> Decision {
         Decision::Off
     }
 }
@@ -158,13 +167,14 @@ impl WorkspaceSwitch {
 
 #[async_trait::async_trait]
 impl LookupSwitch for WorkspaceSwitch {
-    async fn decision(&self) -> Decision {
+    async fn decision(&self, wanted: Country) -> Decision {
         match self.settings.settings().await {
             None => Decision::Off,
             // On by default; off only when the workspace turned it off.
             Some(settings) if settings.address_lookup.on(self.platform) => Decision::On {
                 // A chosen zone always comes first, one of no country too.
                 country: match settings.time_zone {
+                    _ if wanted == Country::NotRead => None,
                     Some(_) => settings.chosen_country(),
                     None => crate::device_region::country(self.region.as_ref()).await,
                 },
@@ -414,8 +424,8 @@ impl Lookups {
             };
         };
         if path == LOOKUP_PATH {
-            let decision = self.switch.decision().await;
             let engine = source.engine();
+            let decision = self.switch.decision(engine.wants()).await;
             return crate::json_response(
                 StatusCode::OK,
                 &json!({
@@ -439,7 +449,12 @@ impl Lookups {
         if path != SUGGESTIONS_PATH && path != PLACE_PATH {
             return crate::plain(StatusCode::NOT_FOUND);
         }
-        let Decision::On { country } = self.switch.decision().await else {
+        let wanted = if path == SUGGESTIONS_PATH {
+            source.engine().wants()
+        } else {
+            Country::NotRead
+        };
+        let Decision::On { country } = self.switch.decision(wanted).await else {
             return crate::problem(
                 StatusCode::FORBIDDEN,
                 "address_lookup.off",
@@ -526,7 +541,7 @@ impl PositionSource for Positions {
     }
 
     async fn find(&self, text: &str) -> Result<Option<Found>, NotLookedUp> {
-        if self.lookups.switch.decision().await == Decision::Off {
+        if self.lookups.switch.decision(Country::NotRead).await == Decision::Off {
             return Err(NotLookedUp::Off);
         }
         let Some(text) = sendable(text) else {
@@ -785,7 +800,7 @@ mod tests {
     struct On;
     #[async_trait::async_trait]
     impl LookupSwitch for On {
-        async fn decision(&self) -> Decision {
+        async fn decision(&self, _: Country) -> Decision {
             Decision::On { country: None }
         }
     }
@@ -1050,10 +1065,38 @@ mod tests {
             // The workspace's settings stay as they were.
             assert_eq!(*settings.0.lock().expect("settings"), Some(chosen));
         }
-        // Off, or with no workspace open, it is not read either.
-        *settings.0.lock().expect("settings") = None;
+        // One address is asked for without a country, so none is read.
+        *settings.0.lock().expect("settings") = Some(Default::default());
         *region.1.lock().expect("reads") = 0;
-        assert_eq!(answer(&lookups, suggest).await.0, StatusCode::FORBIDDEN);
+        let place = "/api/device/address-lookup/place?text=Rua%20Garrett%2073";
+        assert_eq!(answer(&lookups, place).await.0, StatusCode::OK);
+        let positions = Positions::over(&lookups, "ios").expect("maps");
+        assert!(positions.find("Rua Garrett 73, Lisboa").await.is_ok());
+        assert_eq!(*region.1.lock().expect("reads"), 0, "only suggestions");
+        // Off, or with no workspace open, it is not read either, and
+        // nothing is asked.
+        let off = platform_objects::WorkspaceSettings {
+            address_lookup: platform_objects::AddressLookup {
+                ios: Some(false),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        source.asked.lock().expect("asked").clear();
+        for none in [Some(off), None] {
+            *settings.0.lock().expect("settings") = none;
+            for uri in [suggest, place] {
+                let (status, body) = answer(&lookups, uri).await;
+                assert_eq!(status, StatusCode::FORBIDDEN);
+                assert_eq!(body["code"], json!("address_lookup.off"));
+            }
+            let body = answer(&lookups, LOOKUP_PATH).await.1;
+            assert_eq!(
+                (&body["on"], &body["countryUsed"]),
+                (&json!(false), &json!(false))
+            );
+        }
+        assert!(source.asked.lock().expect("asked").is_empty());
         assert_eq!(*region.1.lock().expect("reads"), 0);
     }
 

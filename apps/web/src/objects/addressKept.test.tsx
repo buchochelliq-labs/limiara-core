@@ -8,7 +8,8 @@ import {BrowserDraftDatabase} from '../drafts/browserStore';
 import {DraftsContext, type DraftRuntime} from '../drafts/runtime';
 import {AddressLookupContext} from '../workspace/AddressFinder';
 import type {AddressLookupState, AddressSuggestion, FoundPlace} from '../workspace/addressLookup';
-import {draftPart} from './address';
+import {draftPart, withDraftPart} from './address';
+import {withFoundAddress} from './foundAddress';
 import {AddressInput} from './AddressField';
 import {createFixtureObjectsClient, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient} from './api';
 import {guidedCreatesFromApi, type GuidedCreate} from './guided';
@@ -367,6 +368,13 @@ describe('what the member changes while the finder works is theirs', () => {
     await answer({...at73, locality: 'Peniche', region: '', postcode: ''});
     expect(await value()).toEqual({line1: 'Rua Garrett 73', locality: 'Peniche', country: 'PT'});
   });
+});
+
+it('writes nothing over a first line of the member’s, whoever asks', () => {
+  const draft = withFoundAddress(undefined, street);
+  const theirs = withDraftPart(draft, 'line1', 'Rua Augusta 5');
+  for (const since of [{filled: street}, {held: draft}, {held: draft, filled: street}]) expect(withFoundAddress(theirs, {...typed, postcode: ''}, since)).toEqual(theirs);
+  expect(draftPart(withFoundAddress(draft, {...typed, postcode: ''}, {filled: street}), 'line1')).toBe('Rua Garrett 73');
 });
 
 describe('starting the place again', () => {

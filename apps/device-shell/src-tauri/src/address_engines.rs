@@ -10,7 +10,7 @@
 //! What every engine must keep to is in this file's `contract` tests, which
 //! a new engine is added to.
 
-use crate::address::{Place, PlacesError, Region, Suggestion, Trouble};
+use crate::address::{Country, Place, PlacesError, Region, Suggestion, Trouble};
 use std::sync::Arc;
 
 /// Who an engine is, and what it can do that the address box follows.
@@ -46,6 +46,14 @@ pub enum Hint {
 }
 
 impl Engine {
+    /// Whether a country is to be read for it at all.
+    pub fn wants(&self) -> Country {
+        match self.hint {
+            Hint::Nothing => Country::NotRead,
+            Hint::Region | Hint::Country => Country::Wanted,
+        }
+    }
+
     /// What this engine is given of a country: `None` when it would use
     /// none of it, so nothing is sent that does nothing.
     pub fn near(&self, country: Option<&'static str>) -> Option<Near> {
@@ -278,7 +286,7 @@ mod contract {
     struct In(Option<&'static str>);
     #[async_trait::async_trait]
     impl LookupSwitch for In {
-        async fn decision(&self) -> Decision {
+        async fn decision(&self, _: Country) -> Decision {
             Decision::On { country: self.0 }
         }
     }
@@ -533,9 +541,32 @@ mod contract {
         }
     }
 
+    /// The companies a workspace that left lookup on has agreed to, per
+    /// platform. Do not add one to make this pass: another company needs an
+    /// agreement of its own first, kept in the setting (ADR 0046 §4.3, "The
+    /// engine contract").
+    const AGREED: [(&str, &str); 1] = [("ios", "Apple")];
+
+    #[test]
+    fn every_engines_company_is_one_agreed_to() {
+        for platform in platform_objects::ADDRESS_LOOKUP_PLATFORMS {
+            let offers = Platform {
+                maps: Some(Arc::new(Far::default())),
+            };
+            if let Some(engine) = engine_for(platform, offers).map(|source| source.engine()) {
+                assert!(
+                    AGREED.contains(&(platform, engine.company)),
+                    "{platform}: {}",
+                    engine.company
+                );
+            }
+        }
+    }
+
     /// The settings page offers every platform with an engine, and names it
     /// and its company, from a table of its own, since an administrator may
-    /// be on another device. The table holds nothing else.
+    /// be on another device. The table holds nothing else. A second one says
+    /// which countries can go with what is typed, or that none does.
     #[test]
     fn settings_offer_every_platform_with_an_engine() {
         let source = include_str!("../../../web/src/workspace/addressLookup.ts");
@@ -554,6 +585,13 @@ mod contract {
                         engine.name, engine.company
                     );
                     assert!(table.contains(&entry), "{entry}");
+                    let countries = match engine.hint {
+                        // Which ones: see `country_region`.
+                        Hint::Region => format!("{platform}: ['"),
+                        Hint::Country => format!("{platform}: 'any'"),
+                        Hint::Nothing => format!("{platform}: 'none'"),
+                    };
+                    assert!(source.contains(&countries), "{countries}");
                 }
                 None => assert!(!table.contains(&format!("{platform}: {{")), "{platform}"),
             }
