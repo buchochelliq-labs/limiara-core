@@ -10,8 +10,8 @@ A workspace on your phone stays on your phone, except when:
 
 | When you | What goes | To |
 | --- | --- | --- |
-| Type in **Find the address** or **House number or name**, or tap a suggestion | What you typed, with a country, or the suggestion you tapped. With a house number, the street and town you picked too, and sometimes the first part of the postcode | Apple |
-| Type a town the app's own list has, or pick a town, area or street from it | Nothing. If you tap **Search the maps**, what you typed and the town you picked | Apple, only after that tap |
+| Type in **Find the address** or **House number or name**, or tap a suggestion | What you typed, with a country, or the suggestion you tapped. With a house number, the street and town you picked too, and sometimes where the town is and the first part of the postcode | Apple |
+| Type a town the app's own list has, or pick a town, area or street from it | Nothing. If you tap **Search the maps**, what you typed and the town you picked, sometimes with where it is | Apple, only after that tap |
 | Tap **Navigate** or **Directions** | The address or its map position | The maps app you chose |
 | Tap **Open in Maps** | The address or its map position | Apple Maps |
 | Ask for the route after **On my way** | Where your phone is, and the visit's address or its map position | Apple |

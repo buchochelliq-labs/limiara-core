@@ -24,8 +24,9 @@ first:
 
 In Great Britain the iPhone app can have a list of towns, areas and streets inside it.
 What is typed is looked up there first. Only what the list has no town for goes to Apple,
-and what a member taps **Search the maps** for. With a house number also goes the first
-part of the postcode, where the town has two streets of that name. The list works with
+and what a member taps **Search the maps** for. With a house number also goes
+where the town is, when the list has another of its name, and the first part of the
+postcode, when the town has another street of that name. The list works with
 address lookup off too.
 
 It never comes from the phone's position, its time zone, its network or its SIM.
