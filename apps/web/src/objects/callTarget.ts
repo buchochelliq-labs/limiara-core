@@ -81,8 +81,9 @@ function useDeclaredCall(client: ObjectsClient, object: ObjectDescription | unde
       setAnswer({key, target: call && href ? {href, name: call.name ?? call.number, own: false} : null});
     }, (error: unknown) => {
       if (controller.signal.aborted) return;
-      // A server from before the route has nobody to say; any other failure is not an answer.
-      if (error instanceof ObjectsApiError && error.reason === 'missing') none();
+      // A server from before the route has nobody to say, and its 404 has no code. One
+      // with a code is about this record, or the workspace, and no other failure is an answer.
+      if (error instanceof ObjectsApiError && error.reason === 'missing' && error.code === '') none();
       else setAnswer({key, target: null});
     });
     return () => controller.abort();

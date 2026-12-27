@@ -150,6 +150,18 @@ describe('the page call target', () => {
       expect(seen).toEqual(own);
     });
 
+    it('does not take a record that is gone or no longer shared for a server without the route', async () => {
+      const api = asking(async (_, id) => {
+        if (id === 'j1') throw new ObjectsApiError('missing', 'resource.unavailable');
+        return {declared: true, call: {number: '+351914222333', name: 'João Pereira'}};
+      });
+      await render(api, declared, typed('j1'));
+      expect(seen).toBeNull();
+      // The next record is still asked about, and its own number is not called.
+      await render(api, declared, typed('j2'));
+      expect(seen).toEqual({href: 'tel:+351914222333', name: 'João Pereira', own: false});
+    });
+
     it('does not ask about an object the workspace made', async () => {
       const api = asking(async () => ({declared: false, call: null}));
       await render(api, person, record('p1', 'Ana Costa', {'custom:mobile': '+351 912 000 000'}));
