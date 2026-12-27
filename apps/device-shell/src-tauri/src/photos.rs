@@ -41,8 +41,7 @@ use platform_objects::PhotoSource;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use uuid::Uuid;
 
 /// The shell route for taking and choosing photos.
@@ -78,17 +77,58 @@ pub trait Camera: Send + Sync {
 /// and whether one is open.
 pub struct Photos {
     camera: Option<Arc<dyn Camera>>,
-    open: Arc<AtomicBool>,
+    picks: Arc<Picks>,
+}
+
+/// Whether the camera or the picker is open, and where the picker's copies
+/// are: they are deleted only while neither is.
+#[derive(Default)]
+struct Picks {
+    open: Mutex<bool>,
     temporary: Option<PathBuf>,
 }
 
+impl Picks {
+    /// A panic elsewhere leaves nothing half done in a yes or no.
+    fn state(&self) -> MutexGuard<'_, bool> {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Deletes the copies of chosen photos that were left. They are the
+    /// originals, with their places, and one stays when the app ends between
+    /// the picker's writing it and the plugin's reading it. Nothing else in
+    /// the temporary directory is touched.
+    fn clear(&self) {
+        let Some(temporary) = &self.temporary else {
+            return;
+        };
+        remove_scratch(&temporary.join(OWN_COPIES));
+        for folder in [temporary.clone(), temporary.join(TEMPORARY_ITEMS)] {
+            let Ok(entries) = std::fs::read_dir(folder) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(PICKER_COPIES)
+                {
+                    remove_scratch(&entry.path());
+                }
+            }
+        }
+    }
+}
+
 /// Lets the next request open something once this one is over, however it
-/// ends.
-struct Open(Arc<AtomicBool>);
+/// ends, and deletes what it left first.
+struct Open(Arc<Picks>);
 
 impl Drop for Open {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
+        let mut open = self.0.state();
+        self.0.clear();
+        *open = false;
     }
 }
 
@@ -132,41 +172,27 @@ impl Photos {
     pub fn new(camera: Option<Arc<dyn Camera>>) -> Self {
         Self {
             camera,
-            open: Arc::new(AtomicBool::new(false)),
-            temporary: None,
+            picks: Arc::default(),
         }
     }
 
     /// Where the phone puts the picker's copies: what an earlier run left
     /// there is deleted now, and whenever [`Self::clear_copies`] is called.
     pub fn clearing(mut self, temporary: PathBuf) -> Self {
-        self.temporary = Some(temporary);
+        self.picks = Arc::new(Picks {
+            temporary: Some(temporary),
+            ..Picks::default()
+        });
         self.clear_copies();
         self
     }
 
-    /// Deletes the copies of chosen photos that were left. They are the
-    /// originals, with their places, and one stays when the app ends between
-    /// the picker's writing it and the plugin's reading it. Nothing else in
-    /// the temporary directory is touched.
+    /// Deletes what the picker left. While it is open that waits: its end
+    /// does the same, so that no photo goes that is being read.
     pub fn clear_copies(&self) {
-        let Some(temporary) = &self.temporary else {
-            return;
-        };
-        remove_scratch(&temporary.join(OWN_COPIES));
-        for folder in [temporary.clone(), temporary.join(TEMPORARY_ITEMS)] {
-            let Ok(entries) = std::fs::read_dir(folder) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                if entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(PICKER_COPIES)
-                {
-                    remove_scratch(&entry.path());
-                }
-            }
+        let open = self.picks.state();
+        if !*open {
+            self.picks.clear();
         }
     }
 
@@ -251,14 +277,14 @@ impl Photos {
         let Some(camera) = self.camera.clone() else {
             return unavailable();
         };
-        if self.open.swap(true, Ordering::SeqCst) {
+        if std::mem::replace(&mut *self.picks.state(), true) {
             return crate::problem(
                 StatusCode::CONFLICT,
                 "photos.busy",
                 "the camera or the photo library is already open; finish there first",
             );
         }
-        let open = Open(self.open.clone());
+        let open = Open(self.picks.clone());
         let place = controller
             .photo_place(&asked.object, &asked.record, &asked.field)
             .await;

@@ -904,6 +904,47 @@ async fn a_photo_left_by_the_picker_is_gone_after_a_launch_and_a_deleted_workspa
     assert_eq!(left(), kept);
 }
 
+/// Deleting a workspace while the picker is open leaves what the picker is
+/// writing or the plugin reading; it goes when the pick ends.
+#[tokio::test]
+async fn copies_are_not_cleared_under_an_open_picker_but_once_it_ends() {
+    let mut phone = Phone::new().await;
+    let temporary = tempfile::tempdir().expect("dir");
+    phone.shell.controller().shut_down().await;
+    phone.shell = Phone::start(
+        phone.directory.path(),
+        &phone.kept,
+        &phone.camera,
+        &phone.protection,
+    )
+    .with_photos(Photos::new(Some(phone.camera.clone())).clearing(temporary.path().to_owned()))
+    .with_owner_check(Arc::new(Owner));
+    let open = format!("/api/device/local/{}", phone.workspace);
+    phone.ok("POST", &open, None).await;
+    let phone = Arc::new(phone);
+    let release = phone.add_and_leave("camera").await;
+    let copies = [
+        temporary.path().join("device-photos"),
+        temporary
+            .path()
+            .join("TemporaryItems/.com.apple.Foundation.NSItemProvider.MsamKX"),
+    ];
+    for copy in &copies {
+        std::fs::create_dir_all(copy).expect("folder");
+        std::fs::write(copy.join("IMG_0001.HEIC"), "a photo").expect("photo");
+    }
+    phone.ok("DELETE", &open, None).await;
+    assert!(copies.iter().all(|copy| copy.exists()), "still in use");
+    release.send(()).expect("the camera is open");
+    for _ in 0..500 {
+        if !copies.iter().any(|copy| copy.exists()) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(!copies.iter().any(|copy| copy.exists()), "the pick ended");
+}
+
 #[tokio::test]
 async fn a_signature_is_drawn_again_by_the_app() {
     let phone = Phone::new().await;

@@ -796,7 +796,8 @@ Where capture differs from the text above, or settles what it left open:
   each under `TemporaryItems`. The plugin moves it to a folder of its own under
   complete protection, reads it and deletes it. If iOS ends the app before that,
   the file stays, and iOS does not clear it. So each launch deletes what is left
-  in both places, and so does deleting a workspace. Nothing else in the
+  in both places, and so do the end of each pick and deleting a workspace, which
+  leaves an open picker alone until it ends. Nothing else in the
   temporary directory is touched. The `ios` workflow leaves such files before a
   launch, and checks where the picker's copy was.
 - **The shell checks the copy again, in Rust,** segment by segment: baseline
@@ -857,8 +858,9 @@ Where capture differs from the text above, or settles what it left open:
   signed counts as one after it.
 - **When the app refuses a signature** because it holds another record or
   signature than the page showed, the page reads the record again and the strokes
-  stay. If a signature came meanwhile, the page asks whether to replace it, and
-  nobody signs again. If the version that was shown is not one of the record's,
+  stay. If a signature came meanwhile, the page asks whether to replace it and,
+  on yes, saves over that one alone; if yet another came, it asks again. Nobody
+  signs again. If the version that was shown is not one of the record's,
   the person looks at the record and signs again, since what they saw is not what
   is there.
 - **The screens sit on the ordinary record page,** after Details, one section
