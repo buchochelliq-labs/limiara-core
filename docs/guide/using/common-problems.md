@@ -43,8 +43,13 @@ sure you are in **Jobs**.
 
 **There is no Navigate button**
 
-The visit has no address. The job's address is not used. Open the visit, tap
-**Edit** and add it.
+Neither the visit nor its job has an address. Open the job, tap **Edit** and add it.
+If only this visit is somewhere else, add it on the visit.
+
+**Call shows a different name**
+
+The customer has no phone number, so the button uses the contact typed on the job.
+Add the customer's number on their page.
 
 **Nothing opens when I tap Navigate or Directions**
 
@@ -53,7 +58,7 @@ Open your maps app and type the address there. Then
 
 **"No message could be prepared: there is no phone number"**
 
-The job has no **Client phone**. See
+The customer has no phone number, and the job has no **Client phone**. See
 [Tell the customer you are on your way](calls-messages-directions.md#tell-the-customer-you-are-on-your-way).
 
 **"Tick every required checklist item before marking the visit done"**
@@ -75,7 +80,7 @@ See [See the day on a map](your-day.md#see-the-day-on-a-map).
 
 **The phone did not ask when I arrived**
 
-The visit needs a map position, today's date, and a start not long from now.
+The address on Today needs a map position. The visit needs today's date, and a start not long from now.
 Location must be set to **Always** to be asked with the app closed. Open the app
 in the morning.
 

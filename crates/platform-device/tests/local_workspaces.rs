@@ -3010,7 +3010,8 @@ async fn on_my_way_prepares_a_message_in_a_standalone_workspace() {
         }
     };
 
-    // The card says On my way prepares a message; it carries none itself.
+    // The card says On my way prepares a message; it carries none itself,
+    // only the number its Call dials.
     let visit = visit_for(json!({
         "name": "Leak under the sink",
         "platform.fieldservice:client_name": "Maria Silva",
@@ -3028,10 +3029,9 @@ async fn on_my_way_prepares_a_message_in_a_standalone_workspace() {
     assert_eq!(card["actions"][0]["name"], "on_my_way", "{card}");
     assert_eq!(card["actions"][0]["message"], true, "{card}");
     assert!(card["actions"][1].get("message").is_none(), "{card}");
-    // Not three digits alone: a time or an id can hold those by chance.
-    for part in ["+351", "912 345", "912345"] {
-        assert!(!card.to_string().contains(part), "{card}");
-    }
+    let maria = json!({"number": "+351912345678", "name": "Maria Silva"});
+    assert_eq!(card["record"]["call"], maria, "{card}");
+    assert_eq!(card.to_string().matches("912345678").count(), 1, "{card}");
 
     // The status is set, then the message is written: the number as a
     // leading + and digits, and the text in the member's language.
@@ -3044,13 +3044,13 @@ async fn on_my_way_prepares_a_message_in_a_standalone_workspace() {
         json!({
             "status": "ready",
             "to": "+351912345678",
-            "body": "Olá Maria, daqui fala Ada, da Tuga. Estou a caminho.",
+            "body": "Olá Maria Silva, daqui fala Ada, da Tuga. Estou a caminho.",
         })
     );
     let (_, english) = call(&controller, "GET", &format!("{message}?locale=en"), None).await;
     assert_eq!(
         english["body"],
-        "Hi Maria, this is Ada from Tuga. I am on my way."
+        "Hi Maria Silva, this is Ada from Tuga. I am on my way."
     );
     // A language that is no language tag chooses nothing.
     let (status, odd) = call(
@@ -3070,6 +3070,90 @@ async fn on_my_way_prepares_a_message_in_a_standalone_workspace() {
     let (status, none) = call(&controller, "GET", &message, None).await;
     assert_eq!(status, 200, "{none}");
     assert_eq!(none, json!({"status": "no_number"}));
+
+    // A customer picked from Contacts, and nothing typed on the job: their
+    // number and name, and the job's address for a visit made without one.
+    let (status, person) = call(
+        &controller,
+        "POST",
+        &format!("{base}/objects/platform.contacts:person/records"),
+        Some(json!({
+            "platform.contacts:first_name": "João",
+            "platform.contacts:last_name": "Pereira",
+            "platform.contacts:telephone": "+351 914 222 333",
+        })),
+    )
+    .await;
+    assert_eq!(status, 201, "{person}");
+    let picked = visit_for(json!({
+        "name": "For João",
+        "platform.fieldservice:customer": person["id"],
+        "platform.fieldservice:site_address":
+            {"line1": "Rua Garrett 45", "locality": "Lisboa", "country": "PT"},
+    }))
+    .await;
+    let (status, day) = call(
+        &controller,
+        "GET",
+        &format!("{base}/dashboard-cards/platform.fieldservice:todays_visits"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{day}");
+    let shown = day["records"]
+        .as_array()
+        .expect("records")
+        .iter()
+        .find(|record| record["id"] == picked["id"])
+        .expect("the visit");
+    assert_eq!(shown["address"]["line1"], "Rua Garrett 45", "{shown}");
+    assert_eq!(shown["through"][0]["value"], "João Pereira", "{shown}");
+    // The visit's page and its job's call the same person as the card.
+    for record in [
+        format!("{visits}/{}", picked["id"].as_str().expect("id")),
+        format!(
+            "{base}/objects/platform.fieldservice:job/records/{}",
+            picked["platform.fieldservice:job"].as_str().expect("job")
+        ),
+    ] {
+        let (status, answer) = call(&controller, "GET", &format!("{record}/call"), None).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(
+            answer,
+            json!({
+                "declared": true,
+                "call": {"number": "+351914222333", "name": "João Pereira"},
+            })
+        );
+    }
+    // Contacts declares nobody: the page finds the person's own number.
+    let person_page = format!(
+        "{base}/objects/platform.contacts:person/records/{}/call",
+        person["id"].as_str().expect("id")
+    );
+    let (status, answer) = call(&controller, "GET", &person_page, None).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer, json!({"declared": false, "call": null}));
+    let (status, _) = call(
+        &controller,
+        "GET",
+        &format!("{visits}/vis_nothing/call"),
+        None,
+    )
+    .await;
+    assert!(status == 404 || status == 400, "{status}");
+    let message = on_my_way(picked).await;
+    let (status, prepared) =
+        call(&controller, "GET", &format!("{message}?locale=pt-PT"), None).await;
+    assert_eq!(status, 200, "{prepared}");
+    assert_eq!(
+        prepared,
+        json!({
+            "status": "ready",
+            "to": "+351914222333",
+            "body": "Olá João, daqui fala Ada, da Tuga. Estou a caminho.",
+        })
+    );
 
     // The owner's own template: listed with its merge fields, checked when
     // saved, used from then on, and reset to the plugin's.
@@ -3160,7 +3244,7 @@ async fn on_my_way_prepares_a_message_in_a_standalone_workspace() {
     .await;
     let message = on_my_way(visit).await;
     let (_, ours) = call(&controller, "GET", &format!("{message}?locale=en"), None).await;
-    assert_eq!(ours["body"], "Ada da Tuga está a chegar, Maria.");
+    assert_eq!(ours["body"], "Ada da Tuga está a chegar, Maria Silva.");
     let (status, reset) = call(
         &controller,
         "PUT",
@@ -3173,7 +3257,7 @@ async fn on_my_way_prepares_a_message_in_a_standalone_workspace() {
     let (_, again) = call(&controller, "GET", &format!("{message}?locale=en"), None).await;
     assert_eq!(
         again["body"],
-        "Hi Maria, this is Ada from Tuga. I am on my way."
+        "Hi Maria Silva, this is Ada from Tuga. I am on my way."
     );
     phone.shut_down().await;
 }
