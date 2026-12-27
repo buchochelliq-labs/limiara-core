@@ -5,6 +5,7 @@ Attio
 Axum
 behavior
 BYOK
+Calheta
 CAOP
 Cascais
 clippy
@@ -34,6 +35,7 @@ HKDF
 Instituto
 JetStream
 Keycloak
+Lagoa
 Limiara
 Limites
 Lote
