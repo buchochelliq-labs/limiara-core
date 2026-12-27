@@ -12,8 +12,10 @@ export type AddressLookupState = {
   available: boolean;
   /** Lookup is on for this platform: the default, unless the workspace turned it off. */
   on: boolean;
-  /** Who suggests addresses ("Apple Maps"), as the shell names it. */
+  /** Who suggests addresses ("Apple Maps"), as the shell names it: `null` only where lookup is not available. */
   provider: string | null;
+  /** The provider knows a street's house numbers, so they are asked for before one is typed. */
+  listsNumbers: boolean;
   /** How long to wait after the last key before asking, as the shell's configuration says. */
   pauseMs: number;
   /** The fewest characters the shell sends. */
@@ -24,7 +26,7 @@ export type AddressLookupState = {
 export const defaultPauseMs = 300;
 export const defaultMinChars = 3;
 
-export const notAvailable: AddressLookupState = {available: false, on: false, provider: null, pauseMs: defaultPauseMs, minChars: defaultMinChars};
+export const notAvailable: AddressLookupState = {available: false, on: false, provider: null, listsNumbers: false, pauseMs: defaultPauseMs, minChars: defaultMinChars};
 
 export const addressLookupStatePath = '/api/device/address-lookup';
 export const addressSuggestionsPath = '/api/device/address-lookup/suggestions';
@@ -35,12 +37,14 @@ export async function readAddressLookupState(fetcher: typeof fetch = (...args) =
   try {
     const response = await fetcher(addressLookupStatePath, {signal, headers: {accept: 'application/json'}});
     if (!response.ok) return notAvailable;
-    const body = await response.json() as {available?: unknown; on?: unknown; provider?: unknown; pauseMs?: unknown; minChars?: unknown};
-    if (body.available !== true) return notAvailable;
+    const body = await response.json() as {available?: unknown; on?: unknown; provider?: unknown; listsNumbers?: unknown; pauseMs?: unknown; minChars?: unknown};
+    // What is typed goes to whoever the shell names, so one it does not name is not used.
+    if (body.available !== true || typeof body.provider !== 'string' || body.provider === '') return notAvailable;
     return {
       available: true,
       on: body.on === true,
-      provider: typeof body.provider === 'string' && body.provider !== '' ? body.provider.slice(0, 100) : null,
+      provider: body.provider.slice(0, 100),
+      listsNumbers: body.listsNumbers === true,
       pauseMs: whole(body.pauseMs, 200, 2_000) ?? defaultPauseMs,
       minChars: whole(body.minChars, 1, 20) ?? defaultMinChars,
     };
@@ -59,7 +63,7 @@ export type AddressSuggestion = {title: string; subtitle: string};
 
 /**
  * The address a suggestion names, part by part, for the address box. The
- * coordinates are left out: the provider's terms do not let them be
+ * coordinates are left out: a provider's terms may not let them be
  * stored (ADR 0046 §4.4), and the step stores what it fills in.
  */
 export type FoundAddress = {line1: string; postcode: string; locality: string; region: string; country: string} & SavedDoor;
@@ -92,8 +96,8 @@ export type AddressLookupClient = {
 
 const problems: readonly AddressLookupProblem[] = ['off', 'text_invalid', 'too_fast', 'daily_limit', 'failed', 'unavailable'];
 
-/** The most suggestions shown, and each part's longest, as the address field allows. */
-const MOST_SUGGESTIONS = 15;
+/** The most suggestions shown, as the shell's own, and each part's longest, as the address field allows. */
+const MOST_SUGGESTIONS = 100;
 const LIMITS = {line1: 200, street: 200, number: 200, postcode: 20, locality: 100, region: 100, title: 200, subtitle: 200} as const;
 
 /** A part of an answer as text: a string, without control characters, trimmed and cut to `most`. */
@@ -157,8 +161,10 @@ export function createAddressLookupClient(fetcher: typeof fetch = (...args) => f
 
 /**
  * Each platform's maps provider, and who what is typed is sent to (ADR
- * 0046 §4, §4.3). Only the iPhone has one yet; the others come with their
- * platforms.
+ * 0046 §4, §4.3), for the settings only: an administrator may set the
+ * iPhone's lookup from another device, which has no shell to ask. The
+ * address box goes by what its own shell answers. A test of the shell
+ * holds the two to the same names. Only the iPhone has one yet.
  */
 export const addressLookupProviders: Partial<Record<AddressLookupPlatform, {provider: string; company: string}>> = {
   ios: {provider: 'Apple Maps', company: 'Apple'},

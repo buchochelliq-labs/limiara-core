@@ -39,7 +39,7 @@ const guided = guidedCreatesFromApi([{
   ],
 }])[0] as GuidedCreate;
 
-const on: AddressLookupState = {available: true, on: true, provider: 'Apple Maps', pauseMs: 300, minChars: 3};
+const on: AddressLookupState = {available: true, on: true, provider: 'Apple Maps', listsNumbers: false, pauseMs: 300, minChars: 3};
 const flores: FoundPlace = {line1: 'Rua das Flores 12', street: 'Rua das Flores', number: '12', postcode: '1200-195', locality: 'Lisboa', region: 'Lisboa', country: 'PT'};
 
 let container: HTMLDivElement;
@@ -142,7 +142,7 @@ describe('the address lookup client', () => {
       {title: 'Rua das Flores', subtitle: ''},
       {title: 'a'.repeat(200), subtitle: 'Lisboa'},
     ]);
-    expect(suggestionsFrom({suggestions: Array.from({length: 20}, (_, n) => ({title: `R ${n}`}))})).toHaveLength(15);
+    expect(suggestionsFrom({suggestions: Array.from({length: 120}, (_, n) => ({title: `R ${n}`}))})).toHaveLength(100);
     expect(suggestionsFrom(null)).toEqual([]);
     expect(placeFrom({place: {line1: 'Rua das Flores 12', street: 'Rua das\u0000 Flores', number: '12', postcode: '1200-195', locality: 'Lisboa', country: 'pt', latitude: 38.7, longitude: -9.1}})).toEqual({line1: 'Rua das Flores 12', street: 'Rua das Flores', number: '12', postcode: '1200-195', locality: 'Lisboa', region: '', country: 'PT'});
     // A country that is not two letters is left for the member to choose; nothing usable is no place.

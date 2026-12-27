@@ -3,8 +3,9 @@ import type {AddressSuggestion, FoundAddress, FoundPlace} from './addressLookup'
 
 /**
  * The second step of finding an address (ADR 0046 §4.3): the street is
- * picked and its house number is typed. The maps cannot list a street's
- * numbers; they only say back the one that is typed.
+ * picked and its house number is typed. Some providers only say back the
+ * number they are given; others know which numbers the street has, and
+ * answer those that begin with what is typed. Both are read the same way.
  */
 
 /** The most characters of a house number, and of the text one lookup sends. */
@@ -38,6 +39,11 @@ export function numberQuery({street, locality, country}: FoundPlace, number: str
   return whole.length <= MOST_LOOKUP_CHARS ? whole : line;
 }
 
+/** What is asked for the addresses of the picked street before a number is typed. */
+export function streetQuery({street, locality}: FoundPlace): string {
+  return [street, locality].filter(Boolean).join(', ').slice(0, MOST_LOOKUP_CHARS).trim();
+}
+
 /**
  * The address with the number as the member typed it. The postcode is left
  * for them: a street often has several, and the street's own is that of one
@@ -63,17 +69,27 @@ function indexOfWords(whole: readonly string[], part: readonly string[]): number
   return whole.findIndex((_, start) => part.every((word, offset) => whole[start + offset] === word));
 }
 
+/** The suggestions for a house number, in the order they are shown. */
+export type NumberSuggestions = {
+  shown: AddressSuggestion[];
+  /** Those of that very number, on the picked street in the picked town. */
+  exact: AddressSuggestion[];
+  /** How many shown are on the picked street in the picked town: that number, one that begins with it, or a flat there. */
+  here: number;
+};
+
 /**
- * The suggestions for `number`, the picked street in the picked town first.
- * Those that do not say the number back are left out: they are streets the
- * member did not pick. `exact` is how many are of the picked street and
- * town; with none, the maps do not know that number there.
+ * The suggestions for `number`, the picked street in the picked town
+ * first. Before a number is typed, every numbered address there is one.
+ * What does not hold the number is left out: a street the member did not
+ * pick.
  */
-export function numberSuggestions(suggestions: readonly AddressSuggestion[], {place, title}: PickedStreet, number: string): {shown: AddressSuggestion[]; exact: number} {
+export function numberSuggestions(suggestions: readonly AddressSuggestion[], {place, title}: PickedStreet, number: string): NumberSuggestions {
   const wanted = words(number);
   const streets = [words(place.street), words(title)].filter(street => street.length > 0);
   const town = words(place.locality);
   const exact: AddressSuggestion[] = [];
+  const here: AddressSuggestion[] = [];
   const others: AddressSuggestion[] = [];
   for (const suggestion of suggestions) {
     const said = words(suggestion.title);
@@ -82,9 +98,13 @@ export function numberSuggestions(suggestions: readonly AddressSuggestion[], {pl
       const at = indexOfWords(said, street);
       return at < 0 ? [] : [[...said.slice(0, at), ...said.slice(at + street.length)]];
     });
-    const inTown = town.length === 0 || indexOfWords(words(suggestion.subtitle), town) >= 0;
-    if (inTown && rests.some(rest => rest.length === wanted.length && indexOfWords(rest, wanted) === 0)) exact.push(suggestion);
-    else if ((rests.length > 0 ? rests : [said]).some(rest => indexOfWords(rest, wanted) >= 0)) others.push(suggestion);
+    const holds = (rest: string[]) => wanted.length === 0 ? /\p{Nd}/u.test(rest.join('')) : indexOfWords(rest, wanted) >= 0;
+    const begins = (rest: string[]) => wanted.length > 0 && rest.join('').startsWith(wanted.join(''));
+    // A provider may write the town in either line.
+    const inTown = town.length === 0 || indexOfWords(words(suggestion.subtitle), town) >= 0 || rests.some(rest => indexOfWords(rest, town) >= 0);
+    if (inTown && wanted.length > 0 && rests.some(rest => rest.length === wanted.length && holds(rest))) exact.push(suggestion);
+    else if (inTown && rests.some(rest => holds(rest) || begins(rest))) here.push(suggestion);
+    else if (wanted.length > 0 && (rests.length > 0 ? rests : [said]).some(holds)) others.push(suggestion);
   }
-  return {shown: [...exact, ...others], exact: exact.length};
+  return {shown: [...exact, ...here, ...others], exact, here: exact.length + here.length};
 }

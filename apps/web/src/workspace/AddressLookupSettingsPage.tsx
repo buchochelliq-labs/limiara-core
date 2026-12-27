@@ -76,7 +76,7 @@ export function AddressLookupSettingsPage({workspaceId, canManage, client: given
   const savedOn = settings.addressLookup.saved_ios === true && settings.addressLookup.ios !== false;
 
   // Without a chosen time zone there is no country to look in first (ADR 0046 §4.3).
-  const noCountry = settings.timeZone === null && settings.addressLookup.ios !== false && <p className="appearance__note-line">{t('address_lookup.settings.no_country')}</p>;
+  const noCountry = settings.timeZone === null && offeredAddressLookupPlatforms.some(platform => settings.addressLookup[platform] !== false) && <p className="appearance__note-line">{t('address_lookup.settings.no_country')}</p>;
 
   if (!canManage) {
     return <div className="content-canvas">

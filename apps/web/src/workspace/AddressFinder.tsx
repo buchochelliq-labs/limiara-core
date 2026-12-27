@@ -1,8 +1,8 @@
 import {createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode} from 'react';
 import {Button, TextField} from '../components/ui';
 import {useT, type MessageId} from '../i18n';
-import {AddressLookupError, addressLookupProviders, notAvailable, type AddressLookupClient, type AddressLookupProblem, type AddressLookupState, type AddressSuggestion, type FoundAddress} from './addressLookup';
-import {addressOf, houseNumber, lacksNumber, MOST_NUMBER_CHARS, numberQuery, numberSuggestions, withNumber, type PickedStreet} from './houseNumber';
+import {AddressLookupError, notAvailable, type AddressLookupClient, type AddressLookupProblem, type AddressLookupState, type AddressSuggestion, type FoundAddress} from './addressLookup';
+import {addressOf, houseNumber, lacksNumber, MOST_NUMBER_CHARS, numberQuery, numberSuggestions, streetQuery, withNumber, type PickedStreet} from './houseNumber';
 import {SavedAddressesContext, type SavedAddress} from './savedAddresses';
 import type {AddressLookupPlatform} from './settings';
 import {useSuggestions} from './useSuggestions';
@@ -52,7 +52,7 @@ const filledMessage: Record<Filled, MessageId> = {
 type Filling = {step: 'street' | 'number'; position: number};
 
 /**
- * Finds an address from the phone's maps, beside the fields the member can
+ * Finds an address with the provider the shell names, beside the fields the member can
  * always type in themselves: on a place step, and in every address input. No
  * question is asked, since lookup is on by default and the workspace's
  * setting turns it off (Settings → Address lookup).
@@ -60,13 +60,14 @@ type Filling = {step: 'street' | 'number'; position: number};
  * - What the member types in the box, and only that, is sent, after the
  *   shell's pause and at least its fewest characters. The list of
  *   suggestions says where they come from. (The shell adds the workspace's
- *   country as a region; the page neither sends nor knows it.)
+ *   country; the page neither sends nor knows it.)
  * - Picking a suggestion asks for its parts. One with a house number is
  *   handed to `onFound`, which fills the address in for the member to check
  *   and edit.
  * - One that is a street without a number keeps the finder open: the street
  *   stays, and the member types the number. Each number is suggested on
- *   that street as it is typed, one lookup for each pause. The street's
+ *   that street as it is typed, one lookup for each pause. A provider that
+ *   knows the street's numbers is asked for them first. The street's
  *   addresses saved in the workspace are offered below. The number can be
  *   used as typed, or left out, without asking the maps.
  * - Offline, no search is offered and nothing is queued. A street picked
@@ -123,7 +124,10 @@ export function AddressFinder({onFound}: {onFound: (address: FoundAddress) => vo
   const text = typed.trim();
   const number = houseNumber(typedNumber);
   const streets = useSuggestions({client, query: mayAsk && !street && text.length >= minChars ? text : null, pauseMs, onProblem: setProblem});
-  const numbers = useSuggestions({client, query: mayAsk && street ? numberQuery(street.place, number) : null, pauseMs, onProblem: setProblem});
+  // A provider that knows the street's numbers is asked for them before one is typed.
+  const lists = lookup?.listsNumbers ?? false;
+  const numberText = street && (lists && number === '' ? streetQuery(street.place) : numberQuery(street.place, number));
+  const numbers = useSuggestions({client, query: mayAsk ? numberText : null, pauseMs, onProblem: setProblem});
 
   const [pickedStreet, pickedTown] = [street?.place.street ?? '', street?.place.locality ?? ''];
   useEffect(() => {
@@ -147,8 +151,7 @@ export function AddressFinder({onFound}: {onFound: (address: FoundAddress) => vo
 
   if (!context || !client || !lookup || !lookup.available || !lookup.on) return null;
   if (!isOnline && !street) return null;
-  const platform = context.platform ?? 'ios';
-  const provider = lookup.provider ?? addressLookupProviders[platform]?.provider ?? '';
+  const provider = lookup.provider ?? '';
 
   /** Fills an address in and goes back to an empty search box. */
   const fill = (address: FoundAddress, from: Filled) => {
@@ -174,8 +177,12 @@ export function AddressFinder({onFound}: {onFound: (address: FoundAddress) => vo
       if (controller.signal.aborted) return;
       if (!place) { setProblem('failed'); return; }
       if (!lacksNumber(place)) { fill(addressOf(place), 'maps'); return; }
-      // The maps suggested this very number, but their address leaves it out.
-      if (at.step === 'number') { fill(withNumber(place, number), 'typed'); return; }
+      if (at.step === 'number') {
+        // The very number typed was suggested, but the address leaves it out; or another was, and only its line says which.
+        if (street && numberSuggestions([suggestion], street, number).exact.length > 0) fill(withNumber(place, number), 'typed');
+        else fill({...addressOf(place), line1: suggestion.title, postcode: ''}, 'maps');
+        return;
+      }
       focusNext.current = numberId;
       setTypedNumber('');
       setStreet({place, title: suggestion.title});
@@ -210,15 +217,15 @@ export function AddressFinder({onFound}: {onFound: (address: FoundAddress) => vo
   </div>;
 
   if (street) {
-    const {shown, exact} = numberSuggestions(numbers.found, street, number);
-    const offered = number === '' ? [] : shown;
+    const {shown, exact, here} = numberSuggestions(numbers.found, street, number);
+    const offered = number === '' && !lists ? [] : shown;
     // The number as typed is offered once the maps have no better answer: not known there, or not to be asked.
     const unasked = !mayAsk || failed || numberQuery(street.place, number) === null;
-    const asTyped = number !== '' && (unasked || (numbers.answered && exact === 0));
+    const asTyped = number !== '' && (unasked || (numbers.answered && exact.length === 0));
     const status = shownProblem ? t(shownProblem, {provider})
       : !isOnline ? t('address_lookup.number.offline')
         : numbers.searching && offered.length === 0 ? t('address_lookup.find.searching')
-          : numbers.answered && exact === 0 ? t('address_lookup.number.none', {provider, number}) : '';
+          : number !== '' && numbers.answered && here === 0 ? t('address_lookup.number.none', {provider, number}) : '';
     return <section ref={section} className="address-finder" aria-label={t('address_lookup.find.label')}>
       <div className="address-finder__street">
         <p id={streetId}>

@@ -3,7 +3,7 @@ import {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {AddressFinder, AddressLookupContext} from '../workspace/AddressFinder';
-import {AddressLookupError, type AddressLookupState, type AddressSuggestion, type FoundAddress, type FoundPlace} from '../workspace/addressLookup';
+import {AddressLookupError, notAvailable, readAddressLookupState, type AddressLookupState, type AddressSuggestion, type FoundAddress, type FoundPlace} from '../workspace/addressLookup';
 import {SavedAddressesContext, type FindSavedAddresses} from '../workspace/savedAddresses';
 import {AddressInput} from './AddressField';
 import {createFixtureObjectsClient, ObjectsApiError, type ObjectDescription, type ObjectsClient} from './api';
@@ -11,7 +11,8 @@ import {savedAddressesFrom} from './savedAddresses';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 
-const state: AddressLookupState = {available: true, on: true, provider: 'Apple Maps', pauseMs: 200, minChars: 3};
+const appleMaps: AddressLookupState = {available: true, on: true, provider: 'Apple Maps', listsNumbers: false, pauseMs: 200, minChars: 3};
+let state: AddressLookupState;
 const garrett: FoundPlace = {line1: 'Rua Garrett', street: 'Rua Garrett', number: '', postcode: '1200-203', locality: 'Lisboa', region: 'Lisboa', country: 'PT'};
 const streets: AddressSuggestion[] = [{title: 'Rua Garrett', subtitle: 'Lisboa, Portugal'}, {title: 'Rua Garrett', subtitle: 'Lagos, Portugal'}];
 
@@ -57,6 +58,7 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   [filled, suggested, placed] = [[], [], []];
+  state = appleMaps;
   suggest = asked => /\d/.test(asked) ? [{title: 'Rua Garrett 73', subtitle: 'Peniche, Portugal'}, {title: 'Rua Garrett 73', subtitle: 'Lisboa, Portugal'}] : streets;
   place = asked => asked.includes('73') ? {...garrett, line1: 'Rua Garrett 73', number: '73'} : garrett;
 });
@@ -231,6 +233,74 @@ describe('a street picked without a number', () => {
     await pickStreet();
     expect(container.querySelector('img')).toBeNull();
     expect(text()).toContain('<img src=x onerror=alert(1)>');
+  });
+});
+
+describe('another provider', () => {
+  const houses = ['12', '70', '73', '7'].map(number => ({title: `Rua Garrett ${number}`, subtitle: '1200-203 Lisboa'}));
+  beforeEach(() => {
+    state = {...appleMaps, provider: 'Town Register', listsNumbers: true};
+    // It answers what the street really has, whatever number is asked for, and more than Apple Maps ever does.
+    suggest = asked => asked === 'Rua Garrett' ? streets : houses;
+  });
+
+  it('is named as the shell names it, never as Apple', async () => {
+    await show();
+    await pickStreet();
+    await type('999');
+    await wait(250);
+    expect(text()).toContain('Town Register does not suggest number 999 on this street.');
+    await click('Change');
+    expect(container.querySelector('.address-finder__source')?.textContent).toContain('Town Register');
+    expect(container.innerHTML).not.toContain('Apple');
+  });
+
+  it('that knows the street’s numbers offers them before one is typed, then narrows', async () => {
+    await show();
+    await pickStreet();
+    await wait(250);
+    expect(suggested).toEqual(['Rua Garrett', 'Rua Garrett, Lisboa']);
+    expect(rows()).toEqual(houses.map(({title, subtitle}) => title + subtitle));
+    // Nothing is said to be wrong before a number is typed, and there is none to use as typed.
+    expect(text()).not.toContain('does not suggest');
+    expect(text()).not.toContain('as typed');
+    await type('7');
+    await wait(250);
+    expect(rows()).toEqual(['7', '70', '73'].map(number => `Rua Garrett ${number}1200-203 Lisboa`));
+    expect(button('Use 7 as typed')).toBeUndefined();
+    await click('Rua Garrett 731200-203 Lisboa');
+    await wait(0);
+    expect(filled).toEqual([{line1: 'Rua Garrett 73', postcode: '1200-203', locality: 'Lisboa', region: 'Lisboa', country: 'PT'}]);
+  });
+
+  it('keeps the number picked, not the one typed, when the address leaves it out', async () => {
+    place = () => garrett;
+    await show();
+    await pickStreet();
+    await type('7');
+    await wait(250);
+    await click('Rua Garrett 731200-203 Lisboa');
+    await wait(0);
+    expect(filled).toEqual([{line1: 'Rua Garrett 73', postcode: '', locality: 'Lisboa', region: 'Lisboa', country: 'PT'}]);
+  });
+
+  it('that answers whole addresses fills one in at once', async () => {
+    suggest = () => houses;
+    await show();
+    await type('Rua Garrett 73');
+    await wait(250);
+    await click('Rua Garrett 731200-203 Lisboa');
+    await wait(0);
+    expect(filled[0]?.line1).toBe('Rua Garrett 73');
+  });
+
+  it('offers no box where there is none, and none the shell does not name', async () => {
+    state = {...appleMaps, available: false, on: false, provider: null};
+    await show();
+    expect(container.querySelector('.address-finder')).toBeNull();
+    const body = {available: true, on: true, pauseMs: 300};
+    expect(await readAddressLookupState(async () => new Response(JSON.stringify(body)))).toEqual(notAvailable);
+    expect(await readAddressLookupState(async () => new Response(JSON.stringify({...body, provider: 'Town Register', listsNumbers: true, engine: 'town-register'})))).toMatchObject({available: true, provider: 'Town Register', listsNumbers: true});
   });
 });
 
