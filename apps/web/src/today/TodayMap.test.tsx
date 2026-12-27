@@ -824,7 +824,7 @@ describe('addresses without coordinates', () => {
     const said = plain(layer()?.querySelector('.today-map__lookup')?.textContent);
     expect(said).toContain('the phone sends the saved addresses on the schedule, today’s and later ones, to Apple');
     expect(said).toContain('even when this map is not opened, to ask when someone arrives');
-    expect(said).toContain('The address box sends what is typed in it');
+    expect(said).toContain('The address box sends what is typed and tapped in it, and may send a country');
     const turn = button('Turn on map positions', layer()!);
     turn?.focus();
     await press(turn);

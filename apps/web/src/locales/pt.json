@@ -1474,7 +1474,7 @@
   "today.map.approximate": "posição aproximada",
   "today.map.approximate_alone": "Posição aproximada",
   "today.map.lookup_waiting": "Não foi possível pesquisar algumas moradas. Será tentado de novo quando houver ligação.",
-  "today.map.lookup_off": "As posições no mapa não estão ativadas neste espaço de trabalho. Quando estiverem, o telemóvel envia à {company} as moradas guardadas da agenda, as de hoje e as seguintes: para as mostrar aqui e, mesmo sem abrir este mapa, para perguntar à chegada. Quando pedir o percurso para uma delas, envia também onde está o telemóvel. A caixa da morada envia o que nela é escrito. Nada mais é enviado.",
+  "today.map.lookup_off": "As posições no mapa não estão ativadas neste espaço de trabalho. Quando estiverem, o telemóvel envia à {company} as moradas guardadas da agenda, as de hoje e as seguintes: para as mostrar aqui e, mesmo sem abrir este mapa, para perguntar à chegada. Quando pedir o percurso para uma delas, envia também onde está o telemóvel. A caixa da morada envia o que nela é escrito e tocado, e pode enviar um país, como se explica em Definições → Pesquisa de moradas. Nada mais é enviado.",
   "today.map.lookup_off_ask": "As posições no mapa não estão ativadas neste espaço de trabalho. Quem gere as definições dos mapas pode ativá-las num navegador, em Definições → Pesquisa de moradas.",
   "today.map.lookup_turn_on": "Ativar as posições no mapa",
   "today.map.no_address": "Sem morada",

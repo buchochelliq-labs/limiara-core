@@ -1474,7 +1474,7 @@
   "today.map.approximate": "approximate position",
   "today.map.approximate_alone": "Approximate position",
   "today.map.lookup_waiting": "Some addresses could not be looked up. They are tried again when there is a connection.",
-  "today.map.lookup_off": "Map positions are not turned on for this workspace. Once they are, the phone sends the saved addresses on the schedule, today’s and later ones, to {company}: to show them here and, even when this map is not opened, to ask when someone arrives. When you ask for the route to one, it also sends where the phone is. The address box sends what is typed in it. Nothing else is sent.",
+  "today.map.lookup_off": "Map positions are not turned on for this workspace. Once they are, the phone sends the saved addresses on the schedule, today’s and later ones, to {company}: to show them here and, even when this map is not opened, to ask when someone arrives. When you ask for the route to one, it also sends where the phone is. The address box sends what is typed and tapped in it, and may send a country, as Settings → Address lookup explains. Nothing else is sent.",
   "today.map.lookup_off_ask": "Map positions are not turned on for this workspace. Someone who manages its map settings can turn them on in a browser, in Settings → Address lookup.",
   "today.map.lookup_turn_on": "Turn on map positions",
   "today.map.no_address": "No address",
