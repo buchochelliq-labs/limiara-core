@@ -129,7 +129,7 @@ export function SignScreen({label, back, title, date, about, suggestedName = '',
           <span className="signature-pad__line" aria-hidden="true" />
           <span className="signature-pad__hint" aria-hidden="true">{t('files.sign.hint')}</span>
         </div>
-        <TextField label={t('files.sign.name')} value={name} maxLength={FILE_TEXT_MAX} autoComplete="off" onChange={event => { setRefused(null); setName(event.target.value); }} />
+        <TextField label={t('files.sign.name')} value={name} maxLength={FILE_TEXT_MAX} readOnly={saving} autoComplete="off" onChange={event => { setRefused(null); setName(event.target.value); }} />
         {refused && <Alert variant="danger" title={t('files.sign.failed')}><p>{t(refused)}</p></Alert>}
         {!ready && <p id={hintId} className="sign-screen__next">{t('files.sign.what_next')}</p>}
         <div className="file-actions">

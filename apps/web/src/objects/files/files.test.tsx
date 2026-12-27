@@ -747,6 +747,8 @@ describe('two taps for one', () => {
     // Nor is it drawn on or cleared while it is on its way.
     await press('Clear');
     expect(document.querySelector('canvas')?.getAttribute('aria-label')).toBe('Signature area, signed');
+    // Nor does the name take what the save does not have.
+    expect(document.querySelector<HTMLInputElement>('.file-screen input')?.readOnly).toBe(true);
     await answer.give();
   });
 
@@ -762,6 +764,25 @@ describe('two taps for one', () => {
 });
 
 describe('the whole screen', () => {
+  it('takes no more of a caption while it is saved, and takes it again if it was refused', async () => {
+    const shown = world({'custom:photos': [photo(1)]});
+    await show(shown);
+    await press('Photo 1 of 1');
+    await type('Mine');
+    const box = () => document.querySelector<HTMLInputElement>('.file-screen input');
+    expect(box()?.readOnly).toBe(false);
+    let refuse: (reason: Error) => void = () => undefined;
+    shown.client.updateRecord.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }));
+    await press('Done');
+    // What was typed now would go with the screen: the save has the earlier text.
+    expect(box()?.readOnly).toBe(true);
+    expect(box()?.value).toBe('Mine');
+    await act(async () => { refuse(new ObjectsApiError('unavailable', 'storage.workspace_locked')); });
+    await settle();
+    expect(box()?.readOnly).toBe(false);
+    expect(box()?.value).toBe('Mine');
+  });
+
   it('keeps what was typed when a removal is refused', async () => {
     const shown = world({'custom:photos': [photo(1)]});
     await show(shown);
