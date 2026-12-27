@@ -198,6 +198,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         name: record.name.clone(),
         path: AddressPath::own(ADDRESS),
         at,
+        address: record.values.get(ADDRESS).cloned(),
     };
     assert_eq!(
         places(&ana, &all).await,

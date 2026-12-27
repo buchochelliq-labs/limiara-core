@@ -515,6 +515,36 @@ async fn what_allows_a_way_is_read_again_after_the_phones_question() {
     shell.controller().shut_down().await;
 }
 
+/// What was worked out for one address says nothing of another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_way_to_an_address_that_changed_meanwhile_has_no_arrival() {
+    let directory = tempfile::tempdir().expect("dir");
+    let phone = Phone::new(Shown::Shown);
+    let (shell, workspace, asked) = on_the_way(directory.path(), &phone).await;
+    lookup(&shell, workspace, true).await;
+    allow(&shell, true).await;
+    let record = asked["record"].as_str().expect("id").to_owned();
+    let path = format!("/api/v1/workspaces/{workspace}/objects/{VISIT}/records/{record}");
+    let (_, current) = call(&shell, "GET", &path, None).await;
+    let moved = json!({"expected_version": current["version"],
+        ADDRESS: {"line1": "Rua do Carmo 1", "locality": "Lisboa", "country": "PT",
+                  "latitude": 38.7120, "longitude": -9.1400}});
+    let (app, on) = (shell.clone(), tokio::runtime::Handle::current());
+    *phone.working.lock().expect("working") = Some(Box::new(move || {
+        let (status, _) = on.block_on(call(&app, "PATCH", &path, Some(moved)));
+        assert_eq!(status, 200);
+    }));
+    let (status, found) = route(&shell, &asked).await;
+    assert_eq!((status, &found["outcome"]), (200, &json!("found")));
+    assert_eq!(found.get("arrives_at"), None, "{found}");
+    let held = format!("{MAP_ROUTE_PATH}?record={record}");
+    assert_eq!(
+        call(&shell, "GET", &held, None).await,
+        (200, json!({"arrival": null}))
+    );
+    shell.controller().shut_down().await;
+}
+
 /// An answer that comes after the page left is not told to the next one.
 #[tokio::test]
 async fn a_way_worked_out_for_a_map_that_ended_is_not_told() {

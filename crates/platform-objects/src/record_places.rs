@@ -42,6 +42,8 @@ pub struct RecordPlace {
     pub path: AddressPath,
     /// Latitude and longitude, in degrees.
     pub at: Option<(f64, f64)>,
+    /// What the address held when that was read.
+    pub address: Option<Value>,
 }
 
 /// Says neither who nor where, wherever it is logged.
@@ -386,6 +388,7 @@ impl ObjectService {
                 record: record.record.public_id.clone(),
                 name: record.record.name.clone(),
                 at: coordinates(at.as_ref()),
+                address: at,
                 path,
             });
         }

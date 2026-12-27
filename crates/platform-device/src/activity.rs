@@ -72,6 +72,10 @@ const MAX_ON: usize = 16;
 /// workspace's lease outlasts that, because the OS takes one moment at which
 /// to draw what it shows anew.
 const OS_KEEPS: chrono::TimeDelta = chrono::TimeDelta::hours(12);
+/// The longest way an arrival is held for, in seconds. What is shown is a
+/// time of the clock without its day: of a longer way it would say another
+/// day's as today's.
+pub const MAX_TRAVEL: u32 = 12 * 60 * 60;
 /// Records an arrival is remembered for.
 const MAX_ARRIVALS: usize = 8;
 
@@ -281,7 +285,7 @@ pub struct Way {
 /// The address a way led to when it was asked for. It leaves the shell for
 /// nobody.
 #[derive(Clone, PartialEq)]
-pub struct Destination(AddressPath, Value);
+pub struct Destination(pub AddressPath, pub Value);
 
 /// Says neither which record nor where, wherever it is logged.
 impl fmt::Debug for Destination {
@@ -308,6 +312,9 @@ struct Expected {
     /// The start of the earlier state the record was in, once read: when it
     /// is in it anew, this is of the time before.
     start: Option<DateTime<Utc>>,
+    /// The record was read and was not in the earlier state: the time is of
+    /// no way that begins after that.
+    elsewhere: bool,
 }
 
 impl Expected {
@@ -323,13 +330,17 @@ impl Expected {
             && match (self.start, entered) {
                 (None, Some(entered)) => {
                     self.start = Some(entered);
-                    true
+                    !self.elsewhere
                 }
                 (Some(start), Some(entered)) => start == entered,
                 // It moved on, or left the state it was in.
                 (Some(_), None) => false,
-                // No declaration says what state it is in.
-                (None, None) => !listed,
+                // Not in the state, or no declaration says so: the card may
+                // still show it.
+                (None, None) => {
+                    self.elsewhere = true;
+                    !listed
+                }
             }
     }
 }
@@ -763,43 +774,55 @@ impl ActivityService {
         Ok(found.map(|(path, address)| Destination(path, address)))
     }
 
-    /// Where `way` leads now, read before the way is asked for: what
-    /// [`Self::arrives`] is given is about that address and no other. `None`
-    /// when the member cannot read it, or it cannot be read now.
-    pub async fn leads_to(&self, way: &Way) -> Option<Destination> {
-        let _reading = self.0.gate.read().await;
-        let engine = locked(&self.0.state).engine.clone()?;
-        Self::destination(&engine, way).await.ok().flatten()
-    }
-
     /// The member asked for the way `way`, it leads to `to` and takes
     /// `seconds` from now: about when they arrive, held from here on in the
     /// place of what was known before, and handed to the phone at once.
-    pub async fn arrives(&self, way: Way, to: Destination, seconds: u32) -> Arrival {
+    /// `None` when nothing is held: it takes longer than [`MAX_TRAVEL`],
+    /// `still_asked` says no, or the record is not as it was.
+    ///
+    /// `still_asked` is looked at in the same moment as it is stored, so
+    /// whoever makes it false and then forgets ([`Self::forget_arrivals`],
+    /// [`Self::closed`]) leaves none behind.
+    pub async fn arrives(
+        &self,
+        way: Way,
+        to: Destination,
+        seconds: u32,
+        still_asked: impl FnOnce() -> bool,
+    ) -> Option<Arrival> {
         let arrival = Arrival {
             arrives_at: self.now().timestamp() + i64::from(seconds),
         };
         {
             let mut state = locked(&self.0.state);
-            if state.engine.is_none() {
-                return arrival;
+            if state.engine.is_none() || !still_asked() {
+                return None;
             }
             state.expected.retain(|expected| {
                 expected.way.object != way.object || expected.way.record != way.record
             });
-            if state.expected.len() >= MAX_ARRIVALS {
-                state.expected.remove(0);
+            if seconds <= MAX_TRAVEL {
+                if state.expected.len() >= MAX_ARRIVALS {
+                    state.expected.remove(0);
+                }
+                state.expected.push(Expected {
+                    way: way.clone(),
+                    to,
+                    arrival,
+                    start: None,
+                    elsewhere: false,
+                });
             }
-            state.expected.push(Expected {
-                way,
-                to,
-                arrival,
-                start: None,
-            });
         }
         self.refresh().await;
-        self.when_passed(seconds);
-        arrival
+        if seconds <= MAX_TRAVEL {
+            self.when_passed(seconds);
+        }
+        locked(&self.0.state)
+            .expected
+            .iter()
+            .find(|expected| expected.way == way && expected.arrival == arrival)
+            .map(|expected| expected.arrival)
     }
 
     /// Reads again once an arrival has passed, for an app that still runs:

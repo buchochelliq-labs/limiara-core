@@ -37,7 +37,7 @@
 //!   it. The numbers are no finer than what is shown, and where the way
 //!   starts is never answered. One found also answers `arrives_at`,
 //!   in seconds since the Unix epoch: about when the member arrives, which
-//!   the shell holds in memory.
+//!   the shell holds in memory; not for a way of more than 12 hours.
 //! - `GET /api/device/map/route?record=` answers `{"arrival"}`: `null`, or
 //!   `{"arrives_at"}` as the shell holds it for the record now. The lock
 //!   screen's is the same one ([`platform_device::activity`]).
@@ -244,7 +244,7 @@ struct WaysAsked {
 struct Answered {
     #[serde(flatten)]
     route: Route,
-    /// About when the member arrives, for one found.
+    /// About when the member arrives, for one found that the shell holds.
     #[serde(flatten)]
     arrival: Option<Arrival>,
 }
@@ -498,9 +498,9 @@ impl Maps {
             }
             None => return Ok(Answered::none(RouteOutcome::Failed)),
         }
-        // Read before the way is: the arrival is of this address only.
-        let way = maps.leads(map, record).ok_or(MapError::Gone)?;
-        let Some(leads_to) = activity.leads_to(&way).await else {
+        // Taken before the pin is, so the arrival is never of an address
+        // newer than the place the phone is asked about.
+        let Some((way, leads_to)) = maps.leads(map, record) else {
             return Ok(Answered::none(RouteOutcome::Later));
         };
         let to = match maps.route(map, record).await {
@@ -518,15 +518,18 @@ impl Maps {
         if !maps.is_shown(map) {
             return Err(MapError::Gone);
         }
+        let route = answered.map_or(Route::none(RouteOutcome::Failed), Route::checked);
+        let arrival = match route.seconds {
+            Some(seconds) => {
+                let still_asked = || maps.is_shown(map) && maps.ways_allowed();
+                activity.arrives(way, leads_to, seconds, still_asked).await
+            }
+            None => None,
+        };
         // The member took their yes back while it was worked out.
         if !maps.ways_allowed() {
             return Err(MapError::WaysNotAllowed);
         }
-        let route = answered.map_or(Route::none(RouteOutcome::Failed), Route::checked);
-        let arrival = match route.seconds {
-            Some(seconds) => Some(activity.arrives(way, leads_to, seconds).await),
-            None => None,
-        };
         Ok(Answered { route, arrival })
     }
 
