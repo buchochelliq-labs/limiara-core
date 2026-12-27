@@ -90,13 +90,16 @@ const SQUARES_AROUND: i64 = 3;
 const CAPITAL: &str = "London";
 const CAPITAL_REGION: &str = "Greater London";
 
+/// Metres east and north on the national grid.
+type Point = (i64, i64);
+
 struct Place {
     id: String,
     name: String,
     other_name: String,
     /// `None` for a suburb, which is an area and never a town.
     kind: Option<Kind>,
-    point: (i64, i64),
+    point: Point,
     code: String,
     district: String,
     county: String,
@@ -109,7 +112,7 @@ struct Road {
     id: String,
     name: String,
     other_name: String,
-    point: (i64, i64),
+    point: Point,
     code: String,
     /// The id of the town it names, or empty.
     place: String,
@@ -243,7 +246,7 @@ fn last(uri: &str) -> &str {
     uri.rsplit(['/', '#']).next().unwrap_or_default()
 }
 
-fn apart(a: (i64, i64), b: (i64, i64)) -> i64 {
+fn apart(a: Point, b: Point) -> i64 {
     (a.0 - b.0).pow(2) + (a.1 - b.1).pow(2)
 }
 
@@ -256,8 +259,8 @@ fn parents(places: &[Place], roads: &[Road], report: &mut Report) -> Vec<usize> 
         .filter(|(_, place)| place.kind.is_some())
         .map(|(n, place)| (place.id.as_str(), n))
         .collect();
-    let square = |point: (i64, i64)| (point.0.div_euclid(1000), point.1.div_euclid(1000));
-    let mut squares: BTreeMap<(i64, i64), Vec<((i64, i64), usize)>> = BTreeMap::new();
+    let square = |point: Point| (point.0.div_euclid(1000), point.1.div_euclid(1000));
+    let mut squares: BTreeMap<Point, Vec<(Point, usize)>> = BTreeMap::new();
     for road in roads {
         if let Some(town) = towns.get(road.place.as_str()) {
             let own = squares.entry(square(road.point)).or_default();
