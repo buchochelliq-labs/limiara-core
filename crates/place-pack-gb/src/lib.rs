@@ -153,7 +153,13 @@ pub fn build(source: impl BufRead, release: &str) -> Result<(Draft, Report), Bui
         licence: facts::LICENCE.into(),
         left_out: facts::LEFT_OUT.into(),
     };
-    Ok((Draft { info, towns, areas }, report))
+    let draft = Draft {
+        info,
+        towns,
+        areas,
+        ..Draft::default()
+    };
+    Ok((draft, report))
 }
 
 fn read(source: impl BufRead) -> Result<(Vec<Place>, Vec<Road>), BuildError> {
@@ -364,6 +370,7 @@ fn streets(
             other_name: other(&road.name, &road.other_name),
             code: road.code.clone(),
             outside: town.is_empty(),
+            ..DraftStreet::default()
         });
     }
     streets
@@ -446,6 +453,7 @@ fn towns(
             code: place.code.clone(),
             place: places.get(*parent).unwrap_or(place).name.clone(),
             streets,
+            ..DraftArea::default()
         });
         report.areas += 1;
     }

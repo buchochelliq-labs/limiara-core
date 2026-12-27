@@ -1,10 +1,11 @@
 //! Reading a pack, and the three questions the steps ask.
 
-use crate::format::{AREA, COUNTS, INFO, MAGIC, OUTSIDE, TOWN};
-use crate::text::{fold, is_shown, Fit, Wanted};
+use crate::details::{Pattern, Read, Run};
+use crate::format::{is_word, AREA, COUNTS, COUNTS_MORE, INFO, MAGIC, MAGIC_MORE, OUTSIDE, TOWN};
+use crate::text::{fold, is_shown, Fit, Wanted, Words};
 use crate::{MOST_BYTES, MOST_ROWS, MOST_TEXT};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use thiserror::Error;
 
@@ -23,6 +24,8 @@ pub enum PackError {
     NoSuchTown,
     #[error("the place pack has no such area")]
     NoSuchArea,
+    #[error("the place pack has no such street")]
+    NoSuchStreet,
     #[error("the text to look for is too long")]
     TextTooLong,
 }
@@ -35,9 +38,9 @@ pub struct Info {
     pub country: String,
     /// The release of the source the pack was made from.
     pub version: String,
-    /// Who the places come from, in a few words.
+    /// Who the places come from, in a few words: every source of the pack.
     pub credit: String,
-    /// The statements the source asks for, one a line.
+    /// The statements the sources ask for, one a line.
     pub notice: String,
     /// The name of the data's licence.
     pub licence: String,
@@ -83,6 +86,10 @@ pub struct TownId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AreaId(pub u32);
 
+/// A street in this pack. It means nothing in a pack of another version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StreetId(pub u32);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Town<'a> {
     pub id: TownId,
@@ -98,6 +105,8 @@ pub struct Town<'a> {
     pub streets: usize,
     /// It was found by where it is and not by its own name.
     pub around: bool,
+    /// The other name it was found by; empty when it was one of the above.
+    pub found_by: &'a str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,10 +118,15 @@ pub struct Area<'a> {
     /// The town its addresses are written with.
     pub place: &'a str,
     pub streets: usize,
+    /// Its full name, when `name` is short for it.
+    pub official_name: &'a str,
+    /// The other name it was found by; empty when it was one of the above.
+    pub found_by: &'a str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Street<'a> {
+    pub id: StreetId,
     pub name: &'a str,
     pub other_name: &'a str,
     /// The first part of its postcodes: tells two of one name apart.
@@ -125,6 +139,15 @@ pub struct Street<'a> {
     pub outside: bool,
     /// Its town has another street of this name, under another code.
     pub shared: bool,
+}
+
+/// A door number the pack has for a street. A number it does not have may
+/// exist all the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Door {
+    /// As people write it: `12`, `12 A`.
+    pub number: String,
+    pub postcode: String,
 }
 
 /// Which part of a list to answer. At most [`MOST_ROWS`] rows.
@@ -185,6 +208,21 @@ pub struct Pack {
     street_names: Vec<u32>,
     street_codes: Vec<u16>,
     others: Vec<(u32, u32)>,
+    more: More,
+}
+
+/// What version 2 adds; empty for a pack of version 1.
+#[derive(Default)]
+struct More {
+    pattern: Pattern,
+    words: Words,
+    official: Vec<u32>,
+    /// Other names of areas, by area.
+    known: Vec<(u32, u32)>,
+    suffixes: Vec<u32>,
+    /// Where each area ends in the details.
+    ends: Vec<u32>,
+    details: Vec<u8>,
 }
 
 /// The rest of the file.
@@ -259,9 +297,11 @@ impl Pack {
             return Err(PackError::TooLarge);
         }
         let mut rest = Bytes(bytes);
-        if rest.take(MAGIC.len()).ok() != Some(MAGIC.as_slice()) {
-            return Err(PackError::NotAPack);
-        }
+        let has_more = match rest.take(MAGIC.len()) {
+            Ok(magic) if magic == MAGIC => false,
+            Ok(magic) if magic == MAGIC_MORE => true,
+            _ => return Err(PackError::NotAPack),
+        };
         let counts = rest.numbers(COUNTS)?;
         let [texts, text_bytes, codes, towns, town_areas, areas, streets, others] = counts[..]
         else {
@@ -377,6 +417,48 @@ impl Pack {
         if others.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
             return Err(PackError::Damaged("the other names are out of order"));
         }
+        let more = match has_more {
+            true => rest.numbers(COUNTS_MORE + 1)?,
+            false => Vec::new(),
+        };
+        let more = match more[..] {
+            [words, known, suffixes, details, pattern] => {
+                text(pattern)?;
+                let words = rest.rows(size(words)?, 2)?;
+                let official = rest.numbers(areas.len())?;
+                let known = rest.rows(size(known)?, 2)?;
+                let known: Vec<(u32, u32)> =
+                    known.chunks_exact(2).map(|row| (row[0], row[1])).collect();
+                let suffixes = rest.numbers(size(suffixes)?)?;
+                let ends = rest.numbers(areas.len())?;
+                let details = rest.take(size(details)?)?.to_vec();
+                for n in words.iter().chain(&official).chain(&suffixes) {
+                    text(*n)?;
+                }
+                for (area, name) in &known {
+                    text(*name)?;
+                    if size(*area)? >= areas.len() {
+                        return Err(PackError::Damaged("an area is missing"));
+                    }
+                }
+                if known.windows(2).any(|pair| pair[0] >= pair[1]) {
+                    return Err(PackError::Damaged("the known names are out of order"));
+                }
+                Some((
+                    pattern,
+                    words,
+                    More {
+                        official,
+                        known,
+                        suffixes,
+                        ends,
+                        details,
+                        ..More::default()
+                    },
+                ))
+            }
+            _ => None,
+        };
         if !rest.0.is_empty() {
             return Err(PackError::Damaged("it does not end where it should"));
         }
@@ -392,7 +474,15 @@ impl Pack {
             street_names,
             street_codes,
             others,
+            more: More::default(),
         };
+        if let Some((pattern, words, more)) = more {
+            pack.more = more;
+            pack.more.pattern = Pattern::of(pack.text(pattern))
+                .ok_or(PackError::Damaged("its postcodes cannot be written"))?;
+            pack.more.words = pack.read_words(&words)?;
+            pack.check_details()?;
+        }
         // Names are shown on one line: only characters that are seen, and the line
         // breaks of the pack's own statements.
         for n in 0..pack.ends.len() {
@@ -421,6 +511,154 @@ impl Pack {
         Ok(pack)
     }
 
+    fn read_words(&self, rows: &[u32]) -> Result<Words, PackError> {
+        let mut words = HashMap::with_capacity(rows.len() / 2);
+        for row in rows.chunks_exact(2) {
+            let (word, read_as) = (self.text(row[0]), self.text(row[1]));
+            if !is_word(word) || !(read_as.is_empty() || is_word(read_as)) {
+                return Err(PackError::Damaged("a word is not one"));
+            }
+            words.insert(word.to_owned(), read_as.to_owned());
+        }
+        Ok(Words(words))
+    }
+
+    /// Reads every area's details once, so that a question later cannot find
+    /// them damaged.
+    fn check_details(&self) -> Result<(), PackError> {
+        let mut from = 0;
+        for (n, area) in self.areas.iter().enumerate() {
+            let end = self.more.ends.get(n).copied().unwrap_or_default();
+            if end < from {
+                return Err(PackError::Damaged("the numbers are out of order"));
+            }
+            from = end;
+            let (mut run, _) = self.details_of(n)?;
+            for _ in area.streets.clone() {
+                run.street()?;
+            }
+            if !run.is_done() {
+                return Err(PackError::Damaged("a number belongs to no street"));
+            }
+        }
+        if from as usize != self.more.details.len() {
+            return Err(PackError::Damaged("a number belongs to no street"));
+        }
+        Ok(())
+    }
+
+    fn details_of(&self, area: usize) -> Result<(Run<'_>, Vec<u32>), PackError> {
+        let end = |n: usize| self.more.ends.get(n).map(|end| *end as usize);
+        let from = area.checked_sub(1).and_then(end).unwrap_or_default();
+        let bytes = end(area)
+            .and_then(|end| self.more.details.get(from..end))
+            .ok_or(PackError::Damaged("the numbers are out of order"))?;
+        let (pattern, suffixes) = (&self.more.pattern, &self.more.suffixes);
+        Run::new(bytes, pattern.end, suffixes.len())
+    }
+
+    /// Whether it has postcodes and door numbers.
+    pub fn has_doors(&self) -> bool {
+        self.more.pattern.end > 0
+    }
+
+    /// The postcodes of an area's addresses that have no street.
+    pub fn area_postcodes(&self, area: AreaId) -> Result<Vec<String>, PackError> {
+        let n = area.0 as usize;
+        if n >= self.areas.len() {
+            return Err(PackError::NoSuchArea);
+        }
+        if !self.has_doors() {
+            return Ok(Vec::new());
+        }
+        let (_, codes) = self.details_of(n)?;
+        let pattern = &self.more.pattern;
+        Ok(codes
+            .into_iter()
+            .map(|code| pattern.written(code))
+            .collect())
+    }
+
+    fn details_of_street(&self, street: StreetId) -> Result<Read, PackError> {
+        let street = street.0 as usize;
+        if street >= self.street_names.len() {
+            return Err(PackError::NoSuchStreet);
+        }
+        if !self.has_doors() {
+            return Ok(Read::new());
+        }
+        // The areas' streets follow one another.
+        let area = self.areas.partition_point(|a| a.streets.end <= street);
+        let row = self.areas.get(area).ok_or(PackError::NoSuchStreet)?;
+        let (mut run, _) = self.details_of(area)?;
+        for _ in row.streets.start..street {
+            run.street()?;
+        }
+        run.street()
+    }
+
+    /// The postcodes of a street. One is that of all of it, as far as the
+    /// pack knows.
+    pub fn street_postcodes(&self, street: StreetId) -> Result<Vec<String>, PackError> {
+        let codes = self.details_of_street(street)?.into_iter();
+        Ok(codes
+            .map(|(code, _)| self.more.pattern.written(code))
+            .collect())
+    }
+
+    /// The door numbers of a street that begin with `text`, lowest first. A
+    /// number is there once for each postcode it has.
+    pub fn doors(
+        &self,
+        street: StreetId,
+        text: &str,
+        page: Page,
+    ) -> Result<Found<Door>, PackError> {
+        if text.chars().count() > MOST_TEXT {
+            return Err(PackError::TextTooLong);
+        }
+        let plain = |text: &str| fold(text).replace(' ', "");
+        let wanted = plain(text);
+        let mut found = Vec::new();
+        for (code, doors) in self.details_of_street(street)? {
+            for (digits, suffix) in doors {
+                let suffix = suffix
+                    .and_then(|n| self.more.suffixes.get(n as usize))
+                    .map_or("", |n| self.text(*n));
+                let fits =
+                    wanted.is_empty() || plain(&format!("{digits}{suffix}")).starts_with(&wanted);
+                if fits {
+                    found.push((digits, suffix, code));
+                }
+            }
+        }
+        found.sort_unstable();
+        Ok(paged(&found, page, |(digits, suffix, code)| {
+            Some(Door {
+                number: match suffix.is_empty() {
+                    true => digits.to_string(),
+                    false => format!("{digits} {suffix}"),
+                },
+                postcode: self.more.pattern.written(*code),
+            })
+        }))
+    }
+
+    /// The best other name of an area for what is wanted.
+    fn known_by(&self, area: usize, wanted: &Wanted<'_>) -> Option<(Fit, u32)> {
+        let from = self
+            .more
+            .known
+            .partition_point(|row| (row.0 as usize) < area);
+        let known = self.more.known.iter().skip(from);
+        known
+            .take_while(|row| row.0 as usize == area)
+            .map(|row| row.1)
+            .chain(self.more.official.get(area).copied())
+            .filter_map(|name| Some((wanted.fit(&fold(self.text(name)))?, name)))
+            .min()
+    }
+
     pub fn info(&self) -> &Info {
         &self.info
     }
@@ -437,11 +675,11 @@ impl Pack {
         self.texts.get(from..end).unwrap_or_default()
     }
 
-    fn wanted(text: &str) -> Result<Wanted, PackError> {
+    fn wanted(&self, text: &str) -> Result<Wanted<'_>, PackError> {
         if text.chars().count() > MOST_TEXT {
             return Err(PackError::TextTooLong);
         }
-        Ok(Wanted::new(text))
+        Ok(Wanted::new(text, &self.more.words))
     }
 
     /// The towns `text` names, best first: those whose name starts with it
@@ -450,7 +688,7 @@ impl Pack {
     /// each, the ones with the most streets first. Nothing typed finds
     /// nothing.
     pub fn towns(&self, text: &str, page: Page) -> Result<Found<Town<'_>>, PackError> {
-        let wanted = Self::wanted(text)?;
+        let wanted = self.wanted(text)?;
         if wanted.is_empty() {
             return Ok(Found {
                 rows: Vec::new(),
@@ -464,25 +702,34 @@ impl Pack {
                 .into_iter()
                 .filter_map(|name| wanted.fit(&fold(self.text(name))))
                 .min();
-            let (fit, around) = match own {
-                Some(Fit::Starts | Fit::Words) => (own, false),
-                _ if wanted.words(&fold(self.text(town.within))) => (Some(Fit::Words), true),
-                _ => (own, false),
+            // A part of a town is its one area, under any of that one's names,
+            // but its own come first.
+            let known = match (town.kind, self.town_areas.get(town.areas.clone())) {
+                (Kind::Suburb, Some([area])) => self.known_by(*area as usize, &wanted),
+                _ => None,
+            };
+            let (fit, around, by) = match (own, known) {
+                (Some(Fit::Starts | Fit::Words), _) => (own, false, 0),
+                (_, Some((Fit::Starts | Fit::Words, by))) => (Some(Fit::Words), false, by),
+                _ if wanted.words(&fold(self.text(town.within))) => (Some(Fit::Words), true, 0),
+                (Some(_), _) => (own, false, 0),
+                (None, Some((_, by))) => (Some(Fit::Parts), false, by),
+                (None, None) => (None, false, 0),
             };
             if let Some(fit) = fit {
                 if fit == Fit::Starts {
                     largest = largest.max(town.streets);
                 }
-                found.push((fit, std::cmp::Reverse(town.streets), n, around));
+                found.push((fit, std::cmp::Reverse(town.streets), n, around, by));
             }
         }
-        for (fit, streets, _, around) in &mut found {
-            if *fit == Fit::Words && !*around && streets.0 > largest {
+        for (fit, streets, _, around, by) in &mut found {
+            if *fit == Fit::Words && !*around && *by == 0 && streets.0 > largest {
                 *fit = Fit::Starts;
             }
         }
         found.sort_unstable();
-        Ok(paged(&found, page, |(_, _, n, around)| {
+        Ok(paged(&found, page, |(_, _, n, around, by)| {
             let town = self.towns.get(*n)?;
             Some(Town {
                 id: TownId(u32::try_from(*n).ok()?),
@@ -494,6 +741,7 @@ impl Pack {
                 areas: town.areas.len(),
                 streets: town.streets,
                 around: *around,
+                found_by: self.text(*by),
             })
         }))
     }
@@ -521,22 +769,24 @@ impl Pack {
         text: &str,
         page: Page,
     ) -> Result<Found<Area<'_>>, PackError> {
-        let wanted = Self::wanted(text)?;
+        let wanted = self.wanted(text)?;
         // Areas are stored by name, so their numbers are in order.
-        let found: Vec<u32> = self
+        let found: Vec<(u32, u32)> = self
             .areas_of(town)?
             .iter()
-            .copied()
-            .filter(|n| {
-                wanted.is_empty()
-                    || self.areas.get(*n as usize).is_some_and(|area| {
-                        [area.name, area.other]
-                            .into_iter()
-                            .any(|name| wanted.fit(&fold(self.text(name))).is_some())
-                    })
+            .filter_map(|n| {
+                let area = self.areas.get(*n as usize)?;
+                let own = wanted.is_empty()
+                    || [area.name, area.other]
+                        .into_iter()
+                        .any(|name| wanted.fit(&fold(self.text(name))).is_some());
+                match own {
+                    true => Some((*n, 0)),
+                    false => Some((*n, self.known_by(*n as usize, &wanted)?.1)),
+                }
             })
             .collect();
-        Ok(paged(&found, page, |n| {
+        Ok(paged(&found, page, |(n, by)| {
             let area = self.areas.get(*n as usize)?;
             Some(Area {
                 id: AreaId(*n),
@@ -545,6 +795,8 @@ impl Pack {
                 code: self.text(area.code),
                 place: self.text(area.place),
                 streets: area.streets.len(),
+                official_name: self.text(self.more.official.get(*n as usize).map_or(0, |n| *n)),
+                found_by: self.text(*by),
             })
         }))
     }
@@ -557,7 +809,7 @@ impl Pack {
         text: &str,
         page: Page,
     ) -> Result<Found<Street<'_>>, PackError> {
-        let wanted = Self::wanted(text)?;
+        let wanted = self.wanted(text)?;
         let one;
         let areas = match scope {
             Scope::Town(town) => self.areas_of(town)?,
@@ -596,6 +848,7 @@ impl Pack {
             let area = self.areas.get(*n as usize)?;
             let code = usize::from(*self.street_codes.get(*street)?);
             Some(Street {
+                id: StreetId(u32::try_from(*street).ok()?),
                 name: self.text(*name),
                 other_name: self.text(self.other_of(*street)),
                 code: self.text(*self.codes.get(code)?),

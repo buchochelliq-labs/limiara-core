@@ -77,7 +77,53 @@ fn draft() -> Draft {
             town("Trentham", "Greater Oldport", Kind::District, vec![2, 1]),
             town("Oldportham", "Elsewhere", Kind::Hamlet, vec![2]),
         ],
+        ..Draft::default()
     }
+}
+
+/// Doors written as `12` or `12 A`, of one postcode.
+fn doors(code: u32, doors: &[&str]) -> DraftPostcode {
+    let door = |door: &&str| {
+        let (digits, suffix) = door.split_once(' ').unwrap_or((door, ""));
+        DraftDoor {
+            number: digits.parse().expect("digits"),
+            suffix: suffix.into(),
+        }
+    };
+    DraftPostcode {
+        code,
+        doors: doors.iter().map(door).collect(),
+    }
+}
+
+/// The same country with postcodes, door numbers, areas of several names
+/// and small words.
+fn numbered() -> Draft {
+    let mut draft = draft();
+    draft.info.credit = "Addresses: Example Survey · Limits: Example Maps".into();
+    draft.postcodes = "0000-000".into();
+    draft.words = [("de", ""), ("do", ""), ("dr", "doutor"), ("1o", "1")]
+        .map(|(word, read_as)| (word.into(), read_as.into()))
+        .into();
+    let beach = &mut draft.areas[1];
+    beach.official_name = "Union of Beach and Dunes".into();
+    beach.known_as = vec!["Dunes".into(), "Low Sands".into()];
+    beach.postcodes = vec![1_000_020, 1_000_001, 1_000_020];
+    let mut long = street("Rua de Dr. Olmo", "1000");
+    long.postcodes = vec![
+        doors(1_000_300, &["2", "10", "12 B", "12", "12 A", "120"]),
+        doors(1_000_004, &["1", "12"]),
+    ];
+    let mut again = street("Rua de Dr. Olmo", "1000");
+    again.postcodes = vec![doors(1_000_004, &["3", "1"])];
+    let mut plain = street("Rua 1º de Maio", "1000");
+    plain.postcodes = vec![doors(1_000_777, &[])];
+    beach.streets.extend([long, again, plain]);
+    draft.areas[2].streets[0].postcodes = vec![doors(9_999_999, &["7 BIS"])];
+    draft
+        .towns
+        .push(town("Beach", "Oldport", Kind::Suburb, vec![1]));
+    draft
 }
 
 fn pack() -> Pack {
@@ -312,6 +358,189 @@ fn the_order_they_came_in_does_not_matter() {
 }
 
 #[test]
+fn nor_does_it_with_door_numbers() {
+    let one = numbered();
+    let mut other = one.clone();
+    other.areas.reverse();
+    other.towns.reverse();
+    other.words.reverse();
+    for town in &mut other.towns {
+        for area in &mut town.areas {
+            *area = 2 - *area;
+        }
+    }
+    for area in &mut other.areas {
+        area.streets.reverse();
+        area.known_as.reverse();
+        area.postcodes.reverse();
+        for street in &mut area.streets {
+            street.postcodes.reverse();
+            for code in &mut street.postcodes {
+                code.doors.reverse();
+            }
+        }
+    }
+    assert_eq!(write(&one), write(&other));
+}
+
+fn numbered_pack() -> Pack {
+    let bytes = write(&numbered()).expect("written");
+    assert_eq!(bytes[7], 2);
+    Pack::read(&bytes).expect("read")
+}
+
+fn a_street(pack: &Pack, text: &str) -> StreetId {
+    let scope = Scope::Town(id(pack, "Oldport"));
+    let found = pack.streets(scope, text, ALL).expect("streets");
+    assert_eq!(found.total, 1, "{text}");
+    found.rows[0].id
+}
+
+#[test]
+fn a_street_has_its_doors_and_their_postcodes() {
+    let pack = numbered_pack();
+    assert!(pack.has_doors());
+    let olmo = a_street(&pack, "olmo");
+    let doors = |text| -> Vec<(String, String)> {
+        let found = pack.doors(olmo, text, ALL).expect("doors");
+        assert_eq!(found.total, found.rows.len());
+        let rows = found.rows.into_iter();
+        rows.map(|door| (door.number, door.postcode)).collect()
+    };
+    let numbers = |text| -> Vec<String> { doors(text).into_iter().map(|door| door.0).collect() };
+    // The street was there twice: both have a part of its doors.
+    assert_eq!(
+        numbers(""),
+        ["1", "2", "3", "10", "12", "12", "12 A", "12 B", "120"]
+    );
+    // One number with two postcodes is two rows, which tell them apart.
+    let twelve = doors("12");
+    assert_eq!(twelve[0], ("12".into(), "1000-004".into()));
+    assert_eq!(twelve[1], ("12".into(), "1000-300".into()));
+    for typed in ["12a", "12 A", " 12-a"] {
+        assert_eq!(numbers(typed), ["12 A"], "{typed}");
+    }
+    assert!(numbers("99").is_empty());
+    assert_eq!(
+        pack.street_postcodes(olmo),
+        Ok(vec!["1000-004".into(), "1000-300".into()])
+    );
+    // A street with a postcode and no numbers, and one with neither.
+    let maio = a_street(&pack, "1 maio");
+    assert_eq!(pack.street_postcodes(maio), Ok(vec!["1000-777".into()]));
+    assert_eq!(pack.doors(maio, "", ALL).expect("doors").total, 0);
+    let bare = a_street(&pack, "abbey");
+    assert_eq!(pack.street_postcodes(bare), Ok(Vec::new()));
+    // In another area, with other than one letter after the digits.
+    let scope = Scope::Town(id(&pack, "Elm"));
+    let eglise = pack.streets(scope, "eglise", ALL).expect("streets").rows[0].id;
+    let found = pack.doors(eglise, "7", ALL).expect("doors");
+    assert_eq!(found.rows[0].number, "7 BIS");
+    assert_eq!(found.rows[0].postcode, "9999-999");
+    let page = Page { skip: 1, rows: 2 };
+    let found = pack.doors(olmo, "", page).expect("doors");
+    assert_eq!((found.rows.len(), found.total), (2, 9));
+    assert_eq!(found.rows[0].number, "2");
+}
+
+#[test]
+fn an_area_has_the_postcodes_of_what_has_no_street() {
+    let pack = numbered_pack();
+    let own = |town: &str, area: &str| {
+        let found = pack.areas(id(&pack, town), area, ALL).expect("areas");
+        pack.area_postcodes(found.rows[0].id)
+    };
+    assert_eq!(
+        own("Oldport", "beach"),
+        Ok(vec!["1000-001".into(), "1000-020".into()])
+    );
+    assert_eq!(own("Oldport", "north"), Ok(Vec::new()));
+    assert_eq!(pack.area_postcodes(AreaId(3)), Err(PackError::NoSuchArea));
+    let none = StreetId(99);
+    assert_eq!(pack.street_postcodes(none), Err(PackError::NoSuchStreet));
+    assert_eq!(pack.doors(none, "", ALL), Err(PackError::NoSuchStreet));
+    let long = "1".repeat(MOST_TEXT + 1);
+    let street = a_street(&pack, "olmo");
+    assert_eq!(pack.doors(street, &long, ALL), Err(PackError::TextTooLong));
+}
+
+/// A pack of the first version answers that it has none.
+#[test]
+fn a_pack_without_doors_says_so() {
+    let pack = pack();
+    assert!(!pack.has_doors());
+    let abbey = a_street(&pack, "abbey");
+    assert_eq!(pack.street_postcodes(abbey), Ok(Vec::new()));
+    assert_eq!(pack.doors(abbey, "", ALL).expect("doors").total, 0);
+    assert_eq!(pack.area_postcodes(AreaId(0)), Ok(Vec::new()));
+    assert_eq!(
+        pack.street_postcodes(StreetId(99)),
+        Err(PackError::NoSuchStreet)
+    );
+}
+
+#[test]
+fn an_area_is_found_by_all_of_its_names() {
+    let pack = numbered_pack();
+    let oldport = id(&pack, "Oldport");
+    let area = |text| {
+        let found = pack.areas(oldport, text, ALL).expect("areas");
+        assert_eq!(found.total, 1, "{text}");
+        found.rows[0]
+    };
+    for (text, by) in [
+        ("beach", ""),
+        ("dunes", "Dunes"),
+        ("low", "Low Sands"),
+        ("union", "Union of Beach and Dunes"),
+    ] {
+        assert_eq!((area(text).name, area(text).found_by), ("Beach", by));
+        assert_eq!(area(text).official_name, "Union of Beach and Dunes");
+    }
+    // And in the first box, after what has the name itself.
+    let found = pack.towns("dunes", ALL).expect("towns");
+    let rows: Vec<_> = found.rows.iter().map(|t| (t.name, t.found_by)).collect();
+    assert_eq!(rows, [("Beach", "Dunes")]);
+}
+
+/// The larger place only has the name in its long one: the small one is it.
+#[test]
+fn a_places_own_name_comes_before_another_ones_long_name() {
+    let streets = |n: usize| (0..n).map(|n| street(&format!("Road {n}"), "X")).collect();
+    let mut draft = draft();
+    draft.areas = vec![
+        area("Harbour", "", "Port", streets(50)),
+        area("Dunes", "", "Port", streets(5)),
+    ];
+    for area in &mut draft.areas {
+        area.official_name = "Union of Harbour and Dunes".into();
+    }
+    draft.towns = vec![
+        town("Port", "", Kind::District, vec![0, 1]),
+        town("Harbour", "Port", Kind::Suburb, vec![0]),
+        town("Dunes", "Port", Kind::Suburb, vec![1]),
+    ];
+    let pack = Pack::read(&write(&draft).expect("written")).expect("read");
+    assert_eq!(towns(&pack, "dunes"), ["Dunes", "Harbour"]);
+}
+
+#[test]
+fn small_words_and_short_forms_do_not_matter() {
+    let pack = numbered_pack();
+    for text in [
+        "rua dr olmo",
+        "Rua do Doutor Olmo",
+        "rua doutor de olmo",
+        "rua dout",
+    ] {
+        a_street(&pack, text);
+    }
+    for text in ["rua 1 de maio", "1º de maio", "rua 1 maio"] {
+        a_street(&pack, text);
+    }
+}
+
+#[test]
 fn what_cannot_be_written_is_refused() {
     let with = |change: fn(&mut Draft)| {
         let mut draft = draft();
@@ -329,6 +558,34 @@ fn what_cannot_be_written_is_refused() {
     assert_eq!(
         with(|d| d.towns[0].areas = vec![9]),
         Some(WriteError::NoSuchArea)
+    );
+    let with = |change: fn(&mut Draft)| {
+        let mut draft = numbered();
+        change(&mut draft);
+        write(&draft).err()
+    };
+    let code = |text: &str| Some(WriteError::Postcode(text.into()));
+    assert_eq!(
+        with(|d| d.areas[0].postcodes = vec![10_000_000]),
+        code("10000000")
+    );
+    assert_eq!(with(|d| d.postcodes = String::new()), code("1000300"));
+    assert_eq!(with(|d| d.postcodes = "0001".into()), code("0001"));
+    assert_eq!(with(|d| d.postcodes = "AB".into()), code("AB"));
+    let word = |text: &str| Some(WriteError::Word(text.into()));
+    for (one, read_as, bad) in [
+        ("De", "", "De"),
+        ("a b", "", "a b"),
+        ("x", "Y", "x"),
+        ("de", "x", "de"),
+    ] {
+        let mut draft = numbered();
+        draft.words.push((one.into(), read_as.into()));
+        assert_eq!(write(&draft).err(), word(bad));
+    }
+    assert_eq!(
+        with(|d| d.areas[2].streets[0].postcodes[0].doors[0].number = 1 << 30),
+        Some(WriteError::Door(1 << 30))
     );
 }
 
@@ -354,15 +611,20 @@ fn another_file_or_a_cut_one_is_an_error() {
         Pack::read(b"SQLite format 3\0").err(),
         Some(PackError::NotAPack)
     );
-    let mut newer = bytes.clone();
-    newer[7] = 2;
-    assert_eq!(Pack::read(&newer).err(), Some(PackError::NotAPack));
-    for cut in 0..bytes.len() {
-        assert!(Pack::read(&bytes[..cut]).is_err(), "{cut}");
+    for (bytes, other) in [(&bytes, 2), (&write(&numbered()).expect("written"), 1)] {
+        let mut newer = bytes.clone();
+        newer[7] = 3;
+        assert_eq!(Pack::read(&newer).err(), Some(PackError::NotAPack));
+        // One version is not taken for the other.
+        newer[7] = other;
+        assert!(Pack::read(&newer).is_err());
+        for cut in 0..bytes.len() {
+            assert!(Pack::read(&bytes[..cut]).is_err(), "{cut}");
+        }
+        let mut longer = bytes.clone();
+        longer.push(0);
+        assert!(Pack::read(&longer).is_err());
     }
-    let mut longer = bytes.clone();
-    longer.push(0);
-    assert!(Pack::read(&longer).is_err());
     assert_eq!(
         Pack::read(&vec![0; MOST_BYTES + 1]).err(),
         Some(PackError::TooLarge)
@@ -373,23 +635,60 @@ fn another_file_or_a_cut_one_is_an_error() {
 /// answers without a panic.
 #[test]
 fn a_damaged_file_never_panics() {
-    let bytes = write(&draft()).expect("written");
-    let mut refused = 0;
-    for at in 0..bytes.len() {
-        for value in [0, 1, 0x7f, 0x80, 0xff, bytes[at].wrapping_add(1)] {
-            let mut damaged = bytes.clone();
-            damaged[at] = value;
-            let Ok(pack) = Pack::read(&damaged) else {
-                refused += 1;
-                continue;
-            };
-            for n in 0..5 {
-                let _ = pack.towns("oldport", ALL);
-                let _ = pack.areas(TownId(n), "e", ALL);
-                let _ = pack.streets(Scope::Town(TownId(n)), "r", ALL);
-                let _ = pack.streets(Scope::Area(AreaId(n)), "", ALL);
+    for draft in [draft(), numbered()] {
+        let bytes = write(&draft).expect("written");
+        let mut refused = 0;
+        for at in 0..bytes.len() {
+            for value in [0, 1, 0x7f, 0x80, 0xff, bytes[at].wrapping_add(1)] {
+                let mut damaged = bytes.clone();
+                damaged[at] = value;
+                let Ok(pack) = Pack::read(&damaged) else {
+                    refused += 1;
+                    continue;
+                };
+                for n in 0..5 {
+                    let _ = pack.towns("oldport", ALL);
+                    let _ = pack.towns("dunes", ALL);
+                    let _ = pack.areas(TownId(n), "e", ALL);
+                    let _ = pack.streets(Scope::Town(TownId(n)), "r", ALL);
+                    let _ = pack.streets(Scope::Area(AreaId(n)), "", ALL);
+                }
+                // What was read answers: nothing in it is found damaged later.
+                for n in 0..20 {
+                    let none = Err(PackError::NoSuchStreet);
+                    let doors = pack.doors(StreetId(n), "1", ALL).map(|_| ());
+                    assert!(doors.is_ok() || doors == none);
+                    let codes = pack.street_postcodes(StreetId(n)).map(|_| ());
+                    assert!(codes.is_ok() || codes == none);
+                    let codes = pack.area_postcodes(AreaId(n)).map(|_| ());
+                    assert!(codes.is_ok() || codes == Err(PackError::NoSuchArea));
+                }
             }
         }
+        assert!(refused > bytes.len());
     }
-    assert!(refused > bytes.len());
+}
+
+/// Counts that promise more than the file has are refused before anything is
+/// allocated for them.
+#[test]
+fn a_count_larger_than_the_file_is_refused() {
+    let bytes = write(&numbered()).expect("written");
+    let run = bytes.len() - 60..bytes.len();
+    for at in (8..40).chain(run) {
+        let mut damaged = bytes.clone();
+        let end = (at + 5).min(damaged.len());
+        damaged[at..end].copy_from_slice(&[0xff, 0xff, 0xff, 0xff, 0x0f][..end - at]);
+        assert!(Pack::read(&damaged).is_err(), "{at}");
+    }
+}
+
+/// The files of the first version are pinned by their digest, so what makes
+/// one must not change by a byte.
+#[test]
+fn a_pack_without_numbers_is_still_the_first_version() {
+    let bytes = write(&draft()).expect("written");
+    assert_eq!(bytes[7], 1);
+    let digest = "f849a9c34efa3246ce280a19f13403259d75c0d0625fb020b89c6677dae42e22";
+    assert_eq!(Pack::digest(&bytes), digest);
 }

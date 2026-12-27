@@ -72,6 +72,7 @@ fn file(version: &str) -> Vec<u8> {
             town("Elm", "Oldport", "X5", vec![2]),
             town("Long", "", "X4", vec![3]),
         ],
+        ..Draft::default()
     })
     .expect("written")
 }

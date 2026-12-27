@@ -1,5 +1,6 @@
-//! Place packs: the towns, areas and streets of one country in one compact,
-//! read-only file, for finding an address step by step on a device without a
+//! Place packs: the towns, areas and streets of one country, and where its
+//! source has them the door numbers and postcodes, in one compact, read-only
+//! file, for finding an address step by step on a device without a
 //! connection (ADR 0046 §4.5).
 //!
 //! This crate is the file's format: [`Pack`] reads it and [`write`] makes it.
@@ -12,13 +13,17 @@
 
 #![forbid(unsafe_code)]
 
+mod details;
 mod format;
 mod read;
 mod text;
 
-pub use format::{write, Draft, DraftArea, DraftStreet, DraftTown, WriteError};
+pub use format::{
+    write, Draft, DraftArea, DraftDoor, DraftPostcode, DraftStreet, DraftTown, WriteError,
+};
 pub use read::{
-    Area, AreaId, Found, Info, Kind, Pack, PackError, Page, Scope, Street, Town, TownId,
+    Area, AreaId, Door, Found, Info, Kind, Pack, PackError, Page, Scope, Street, StreetId, Town,
+    TownId,
 };
 pub use text::fold;
 
