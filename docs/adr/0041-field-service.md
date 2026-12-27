@@ -893,9 +893,10 @@ per language (see [Plugin objects](../plugins/objects.md#messages)).
   they are called: a person's first name, as Contacts has it, and an
   organisation's whole name ("Hi The Grand Hotel"), shortened only when
   the message would pass its limit. A client typed on a job may be
-  either, and nothing says which: they are greeted without a name. A text
-  of the workspace's own that names them outside `[[ ]]` keeps the first
-  word, as it was written to. A
+  either, and nothing says which: they are greeted by the whole name as
+  typed ("Hi Maria Santos", "Hi The Old Bakery"), which is right for both,
+  and so is a person saved without a first name. The greeting goes without
+  a name only when there is none. A
   namespaced field on a referenced record
   (<span v-pre>`{{record.client.example.loyalty:tier}}`</span>) is read by the
   definitions, not by its dots. The engine has no masked field level yet:

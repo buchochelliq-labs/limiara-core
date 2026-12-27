@@ -517,8 +517,8 @@ pub(crate) async fn message_issues(
 struct Recipient {
     /// Their whole name; empty when the member may not read it.
     name: String,
-    /// How they are called; `None` when it cannot be told.
-    called: Option<String>,
+    /// How they are called: a person's first name, or the whole name.
+    called: String,
 }
 
 /// What a template's merge fields say.
@@ -531,18 +531,14 @@ struct Merge {
 }
 
 impl Merge {
-    /// What a merge field shows. A person is called by their first name and
-    /// an organisation by its whole one. Where that cannot be told, an
-    /// optional part goes without, while a text that names them come what
-    /// may keeps the first word of their name.
-    fn shown(&self, path: &str, first_word: bool, optional: bool) -> &str {
+    /// What a merge field shows. The first word of whoever the message is
+    /// to is how they are called.
+    fn shown(&self, path: &str, first_word: bool) -> &str {
         if self.naming.contains(path) {
-            let name = self.recipient.name.as_str();
-            return match (&self.recipient.called, first_word) {
-                (_, false) => name,
-                (Some(called), true) => called,
-                (None, true) if optional => "",
-                (None, true) => name.split(' ').next().unwrap_or_default(),
+            return if first_word {
+                &self.recipient.called
+            } else {
+                &self.recipient.name
             };
         }
         let value = self.values.get(path).map(String::as_str);
@@ -557,19 +553,19 @@ impl Merge {
     /// A template's parts with each merge field's value in place, and
     /// whether every merge field had one. An optional part is left out when
     /// one of its merge fields has none.
-    fn merged(&self, parts: &[TemplatePart], optional: bool) -> (String, bool) {
+    fn merged(&self, parts: &[TemplatePart]) -> (String, bool) {
         let mut text = String::new();
         let mut complete = true;
         for part in parts {
             match part {
                 TemplatePart::Text(literal) => text.push_str(literal),
                 TemplatePart::Field { path, first_word } => {
-                    let value = self.shown(path, *first_word, optional);
+                    let value = self.shown(path, *first_word);
                     complete &= !value.is_empty();
                     text.push_str(value);
                 }
                 TemplatePart::Optional(held) => {
-                    let (held, whole) = self.merged(held, true);
+                    let (held, whole) = self.merged(held);
                     if whole {
                         text.push_str(&held);
                     }
@@ -582,17 +578,17 @@ impl Merge {
     /// The message: plain, and within the limit. A long name gives way
     /// before what the message says.
     fn written(mut self, parts: &[TemplatePart]) -> String {
-        let text = plain(&self.merged(parts, false).0);
+        let text = plain(&self.merged(parts).0);
         let over = text.chars().count().saturating_sub(MAX_MESSAGE_CHARS);
         if over > 0 {
             let recipient = &mut self.recipient;
-            for name in std::iter::once(&mut recipient.name).chain(&mut recipient.called) {
+            for name in [&mut recipient.name, &mut recipient.called] {
                 let length = name.chars().count();
                 if length > over {
                     *name = shortened(name, length - over);
                 }
             }
-            return finish(&self.merged(parts, false).0);
+            return finish(&self.merged(parts).0);
         }
         text
     }
@@ -698,18 +694,16 @@ impl ObjectService {
             .path_text(reads, record, &named.name, true, merges)
             .await?;
         let name = plain(name.as_deref().unwrap_or_default());
-        let called = match &named.first {
-            Some(first) => match self.path_exists(reads, record, first).await? {
-                Some(true) => self
-                    .path_text(reads, record, first, false, merges)
-                    .await?
-                    .map(|first| plain(&first)),
-                // Not a person: nothing says a first name of it.
-                Some(false) => Some(name.clone()),
-                None => None,
-            },
+        // Of an organisation, of a name typed by itself and of a person saved
+        // without a first name, the whole name is right.
+        let first = match &named.first {
+            Some(first) => self.path_text(reads, record, first, false, merges).await?,
             None => None,
         };
+        let called = first
+            .map(|first| plain(&first))
+            .filter(|first| !first.is_empty())
+            .unwrap_or_else(|| name.clone());
         Ok(Recipient { name, called })
     }
 
@@ -1054,28 +1048,22 @@ mod tests {
     fn a_long_name_gives_way_before_the_message() {
         let parts = parse_message_template("Hi[[ {{record.client|first_word}}]]. I am on my way.")
             .expect("a template");
-        let naming = |name: &str, called: Option<&str>| Merge {
+        let naming = |name: &str| Merge {
             naming: ["record.client".to_owned()].into(),
             recipient: Recipient {
                 name: name.to_owned(),
-                called: called.map(str::to_owned),
+                called: name.to_owned(),
             },
             ..Merge::default()
         };
         let long = "Hotel ".repeat(60);
-        let text = naming(&long, Some(&long)).written(&parts);
+        let text = naming(&long).written(&parts);
         assert!(text.chars().count() <= MAX_MESSAGE_CHARS, "{text}");
         assert!(text.ends_with("Hotel. I am on my way."), "{text}");
-        let whole = naming("The Grand Hotel", Some("The Grand Hotel")).written(&parts);
+        let whole = naming("The Grand Hotel").written(&parts);
         assert_eq!(whole, "Hi The Grand Hotel. I am on my way.");
-        // Who it is cannot be told: the greeting goes without a name.
-        assert_eq!(
-            naming("The Grand Hotel", None).written(&parts),
-            "Hi. I am on my way."
-        );
-        // A text that names them come what may says the first word.
-        let always = parse_message_template("Hi {{record.client|first_word}}.").expect("template");
-        assert_eq!(naming("Ana Silva", None).written(&always), "Hi Ana.");
+        // No name: the greeting goes without one.
+        assert_eq!(naming("").written(&parts), "Hi. I am on my way.");
     }
 
     #[test]

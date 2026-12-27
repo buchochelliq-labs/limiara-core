@@ -95,10 +95,6 @@ fn said(name: &str) -> String {
     format!("Hi {name}, this is Rui from Tuga. I am on my way.")
 }
 
-/// Whoever is typed on a job may be a person or a business: greeted without
-/// a name.
-const SAID: &str = "Hi, this is Rui from Tuga. I am on my way.";
-
 fn call(number: &str, name: &str) -> Value {
     json!({"number": number, "name": name})
 }
@@ -206,7 +202,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     .await;
     let ana = member(technician);
     let typed_visit = visit(&ana, &typed, 9, Value::Null).await;
-    let to_typed = Ok(("+351912345678".to_owned(), SAID.to_owned()));
+    let to_typed = Ok(("+351912345678".to_owned(), said("Maria Silva")));
     assert_eq!(message(&ana, &typed_visit, "en").await, to_typed);
 
     // A text of the workspace's own names a customer's details only once
@@ -401,7 +397,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     assert_eq!(message(&dinis, &both_visit, "en").await, to_person);
     assert_eq!(client(&next(&dinis, &plugins).await), Some("João Pereira"));
     let person = change(PERSON, person, json!({TELEPHONE: null})).await;
-    let on_the_job = Ok(("+351912000000".to_owned(), SAID.to_owned()));
+    let on_the_job = Ok(("+351912000000".to_owned(), said("Old name")));
     assert_eq!(message(&dinis, &both_visit, "en").await, on_the_job);
     assert_eq!(
         next(&dinis, &plugins).await["call"],

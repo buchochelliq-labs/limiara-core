@@ -302,7 +302,10 @@ pub async fn a_name_goes_with_its_number(store: Arc<dyn ObjectStore>, tenant: Uu
     let joao = day.person("João", "Pereira", Value::Null).await;
     let job = day.job_for(&joao).await;
     let visit = day.visit(&job, 9, Value::Null).await;
-    assert_eq!(day.message(&visit).await, ready("+351912345678", "Hi"));
+    assert_eq!(
+        day.message(&visit).await,
+        ready("+351912345678", "Hi Maria Silva")
+    );
     assert_eq!(
         day.call(VISIT, &visit).await,
         who("+351912345678", "Maria Silva")
@@ -332,7 +335,7 @@ pub async fn how_each_is_greeted(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         day.message(&visit).await,
         ready("+351961000999", "Hi Ana Rita")
     );
-    // Saved by surname alone: nothing is made up for a first name.
+    // Saved by surname alone: the name there is.
     let lopes = day
         .create(
             PERSON,
@@ -344,7 +347,34 @@ pub async fn how_each_is_greeted(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         .await;
     let job = day.job_for(&lopes).await;
     let visit = day.visit(&job, 11, Value::Null).await;
-    assert_eq!(day.message(&visit).await, ready("+351961000888", "Hi"));
+    assert_eq!(
+        day.message(&visit).await,
+        ready("+351961000888", "Hi Lopes")
+    );
+    // Typed on the job, and nothing says a person or a business: the whole
+    // name, right for both, plain and on one line; with none, no name.
+    for (typed, greeting) in [
+        (json!("Maria Santos"), "Hi Maria Santos"),
+        (json!("The Old Bakery"), "Hi The Old Bakery"),
+        (
+            json!("The \u{202e}Old\u{200b}  Bakery"),
+            "Hi The Old Bakery",
+        ),
+        (Value::Null, "Hi"),
+    ] {
+        let job = day
+            .create(
+                JOB,
+                json!({
+                    "name": "Typed",
+                    "platform.fieldservice:client_name": typed,
+                    "platform.fieldservice:client_phone": "+351 912 345 678",
+                }),
+            )
+            .await;
+        let visit = day.visit(&job, 12, Value::Null).await;
+        assert_eq!(day.message(&visit).await, ready("+351912345678", greeting));
+    }
 }
 
 /// A customer the member may not open, by sharing, is no one: not their
@@ -373,7 +403,10 @@ pub async fn a_private_customer(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         day.call(JOB, &job).await,
         who("+351912345678", "Maria Silva")
     );
-    assert_eq!(day.message(&visit).await, ready("+351912345678", "Hi"));
+    assert_eq!(
+        day.message(&visit).await,
+        ready("+351912345678", "Hi Maria Silva")
+    );
     let card = day.card("next_visit").await;
     assert!(!card.to_string().contains("Pereira"), "{card}");
     let only = day
@@ -489,7 +522,10 @@ pub async fn contacts_suspended(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     );
     // An upgrade of the plugin meanwhile keeps its message.
     day.install(field_service()).await;
-    assert_eq!(day.message(&visit).await, ready("+351912345678", "Hi"));
+    assert_eq!(
+        day.message(&visit).await,
+        ready("+351912345678", "Hi Maria Silva")
+    );
     installer
         .resume_plugin_objects(CONTACTS, context())
         .await

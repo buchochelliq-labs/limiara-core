@@ -505,10 +505,8 @@ Merge fields are <span v-pre>`{{member.first_name}}`</span>, <span v-pre>`{{memb
 <span v-pre>`{{record.<reference>.<field>}}`</span>; `<field>` is a text, email or phone
 field, or `name`. `|first_word` keeps the value's first word; of someone in
 `names` it is how they are called: their `first`, or their whole name when
-the object they are on has no such field, as an organisation has none. When
-that cannot be told, because no `first` is declared or the member may not
-read it, a `[[ ]]` part is left out, and a text outside one keeps the first
-word. Fields are
+no `first` is declared, the object they are on has no such field, as an
+organisation has none, or it is empty or hidden from the member. Fields are
 short names in the namespace of the object they are on, or full API names,
 another plugin's field on a referenced object among them
 (<span v-pre>`{{record.client.example.loyalty:tier}}`</span>). A path that names no

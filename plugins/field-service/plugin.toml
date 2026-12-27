@@ -432,7 +432,7 @@ to = ["job.customer.telephone", "job.client_phone"]
 # Whose each number is: the greeting never names one person at another's
 # number. A person is greeted by first name; an organisation, which has no
 # such field, by its whole name. A client typed on the job may be either, so
-# they are greeted without a name.
+# they are greeted by the whole name as typed.
 names = [
   { name = "job.customer.name", first = "job.customer.first_name" },
   { name = "job.client_name" },

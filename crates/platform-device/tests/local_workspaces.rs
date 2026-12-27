@@ -3044,13 +3044,13 @@ async fn on_my_way_prepares_a_message_in_a_standalone_workspace() {
         json!({
             "status": "ready",
             "to": "+351912345678",
-            "body": "Olá, daqui fala Ada, da Tuga. Estou a caminho.",
+            "body": "Olá Maria Silva, daqui fala Ada, da Tuga. Estou a caminho.",
         })
     );
     let (_, english) = call(&controller, "GET", &format!("{message}?locale=en"), None).await;
     assert_eq!(
         english["body"],
-        "Hi, this is Ada from Tuga. I am on my way."
+        "Hi Maria Silva, this is Ada from Tuga. I am on my way."
     );
     // A language that is no language tag chooses nothing.
     let (status, odd) = call(
@@ -3244,7 +3244,7 @@ async fn on_my_way_prepares_a_message_in_a_standalone_workspace() {
     .await;
     let message = on_my_way(visit).await;
     let (_, ours) = call(&controller, "GET", &format!("{message}?locale=en"), None).await;
-    assert_eq!(ours["body"], "Ada da Tuga está a chegar, Maria.");
+    assert_eq!(ours["body"], "Ada da Tuga está a chegar, Maria Silva.");
     let (status, reset) = call(
         &controller,
         "PUT",
@@ -3255,7 +3255,10 @@ async fn on_my_way_prepares_a_message_in_a_standalone_workspace() {
     assert_eq!(status, 200, "{reset}");
     assert_eq!(reset["action"]["message"]["body"], Value::Null);
     let (_, again) = call(&controller, "GET", &format!("{message}?locale=en"), None).await;
-    assert_eq!(again["body"], "Hi, this is Ada from Tuga. I am on my way.");
+    assert_eq!(
+        again["body"],
+        "Hi Maria Silva, this is Ada from Tuga. I am on my way."
+    );
     phone.shut_down().await;
 }
 

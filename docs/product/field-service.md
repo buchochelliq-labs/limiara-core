@@ -177,7 +177,7 @@ Everyone who may read jobs sees them all.
 | Title | What the work is. Required. |
 | Status | The job's path: Unscheduled (the default), Scheduled, In progress, then Done or Cancelled. |
 | Customer | Who the work is for: one of Contacts' people or organisations, once they are in service, as on a request. |
-| Client name, Client phone | Who the work is for, typed. |
+| Client name, Client phone | Who the work is for, typed. On my way greets them by the whole name as typed. |
 | Site address | Where the work is done. |
 | Description | The work, as long text. |
 | Instructions | What the technician needs to know on a visit. |
@@ -232,7 +232,9 @@ permissions, with the change in the visit's history as the action's:
 **On my way's text.** In the iPhone app, once the status is saved, On my
 way opens Messages with a text to the client's phone number, ready for you
 to read, change and send: "Hi Maria, this is Ada from Northstar. I am on
-my way." Limiara sends nothing and records nothing as sent. The text uses
+my way." It greets a person by first name, and an organisation or a client
+typed on the job by the whole name; with no name, it says just "Hi".
+Limiara sends nothing and records nothing as sent. The text uses
 only what you can see, and a detail that is missing is left out with the
 words around it, so it still reads well. With no phone number you can
 see, the status is still saved and the card says no message could be

@@ -32,7 +32,8 @@ A call is not written down by itself. To keep a note of it, see
 If Messages does not open, tap **Open Messages**.
 
 The message goes to the same number as **Call**. It greets a person by first name and a
-business by its whole name. To a **Client phone** typed on the job it says just "Hi".
+business by its whole name. Someone typed on the job is greeted by the whole
+**Client name**, as you typed it.
 
 If the app says there is no phone number, add one on the customer's page. The visit is
 already marked **On the way**, so for that visit write your own message.

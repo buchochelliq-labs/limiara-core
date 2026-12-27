@@ -73,11 +73,9 @@ pub struct RecipientNameDecl {
     /// Their whole name: a merge field's path after `record.`.
     pub name: String,
     /// The field that holds a person's first name, which `|first_word`
-    /// shows. A record of an object without that field is not a person's,
-    /// an organisation's for example, and is called by its whole name.
-    /// Without `first`, or when it is empty or hidden, the platform cannot
-    /// tell how they are called: an optional part that asks for the first
-    /// word is left out.
+    /// shows. Without `first`, when it is empty or hidden, or on a record of
+    /// an object without that field, as an organisation's is, they are
+    /// called by their whole name: right for a person and a business alike.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first: Option<String>,
 }

@@ -220,14 +220,6 @@ impl Readable {
             .is_some_and(|access| !access.read)
     }
 
-    /// Whether the object has a field of this name in a path, hidden from
-    /// the member or not.
-    pub(crate) fn has(&self, field: &str) -> bool {
-        self.described
-            .access
-            .contains_key(&api_name(self.object(), field))
-    }
-
     /// What one of the record's own address fields says.
     fn address(&self, field: &str) -> OwnAddress<'_> {
         let is_address = self
@@ -402,18 +394,6 @@ impl ObjectService {
             let known = (name_allowed && field == "name") || here.field(field).is_some_and(allowed);
             known.then(|| here.text(field).map(str::to_owned)).flatten()
         }))
-    }
-
-    /// Whether the object `path` ends on has the field it names, hidden from
-    /// the member or not; `None` when they do not read the record it is on.
-    pub(crate) async fn path_exists(
-        &self,
-        reads: &mut Reads,
-        record: &Arc<Readable>,
-        path: &str,
-    ) -> Result<Option<bool>, ObjectError> {
-        let end = self.path_end(reads, record, path).await?;
-        Ok(end.map(|(here, field)| here.has(field)))
     }
 
     /// The first text one of `paths` reaches from `record`, as
