@@ -123,6 +123,79 @@ fn the_town_itself_comes_first_then_those_around_it() {
     );
 }
 
+/// "Hull" is Kingston upon Hull before the village of Hull Bridge, and
+/// "London" is not followed by every Little London.
+#[test]
+fn a_larger_place_with_the_word_in_its_name_comes_first() {
+    let streets = |n: usize| (0..n).map(|n| street(&format!("Road {n}"), "X1")).collect();
+    let pack = |sizes: [(&str, &str, usize); 5]| {
+        let mut draft = draft();
+        draft.areas = sizes
+            .map(|(name, _, n)| area(name, "X1", name, streets(n)))
+            .into();
+        draft.towns = sizes
+            .iter()
+            .enumerate()
+            .map(|(n, (name, within, _))| town(name, within, Kind::Town, vec![n]))
+            .collect();
+        Pack::read(&write(&draft).expect("written")).expect("read")
+    };
+    let hull = pack([
+        ("Hull Bridge", "East", 2),
+        ("Kings Town upon Hull", "East", 90),
+        ("Dairy", "Kings Town upon Hull", 50),
+        ("Hulland", "West", 60),
+        ("Wold", "East", 70),
+    ]);
+    assert_eq!(
+        towns(&hull, "hull"),
+        ["Kings Town upon Hull", "Hull Bridge", "Dairy", "Hulland"]
+    );
+    let capital = pack([
+        ("London", "", 90),
+        ("Little London", "East", 3),
+        ("Camden", "Greater London", 50),
+        ("London Colney", "West", 9),
+        ("Wold", "East", 70),
+    ]);
+    assert_eq!(
+        towns(&capital, "london"),
+        ["London", "London Colney", "Camden", "Little London"]
+    );
+    let around = |pack: &Pack, text: &str| -> Vec<bool> {
+        let found = pack.towns(text, ALL).expect("towns");
+        found.rows.iter().map(|town| town.around).collect()
+    };
+    assert_eq!(around(&capital, "london"), [false, false, true, false]);
+}
+
+/// The same name in the same town on another street: what is asked about it
+/// needs more than the two.
+#[test]
+fn a_street_says_when_its_town_has_another_of_its_name() {
+    let pack = pack();
+    let found = pack
+        .streets(Scope::Town(id(&pack, "Oldport")), "", ALL)
+        .expect("streets");
+    let shared: Vec<_> = found
+        .rows
+        .iter()
+        .filter(|s| s.shared)
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(shared, ["Church Road"; 3]);
+    // Also when the list holds only one of them.
+    let beach = pack
+        .areas(id(&pack, "Trentham"), "beach", ALL)
+        .expect("areas")
+        .rows[0]
+        .id;
+    let found = pack
+        .streets(Scope::Area(beach), "church", ALL)
+        .expect("streets");
+    assert!(found.rows.len() == 1 && found.rows[0].shared);
+}
+
 #[test]
 fn areas_are_listed_by_name_and_shortened_by_what_is_typed() {
     let pack = pack();

@@ -19,12 +19,15 @@ const WESTMINSTER: At = (
     "London",
 );
 const SWANSEA: At = ("", "", "Abertawe - Swansea", "Wales");
+const PEMBROKE: At = ("", "", "Sir Benfro - Pembrokeshire", "Wales");
 const POWYS: At = ("", "", "Powys - Powys", "Wales");
 
 struct Row {
     id: u32,
     name: &'static str,
     other: &'static str,
+    /// The languages of the two names.
+    languages: [&'static str; 2],
     kind: &'static str,
     x: i32,
     y: i32,
@@ -40,7 +43,9 @@ impl Row {
         cells[0] = format!("made-up-{}", self.id);
         cells[1] = format!("http://example.test/id/{}", self.id);
         cells[2] = format!("\"{}\"", self.name);
+        cells[3] = self.languages[0].into();
         cells[4] = self.other.into();
+        cells[5] = self.languages[1].into();
         cells[6] = if road {
             "transportNetwork"
         } else {
@@ -64,8 +69,8 @@ impl Row {
 
 #[rustfmt::skip]
 fn rows() -> Vec<Row> {
-    let place = |id, name, kind, x, y, at| Row { id, name, other: "", kind, x, y, code: "ZZ1", place: 0, at };
-    let road = |id, name, x, y, place, at| Row { id, name, other: "", kind: "Named Road", x, y, code: "ZZ1", place, at };
+    let place = |id, name, kind, x, y, at| Row { id, name, other: "", languages: ["", ""], kind, x, y, code: "ZZ1", place: 0, at };
+    let road = |id, name, x, y, place, at| Row { id, name, other: "", languages: ["", ""], kind: "Named Road", x, y, code: "ZZ1", place, at };
     vec![
         place(1, "Stockport", "Town", 1000, 1000, STOCKPORT),
         place(2, "Upper Moor", "Suburban Area", 3000, 1000, STOCKPORT),
@@ -75,11 +80,12 @@ fn rows() -> Vec<Row> {
         place(10, "London", "City", 50000, 1000, WESTMINSTER),
         place(11, "City of Westminster", "City", 50100, 1000, WESTMINSTER),
         place(12, "Inner Green", "Suburban Area", 52000, 1000, CAMDEN),
-        Row { other: "Swansea", ..place(20, "Abertawe", "City", 100, 80000, SWANSEA) },
+        Row { other: "Swansea", languages: ["cym", "eng"], ..place(20, "Abertawe", "City", 100, 80000, SWANSEA) },
         place(22, "Old Harbour", "Other Settlement", 3000, 80000, SWANSEA),
         // No road names it, so it is a suburb.
         place(24, "Dock Side", "Other Settlement", 1500, 80000, SWANSEA),
         place(23, "Clydach", "Town", 100, 88000, SWANSEA),
+        Row { other: "Hen Dre", languages: ["eng", "cym"], ..place(25, "Old Farm", "Hamlet", 100, 99000, PEMBROKE) },
         place(21, "Newtown", "Village", 100, 95000, POWYS),
         road(101, "Moor Road", 2900, 1000, 1, STOCKPORT),
         road(102, "Moor Lane, East", 3100, 1000, 1, STOCKPORT),
@@ -94,10 +100,11 @@ fn rows() -> Vec<Row> {
         road(108, "Border Road", 19000, 1000, 1, TRAFFORD),
         road(110, "Palace Road", 50000, 1010, 10, WESTMINSTER),
         road(111, "Garden Road", 52000, 1010, 10, CAMDEN),
-        Row { other: "Bridge Road", ..road(120, "Heol y Bont", 100, 80100, 20, SWANSEA) },
+        Row { other: "Bridge Road", languages: ["cym", "eng"], ..road(120, "Heol y Bont", 100, 80100, 20, SWANSEA) },
         road(122, "Quay Road", 3000, 80100, 22, SWANSEA),
         road(124, "Dock Road", 1500, 80100, 20, SWANSEA),
         road(123, "Mill Road", 100, 88100, 23, SWANSEA),
+        road(125, "Farm Road", 100, 99100, 25, PEMBROKE),
         road(121, "Long Road", 100, 95100, 21, POWYS),
         Row { kind: "Numbered Road", ..road(130, "A1", 1000, 1000, 1, STOCKPORT) },
         Row { kind: "Postcode", ..road(131, "ZZ1 1ZZ", 1000, 1000, 1, STOCKPORT) },
@@ -197,13 +204,23 @@ fn the_capital_is_all_of_its_boroughs() {
 #[test]
 fn both_languages_are_found_and_a_town_is_not_within_itself() {
     let pack = pack();
-    assert_eq!(town(&pack, "swansea").0, "Abertawe | Wales");
+    assert_eq!(town(&pack, "swansea").0, "Swansea | Wales");
     assert_eq!(town(&pack, "newtown").0, "Newtown | Powys");
-    let id = pack.towns("abertawe", ALL).expect("towns").rows[0].id;
+    // English first, whichever the source has first, and the other beside it.
+    let swansea = pack.towns("abertawe", ALL).expect("towns").rows[0];
+    assert_eq!((swansea.name, swansea.other_name), ("Swansea", "Abertawe"));
+    let farm = pack.towns("hen dre", ALL).expect("towns").rows[0];
+    assert_eq!((farm.name, farm.other_name), ("Old Farm", "Hen Dre"));
+    assert_eq!(farm.within, "Pembrokeshire");
+    let id = swansea.id;
     let found = pack
         .streets(Scope::Town(id), "bridge", ALL)
         .expect("streets");
-    assert_eq!(found.rows[0].name, "Heol y Bont");
+    let street = found.rows[0];
+    assert_eq!(
+        (street.name, street.other_name),
+        ("Bridge Road", "Heol y Bont")
+    );
 }
 
 #[test]
@@ -212,11 +229,11 @@ fn a_city_has_the_settlements_it_grew_around() {
     // A town of the same council is a town of its own.
     assert_eq!(
         town(&pack, "swansea").1,
-        ["Abertawe", "Dock Side", "Old Harbour"]
+        ["Dock Side", "Old Harbour", "Swansea"]
     );
     assert_eq!(town(&pack, "old harbour").1, ["Old Harbour"]);
-    assert_eq!(town(&pack, "dock").0, "Dock Side | Abertawe, Wales");
-    assert_eq!(town(&pack, "clydach").0, "Clydach | Abertawe - Swansea");
+    assert_eq!(town(&pack, "dock").0, "Dock Side | Swansea, Wales");
+    assert_eq!(town(&pack, "clydach").0, "Clydach | Swansea");
 }
 
 #[test]
@@ -234,7 +251,7 @@ fn a_suburb_is_found_by_its_own_name() {
 #[test]
 fn it_says_what_it_made_and_whose_data_it_is() {
     let (draft, report) = build(source(&rows()).as_bytes(), "2026-10").expect("built");
-    assert_eq!((report.places, report.roads), (13, 15));
+    assert_eq!((report.places, report.roads), (14, 16));
     assert_eq!((report.roads_outside, report.roads_elsewhere), (1, 2));
     assert_eq!((report.suburbs_alone, report.areas_empty), (1, 1));
     assert_eq!(report.roads_dropped, 0);

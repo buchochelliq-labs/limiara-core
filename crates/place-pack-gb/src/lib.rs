@@ -69,7 +69,9 @@ mod column {
     pub const ALL: usize = 34;
     pub const ID: usize = 1;
     pub const NAME: usize = 2;
+    pub const LANGUAGE: usize = 3;
     pub const OTHER_NAME: usize = 4;
+    pub const OTHER_LANGUAGE: usize = 5;
     pub const TYPE: usize = 6;
     pub const LOCAL_TYPE: usize = 7;
     pub const X: usize = 8;
@@ -191,6 +193,16 @@ fn read(source: impl BufRead) -> Result<(Vec<Place>, Vec<Road>), BuildError> {
         }
         let (id, name, code) = (own(column::ID), own(column::NAME), own(column::CODE));
         let (id, other_name) = (last(&id).to_owned(), own(column::OTHER_NAME));
+        // The app's words are in English, or in a language with no names of
+        // its own here, so the English name is the first where there is one.
+        let english = |language: &str| language == "eng";
+        let languages = (own(column::LANGUAGE), own(column::OTHER_LANGUAGE));
+        let (name, other_name) =
+            if english(&languages.1) && !english(&languages.0) && !other_name.is_empty() {
+                (other_name, name)
+            } else {
+                (name, other_name)
+            };
         if id.is_empty() || name.is_empty() {
             return Err(BuildError::Row(n));
         }
@@ -369,13 +381,12 @@ fn other(name: &str, other: &str) -> String {
     }
 }
 
-/// A name the source writes in two languages, "Powys - Powys", once where
-/// both are the same.
-fn once(name: &str) -> &str {
-    match name.split_once(" - ") {
-        Some((one, two)) if one == two => one,
-        _ => name,
-    }
+/// A council's English name: the source writes the Welsh one before it,
+/// "Sir Benfro - Pembrokeshire".
+fn in_english(council: &str) -> &str {
+    council
+        .split_once(" - ")
+        .map_or(council, |(_, english)| english)
 }
 
 /// Whether the place's council, in either language, has its name.
@@ -388,13 +399,13 @@ fn named_after(place: &Place) -> bool {
 /// Where a place is, in words: its borough and county, its county, or the
 /// region where its county only says its own name again.
 fn within(place: &Place) -> String {
-    let county = once(&place.county);
+    let county = in_english(&place.county);
     let name = facts::plain(&place.name);
     if capital(place) {
         county.to_owned()
     } else if place.borough {
         format!("{}, {county}", place.district)
-    } else if county.split(" - ").any(|own| facts::plain(own) == name) {
+    } else if facts::plain(county) == name {
         place.region.clone()
     } else {
         county.to_owned()

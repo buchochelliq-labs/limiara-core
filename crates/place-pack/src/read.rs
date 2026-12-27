@@ -4,6 +4,7 @@ use crate::format::{AREA, COUNTS, INFO, MAGIC, OUTSIDE, TOWN};
 use crate::text::{fold, is_shown, Fit, Wanted};
 use crate::{MOST_BYTES, MOST_ROWS, MOST_TEXT};
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use thiserror::Error;
 
@@ -95,6 +96,8 @@ pub struct Town<'a> {
     pub kind: Kind,
     pub areas: usize,
     pub streets: usize,
+    /// It was found by where it is and not by its own name.
+    pub around: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +123,8 @@ pub struct Street<'a> {
     pub place: &'a str,
     /// It is outside any settlement, so its area is only the nearest one.
     pub outside: bool,
+    /// Its town has another street of this name, under another code.
+    pub shared: bool,
 }
 
 /// Which part of a list to answer. At most [`MOST_ROWS`] rows.
@@ -439,10 +444,11 @@ impl Pack {
         Ok(Wanted::new(text))
     }
 
-    /// The towns `text` names, best first: those that start with it, then
-    /// those with its words in their name or in where they are, then those
-    /// it begins. Within each, the ones with the most streets first. Nothing
-    /// typed finds nothing.
+    /// The towns `text` names, best first: those whose name starts with it
+    /// and any larger one that has its words; then the others with its words
+    /// in their name or in where they are; then those it begins. Within
+    /// each, the ones with the most streets first. Nothing typed finds
+    /// nothing.
     pub fn towns(&self, text: &str, page: Page) -> Result<Found<Town<'_>>, PackError> {
         let wanted = Self::wanted(text)?;
         if wanted.is_empty() {
@@ -452,22 +458,31 @@ impl Pack {
             });
         }
         let mut found = Vec::new();
+        let mut largest = 0;
         for (n, town) in self.towns.iter().enumerate() {
             let own = [town.name, town.other]
                 .into_iter()
                 .filter_map(|name| wanted.fit(&fold(self.text(name))))
                 .min();
-            let fit = match own {
-                Some(Fit::Starts | Fit::Words) => own,
-                _ if wanted.words(&fold(self.text(town.within))) => Some(Fit::Words),
-                _ => own,
+            let (fit, around) = match own {
+                Some(Fit::Starts | Fit::Words) => (own, false),
+                _ if wanted.words(&fold(self.text(town.within))) => (Some(Fit::Words), true),
+                _ => (own, false),
             };
             if let Some(fit) = fit {
-                found.push((fit, std::cmp::Reverse(town.streets), n));
+                if fit == Fit::Starts {
+                    largest = largest.max(town.streets);
+                }
+                found.push((fit, std::cmp::Reverse(town.streets), n, around));
+            }
+        }
+        for (fit, streets, _, around) in &mut found {
+            if *fit == Fit::Words && !*around && streets.0 > largest {
+                *fit = Fit::Starts;
             }
         }
         found.sort_unstable();
-        Ok(paged(&found, page, |(_, _, n)| {
+        Ok(paged(&found, page, |(_, _, n, around)| {
             let town = self.towns.get(*n)?;
             Some(Town {
                 id: TownId(u32::try_from(*n).ok()?),
@@ -478,6 +493,7 @@ impl Pack {
                 kind: town.kind,
                 areas: town.areas.len(),
                 streets: town.streets,
+                around: *around,
             })
         }))
     }
@@ -565,6 +581,8 @@ impl Pack {
             }
         }
         found.sort_unstable();
+        let shown = found.iter().skip(page.skip).take(page.rows.min(MOST_ROWS));
+        let shared = self.shared(shown.map(|(_, name, area, _)| (*name, *area)));
         Ok(paged(&found, page, |(_, name, n, street)| {
             let area = self.areas.get(*n as usize)?;
             let code = usize::from(*self.street_codes.get(*street)?);
@@ -576,8 +594,34 @@ impl Pack {
                 area_name: self.text(area.name),
                 place: self.text(area.place),
                 outside: self.street_names.get(*street)? & OUTSIDE != 0,
+                shared: shared.contains(&(*name, area.place)),
             })
         }))
+    }
+
+    /// Which of these streets, by name and town, are in their town more than
+    /// once under different codes.
+    fn shared(&self, streets: impl Iterator<Item = (u32, u32)>) -> BTreeSet<(u32, u32)> {
+        let place = |area: u32| self.areas.get(area as usize).map_or(0, |area| area.place);
+        let mut codes: BTreeMap<(u32, u32), Option<u16>> = streets
+            .map(|(name, area)| ((name, place(area)), None))
+            .collect();
+        let places: BTreeSet<u32> = codes.keys().map(|(_, place)| *place).collect();
+        let mut shared = BTreeSet::new();
+        for area in self.areas.iter().filter(|a| places.contains(&a.place)) {
+            for street in area.streets.clone() {
+                let name = self.street_names.get(street).map_or(0, |n| n & !OUTSIDE);
+                let Some(seen) = codes.get_mut(&(name, area.place)) else {
+                    continue;
+                };
+                let code = self.street_codes.get(street).copied();
+                if seen.is_some() && *seen != code {
+                    shared.insert((name, area.place));
+                }
+                *seen = code;
+            }
+        }
+        shared
     }
 
     fn other_of(&self, street: usize) -> u32 {
