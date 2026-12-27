@@ -49,6 +49,8 @@ struct Phone {
     why_not: Mutex<Option<RouteOutcome>>,
     /// What happens while the way is worked out.
     working: Mutex<Meanwhile>,
+    /// How often a way under way was given up.
+    ended: Mutex<usize>,
 }
 
 type Meanwhile = Option<Box<dyn FnOnce() + Send>>;
@@ -65,6 +67,7 @@ impl Phone {
             question: Mutex::new(None),
             why_not: Mutex::new(None),
             working: Mutex::new(None),
+            ended: Mutex::new(0),
         })
     }
 }
@@ -101,6 +104,11 @@ impl Surface for Phone {
         Ok(Locatable {
             why_not: *self.why_not.lock().expect("answer"),
         })
+    }
+
+    fn end_way(&self) -> Result<(), MapsError> {
+        *self.ended.lock().expect("ended") += 1;
+        Ok(())
     }
 
     /// The first way is found, the second has lost its numbers, and the
@@ -440,7 +448,10 @@ async fn what_allows_a_way_is_read_again_after_the_phones_question() {
         (status, &refused["code"]),
         (409, &json!("device.map_ways_not_allowed"))
     );
+    // One the phone has not sent yet is given up with the yes.
+    assert_eq!(*phone.ended.lock().expect("ended"), 1);
     allow(&shell, true).await;
+    assert_eq!(*phone.ended.lock().expect("ended"), 1);
 
     // The records are read again: not a word about an address on no map.
     let app = shell.clone();

@@ -81,6 +81,8 @@ const NEXT_WAIT: Duration = Duration::from_secs(25);
 const ASK_WAIT: Duration = Duration::from_secs(130);
 /// The longest a way is waited for: the phone's maps have twenty seconds.
 const ROUTE_WAIT: Duration = Duration::from_secs(30);
+/// The longest giving one up is waited for.
+const END_WAIT: Duration = Duration::from_secs(5);
 /// How long before a drawing the phone refused is handed to it again: a
 /// map to clear is on screen meanwhile.
 const RETRY_AFTER: Duration = Duration::from_secs(1);
@@ -104,6 +106,8 @@ pub trait Surface: Send + Sync {
     /// Draws the way from where the phone is to `to`, while the phone shows
     /// that place, and waits for it.
     fn route(&self, to: RouteTo) -> Result<Route, MapsError>;
+    /// Gives up the way being worked out, if any.
+    fn end_way(&self) -> Result<(), MapsError>;
 }
 
 /// Passes what the phone reported on to the map's service.
@@ -398,10 +402,18 @@ impl Maps {
                     Err(error) => refused(error),
                 }
             }
-            (&Method::PUT, MAP_WAYS_PATH) => done(match serde_json::from_slice(body) {
-                Ok(WaysAsked { allowed }) => controller.allow_ways(allowed).await,
-                Err(_) => Err(MapError::Invalid),
-            }),
+            (&Method::PUT, MAP_WAYS_PATH) => {
+                let Ok(WaysAsked { allowed }) = serde_json::from_slice(body) else {
+                    return refused(MapError::Invalid);
+                };
+                let kept = controller.allow_ways(allowed).await;
+                if !allowed {
+                    // One that waits to be drawn is not sent on the old yes.
+                    let native = surface.clone();
+                    let _ = waited(END_WAIT, move || native.end_way()).await;
+                }
+                done(kept)
+            }
             _ => crate::plain(StatusCode::METHOD_NOT_ALLOWED),
         }
     }

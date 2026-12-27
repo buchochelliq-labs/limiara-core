@@ -881,6 +881,10 @@ impl crate::maps::Surface for PhoneMap {
     ) -> Result<device_maps::Route, device_maps::MapsError> {
         self.0.route(to)
     }
+
+    fn end_way(&self) -> Result<(), device_maps::MapsError> {
+        self.0.end_way()
+    }
 }
 
 /// The map under a page (ADR 0041 §10): the plugin gets the `device.map`

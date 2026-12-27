@@ -3724,6 +3724,18 @@ confirm = true
                 "{other}"
             );
         }
+        // It is one tap: it asks for nothing and sends nobody a text.
+        for more in [
+            "fields = [\"notes\"]",
+            "message = { to = [\"phone\"], template = { en = \"No.\" } }",
+        ] {
+            let with_more = format!("{GOING}{more}\n");
+            assert!(
+                object_reason(manifest(&with_more))
+                    .contains("neither asks for fields nor prepares a message"),
+                "{more}"
+            );
+        }
         // What the action set is what says that the member is on the way.
         assert!(
             refused("presets = { status = \"going\" }", "fields = [\"notes\"]")

@@ -346,6 +346,12 @@ mod ios {
                 .map(Route::checked)
                 .map_err(failed)
         }
+
+        /// Gives up the way being worked out, if any: the member took back
+        /// what allowed it.
+        pub fn end_way(&self) -> Result<(), MapsError> {
+            self.0.run_mobile_plugin::<()>("endWay", ()).map_err(failed)
+        }
     }
 }
 

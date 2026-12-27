@@ -384,6 +384,15 @@ class MapsPlugin: Plugin, CLLocationManagerDelegate {
         }
     }
 
+    /// Gives up the way being worked out, if any: the member took back
+    /// their yes, so nothing more is sent for it.
+    @objc public func endWay(_ invoke: Invoke) {
+        DispatchQueue.main.async { [weak self] in
+            self?.endRoute("later")
+            invoke.resolve()
+        }
+    }
+
     /// Asks Apple's maps, with the permission given. MapKit itself finds
     /// where the phone is: the source holds no place. False when the map
     /// does not show the place: nothing is sent.

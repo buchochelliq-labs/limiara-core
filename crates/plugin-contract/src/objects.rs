@@ -1256,6 +1256,15 @@ fn validate_quick_action(
         }) {
             return Err("a journey is taken back by another of the object's quick actions");
         }
+        // It is one tap on the way there, after one question.
+        if object.quick_actions.iter().any(|other| {
+            Some(&other.name) == journey.undo.as_ref()
+                && (!other.fields.is_empty() || other.message.is_some())
+        }) {
+            return Err(
+                "the action that takes a journey back neither asks for fields nor prepares a message",
+            );
+        }
     }
     Ok(())
 }
