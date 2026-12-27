@@ -46,7 +46,7 @@ run() {
     "${variables[@]}" bash "$root/scripts/place-lists.sh" "$@" >"$work/said" 2>&1 || status=$?
   [[ "$status" == "$expected" ]] || { echo "expected $expected, got $status:"; cat "$work/said"; exit 1; }
   # The runner reads this line, and shows it without the name.
-  ! { grep -vxF '::add-mask::hidden-store' "$work/said"; cat "$work/env" "$work/summary"; } | grep -qF -e "$token" -e hidden-store ||
+  ! grep -qF -e "$token" -e hidden-store <(grep -vxF '::add-mask::hidden-store' "$work/said") "$work/env" "$work/summary" ||
     { echo "a secret was printed: $*"; exit 1; }
 }
 has() { grep -qF -- "$2" "$work/$1" || { echo "$1 does not say: $2"; cat "$work/$1"; exit 1; }; }
