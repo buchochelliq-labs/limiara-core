@@ -705,7 +705,11 @@ remain. So:
   `create`, which signing in, a new local workspace and the demonstration
   call, or restoring a backup starts it again.
 - An opening that a wipe ran out of time waiting for makes no file when it
-  goes on, and its database is closed rather than handed out.
+  goes on, and its database is closed rather than handed out. A key the
+  keystore made for it that late is destroyed, unless the workspace has
+  been started again meanwhile: the key is then the new one's.
+- A restore goes on over an empty database file, which an earlier opening
+  may have left. It refuses a file that holds anything.
 
 ## Standalone workspaces (2026-12-04)
 

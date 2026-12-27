@@ -7,6 +7,7 @@ use platform_storage::keys::{DatabaseKey, DatabaseKeys, KeyError, MemoryKeys};
 use platform_storage::sqlite::{SqliteStoreError, SqliteTenantDatabases, TenantMigration};
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{ConnectOptions, Connection, Row};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -202,19 +203,31 @@ async fn a_workspace_made_during_a_wipe_waits_for_it() {
     databases.close_all().await;
 }
 
-/// A keystore that answers only when told to, as one that is stuck does.
+/// A keystore that holds one call until told to go on, as one that is stuck
+/// does, and answers the others.
 #[derive(Default)]
 struct HeldKeys {
     keys: MemoryKeys,
+    hold: AtomicBool,
     asked: tokio::sync::Notify,
     go: tokio::sync::Notify,
+}
+
+impl HeldKeys {
+    fn holding() -> Arc<Self> {
+        let keys = Self::default();
+        keys.hold.store(true, Ordering::SeqCst);
+        Arc::new(keys)
+    }
 }
 
 #[async_trait]
 impl DatabaseKeys for HeldKeys {
     async fn key(&self, tenant_id: Uuid) -> Result<DatabaseKey, KeyError> {
-        self.asked.notify_one();
-        self.go.notified().await;
+        if self.hold.swap(false, Ordering::SeqCst) {
+            self.asked.notify_one();
+            self.go.notified().await;
+        }
         self.keys.key(tenant_id).await
     }
 
@@ -223,27 +236,134 @@ impl DatabaseKeys for HeldKeys {
     }
 }
 
+/// Databases whose wipe soon gives up waiting.
+fn impatient(directory: &std::path::Path, keys: &Arc<HeldKeys>) -> Arc<SqliteTenantDatabases> {
+    let short = std::time::Duration::from_millis(50);
+    Arc::new(
+        SqliteTenantDatabases::new(directory, NOTES)
+            .with_keys(keys.clone())
+            .waiting_at_most(short, short),
+    )
+}
+
+/// `databases` opening `tenant` in a task, stuck in the keystore.
+async fn stuck_opening(
+    databases: &Arc<SqliteTenantDatabases>,
+    keys: &HeldKeys,
+    tenant: Uuid,
+) -> tokio::task::JoinHandle<Result<(), SqliteStoreError>> {
+    let databases = databases.clone();
+    let opening = tokio::spawn(async move { databases.create(tenant).await.map(|_| ()) });
+    keys.asked.notified().await;
+    opening
+}
+
 /// A wipe does not wait for ever behind an opening that is stuck, and that
-/// opening makes no file once it goes on.
+/// opening leaves no file and no key once it goes on.
 #[tokio::test]
 async fn an_opening_a_wipe_did_not_wait_for_makes_no_file() {
     let directory = tempfile::tempdir().expect("dir");
-    let keys = Arc::new(HeldKeys::default());
+    let keys = HeldKeys::holding();
     let tenant = Uuid::now_v7();
-    let short = std::time::Duration::from_millis(50);
-    let databases = Arc::new(
-        SqliteTenantDatabases::new(directory.path(), NOTES)
-            .with_keys(keys.clone())
-            .waiting_at_most(short, short),
-    );
-    let opening = {
-        let databases = databases.clone();
-        tokio::spawn(async move { databases.create(tenant).await.map(|_| ()) })
-    };
-    keys.asked.notified().await;
+    let databases = impatient(directory.path(), &keys);
+    let opening = stuck_opening(&databases, &keys, tenant).await;
     databases.wipe(tenant).await.expect("wipe");
     keys.go.notify_one();
     let ended = opening.await.expect("task");
     assert!(matches!(ended, Err(SqliteStoreError::Missing)), "{ended:?}");
     assert!(!databases.path_for(tenant).exists(), "the file came back");
+    assert!(!keys.keys.holds(tenant).await, "the key came back");
+}
+
+/// The workspace may start again while that opening is still stuck: made
+/// by other databases, as when the member signs in again, or restored. The
+/// key is then the new workspace's, and stays.
+#[tokio::test]
+async fn an_opening_a_wipe_did_not_wait_for_leaves_a_new_workspace_its_key() {
+    for restored in [false, true] {
+        let directory = tempfile::tempdir().expect("dir");
+        let tenant = Uuid::now_v7();
+        let copy = directory.path().join("copy");
+        let copy_key = DatabaseKey::generate();
+        if restored {
+            let source = SqliteTenantDatabases::new(directory.path().join("source"), NOTES)
+                .with_keys(Arc::new(MemoryKeys::new()));
+            write_note(&source, tenant).await;
+            source
+                .export_copy(tenant, &copy, &copy_key, "{}")
+                .await
+                .expect("copy");
+            source.close_all().await;
+        }
+        let keys = HeldKeys::holding();
+        let databases = impatient(directory.path(), &keys);
+        let opening = stuck_opening(&databases, &keys, tenant).await;
+        databases.wipe(tenant).await.expect("wipe");
+
+        let again = impatient(directory.path(), &keys);
+        if restored {
+            again
+                .import_copy(tenant, &copy, &copy_key)
+                .await
+                .expect("restored");
+        } else {
+            again.create(tenant).await.expect("made");
+            write_note(&again, tenant).await;
+        }
+        keys.go.notify_one();
+        let ended = opening.await.expect("task");
+        assert!(matches!(ended, Err(SqliteStoreError::Missing)), "{ended:?}");
+        assert!(keys.keys.holds(tenant).await, "restored: {restored}");
+        again.close_all().await;
+
+        // It opens at the next launch, with what was written.
+        let relaunched = impatient(directory.path(), &keys);
+        let pool = relaunched.pool(tenant).await.expect("opens");
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM notes")
+            .fetch_one(&pool)
+            .await
+            .expect("count");
+        assert_eq!(count, 1, "restored: {restored}");
+        relaunched.close_all().await;
+    }
+}
+
+/// Whoever already waited when a wipe ran out of time comes before the
+/// wiped database is closed, and does not get it.
+#[tokio::test]
+async fn a_request_that_waited_before_a_wipe_does_not_get_the_wiped_database() {
+    for make in [false, true] {
+        let directory = tempfile::tempdir().expect("dir");
+        let keys = Arc::new(HeldKeys::default());
+        let (tenant, other) = (Uuid::now_v7(), Uuid::now_v7());
+        let databases = impatient(directory.path(), &keys);
+        write_note(&databases, tenant).await;
+        // Holds the open databases meanwhile.
+        keys.hold.store(true, Ordering::SeqCst);
+        let opening = stuck_opening(&databases, &keys, other).await;
+        let waiting = {
+            let databases = databases.clone();
+            tokio::spawn(async move {
+                let pool = match make {
+                    true => databases.create(tenant).await?,
+                    false => databases.pool(tenant).await?,
+                };
+                let count: i64 = sqlx::query_scalar("SELECT count(*) FROM notes")
+                    .fetch_one(&pool)
+                    .await?;
+                Ok::<_, SqliteStoreError>(count)
+            })
+        };
+        // One thread: the task has asked, and waits, once this goes on.
+        tokio::task::yield_now().await;
+        databases.wipe(tenant).await.expect("wipe");
+        keys.go.notify_one();
+        opening.await.expect("task").expect("the other one opens");
+        let ended = waiting.await.expect("task");
+        match make {
+            true => assert!(matches!(ended, Ok(0)), "{ended:?}"),
+            false => assert!(matches!(ended, Err(SqliteStoreError::Missing)), "{ended:?}"),
+        }
+        databases.close_all().await;
+    }
 }
