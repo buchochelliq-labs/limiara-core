@@ -5,7 +5,7 @@
 
 use super::sample_plugin::*;
 use super::{codes, context};
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Utc};
 use platform_objects::*;
 use plugin_contract::Manifest;
 use serde_json::{json, Value};
@@ -14,11 +14,11 @@ use uuid::Uuid;
 
 const FILTER: &str = "owner = $me AND example.deliveries:due_at >= YESTERDAY AND example.deliveries:due_at <= NEXT_N_DAYS:7";
 
-async fn due(member: &ObjectService, days: i64, recipient: &Record) -> Record {
+async fn due(member: &ObjectService, at: DateTime<Utc>, recipient: &Record) -> Record {
     let values = json!({
-        "name": format!("In {days} days"),
+        "name": "Delivery",
         own("recipient"): recipient.public_id,
-        own("due_at"): (Utc::now() + Duration::days(days)).to_rfc3339(),
+        own("due_at"): at.to_rfc3339(),
     });
     create(member, DELIVERY, values).await
 }
@@ -84,14 +84,14 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid, other: Uuid) {
     // --- Ana's own of these days, with their recipient and parcels ------------
     let rosa = here.recipient(json!({"name": "Rosa"})).await;
     let rui = here.recipient(json!({"name": "Rui"})).await;
-    let today = due(&here.ana, 0, &rosa).await;
-    let soon = due(&here.ana, 3, &rosa).await;
-    let later = due(&here.ana, 20, &rui).await;
-    due(&here.ana, -5, &rui).await;
-    let bens = due(&here.ben, 1, &rosa).await;
+    let today = due(&here.ana, here.noon(0), &rosa).await;
+    let soon = due(&here.ana, here.noon(3), &rosa).await;
+    let later = due(&here.ana, here.noon(20), &rui).await;
+    due(&here.ana, here.noon(-5), &rui).await;
+    let bens = due(&here.ben, here.noon(1), &rosa).await;
     let box_today = parcel(&here.ana, &today).await;
     parcel(&here.ana, &later).await;
-    // Ben's own, on Ana's delivery: not shared with her.
+    // The office's own, on Ana's delivery: not shared with her.
     let hidden_box = create(
         &here.office,
         PARCEL,
@@ -114,23 +114,41 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid, other: Uuid) {
     }
     let abroad = there.recipient(json!({"name": "Abroad"})).await;
     for _ in 0..5 {
-        due(&there.ana, 20, &abroad).await;
+        due(&there.ana, there.noon(20), &abroad).await;
     }
-    let theirs = due(&there.ana, 0, &abroad).await;
+    let theirs = due(&there.ana, there.noon(0), &abroad).await;
     assert_eq!(kept(&here.ana, DELIVERY).await, ids(&[&today, &soon]));
     assert_eq!(kept(&here.ana, RECIPIENT).await, ids(&[&rosa]));
     assert_eq!(kept(&there.ana, DELIVERY).await, ids(&[&theirs]));
     assert_eq!(kept(&there.ana, RECIPIENT).await, ids(&[&abroad]));
 
     // --- What a member may not read -------------------------------------------
+    // Their own of today, of an object they may not read.
+    let nobodys = due(&here.office, here.noon(0), &rosa).await;
+    here.hand_to(&here.nobody, &nobodys).await;
     assert!(here.nobody.pinned_records().await.expect("none").is_empty());
-    // Deliveries alone: neither recipients nor parcels come with them.
-    let narrow = here.member_with(&[(DELIVERY, WRITES)]).await;
+    // Deliveries alone: neither the recipient nor her own parcel comes with
+    // hers, once her role may not read them.
+    let access = [(DELIVERY, WRITES), (RECIPIENT, READS), (PARCEL, WRITES)];
+    let narrow = here.member_with(&access).await;
     let given = here.hand_to(&narrow, &soon).await;
+    let box_given = parcel(&narrow, &given).await;
+    let all = |member: ObjectService| async move {
+        serde_json::to_value(member.pinned_records().await.expect("pinned")).expect("json")
+    };
+    let (delivery, recipient) = (json!([given.public_id]), json!([rosa.public_id]));
     assert_eq!(
-        serde_json::to_value(narrow.pinned_records().await.expect("pinned")).expect("json"),
-        json!({DELIVERY: [given.public_id]})
+        all(narrow.clone()).await,
+        json!({DELIVERY: delivery, RECIPIENT: recipient, PARCEL: [box_given.public_id]})
     );
+    let role = narrow.caller().role_ids()[0];
+    here.allow(PARCEL, role, AccessFlags::default()).await;
+    assert_eq!(
+        all(narrow.clone()).await,
+        json!({DELIVERY: delivery, RECIPIENT: recipient})
+    );
+    here.allow(RECIPIENT, role, AccessFlags::default()).await;
+    assert_eq!(all(narrow).await, json!({DELIVERY: delivery}));
     // Handed over, it is no longer Ana's to keep.
     assert_eq!(kept(&here.ana, DELIVERY).await, ids(&[&today]));
     // A lookup hidden from her: what it points at is not named.
@@ -158,9 +176,9 @@ pub async fn run_cap(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let rosa = here.recipient(json!({"name": "Rosa"})).await;
     // The later ones are made first, so their ids come first: the cap must
     // not keep them for that.
-    let last = due(&here.ana, 3, &rosa).await;
-    let second = due(&here.ana, 2, &rosa).await;
-    let first = due(&here.ana, 1, &rosa).await;
+    let last = due(&here.ana, here.noon(3), &rosa).await;
+    let second = due(&here.ana, here.noon(2), &rosa).await;
+    let first = due(&here.ana, here.noon(1), &rosa).await;
     let mut boxes = Vec::new();
     for delivery in [&last, &second, &second, &first, &first] {
         boxes.push(parcel(&here.ana, delivery).await);
