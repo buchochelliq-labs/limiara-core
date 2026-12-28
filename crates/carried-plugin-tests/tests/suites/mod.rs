@@ -1,5 +1,8 @@
 //! What the carried plugins ask of the object engine, and the parts of the
-//! engine's own suite (`platform-objects`) they are tested with.
+//! engine's own suite (`platform-objects`) they are tested with. Each store
+//! runs what applies to it, so a suite may hold what only the other uses.
+
+#![allow(dead_code)]
 
 pub mod apps;
 pub mod arrival_prompts;
