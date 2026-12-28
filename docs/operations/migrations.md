@@ -174,7 +174,7 @@ and the guard against a database.
 
 Plugin migrations still run as `platform_migrator`, which owns the database
 and the migration ledger. Running them as a role that owns neither is a
-follow-up ([#348](https://github.com/buchochelliq-labs/limiara-core/issues/348)).
+follow-up (issue 348).
 
 ## Tenant-RLS assurance rollout
 

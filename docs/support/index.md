@@ -1,6 +1,7 @@
 # Support and issue reporting
 
-Limiara has no support service. Use the [GitHub issue tracker](https://github.com/buchochelliq-labs/limiara-core/issues) for a defect you can reproduce, a correction to these pages, or one well-described idea.
+Write to us by email. The address is on the [Limiara support page](https://buchochelliq-labs.com/limiara-app/support/).
+We do not promise when we answer.
 
 Before you write, these may already help:
 
@@ -10,9 +11,10 @@ Before you write, these may already help:
 
 ## Report safely
 
-- Search for an existing issue and include the smallest reproducible case.
-- State the commit, operating system, browser/runtime, and relevant configuration shape.
-- Remove tokens, cookies, personal data, tenant identifiers, proprietary plugin code, and full environment dumps.
-- Do not post how to exploit a weakness in a public issue. There is no private reporting channel yet; one must exist before a first release. Until then, open an issue that says only that you have found a security problem and asks how to send the details.
-
-A GitHub issue is not a support entitlement or a delivery commitment.
+- Describe one problem at a time, with the fewest steps that show it.
+- Say which version you use. For the app, also the phone and its system version.
+  For a server, also the commit, the operating system and the settings that matter.
+- **Never send your recovery key**, passwords, tokens or cookies.
+- Leave out your customers' details, and check screenshots for them.
+- **A security problem:** put **Security** in the subject. Please do not post it in
+  public before we have had time to fix it.
