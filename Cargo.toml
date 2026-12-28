@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "apps/api", "apps/worker", "apps/plugin-runner", "apps/assistant-harness",
+  "crates/carried-plugin-tests",
   "crates/place-pack", "crates/place-pack-gb", "crates/place-pack-pt",
   "crates/platform-config", "crates/platform-observability", "crates/platform-db", "crates/platform-id",
   "crates/platform-permissions", "crates/platform-audit", "crates/platform-events",

@@ -8,8 +8,8 @@
 #     Tauri shell as an x86_64 debug APK. No device needed.
 #   test-device-android.sh device
 #     With an emulator attached (adb): runs the object engine's conformance
-#     suite on SQLite and the platform-device tests on it, installs and
-#     launches the APK, checks the Keystore, the sign-in redirect and the
+#     suite on SQLite, the carried plugins' tests and the
+#     platform-device tests on it, installs and launches the APK, checks the Keystore, the sign-in redirect and the
 #     route probe (ADR 0034 §9), and records its size and cold start in the
 #     job summary against ADR 0024's footprint budget.
 set -Eeuo pipefail
@@ -55,9 +55,10 @@ build() {
     cargo ndk --platform "$api_level" -t x86_64 test --locked --no-run --message-format=json "$@" |
       jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .executable != null) | .executable'
   }
-  conformance=$(test_binaries -p platform-objects --test store_sqlite)
+  # The engine's suite and the carried plugins' are built side by side: apart, the second waits for the first.
+  conformance=$(test_binaries -p platform-objects -p carried-plugin-tests --test store_sqlite)
   device=$(test_binaries -p platform-device)
-  [[ -n "$conformance" ]] || fail "the conformance suite was not built"
+  [[ $(grep -c . <<<"$conformance") -eq 2 ]] || fail "the conformance suite and the carried plugins' tests were not both built"
   grep -q '/bridge-' <<<"$device" || fail "the platform-device bridge tests were not built"
   printf '%s\n%s\n' "$conformance" "$device" >"$tests_list"
 

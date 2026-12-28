@@ -4,8 +4,8 @@
 #
 # 1. Builds platform-objects, platform-sync and platform-device for iPhone
 #    (aarch64-apple-ios) and for the Apple-silicon simulator.
-# 2. Runs the object engine's conformance suite on SQLite and the
-#    platform-device tests inside a booted iOS Simulator: the test binaries
+# 2. Runs the object engine's conformance suite on SQLite, the carried
+#    plugins' tests and the platform-device tests inside a booted iOS Simulator: the test binaries
 #    are built for the simulator and started there with `simctl spawn`.
 # 3. Measures a local workspace (ADR 0024, "Standalone workspaces") in a
 #    release build on the simulator: 10,000 records saved and read through
@@ -75,9 +75,10 @@ test_binaries() {
   cargo test --locked --no-run --target aarch64-apple-ios-sim --message-format=json "$@" |
     jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .executable != null) | .executable'
 }
-conformance=$(test_binaries -p platform-objects --test store_sqlite)
+# The engine's suite and the carried plugins' are built side by side: apart, the second waits for the first.
+conformance=$(test_binaries -p platform-objects -p carried-plugin-tests --test store_sqlite)
 device=$(test_binaries -p platform-device)
-[[ -n "$conformance" ]] || { echo "the conformance suite was not built" >&2; exit 1; }
+[[ $(grep -c . <<<"$conformance") -eq 2 ]] || { echo "the conformance suite and the carried plugins' tests were not both built" >&2; exit 1; }
 grep -q '/bridge-' <<<"$device" || { echo "the platform-device bridge tests were not built" >&2; exit 1; }
 tests=$(printf '%s\n%s\n' "$conformance" "$device")
 while IFS= read -r binary; do

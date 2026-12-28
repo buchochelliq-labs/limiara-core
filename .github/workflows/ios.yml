@@ -1,6 +1,7 @@
 name: ios
 # #386: the device crates and the app shell built for iOS, with the object
-# engine's conformance suite and the platform-device tests run inside an
+# engine's conformance suite, the carried plugins' tests and the
+# platform-device tests run inside an
 # iOS Simulator. It runs every night on `main`, and by
 # hand on any branch.
 on:
@@ -16,7 +17,8 @@ jobs:
     # The image and Xcode of the `testflight` workflow, so what is tested
     # is what ships (#452).
     runs-on: macos-26
-    timeout-minutes: 90
+    # Runs took up to 88 minutes in December 2026.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode
