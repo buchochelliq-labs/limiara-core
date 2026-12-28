@@ -20,9 +20,9 @@ use ui_metadata::{CatalogueError, MetadataCatalogue, PluginUiPackage, PluginUiSt
 use ui_metadata_delivery::{SnapshotError, UiSnapshotSource, UiWorkspaceSnapshot};
 use uuid::Uuid;
 
-/// Components the internal web host renders. This mirrors the default host
-/// registry in `apps/web/src/plugin-ui/renderer/hostComponents.tsx`; a unit
-/// test fails when the two drift.
+/// Components the internal web host renders. This is the shared list in
+/// `fixtures/ui/host-components.json`, which a web host's own registry is tried
+/// against too; a unit test fails when this one drifts from it.
 pub(crate) const HOST_COMPONENTS: &[&str] = &[
     "platform.ui.accordion",
     "platform.ui.action",
@@ -297,18 +297,11 @@ mod tests {
     }
 
     #[test]
-    fn host_components_mirror_the_web_registry() {
-        let registry = include_str!("../../web/src/plugin-ui/renderer/hostComponents.tsx");
-        let web = registry
-            .split("define({id: '")
-            .skip(1)
-            .filter_map(|rest| rest.split('\'').next())
-            .collect::<BTreeSet<_>>();
-        let host = HOST_COMPONENTS.iter().copied().collect::<BTreeSet<_>>();
-        assert_eq!(
-            host, web,
-            "update HOST_COMPONENTS to match hostComponents.tsx"
-        );
+    fn host_components_are_the_shared_list() {
+        let shared: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/ui/host-components.json"))
+                .expect("the shared list");
+        assert_eq!(shared["components"], serde_json::json!(HOST_COMPONENTS));
     }
 
     #[test]

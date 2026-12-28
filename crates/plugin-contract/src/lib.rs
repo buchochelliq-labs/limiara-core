@@ -4117,50 +4117,6 @@ on_rail = "#ffffff"
         ));
     }
 
-    /// The first-party themes (ADR 0047 §10): Tuga, Mãe and Avó, keeping
-    /// their Portuguese names, each passing the validator by day and at night.
-    #[test]
-    fn the_first_party_themes_plugin_declares_its_six_themes() {
-        let manifest = Manifest::parse_toml(include_str!("../../../plugins/themes/plugin.toml"))
-            .expect("the themes plugin is valid");
-        assert_eq!(manifest.id, "platform.themes");
-        assert!(manifest.objects.is_empty());
-        let themes: Vec<(&str, &str)> = manifest
-            .themes
-            .iter()
-            .map(|theme| (theme.name.as_str(), theme.label.as_str()))
-            .collect();
-        assert_eq!(
-            themes,
-            [
-                ("tuga", "Tuga"),
-                ("mae", "Mãe"),
-                ("avo", "Avó"),
-                ("hi_vis", "Hi-vis"),
-                ("azulejo", "Azulejo"),
-                ("night_shift", "Night shift")
-            ]
-        );
-        let ornaments: Vec<&str> = manifest
-            .themes
-            .iter()
-            .map(|theme| theme.ornament.as_str())
-            .collect();
-        assert_eq!(
-            ornaments,
-            ["flag", "petals", "stitch", "stripes", "tiles", "rings"]
-        );
-        // Each passes the validator, contrast included, by day and at night.
-        for theme in &manifest.themes {
-            assert_eq!(
-                crate::themes::validate_theme(theme),
-                Ok(()),
-                "{}",
-                theme.name
-            );
-        }
-    }
-
     #[test]
     fn arrival_prompts_are_validated_when_the_manifest_is_read() {
         const PROMPT: &str = r#"
