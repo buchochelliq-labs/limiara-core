@@ -16,7 +16,7 @@ The site turns the status into plain words, so readers never see these names. A 
 
 Commercial-only behavior must be labelled `commercial`; content that applies to both editions uses `both`. Version-specific guidance goes under a release path and records the release in the inventory. Internal or security-sensitive operational material is excluded from the public build, not hidden by an unlinked URL.
 
-The decision records in `docs/adr` and the roadmap are `repository-only`: they stay beside the code and are not on the site. Link to them as to any page. The site shows such a link as its words alone, so write a sentence that still makes sense without it.
+The decision records in `docs/adr`, the roadmap and the research that compares other products are `repository-only`: they stay beside the code and are not on the site. Link to them as to any page. The site shows such a link as its words alone, so write a sentence that still makes sense without it.
 
 ## Voice and terminology
 

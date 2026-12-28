@@ -326,12 +326,18 @@ def stage(pages: dict[str, str]) -> None:
     shutil.copytree(APP / "stylesheets", SRC / "stylesheets")
     status = status_lines()
     folders = {page.split("/")[0] for page in pages if "/" in page}
+    texts = {file.relative_to(DOCS).as_posix(): file.read_text(encoding="utf-8") for file in DOCS.rglob("*.md")}
+    shown = "\n".join(text for page, text in texts.items() if page in pages)
+    withheld = "\n".join(text for page, text in texts.items() if page not in pages)
     for source in sorted(DOCS.rglob("*")):
         relative = source.relative_to(DOCS)
         if relative.parts[0] in SKIPPED or source.is_dir():
             continue
         # A folder without a public page is off the site, with every file in it.
         if len(relative.parts) > 1 and relative.parts[0] not in folders:
+            continue
+        # Nor is a file that only pages off the site mention.
+        if source.suffix != ".md" and source.name in withheld and source.name not in shown:
             continue
         target = SRC / relative
         target.parent.mkdir(parents=True, exist_ok=True)

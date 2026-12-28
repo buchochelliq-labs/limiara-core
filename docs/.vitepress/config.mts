@@ -182,13 +182,6 @@ export default {
             { text: "UI foundations", link: "/product/ui-foundations" },
             { text: "Small screens", link: "/product/responsive-behaviour" }
           ]
-        },
-        {
-          text: "Background",
-          collapsed: true,
-          items: [
-            { text: "Contacts UX benchmark", link: "/product/contacts-ux-benchmark" }
-          ]
         }
       ],
       "/admin/": [
@@ -243,15 +236,6 @@ export default {
             { text: "Forms and actions", link: "/architecture/metadata-interactions" },
             { text: "Host component registry", link: "/architecture/host-component-registry" },
             { text: "Plugin UI contracts", link: "/architecture/plugin-ui-contracts" }
-          ]
-        },
-        {
-          text: "Background",
-          collapsed: true,
-          items: [
-            { text: "Competitor parity check", link: "/architecture/competitor-parity" },
-            { text: "Salesforce as an oracle", link: "/architecture/salesforce-as-architecture-oracle" },
-            { text: "Metadata UI research", link: "/architecture/metadata-ui-competitor-research" }
           ]
         }
       ],
@@ -368,14 +352,6 @@ export default {
           items: [
             { text: "What's new", link: "/releases/whats-new" },
             { text: "Versions and releases", link: "/releases/" }
-          ]
-        }
-      ],
-      "/spikes/": [
-        {
-          text: "Background",
-          items: [
-            { text: "Documentation platform evaluation", link: "/spikes/docs-platform-evaluation" }
           ]
         }
       ]
