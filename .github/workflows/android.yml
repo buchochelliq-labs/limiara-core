@@ -1,36 +1,16 @@
 name: android
 # #213: the device crates and the app shell built for Android, with the
 # object engine's conformance suite and the platform-device tests run on an
-# x86_64 emulator. It runs when the device code changes.
+# x86_64 emulator. It runs every night on `main`, and by
+# hand on any branch.
 on:
-  pull_request:
-    paths:
-      - crates/platform-objects/**
-      - crates/platform-storage/**
-      - crates/platform-sync/**
-      - crates/platform-device/**
-      - crates/platform-objects-http/**
-      - crates/place-pack/**
-      - apps/device-shell/**
-      - apps/web/**
-      - Cargo.lock
-      - scripts/test-device-android.sh
-      - .github/workflows/android.yml
-  push:
-    branches: [main]
-    paths:
-      - crates/platform-objects/**
-      - crates/platform-storage/**
-      - crates/platform-sync/**
-      - crates/platform-device/**
-      - crates/platform-objects-http/**
-      - crates/place-pack/**
-      - apps/device-shell/**
-      - apps/web/**
-      - Cargo.lock
-      - scripts/test-device-android.sh
-      - .github/workflows/android.yml
+  schedule:
+    - cron: "47 1 * * *"
   workflow_dispatch:
+# A newer run on the same branch stops the older one, but not the night's.
+concurrency:
+  group: android-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   android-emulator:
     runs-on: ubuntu-latest
