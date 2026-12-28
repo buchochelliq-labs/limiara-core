@@ -478,13 +478,25 @@ export function AddressFinder({address: draft, onFound, areaLine, onAreaLine}: {
     decide({under, address, subtitle: whereabouts(street), house: false});
   };
   /** An address with no street, in the place in hand. */
-  const withoutStreet = () => {
+  const withoutStreet = async () => {
     if (!crumb) return;
-    const {locality = '', region = '', country = lists?.country ?? ''} = places.rows.find(row => row.place && !row.near)?.place ?? {};
+    const held = latest.current;
+    let home = places.rows.find(row => row.place && !row.near)?.place;
+    if (!home) {
+      // No street shown says the town, such as when none fits what was typed: the postcodes there do.
+      pending.current?.abort();
+      const controller = new AbortController();
+      pending.current = controller;
+      const all = await client.list({step: 'postcode', under: crumb.id, text: '', skip: 0}, controller.signal).catch(() => null);
+      if (controller.signal.aborted) return;
+      home = all?.rows.find(row => row.place)?.place;
+    }
+    // Without them it is the town picked; a parish found in the first box is none.
+    const {locality, region, country} = home ?? {locality: townOfArea || (crumb.area ? '' : town), region: '', country: lists?.country ?? ''};
     const address = {line1: '', postcode: '', locality, region, country};
     const area = crumb.area && !crumb.whole ? crumb.name : undefined;
     setHouse('');
-    setLast(hand(withArea(address, area, townOfArea), {held: latest.current}, crumb.id) ? address : null);
+    setLast(hand(withArea(address, area, townOfArea), {held}, crumb.id) ? address : null);
     decide({under: crumb.id, address, area, subtitle: crumb.whole ? whichTown : [placeOf(crumb), trail.length > 1 && whichTown].filter(Boolean).join(', '), house: true});
   };
   const retype = () => { setFilled(null); setAsked(null); if (!stopped) setProblem(null); };
@@ -706,7 +718,7 @@ export function AddressFinder({address: draft, onFound, areaLine, onAreaLine}: {
     {listed && places.answered && shownRows.length > 0 && shownRows.length < places.total && <Button type="button" variant="secondary" loading={places.searching} onClick={() => { focusNext.current = `${id}-row-${shownRows.length}`; if (shownRows.length < places.rows.length) setAllRows(true); else void places.more(); }}>{t('address_lookup.steps.more', {shown: shownRows.length, total: places.total})}</Button>}
     {crumb && listed && firstCrumb && (inArea || mayLackStreet || (crumb.step === 'area' && none)) && <div className="address-finder__other">
       {(inArea || crumb.step === 'area') && <Button type="button" variant="quiet" disabled={filling !== null} onClick={() => wholeTown(filter)}>{t('address_lookup.steps.not_here', {place: firstCrumb.name})}</Button>}
-      {mayLackStreet && <Button type="button" variant="quiet" disabled={filling !== null} onClick={withoutStreet}>{t('address_lookup.steps.no_street')}</Button>}
+      {mayLackStreet && <Button type="button" variant="quiet" disabled={filling !== null} onClick={() => void withoutStreet()}>{t('address_lookup.steps.no_street')}</Button>}
     </div>}
   </section>;
 }

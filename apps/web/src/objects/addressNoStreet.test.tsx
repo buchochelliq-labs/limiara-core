@@ -217,6 +217,43 @@ describe.each(['en', 'pt-PT'])('an address without a street, in %s', language =>
     expect([part('line2'), part('postcode')]).toEqual(['', '1000-010']);
   });
 
+  it('keeps the town when no row shown says it and the postcode is left empty', async () => {
+    const without = async (rows: string[], codes: PlaceRow[]) => {
+      const [under] = rows.slice(-1);
+      const before = answers[`postcode:${under}`] ?? [];
+      // So many that they can be shortened.
+      answers[`postcode:${under}`] = Array.from({length: 60}, (_, n) => ({...codes[0], title: `7000-${100 + n}`}) as PlaceRow);
+      try {
+        await find(rows[0] ?? '', ...rows);
+        await type(say('address_lookup.steps.street', {place: under ?? ''}), 'zzz');
+        await press(say('address_lookup.steps.no_street'));
+        await house('Casa Velha');
+        await type(say('address_lookup.steps.postcode'), '9999');
+        await press(say('address_lookup.steps.no_postcode'));
+        return [part('line1'), part('line2'), part('locality'), part('postcode')];
+      } finally {
+        answers[`postcode:${under}`] = before;
+      }
+    };
+    expect(await without(['Oldport', 'Beach'], [code('', 'Beach')])).toEqual(['Casa Velha', 'Beach', 'Oldport', '']);
+    expect(await without(['Lone'], [code('', 'Hill', {locality: 'Lone'})])).toEqual(['Casa Velha', '', 'Lone', '']);
+    // A parish found in the first box.
+    expect(await without(['Beach'], [code('', 'Beach')])).toEqual(['Casa Velha', 'Beach', 'Oldport', '']);
+  });
+
+  it('keeps the town picked when the list says no more of it', async () => {
+    const own = answers['postcode:Beach'];
+    answers['postcode:Beach'] = [];
+    try {
+      await find('old', 'Oldport', 'Beach');
+      await type(say('address_lookup.steps.street', {place: 'Beach'}), 'zzz');
+      await press(say('address_lookup.steps.no_street'));
+      expect([part('line2'), part('locality')]).toEqual(['Beach', 'Oldport']);
+    } finally {
+      answers['postcode:Beach'] = own ?? [];
+    }
+  });
+
   it('takes the parish from the postcode when none was picked', async () => {
     await noStreet('Oldport', say('address_lookup.steps.all_of', {place: 'Oldport'}));
     expect(part('line2')).toBe('');
