@@ -443,7 +443,7 @@ The engine and its tests should build and pass with no Sales or Field Service be
 
 - What a `next` card shows of the record it is for (fields through a lookup, a name that stands in for another, the way there, and its checklist) is tried on a store only through Field Service, in `job_customer`, `who_and_where` and `field_service`, the checklist in the last alone. `fixtures/plugins/deliveries`, the engine's sample plugin, could declare it.
 - That an object's device pin is in the definition a device is sent (`RemoteObject`) is asserted on a store only in the carried `device_pins`; the engine's suite of that name could assert it too.
-- Tests in `platform-sync`, `platform-device`, the device shell and the web app, the device shell's fixture, `config/default.yml` and the acceptance scripts still name the two plugins. The other crates and the API name neither, but for a few names that are part of what the engine offers: the app icons called `sales`, `service`, `visits` and `jobs`.
+- Tests in `platform-sync`, `platform-device`, the device shell and the web app, the device shell's fixture, the browser tests in `tests/`, `config/default.yml` and the acceptance scripts still name the two plugins. The other crates and the API name neither, but for a few names that are part of what the engine offers: the app icons called `sales`, `service`, `visits` and `jobs`.
 - `plugins/activities` names Sales' objects as optional ones a task or an event may be about; what it says of them is checked in `carried-plugin-tests`.
 - The workspace and the scripts that run `carried-plugin-tests` need a form without it.
 
