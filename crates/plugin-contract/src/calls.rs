@@ -5,10 +5,10 @@
 //!
 //! ```toml
 //! [[record_calls]]
-//! object = "visit"
+//! object = "delivery"
 //! numbers = [
-//!   { phone = "job.customer.telephone", name = "job.customer.name" },
-//!   { phone = "job.client_phone", name = "job.client_name" },
+//!   { phone = "recipient.phone", name = "recipient.name" },
+//!   { phone = "contact_phone", name = "contact_name" },
 //! ]
 //! ```
 //!

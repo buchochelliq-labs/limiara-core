@@ -165,7 +165,7 @@ pub struct CardThroughDecl {
     pub fields: Vec<String>,
     /// For one of `fields`, up to four paths from the looked-up record read
     /// before it, the first with a text shown in its place: a linked
-    /// customer's name before one typed on the job. A path is
+    /// person's name before one typed on the record. A path is
     /// `<field>` or `<reference>.<field>`, by short names, through a lookup
     /// or a related-to field; `name` is the record name. With the card's
     /// own lookup it follows at most [`MAX_CARD_PATH_REFERENCES`].

@@ -1,7 +1,7 @@
 //! The plugin the engine's own suites are tried on (`fixtures/plugins/deliveries`):
 //! recipients, the deliveries taken to them, their parcels, and follow-ups.
 //! It declares what a device does with a member's records, so these suites
-//! need neither Sales nor Field Service beside them (ADR 0013 §6).
+//! need no plugin the apps carry for it (ADR 0013 §6).
 
 use super::{body, caller, context, service, ADMIN_PERMISSIONS};
 use chrono::{DateTime, Duration, DurationRound, Timelike, Utc};

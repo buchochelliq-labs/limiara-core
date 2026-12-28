@@ -2,8 +2,8 @@
 //!
 //! A path names a field of a record, or follows at most
 //! [`MAX_PATH_REFERENCES`] of its references and names a field of the
-//! record they lead to: `client_phone`, `job.client_phone`,
-//! `job.customer.telephone`. A reference is a lookup, a master-detail or a
+//! record they lead to: `contact_phone`, `recipient.phone`,
+//! `recipient.carer.phone`. A reference is a lookup, a master-detail or a
 //! related-to field; a related-to field is followed only to the objects
 //! its allowlist names, whichever of them the record it holds is of.
 //!
@@ -17,8 +17,8 @@
 //! read as the member, through the engine, so sharing, field-level security
 //! and a device's lease decide: a step they may not take gives nothing.
 //!
-//! One answer reads many records that lead to the same few, a day's visits
-//! to one job or one customer: [`Reads`] keeps what it has read, for that
+//! One answer reads many records that lead to the same few, a day's
+//! deliveries to one recipient: [`Reads`] keeps what it has read, for that
 //! answer and that member alone.
 
 use crate::record_calls::RecordCall;
@@ -57,11 +57,12 @@ pub(crate) fn api_name(object: &ObjectDefinition, segment: &str) -> String {
 }
 
 /// A path's first reference field, if it has one, and the rest, read
-/// against `object`. `job.client_name`, `job.example.loyalty:tier` and
-/// `example.tracker:job.example.tracker:client_name` are all a reference
-/// and a field. Namespaces hold dots, so only the object's own fields say
-/// where the reference ends: the path is one field when it names one, and
-/// otherwise splits after the first prefix that names a reference field.
+/// against `object`. `recipient.phone`, `recipient.example.loyalty:tier`
+/// and `example.deliveries:recipient.example.deliveries:phone` are all a
+/// reference and a field. Namespaces hold dots, so only the object's own
+/// fields say where the reference ends: the path is one field when it names
+/// one, and otherwise splits after the first prefix that names a reference
+/// field.
 pub(crate) fn split_path<'a>(
     object: &ObjectDefinition,
     path: &'a str,
