@@ -103,7 +103,10 @@ mod tests {
         assert_eq!(ids, ["example.themes:harbour", "example.more:orchard"]);
         assert_eq!(offered[0]["plugin"], "example.themes");
         assert_eq!(offered[0]["label"], "Original");
-        assert_eq!(offered[0]["dark"]["primary"], "#f8e3b8");
+        assert_eq!(
+            offered[0]["dark"]["primary"],
+            theme("harbour")["dark"]["primary"]
+        );
         assert_eq!(
             theme_contributions(&[], None, None)["offered"],
             serde_json::json!([])
