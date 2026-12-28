@@ -15,10 +15,6 @@ workspace = true
 async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true
-chrono-tz.workspace = true
-platform-audit.workspace = true
-platform-db.workspace = true
-platform-events.workspace = true
 platform-id.workspace = true
 platform-objects = { workspace = true }
 platform-storage.workspace = true

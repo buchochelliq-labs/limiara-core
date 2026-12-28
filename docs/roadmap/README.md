@@ -437,6 +437,15 @@ This page is the roadmap's index: each bullet links the GitHub issues that track
 - Suggested label translations ([ADR 0043](../adr/0043-suggested-label-translations.md), proposed, designed now and built in a later release): a Suggest action in the Object Manager and the translation workbench fills a workspace's missing label languages with suggestions an administrator reads, edits and accepts, never saved by themselves; a narrow kernel interface with pluggable providers (a language model on the device, a granted service plugin, or none, the default); only labels a workspace owns, never the platform's own text, security-critical messages or record data; accepted suggestions audited with their provider.
 - Assistant knowledge from Teialo ([ADR 0044](../adr/0044-assistant-knowledge.md), proposed): the workspace's meaning (synonyms, definitions and rules from metadata, an administrator-reviewed glossary, plugin knowledge and help pages) served to Siri, Gemini and later assistants through the Teialo library, scoped to each member's access and the assistant policy; never records; synonym matching and an `explain` operation on the assistant bridge, and glossary entries in the OS index under ADR 0034's rules.
 
+## Under way: the engine without the plugins the apps carry
+
+The engine and its tests should build and pass with no Sales or Field Service beside them, so that the engine can stand on its own ([ADR 0006](../adr/0006-entitlements-and-open-core-boundary.md)). The suites that install those plugins are in `crates/carried-plugin-tests`. Left to do:
+
+- Suites of the engine's own, with a fixture plugin such as `fixtures/plugins/tracker`, for what only a carried plugin uses today: records kept on the device, reminders, arrival prompts, progress activities, record places, whom Call dials, and an optional dependency that comes and goes. ADR 0013 §6 judges a store by the engine's suite.
+- `translations` in the engine's suite still installs Sales.
+- Tests in `plugin-contract`, `plugin-registry`, `platform-sync` and `platform-device`, the device shell's fixture, `config/default.yml` and `scripts/test-objects-acceptance.sh` still name the two plugins.
+- The workspace and the scripts that run `carried-plugin-tests` need a form without it.
+
 ## Cross-roadmap non-goals until explicitly promoted
 
 - A microservice per plugin by default.

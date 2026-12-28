@@ -1,6 +1,7 @@
 name: android
 # #213: the device crates and the app shell built for Android, with the
-# object engine's conformance suite and the platform-device tests run on an
+# object engine's conformance suite, the carried plugins' tests and the
+# platform-device tests run on an
 # x86_64 emulator. It runs every night on `main`, and by
 # hand on any branch.
 on:
