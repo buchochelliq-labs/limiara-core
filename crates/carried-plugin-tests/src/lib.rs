@@ -2,6 +2,7 @@
 //! carry, ask of the object engine, on SQLite and on PostgreSQL. They are
 //! apart from the engine's own suite in `platform-objects`, which installs
 //! neither: it is tried on a sample plugin of its own,
-//! `fixtures/plugins/deliveries`.
+//! `fixtures/plugins/deliveries`. Beside them, what the plugins' own packages
+//! declare, in `tests/manifests.rs`.
 
 #![forbid(unsafe_code)]

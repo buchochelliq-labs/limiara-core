@@ -387,6 +387,7 @@ dependencies = [
  "platform-objects",
  "platform-storage",
  "plugin-contract",
+ "plugin-registry",
  "serde",
  "serde_json",
  "sqlx",

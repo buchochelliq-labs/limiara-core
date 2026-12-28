@@ -695,8 +695,6 @@ platform = ">=0.1.0,<0.2.0"
         let paths = [
             root.join("plugins/contacts/plugin.toml"),
             root.join("plugins/activities/plugin.toml"),
-            root.join("plugins/sales/plugin.toml"),
-            root.join("plugins/field-service/plugin.toml"),
             root.join("plugins/themes/plugin.toml"),
         ];
         for backend in [
@@ -717,9 +715,27 @@ platform = ">=0.1.0,<0.2.0"
                 .map(|plugin| plugin.manifest.id.as_str())
                 .collect();
             assert!(ids.contains(&"platform.activities"), "{ids:?}");
-            assert!(ids.contains(&"platform.sales"), "{ids:?}");
-            assert!(ids.contains(&"platform.fieldservice"), "{ids:?}");
             assert!(ids.contains(&"platform.themes"), "{ids:?}");
+        }
+    }
+
+    #[test]
+    fn the_sample_plugin_passes_the_core_policy_on_both_backends() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for backend in [
+            plugin_contract::StorageBackend::Postgres,
+            plugin_contract::StorageBackend::Sqlite,
+        ] {
+            let report = discover(
+                &[root.join("fixtures/plugins/deliveries/plugin.toml")],
+                &RegistryPolicy {
+                    storage_backend: backend,
+                    ..policy()
+                },
+            );
+            assert!(report.failures.is_empty(), "{:?}", report.failures);
+            assert_eq!(report.accepted.len(), 1);
+            assert_eq!(report.accepted[0].manifest.id, "example.deliveries");
         }
     }
 
