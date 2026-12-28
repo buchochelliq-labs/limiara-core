@@ -1,0 +1,294 @@
+manifest_version = 1
+id = "example.deliveries"
+name = "Deliveries"
+version = "0.1.0"
+source_language = "en"
+description = "Non-production fixture: a neighbourhood's deliveries, which exercise what the object engine does for a plugin's records on a device"
+runtime = "native"
+
+[compatibility]
+platform = ">=0.1.0,<0.2.0"
+
+# Tickets and milestones join a follow-up's About once a workspace has the
+# tracker in service (ADR 0035 G18).
+[optional_dependencies."example.tracker"]
+version = ">=0.1.0"
+reasons = ["composition"]
+description = "Tickets and milestones in a follow-up's About"
+
+[supply_chain]
+distribution = "local-development"
+artifact_path = "artifact/native.link"
+artifact_digest = "sha256:b797014558f5e34494b7874d2edd9bf303e65ad514f47f28fd115f7a192a6f0f"
+
+# Its records live in the object engine, which both stores host.
+[storage]
+backends = ["postgres", "sqlite"]
+
+# --- Recipient ---------------------------------------------------------------
+
+[[objects]]
+name = "recipient"
+label = "Recipient"
+plural_label = "Recipients"
+description = "Someone deliveries are taken to"
+name_label = "Name"
+key_prefix = "rcp"
+sharing_model = "read"
+in_navigation = true
+
+[[objects.fields]]
+name = "phone"
+label = "Phone"
+field_type = "phone"
+
+[[objects.fields]]
+name = "home_address"
+label = "Home address"
+field_type = "address"
+
+# Who answers for them.
+[[objects.fields]]
+name = "carer"
+label = "Carer"
+field_type = "lookup"
+reference_object = "example.deliveries:recipient"
+
+[[objects.fields]]
+name = "source"
+label = "Source"
+field_type = "picklist"
+extensible = true
+options = [
+  { value = "web", label = "Web" },
+  { value = "referral", label = "Referral" },
+]
+
+# --- Delivery ----------------------------------------------------------------
+
+[[objects]]
+name = "delivery"
+label = "Delivery"
+plural_label = "Deliveries"
+description = "One trip to a recipient; its owner is the member who makes it"
+key_prefix = "dlv"
+sharing_model = "private"
+in_navigation = true
+
+[objects.device_pin]
+filter = "owner = $me AND example.deliveries:due_at >= YESTERDAY AND example.deliveries:due_at <= NEXT_N_DAYS:7"
+cap = 500
+lookups = ["recipient"]
+children = [{ object = "parcel", field = "delivery" }]
+
+[[objects.fields]]
+name = "recipient"
+label = "Recipient"
+field_type = "lookup"
+reference_object = "example.deliveries:recipient"
+indexed = true
+
+[[objects.fields]]
+name = "due_at"
+label = "Due at"
+field_type = "date_time"
+required = true
+indexed = true
+
+[[objects.fields]]
+name = "due_until"
+label = "Due until"
+field_type = "date_time"
+
+[[objects.fields]]
+name = "status"
+label = "Status"
+field_type = "picklist"
+required = true
+indexed = true
+options = [
+  { value = "planned", label = "Planned", default = true },
+  { value = "on_the_way", label = "On the way" },
+  { value = "handing_over", label = "Handing over" },
+  { value = "delivered", label = "Delivered", outcome = "positive" },
+  { value = "called_off", label = "Called off", outcome = "negative" },
+]
+
+# Where it goes, when not to the recipient's home.
+[[objects.fields]]
+name = "address"
+label = "Address"
+field_type = "address"
+
+[[objects.fields]]
+name = "contact_name"
+label = "Contact name"
+field_type = "text"
+max_length = 255
+
+[[objects.fields]]
+name = "contact_phone"
+label = "Contact phone"
+field_type = "phone"
+
+# Indexed so a device can ask for the last one set off to first.
+[[objects.fields]]
+name = "left_at"
+label = "Left at"
+field_type = "date_time"
+indexed = true
+
+[[objects.fields]]
+name = "arrived_at"
+label = "Arrived at"
+field_type = "date_time"
+
+[[objects.quick_actions]]
+name = "arrive"
+label = "Arrived"
+presets = { status = "handing_over" }
+offered_when = { field = "status", values = ["planned", "on_the_way"] }
+
+# --- Parcel ------------------------------------------------------------------
+
+[[objects]]
+name = "parcel"
+label = "Parcel"
+plural_label = "Parcels"
+description = "Something taken on a delivery"
+key_prefix = "pcl"
+sharing_model = "private"
+
+[[objects.fields]]
+name = "delivery"
+label = "Delivery"
+field_type = "lookup"
+reference_object = "example.deliveries:delivery"
+required = true
+indexed = true
+
+# --- Follow-up ---------------------------------------------------------------
+
+[[objects]]
+name = "follow_up"
+label = "Follow-up"
+plural_label = "Follow-ups"
+description = "Something to see to afterwards"
+key_prefix = "flw"
+
+[[objects.fields]]
+name = "about"
+label = "About"
+field_type = "related_to"
+reference_objects = ["example.tracker:ticket", "example.tracker:milestone"]
+
+[[objects.related_actions]]
+field = "about"
+name = "follow_up"
+label = "Follow up"
+fields = ["name"]
+
+# --- What a member is shown --------------------------------------------------
+
+[[reports]]
+name = "delivered_this_year"
+label = "Delivered this year"
+description = "How many deliveries due this year were made"
+query = "SELECT COUNT() deliveries FROM example.deliveries:delivery WHERE example.deliveries:status = 'delivered' AND example.deliveries:due_at = THIS_YEAR"
+chart = "metric"
+value_column = "deliveries"
+
+[[dashboard_cards]]
+name = "todays_deliveries"
+label = "Today's deliveries"
+description = "Your deliveries today, in order"
+presentation = "list"
+query = "SELECT name, example.deliveries:due_at, example.deliveries:status FROM example.deliveries:delivery WHERE owner = $me AND example.deliveries:due_at = TODAY ORDER BY example.deliveries:due_at"
+fields = ["example.deliveries:due_at", "example.deliveries:status"]
+target = { object = "delivery" }
+map = { address = "address", starts = "due_at", ends = "due_until", status = "status" }
+address_fallback = "recipient.home_address"
+
+[[apps]]
+name = "deliveries"
+label = "Deliveries"
+description = "Recipients and what is taken to them"
+icon = "map"
+items = [{ object = "recipient" }, { object = "delivery" }]
+cards = ["todays_deliveries"]
+
+# --- What a device does with a member's deliveries ----------------------------
+
+# Who Call dials: the recipient, whoever answers for them, then a contact
+# typed on the delivery, each by their own name.
+[[record_calls]]
+object = "delivery"
+numbers = [
+  { phone = "recipient.phone", name = "recipient.name" },
+  { phone = "recipient.carer.phone", name = "recipient.carer.name" },
+  { phone = "contact_phone", name = "contact_name" },
+]
+
+[[arrival_prompts]]
+name = "hand_over"
+object = "delivery"
+action = "arrive"
+starts = "due_at"
+ends = "due_until"
+address = ["address", "recipient.home_address"]
+
+[arrival_prompts.question]
+en = "Are you handing over your next delivery?"
+pt-PT = "Vai entregar a sua próxima encomenda?"
+
+[arrival_prompts.question_here]
+en = "Are you handing over a delivery here?"
+pt-PT = "Vai fazer uma entrega aqui?"
+
+[arrival_prompts.accept]
+en = "Hand over"
+pt-PT = "Entregar"
+
+[arrival_prompts.decline]
+en = "Not now"
+pt-PT = "Agora não"
+
+[[progress_activities]]
+name = "delivery_in_progress"
+object = "delivery"
+when = { field = "status", values = ["handing_over"] }
+since = "arrived_at"
+
+[progress_activities.label]
+en = "Handing over a delivery"
+pt-PT = "Entrega em curso"
+
+[progress_activities.setting]
+en = "Show the delivery you are making on the lock screen"
+pt-PT = "Mostrar no ecrã bloqueado a entrega que está a fazer"
+
+[progress_activities.earlier]
+when = { field = "status", values = ["on_the_way"] }
+since = "left_at"
+
+[progress_activities.earlier.label]
+en = "On the way"
+pt-PT = "A caminho"
+
+[progress_activities.earlier.arrival]
+en = "Arrive about {time}"
+pt-PT = "Chegada cerca das {time}"
+
+[[reminders]]
+name = "next_delivery"
+object = "delivery"
+before = "due_at"
+when = { field = "status", values = ["planned", "on_the_way"] }
+
+[reminders.text]
+en = "{minutes, plural, one {Your next delivery is due in # minute} other {Your next delivery is due in # minutes}}"
+pt-PT = "{minutes, plural, one {A sua próxima entrega é daqui a # minuto} other {A sua próxima entrega é daqui a # minutos}}"
+
+[reminders.setting]
+en = "Remind me before my next delivery"
+pt-PT = "Lembrar-me antes da minha próxima entrega"
