@@ -1,9 +1,18 @@
+import {readFileSync} from 'node:fs';
+import {dirname, join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {describe, expect, it} from 'vitest';
 import {Plus} from '@phosphor-icons/react';
 import {Alert, Button, IconButton, Modal, Select, Skeleton, TextField} from './primitives';
 
 describe('accessible UI primitives', () => {
+  it('does not stretch a side panel, which would end at the height of the screen under a longer form', () => {
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'primitives.css'), 'utf8');
+    expect(css).toMatch(/\.ui-modal--side \{ place-items: start end;/);
+    expect(css).toMatch(/\.ui-modal--side \.ui-modal__panel \{[^}]*min-height: 100%/);
+  });
+
   it('exposes loading and disabled button state', () => {
     const markup = renderToStaticMarkup(<Button loading>Saving</Button>);
     expect(markup).toContain('aria-busy="true"');
