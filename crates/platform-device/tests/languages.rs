@@ -226,7 +226,7 @@ async fn the_way_to_a_visit_is_named_in_the_language_asked() {
     assert_eq!(job.status(), 201, "{created}");
     let job: Value = serde_json::from_str(&created).expect("json");
     let visits = "/objects/platform.fieldservice:visit/records";
-    let start = chrono::Utc::now() + chrono::Duration::minutes(5);
+    let start = chrono::Utc::now();
     let visit = json!({
         "name": "Reparar", "platform.fieldservice:job": job["id"],
         "platform.fieldservice:scheduled_start": start.to_rfc3339(),
