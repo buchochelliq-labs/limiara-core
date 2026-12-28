@@ -441,7 +441,8 @@ This page is the roadmap's index: each bullet links the GitHub issues that track
 
 The engine and its tests should build and pass with no Sales or Field Service beside them, so that the engine can stand on its own ([ADR 0006](../adr/0006-entitlements-and-open-core-boundary.md)). The suites that install those plugins are in `crates/carried-plugin-tests`; the engine's own, by which ADR 0013 §6 judges a store, installs neither. Left to do:
 
-- What a `next` card shows of the record it is for (fields through a lookup, a name that stands in for another, and the way there) is tried on a store only through Field Service, in `job_customer` and `who_and_where`. `fixtures/plugins/deliveries`, the engine's sample plugin, could declare it.
+- What a `next` card shows of the record it is for (fields through a lookup, a name that stands in for another, the way there, and its checklist) is tried on a store only through Field Service, in `job_customer`, `who_and_where` and `field_service`, the checklist in the last alone. `fixtures/plugins/deliveries`, the engine's sample plugin, could declare it.
+- That an object's device pin is in the definition a device is sent (`RemoteObject`) is asserted on a store only in the carried `device_pins`; the engine's suite of that name could assert it too.
 - Tests in `plugin-contract`, `plugin-registry`, `platform-sync`, `platform-device`, the API, the device shell and the web app, the device shell's fixture, `config/default.yml` and the acceptance scripts still name the two plugins.
 - The workspace and the scripts that run `carried-plugin-tests` need a form without it.
 
