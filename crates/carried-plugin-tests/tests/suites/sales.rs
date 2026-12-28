@@ -550,3 +550,63 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
         Some(&json!("new"))
     );
 }
+
+/// Sales' own words in European Portuguese, wherever the engine gives a
+/// label (ADR 0042 §4). How it resolves them is the engine's own suite's to
+/// check.
+pub async fn run_in_portuguese(store: Arc<dyn ObjectStore>, tenant: Uuid) {
+    let manifest = Manifest::parse_package(
+        include_str!("../../../../plugins/sales/plugin.toml"),
+        [(
+            "pt",
+            include_str!("../../../../plugins/sales/locales/pt.toml"),
+        )],
+    )
+    .expect("Sales");
+    let mut permissions = ADMIN_PERMISSIONS.to_vec();
+    permissions.push(REPORTS_MANAGE_PERMISSION);
+    let member = service(&store, caller(tenant, Uuid::now_v7(), &permissions, &[]))
+        .speaking(plugin_contract::languages::Language::exact("pt-PT"));
+    let installer = service(
+        &store,
+        ObjectCaller::plugin_installer(tenant, Uuid::now_v7(), PLUGIN),
+    );
+    installer
+        .install_plugin_objects(&manifest, context())
+        .await
+        .expect("install");
+    installer
+        .resume_plugin_objects(PLUGIN, context())
+        .await
+        .expect("resume");
+    installer
+        .put_plugin_reports(&manifest, context())
+        .await
+        .expect("reports");
+
+    let (lead, _) = member.describe(LEAD).await.expect("lead");
+    assert_eq!(
+        (lead.label.as_str(), lead.plural_label.as_str()),
+        ("Potencial cliente", "Potenciais clientes")
+    );
+    let status = lead.field("platform.sales:status").expect("status");
+    assert_eq!(status.label, "Estado");
+    assert_eq!(status.options[0].label, "Novo");
+    let source = lead.field("platform.sales:source").expect("source");
+    assert_eq!(source.options[1].label, "Recomendação");
+    let (opportunity, _) = member.describe(OPPORTUNITY).await.expect("opportunity");
+    assert_eq!(opportunity.label, "Oportunidade");
+    let close_date = opportunity.field(CLOSE_DATE).expect("close date");
+    assert_eq!(close_date.label, "Data de fecho");
+    let apps = member.resolve_apps(&[&manifest], true).await.expect("apps");
+    assert_eq!(apps[0].label, "Vendas");
+    assert_eq!(apps[0].items[0].label, "Potenciais clientes");
+    assert!(apps[0]
+        .cards
+        .iter()
+        .any(|card| card.label == "As minhas oportunidades em aberto"));
+    let reports = member.list_reports().await.expect("reports");
+    assert!(reports
+        .iter()
+        .any(|report| report.name == "Ganhas este ano"));
+}

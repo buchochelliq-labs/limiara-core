@@ -165,6 +165,17 @@ async fn sqlite_store_installs_the_sales_plugin() {
 }
 
 #[tokio::test]
+async fn sqlite_store_gives_sales_its_portuguese_words() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let databases = Arc::new(SqliteTenantDatabases::new(
+        directory.path(),
+        SQLITE_MIGRATIONS,
+    ));
+    let store: Arc<dyn ObjectStore> = Arc::new(SqliteObjectStore::new(databases));
+    suites::sales::run_in_portuguese(store, uuid::Uuid::now_v7()).await;
+}
+
+#[tokio::test]
 async fn sqlite_store_offers_optional_dependency_objects() {
     let directory = tempfile::tempdir().expect("temp dir");
     let databases = Arc::new(SqliteTenantDatabases::new(
