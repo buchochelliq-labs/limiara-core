@@ -385,6 +385,7 @@ dependencies = [
  "chrono",
  "platform-id",
  "platform-objects",
+ "platform-objects-http",
  "platform-storage",
  "plugin-contract",
  "plugin-registry",

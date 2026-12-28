@@ -30,8 +30,7 @@ membership-derived `UiCaller`. The API's source is `UiSnapshotProvider`
 
 `HOST_COMPONENTS` is the shared list in `fixtures/ui/host-components.json`. The
 web host registry is tried against the same list, so a test fails when either
-drifts. It does not fall back to the demo user or an in-memory plugin
-set.
+drifts. Delivery never falls back to the demo user or an in-memory plugin set.
 
 ## Security filtering
 

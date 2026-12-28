@@ -17,6 +17,7 @@ base64.workspace = true
 chrono.workspace = true
 platform-id.workspace = true
 platform-objects = { workspace = true }
+platform-objects-http.workspace = true
 platform-storage.workspace = true
 plugin-contract.workspace = true
 plugin-registry.workspace = true

@@ -384,6 +384,7 @@ fn the_carried_packages_pass_the_core_policy_on_both_backends() {
             .collect();
         assert!(ids.contains(&"platform.sales"), "{ids:?}");
         assert!(ids.contains(&"platform.fieldservice"), "{ids:?}");
+        assert!(ids.contains(&"platform.themes"), "{ids:?}");
     }
 }
 
@@ -429,4 +430,29 @@ fn the_first_party_themes_plugin_declares_its_six_themes() {
             theme.name
         );
     }
+}
+
+#[test]
+fn the_first_party_themes_plugin_offers_its_six_themes() {
+    let manifest = Manifest::parse_toml(include_str!("../../../plugins/themes/plugin.toml"))
+        .expect("the themes plugin");
+    let block = platform_objects_http::theme_contributions(&[&manifest], None, None);
+    let ids: Vec<&str> = block["offered"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter_map(|theme| theme["id"].as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "platform.themes:tuga",
+            "platform.themes:mae",
+            "platform.themes:avo",
+            "platform.themes:hi_vis",
+            "platform.themes:azulejo",
+            "platform.themes:night_shift"
+        ]
+    );
+    assert_eq!(block["default"], "original");
 }
