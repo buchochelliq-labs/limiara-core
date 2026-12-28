@@ -204,6 +204,22 @@ describe('guided create (ADR 0046)', () => {
     expect(input('Contact name').value).toBe('Ana');
   });
 
+  it('names the field a step still needs', async () => {
+    answer = operations => operations.map(operation => operation.reference === 'r2'
+      ? {reference: operation.reference, error: new ObjectsApiError('invalid', 'validation.failed', [{field: 'ex.people:mobile', code: 'records.value_required', detail: 'Mobile is required'}])}
+      : {reference: operation.reference, error: new ObjectsApiError('conflict', operation.reference === 'main' ? 'composite.not_run' : 'composite.rolled_back')});
+    await open();
+    await click(button('New individual'));
+    await type('Account name', 'Silva');
+    await type('Contact name', 'Ana');
+    await click(button('Next'));
+    await type('Request name', 'Leak');
+    await click(button('Next'));
+    await click(button('Create'));
+    await flush();
+    expect(text().replace(/[\u2068\u2069]/g, '')).toMatch(/Mobile[^:]*: This field is required\./);
+  });
+
   it('always offers the full form, and asks before closing with what was entered', async () => {
     const full = vi.fn();
     const close = vi.fn();

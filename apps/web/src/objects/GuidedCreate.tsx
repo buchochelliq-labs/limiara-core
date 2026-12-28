@@ -13,7 +13,7 @@ import {useFormDraft, type Restored} from '../drafts/useFormDraft';
 import {BlockedDraft, CreateDraftChooser, DraftMessages, DraftStatus} from '../drafts/components';
 import type {DraftDocument, DraftKey, StoredDraft} from '../drafts/types';
 import {guidedDraftStep, readGuidedDraft, restoreGuidedSteps} from './guidedDraft';
-import {issueMessage} from './issues';
+import {fieldIssueMessage, issueMessage} from './issues';
 import {addressDraftValue, contactFields, contactValues, firstChoice, hasMatchQuery, matchQuery, refill, type ContactChoice, type ContactKind, type MatchQuery} from './contactFill';
 import {ContactPickError, createContactPickClient, type ContactAddress, type ContactPickClient, type PickedContact} from '../device/contactPick';
 import {inDeviceShell} from '../device/session';
@@ -36,7 +36,8 @@ type StepState =
   /** A new place or optional record. */
   | {mode: 'new'; draft: Draft};
 
-type Problem = {step: string; message: string; issues: ValidationIssue[]};
+/** `object` is the one the refused record was to be, when the refusal names a record. */
+type Problem = {step: string; message: string; issues: ValidationIssue[]; object?: string};
 /** A record the guided create made or linked, for the links afterwards. */
 type Made = {object: string; id: string; name: string};
 
@@ -279,6 +280,7 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
     set: (key: string, line: AreaLine | null) => { change(); setAreaLines(({[`${ofStep}/${key}`]: _, ...others}) => line ? {...others, [`${ofStep}/${key}`]: line} : others); },
   }), [areaLines, ofStep]);
   const mainObject = described?.[guided.object];
+  const problemObject = problem?.object ? described?.[problem.object] : undefined;
   const reviewTitle = (target: GuidedStep) => target.kind === 'review' && !target.title ? t('guided.review.title') : target.title;
   const title = done ? guided.label : step ? reviewTitle(step) : guided.label;
 
@@ -499,7 +501,7 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
       // The step that owns the failing record opens with the error (§6).
       const error = failed.error ?? new ObjectsApiError('unavailable');
       const owner = composite.owners[failed.reference] || ownerOfMainIssue(error.issues);
-      setProblem({step: owner, message: failureMessage(error), issues: error.issues});
+      setProblem({step: owner, message: failureMessage(error), issues: error.issues, object: composite.operations.find(operation => operation.reference === failed.reference)?.object});
       goTo(owner);
     } catch (reason) {
       const error = reason instanceof ObjectsApiError ? reason : new ObjectsApiError('unavailable');
@@ -575,7 +577,7 @@ function GuidedWizard({client, guided, onClose, onFullForm, onNavigate, resume, 
         <p className="guided__progress">{t('guided.progress', {current: index + 1, total: steps.length, label: guided.label})}</p>
         <div className="guided__bar" aria-hidden="true">{steps.map((entry, position) => <span key={entry.name} className={position <= index ? 'guided__bar-step guided__bar-step--done' : 'guided__bar-step'} />)}</div>
         {problem?.step === step.name && <Alert variant="danger" title={problem.message}>
-          {problem.issues.length > 0 && <ul>{problem.issues.map(issue => <li key={`${issue.field}-${issue.code}`}>{issueMessage(issue, t)}</li>)}</ul>}
+          {problem.issues.length > 0 && <ul>{problem.issues.map(issue => <li key={`${issue.field}-${issue.code}`}>{problemObject ? fieldIssueMessage(issue, problemObject, t) : issueMessage(issue, t)}</li>)}</ul>}
         </Alert>}
         {errors[''] && <p className="ui-field__error" role="alert">{errors['']}</p>}
         {offered?.filled.includes(step.name) && <p className="guided__note" role="status">{t('guided.contacts.address_filled')}</p>}
