@@ -71,7 +71,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid, other: Uuid) {
         }),
     };
     let nothing_yet = ProgressAnswer {
-        offers: vec![offer.clone()],
+        offers: vec![offer],
         candidates: Vec::new(),
     };
     assert_eq!(shown(&here.ana).await, nothing_yet);
@@ -94,7 +94,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid, other: Uuid) {
     });
     create(&here.ana, DELIVERY, timeless).await;
     let answer = shown(&here.ana).await;
-    assert_eq!(answer.offers, [offer.clone()]);
+    assert_eq!(answer.offers, nothing_yet.offers);
     assert_eq!(
         records(&here.ana).await,
         ids(&[&first, &second, &leaving, &forgotten])
@@ -157,10 +157,12 @@ pub async fn run_cap(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let here = Workspace::new(&store, tenant).await;
     let working = arrived(&here.ana, ago(1)).await;
     let most = usize::from(MAX_PROGRESS_RECORDS);
+    // The first set off to is made first: its id must not keep it.
     let mut leaving = Vec::new();
-    for minutes in 0..=i64::from(MAX_PROGRESS_RECORDS) {
+    for minutes in (0..=i64::from(MAX_PROGRESS_RECORDS)).rev() {
         leaving.push(left(&here.ana, ago(10 + minutes)).await);
     }
+    leaving.reverse();
     let kept = std::iter::once(&working).chain(&leaving[..most]);
     assert_eq!(records(&here.ana).await, ids(&kept.collect::<Vec<_>>()));
     for _ in 0..most {

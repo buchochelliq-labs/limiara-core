@@ -127,7 +127,20 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid, other: Uuid) {
         ));
     }
 
+    // Nor one of an object they may not read, though every member who may
+    // sees all its records.
+    assert!(matches!(
+        here.nobody
+            .record_call(&number("phone"), RECIPIENT, &rosa.public_id)
+            .await,
+        Err(ObjectError::NotFound)
+    ));
+
     // --- What she may not read is passed over ---------------------------------
+    // Deliveries alone: who the recipient is stays unsaid.
+    let narrow = here.member_with(&[(DELIVERY, WRITES)]).await;
+    let given = here.hand_to(&narrow, &to_rui).await;
+    assert_eq!(call(&narrow, &given).await, to_contact);
     here.install(&hiding("recipient", "phone")).await;
     assert_eq!(call(&here.ana, &to_rosa).await, to_contact);
     here.install(&hiding("delivery", "recipient")).await;
