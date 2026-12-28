@@ -1,8 +1,8 @@
 //! The languages the platform ships (ADR 0042 §1, §10), and how a request
 //! names one.
 //!
-//! The list is the shell's own (`apps/web/src/locales/catalogues.json`); a
-//! test keeps the two in line. `pt` is the complete Portuguese catalogue,
+//! The apps' own list of catalogues is the same; a test beside the apps keeps
+//! the two in line. `pt` is the complete Portuguese catalogue,
 //! written in European Portuguese, and `pt-PT` its regional child.
 
 /// Bytes of an `Accept-Language` header that are read; the rest is ignored.
@@ -131,32 +131,6 @@ impl std::fmt::Display for Language {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_shipped_languages_are_the_shells() {
-        let shell: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../apps/web/src/locales/catalogues.json"
-        ))
-        .expect("the shell's list");
-        let catalogues = shell["catalogues"].as_object().expect("catalogues");
-        assert_eq!(
-            Language::shipped()
-                .map(Language::as_str)
-                .collect::<Vec<_>>(),
-            catalogues.keys().map(String::as_str).collect::<Vec<_>>()
-        );
-        for language in Language::shipped() {
-            // The shell's chain, without the source language at its end.
-            let mut chain = vec![language.as_str()];
-            while let Some(parent) = catalogues[chain[chain.len() - 1]]["parent"]
-                .as_str()
-                .filter(|parent| Some(*parent) != shell["source"].as_str())
-            {
-                chain.push(parent);
-            }
-            assert_eq!(language.chain(), chain);
-        }
-    }
 
     #[test]
     fn a_tag_is_served_by_its_nearest_shipped_parent() {

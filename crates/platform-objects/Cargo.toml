@@ -9,8 +9,9 @@ rust-version.workspace = true
 workspace = true
 
 [features]
-# Lets an engine create fields that hold files, for tests alone: no app names
-# this feature (ADR 0055, slice 2), which `no_app_turns_file_fields_on` checks.
+# Lets an engine create fields that hold files, for tests and development
+# builds: no app releases with it (ADR 0055, slice 2), which
+# `no_app_turns_file_fields_on` checks, in the tests beside the apps.
 file-fields = []
 
 [dependencies]

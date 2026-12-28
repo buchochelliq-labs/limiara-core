@@ -384,5 +384,75 @@ fn the_carried_packages_pass_the_core_policy_on_both_backends() {
             .collect();
         assert!(ids.contains(&"platform.sales"), "{ids:?}");
         assert!(ids.contains(&"platform.fieldservice"), "{ids:?}");
+        assert!(ids.contains(&"platform.themes"), "{ids:?}");
     }
+}
+
+/// The first-party themes (ADR 0047 §10): Tuga, Mãe and Avó, keeping
+/// their Portuguese names, each passing the validator by day and at night.
+#[test]
+fn the_first_party_themes_plugin_declares_its_six_themes() {
+    let manifest = Manifest::parse_toml(include_str!("../../../plugins/themes/plugin.toml"))
+        .expect("the themes plugin is valid");
+    assert_eq!(manifest.id, "platform.themes");
+    assert!(manifest.objects.is_empty());
+    let themes: Vec<(&str, &str)> = manifest
+        .themes
+        .iter()
+        .map(|theme| (theme.name.as_str(), theme.label.as_str()))
+        .collect();
+    assert_eq!(
+        themes,
+        [
+            ("tuga", "Tuga"),
+            ("mae", "Mãe"),
+            ("avo", "Avó"),
+            ("hi_vis", "Hi-vis"),
+            ("azulejo", "Azulejo"),
+            ("night_shift", "Night shift")
+        ]
+    );
+    let ornaments: Vec<&str> = manifest
+        .themes
+        .iter()
+        .map(|theme| theme.ornament.as_str())
+        .collect();
+    assert_eq!(
+        ornaments,
+        ["flag", "petals", "stitch", "stripes", "tiles", "rings"]
+    );
+    // Each passes the validator, contrast included, by day and at night.
+    for theme in &manifest.themes {
+        assert_eq!(
+            plugin_contract::themes::validate_theme(theme),
+            Ok(()),
+            "{}",
+            theme.name
+        );
+    }
+}
+
+#[test]
+fn the_first_party_themes_plugin_offers_its_six_themes() {
+    let manifest = Manifest::parse_toml(include_str!("../../../plugins/themes/plugin.toml"))
+        .expect("the themes plugin");
+    let block = platform_objects_http::theme_contributions(&[&manifest], None, None);
+    let ids: Vec<&str> = block["offered"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter_map(|theme| theme["id"].as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "platform.themes:tuga",
+            "platform.themes:mae",
+            "platform.themes:avo",
+            "platform.themes:hi_vis",
+            "platform.themes:azulejo",
+            "platform.themes:night_shift"
+        ]
+    );
+    assert_eq!(block["default"], "original");
 }

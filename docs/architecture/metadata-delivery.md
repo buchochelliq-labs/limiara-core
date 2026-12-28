@@ -28,10 +28,9 @@ membership-derived `UiCaller`. The API's source is `UiSnapshotProvider`
   failure answers 503 (`temporarily-unavailable`), never stale or partial
   metadata.
 
-`HOST_COMPONENTS` mirrors the web host registry
-(`apps/web/src/plugin-ui/renderer/hostComponents.tsx`), and a unit test fails
-when they drift. It does not fall back to the demo user or an in-memory plugin
-set.
+`HOST_COMPONENTS` is the shared list in `fixtures/ui/host-components.json`. The
+web host registry is tried against the same list, so a test fails when either
+drifts. Delivery never falls back to the demo user or an in-memory plugin set.
 
 ## Security filtering
 
