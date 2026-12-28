@@ -21,7 +21,7 @@ const TAGS: TenantMigration = TenantMigration {
 };
 
 const SECRET: &str = "the vault code is 4711";
-const MANIFEST: &str = r#"{"workspace":"Tuga"}"#;
+const MANIFEST: &str = r#"{"workspace":"Harbour"}"#;
 
 fn databases(
     directory: &std::path::Path,

@@ -89,8 +89,8 @@ mod tests {
     fn offers_each_enabled_plugins_valid_themes_and_names_the_default() {
         let mut failing = theme("faint");
         failing["light"]["line_strong"] = Value::String("#bac1c7".into());
-        let first = plugin("platform.themes", &[theme("tuga"), failing]);
-        let second = plugin("example.more", &[theme("avo")]);
+        let first = plugin("example.themes", &[theme("harbour"), failing]);
+        let second = plugin("example.more", &[theme("orchard")]);
         let none = plugin("example.none", &[]);
         let block = theme_contributions(&[&first, &second, &none], None, None);
         assert_eq!(block["default"], "original");
@@ -100,8 +100,8 @@ mod tests {
             .filter_map(|theme| theme["id"].as_str())
             .collect();
         // The failing theme is left out; the others keep their order.
-        assert_eq!(ids, ["platform.themes:tuga", "example.more:avo"]);
-        assert_eq!(offered[0]["plugin"], "platform.themes");
+        assert_eq!(ids, ["example.themes:harbour", "example.more:orchard"]);
+        assert_eq!(offered[0]["plugin"], "example.themes");
         assert_eq!(offered[0]["label"], "Original");
         assert_eq!(offered[0]["dark"]["primary"], "#f8e3b8");
         assert_eq!(
@@ -112,11 +112,14 @@ mod tests {
 
     #[test]
     fn a_new_default_leaves_the_revision_part_as_it_was() {
-        let plugin = plugin("platform.themes", &[theme("tuga")]);
+        let plugin = plugin("example.themes", &[theme("harbour")]);
         let original = theme_contributions(&[&plugin], None, None);
-        let tuga = theme_contributions(&[&plugin], Some("platform.themes:tuga"), None);
-        assert_ne!(original, tuga);
-        assert_eq!(themes_revision_part(&original), themes_revision_part(&tuga));
+        let harbour = theme_contributions(&[&plugin], Some("example.themes:harbour"), None);
+        assert_ne!(original, harbour);
+        assert_eq!(
+            themes_revision_part(&original),
+            themes_revision_part(&harbour)
+        );
         // What is offered is part of it.
         assert_ne!(
             themes_revision_part(&original),
@@ -128,21 +131,24 @@ mod tests {
     fn the_default_is_the_workspaces_choice_while_it_is_offered() {
         let mut failing = theme("faint");
         failing["light"]["line_strong"] = Value::String("#bac1c7".into());
-        let plugin = plugin("platform.themes", &[theme("tuga"), failing]);
+        let plugin = plugin("example.themes", &[theme("harbour"), failing]);
         let default = |plugins: &[&Manifest], chosen| {
             theme_contributions(plugins, chosen, None)["default"].clone()
         };
         assert_eq!(default(&[&plugin], None), "original");
         assert_eq!(
-            default(&[&plugin], Some("platform.themes:tuga")),
-            "platform.themes:tuga"
+            default(&[&plugin], Some("example.themes:harbour")),
+            "example.themes:harbour"
         );
         assert_eq!(default(&[&plugin], Some("original")), "original");
         // Its plugin is disabled, it is unknown, or it fails the check.
-        assert_eq!(default(&[], Some("platform.themes:tuga")), "original");
-        assert_eq!(default(&[&plugin], Some("platform.themes:mae")), "original");
+        assert_eq!(default(&[], Some("example.themes:harbour")), "original");
         assert_eq!(
-            default(&[&plugin], Some("platform.themes:faint")),
+            default(&[&plugin], Some("example.themes:meadow")),
+            "original"
+        );
+        assert_eq!(
+            default(&[&plugin], Some("example.themes:faint")),
             "original"
         );
     }

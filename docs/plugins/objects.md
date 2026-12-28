@@ -1274,28 +1274,28 @@ A plugin may declare up to eight themes ([ADR 0047](../adr/0047-themes.md)). A t
 
 ```toml
 [[themes]]
-name = "tuga"
-label = "Tuga"
-description = "The Portuguese flag: green and red, with the armillary sphere's gold."
-type = { display = "rubik", text = "rubik", display_weight = 800 }
-shape = { control = 12, card = 14, hero = 20 }
+name = "harbour"
+label = "Harbour"
+description = "Deep water and white sails."
+type = { display = "manrope", text = "manrope", display_weight = 700 }
+shape = { control = 8, card = 12, hero = 16 }
 density = "comfortable"
 motion = "gentle"
-ornament = "flag"
+ornament = "none"
 
 [themes.light]
 canvas = "#ffffff"
-surface = "#f5f7f4"
-text = "#14201a"
-primary = "#006b3c"
+surface = "#f4f6fa"
+text = "#111827"
+primary = "#1d4ed8"
 on_primary = "#ffffff"
 
 [themes.dark]
-canvas = "#0d1611"
-surface = "#15211a"
-text = "#eef5f1"
-primary = "#ffd23f"
-on_primary = "#0d1611"
+canvas = "#0f172a"
+surface = "#1b2438"
+text = "#f1f5f9"
+primary = "#93c5fd"
+on_primary = "#0f172a"
 ```
 
 The example shortens both modes: each must give every role in the table below, and no other.

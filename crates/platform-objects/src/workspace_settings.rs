@@ -406,7 +406,7 @@ impl ObjectService {
                 return Err(ObjectError::invalid(
                     "default_theme",
                     "settings.default_theme_invalid",
-                    "choose a theme by its id, such as platform.themes:tuga",
+                    "choose a theme by its id, such as example.themes:harbour",
                 ))
             }
         };

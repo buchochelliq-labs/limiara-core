@@ -103,7 +103,7 @@ async fn add_to_contacts(store: &Arc<dyn ObjectStore>, tenant: Uuid, admin: &Obj
             .await,
         exporter
             .update_workspace_settings(
-                theme(Some("platform.themes:tuga"), before.version),
+                theme(Some("example.themes:harbour"), before.version),
                 context(),
             )
             .await,
@@ -242,7 +242,7 @@ async fn address_lookup(store: &Arc<dyn ObjectStore>, tenant: Uuid, admin: &Obje
             .await,
         mapper
             .update_workspace_settings(
-                theme(Some("platform.themes:tuga"), before.version),
+                theme(Some("example.themes:harbour"), before.version),
                 context(),
             )
             .await,
@@ -397,13 +397,13 @@ async fn default_theme(store: &Arc<dyn ObjectStore>, tenant: Uuid, admin: &Objec
     for refused in [
         member
             .update_workspace_settings(
-                theme(Some("platform.themes:tuga"), before.version),
+                theme(Some("example.themes:harbour"), before.version),
                 context(),
             )
             .await,
         admin
             .update_workspace_settings(
-                theme(Some("platform.themes:tuga"), before.version),
+                theme(Some("example.themes:harbour"), before.version),
                 context(),
             )
             .await,
@@ -430,13 +430,13 @@ async fn default_theme(store: &Arc<dyn ObjectStore>, tenant: Uuid, admin: &Objec
         Err(error) => assert_eq!(codes(&error), ["settings.nothing_given"]),
         Ok(settings) => panic!("{settings:?}"),
     }
-    let long = format!("{}:tuga", "p".repeat(300));
+    let long = format!("{}:harbour", "p".repeat(300));
     for bad in [
         "",
-        "tuga",
-        "platform.themes:Tuga",
+        "harbour",
+        "example.themes:Harbour",
         "x:y;color:red",
-        "<script>:tuga",
+        "<script>:harbour",
         long.as_str(),
     ] {
         match themer
@@ -454,7 +454,7 @@ async fn default_theme(store: &Arc<dyn ObjectStore>, tenant: Uuid, admin: &Objec
     assert!(matches!(
         themer
             .update_workspace_settings(
-                theme(Some("platform.themes:tuga"), before.version + 7),
+                theme(Some("example.themes:harbour"), before.version + 7),
                 context()
             )
             .await,
@@ -465,14 +465,14 @@ async fn default_theme(store: &Arc<dyn ObjectStore>, tenant: Uuid, admin: &Objec
     // theme stays.
     let chosen = themer
         .update_workspace_settings(
-            theme(Some("platform.themes:tuga"), before.version),
+            theme(Some("example.themes:harbour"), before.version),
             context(),
         )
         .await
         .expect("default theme");
     assert_eq!(
         chosen.default_theme.as_deref(),
-        Some("platform.themes:tuga")
+        Some("example.themes:harbour")
     );
     assert_eq!(chosen.time_zone, before.time_zone);
     assert_eq!(chosen.version, before.version + 1);
@@ -482,7 +482,10 @@ async fn default_theme(store: &Arc<dyn ObjectStore>, tenant: Uuid, admin: &Objec
         .update_workspace_settings(change(Some(BEHIND), chosen.version), context())
         .await
         .expect("zone");
-    assert_eq!(zoned.default_theme.as_deref(), Some("platform.themes:tuga"));
+    assert_eq!(
+        zoned.default_theme.as_deref(),
+        Some("example.themes:harbour")
+    );
     assert_eq!(zoned.time_zone.as_deref(), Some(BEHIND));
 
     // The built-in theme is the default's default, however it is asked for.
@@ -493,11 +496,11 @@ async fn default_theme(store: &Arc<dyn ObjectStore>, tenant: Uuid, admin: &Objec
     assert_eq!(original.default_theme, None);
     let again = themer
         .update_workspace_settings(
-            theme(Some("platform.themes:mae"), original.version),
+            theme(Some("example.themes:meadow"), original.version),
             context(),
         )
         .await
-        .expect("mae");
+        .expect("meadow");
     let cleared = themer
         .update_workspace_settings(theme(None, again.version), context())
         .await
