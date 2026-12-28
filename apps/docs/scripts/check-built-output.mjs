@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, relative, resolve } from "node:path";
-import { filesBelow, sensitiveContentFailures } from "./docs-checks.mjs";
+import { filesBelow, sensitiveContentFailures, withheldPageFailures } from "./docs-checks.mjs";
 
 const distRoot = resolve(import.meta.dirname, "../.vitepress/dist");
 const failures = [];
@@ -20,8 +20,8 @@ const largest = sizes.slice().sort((a, b) => b.bytes - a.bytes)[0];
 // 800 KB, then to 1 MB at 93 pages (ADR 0037), to 1.2 MB at 100 pages
 // (ADRs 0041 and 0042) and to 1.4 MB at 108 pages (ADR 0045's engine
 // additions), each time when page growth alone reached it. Decision records
-// are since indexed by title only (about 620 KB at 116 pages), so the budget
-// came back down to 1 MB.
+// have since left the site (about 740 KB at 88 pages), so the budget came
+// back down to 1 MB.
 const ASSET_BUDGET = 300_000;
 const SEARCH_INDEX_BUDGET = 1_000_000;
 const isSearchIndex = (file) => /(^|[\\/])@localSearchIndex[^\\/]*\.js$/.test(file);
@@ -44,6 +44,8 @@ for (const { file, bytes } of sizes) {
 
 const scannable = files.filter((file) => [".html", ".js", ".json", ".xml", ".txt"].includes(extname(file)) || file.endsWith("_redirects"));
 failures.push(...sensitiveContentFailures(scannable, distRoot));
+const inventory = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../docs/inventory.json"), "utf8"));
+failures.push(...withheldPageFailures(files, distRoot, inventory.entries));
 
 const deployment = JSON.parse(readFileSync(join(distRoot, "deployment.json"), "utf8"));
 const index = readFileSync(join(distRoot, "index.html"), "utf8");

@@ -1,4 +1,5 @@
 import inventory from "../inventory.json";
+import ownership from "../owners.json";
 
 const preview = process.env.DOCS_DEPLOYMENT_ENV === "preview";
 const canonicalOrigin = "https://docs.limiara.org";
@@ -15,9 +16,43 @@ const slugify = (title: string) =>
     .toLowerCase()
     .replace(/[-\s]+/g, "-");
 
+// Pages kept in the repository and off the site.
+const withheld = inventory.entries.filter((entry) => entry.publication !== "public").map((entry) => entry.path);
+
+type Token = { type: string; attrGet(name: string): string | null; children: Token[] | null };
+
+// A link to a page that is not on the site is shown as its words alone.
+const plainWithheldLinks = (md: { core: { ruler: { push(name: string, rule: (state: { tokens: Token[]; env: { relativePath?: string } }) => void): void } } }) => {
+  md.core.ruler.push("withheld-links", (state) => {
+    const page = new URL(state.env.relativePath ?? "", "https://docs.invalid/");
+    for (const token of state.tokens) {
+      const open: boolean[] = [];
+      token.children = token.children?.filter((child) => {
+        if (child.type === "link_open") {
+          const target = new URL(child.attrGet("href") ?? "", page);
+          const path = decodeURIComponent(target.pathname.slice(1)).replace(/\.(md|html)$/, "");
+          open.push(target.host === page.host && withheld.includes(`${path}.md`));
+          return !open.at(-1);
+        }
+        return child.type !== "link_close" || !open.pop();
+      }) ?? null;
+    }
+  });
+};
+
 export default {
   srcDir: "../../docs",
-  srcExclude: inventory.entries.filter((entry) => entry.publication !== "public").map((entry) => entry.path),
+  srcExclude: withheld,
+  // What the theme says about a page travels with that page alone.
+  transformPageData(page: { relativePath: string; frontmatter: Record<string, unknown> }) {
+    const entry = inventory.entries.find(({ path }) => path === page.relativePath);
+    if (!entry) return;
+    page.frontmatter.governance = {
+      status: entry.productStatus,
+      audiences: entry.audiences,
+      owner: ownership.owners[entry.owner as keyof typeof ownership.owners].name
+    };
+  },
   publicDir: "../../docs/public",
   title: "Limiara",
   description: "Limiara keeps customers, jobs and your day in one place, on your own server or one phone.",
@@ -25,7 +60,7 @@ export default {
   // The menus go once into a file of their own, not into every page.
   metaChunk: true,
   cleanUrls: true,
-  markdown: { anchor: { slugify } },
+  markdown: { anchor: { slugify }, config: plainWithheldLinks },
   lastUpdated: true,
   sitemap: { hostname: canonicalOrigin },
   head: [
@@ -48,8 +83,7 @@ export default {
           { text: "Using Limiara", link: "/guide/using/" },
           { text: "What Limiara does", link: "/product/overview" },
           { text: "Jobs, visits and Today", link: "/product/field-service" },
-          { text: "What's new", link: "/releases/whats-new" },
-          { text: "Roadmap", link: "/roadmap/README" }
+          { text: "What's new", link: "/releases/whats-new" }
         ]
       },
       {
@@ -67,8 +101,7 @@ export default {
           { text: "Get started", link: "/guide/getting-started" },
           { text: "How the parts fit together", link: "/architecture/" },
           { text: "Build a plugin", link: "/plugins/objects" },
-          { text: "API reference", link: "/api/reference" },
-          { text: "Decisions", link: "/adr/0001-modular-monolith-first" }
+          { text: "API reference", link: "/api/reference" }
         ]
       },
       {
@@ -149,13 +182,6 @@ export default {
             { text: "UI foundations", link: "/product/ui-foundations" },
             { text: "Small screens", link: "/product/responsive-behaviour" }
           ]
-        },
-        {
-          text: "Background",
-          collapsed: true,
-          items: [
-            { text: "Contacts UX benchmark", link: "/product/contacts-ux-benchmark" }
-          ]
         }
       ],
       "/admin/": [
@@ -211,15 +237,6 @@ export default {
             { text: "Host component registry", link: "/architecture/host-component-registry" },
             { text: "Plugin UI contracts", link: "/architecture/plugin-ui-contracts" }
           ]
-        },
-        {
-          text: "Background",
-          collapsed: true,
-          items: [
-            { text: "Competitor parity check", link: "/architecture/competitor-parity" },
-            { text: "Salesforce as an oracle", link: "/architecture/salesforce-as-architecture-oracle" },
-            { text: "Metadata UI research", link: "/architecture/metadata-ui-competitor-research" }
-          ]
         }
       ],
       "/plugins/": [
@@ -247,118 +264,6 @@ export default {
             { text: "Contacts", link: "/api/contacts" },
             { text: "Device", link: "/api/device" },
             { text: "Events", link: "/api/events" }
-          ]
-        }
-      ],
-      "/adr/": [
-        {
-          text: "Foundations",
-          collapsed: false,
-          items: [
-            { text: "Modular monolith first", link: "/adr/0001-modular-monolith-first" },
-            { text: "PostgreSQL RLS tenancy", link: "/adr/0003-postgresql-rls-tenancy" },
-            { text: "Transactional outbox and events", link: "/adr/0004-transactional-outbox-and-events" },
-            { text: "Control plane and data plane", link: "/adr/0007-control-plane-and-data-plane" },
-            { text: "Swappable storage backends", link: "/adr/0013-swappable-storage-backends" },
-            { text: "VitePress for repository-owned documentation", link: "/adr/0008-vitepress-documentation-platform" }
-          ]
-        },
-        {
-          text: "Objects and records",
-          collapsed: false,
-          items: [
-            { text: "Metadata-driven objects over generic record storage", link: "/adr/0015-metadata-driven-objects" },
-            { text: "Standard record fields", link: "/adr/0014-standard-record-fields" },
-            { text: "Record ownership and sharing", link: "/adr/0016-record-sharing" },
-            { text: "Field history tracking", link: "/adr/0017-field-history" },
-            { text: "Formula language and validation rules", link: "/adr/0021-formulas-and-validation-rules" },
-            { text: "Master-detail relationships", link: "/adr/0025-master-detail-relationships" },
-            { text: "Roll-up summary fields", link: "/adr/0026-rollup-summary-fields" },
-            { text: "Related lists and lookup filters", link: "/adr/0028-related-lists-and-lookup-filters" },
-            { text: "Record drafts", link: "/adr/0036-record-drafts" },
-            { text: "Photos and signatures on a record", link: "/adr/0055-photos-and-signatures" },
-            { text: "One recycle bin for the whole workspace", link: "/adr/0056-one-recycle-bin" }
-          ]
-        },
-        {
-          text: "Automation, search and integration",
-          collapsed: false,
-          items: [
-            { text: "Record-triggered automation", link: "/adr/0022-record-triggered-automation" },
-            { text: "Quick actions and global New", link: "/adr/0032-quick-actions" },
-            { text: "Record query language", link: "/adr/0019-record-query-language" },
-            { text: "Global search", link: "/adr/0020-global-search" },
-            { text: "Saved reports", link: "/adr/0027-saved-reports" },
-            { text: "Change data capture and incremental sync", link: "/adr/0018-change-data-capture" },
-            { text: "Integration APIs", link: "/adr/0023-integration-apis" }
-          ]
-        },
-        {
-          text: "Plugins",
-          collapsed: false,
-          items: [
-            { text: "Plugin execution modes", link: "/adr/0002-plugin-execution-modes" },
-            { text: "Plugin worker contributions", link: "/adr/0009-plugin-worker-contributions" },
-            { text: "Plugin execution context", link: "/adr/0010-plugin-execution-context" },
-            { text: "Plugins extending other plugins", link: "/adr/0012-plugin-extensions" },
-            { text: "Plugin capability grants", link: "/adr/0040-plugin-capability-grants" }
-          ]
-        },
-        {
-          text: "Screens, themes and languages",
-          collapsed: false,
-          items: [
-            { text: "Platform UX direction and customisation layers", link: "/adr/0011-platform-ux-direction" },
-            { text: "Metadata-driven UI composition and extension security", link: "/adr/0005-ui-extension-security" },
-            { text: "Guided create", link: "/adr/0046-guided-create" },
-            { text: "Themes", link: "/adr/0047-themes" },
-            { text: "Dashboards and widgets", link: "/adr/0048-dashboards" },
-            { text: "Languages", link: "/adr/0042-languages" },
-            { text: "Suggested label translations", link: "/adr/0043-suggested-label-translations" }
-          ]
-        },
-        {
-          text: "Phones and offline work",
-          collapsed: false,
-          items: [
-            { text: "Limiara on the phone", link: "/adr/0024-limiara-on-device" },
-            { text: "Device sign-in and revocation", link: "/adr/0029-device-sign-in" },
-            { text: "Content-free push notifications", link: "/adr/0030-push-notifications" },
-            { text: "Record ids assigned by devices", link: "/adr/0031-device-assigned-record-ids" },
-            { text: "Voice input on the phone", link: "/adr/0051-voice-input" },
-            { text: "Add to Contacts on the phone", link: "/adr/0052-add-to-contacts" },
-            { text: "Notifications the phone writes, and the visit in progress on the lock screen", link: "/adr/0054-notifications-the-phone-writes" }
-          ]
-        },
-        {
-          text: "Assistants",
-          collapsed: false,
-          items: [
-            { text: "The assistant bridge", link: "/adr/0034-assistant-bridge" },
-            { text: "Assistant knowledge from Teialo", link: "/adr/0044-assistant-knowledge" }
-          ]
-        },
-        {
-          text: "Contacts, sales and field service",
-          collapsed: false,
-          items: [
-            { text: "Contacts on the object engine", link: "/adr/0035-contacts-on-the-object-engine" },
-            { text: "The customer model", link: "/adr/0045-customer-model" },
-            { text: "Activities", link: "/adr/0033-activities" },
-            { text: "Sales: leads, opportunities and pipelines", link: "/adr/0037-sales-pipeline" },
-            { text: "Field service", link: "/adr/0041-field-service" },
-            { text: "Arrival updates for customers", link: "/adr/0050-arrival-updates" },
-            { text: "Picking the door: house number, building and unit after the street", link: "/adr/0053-picking-the-door" }
-          ]
-        },
-        {
-          text: "Privacy, administration and open core",
-          collapsed: false,
-          items: [
-            { text: "Personal data protection", link: "/adr/0038-personal-data-protection" },
-            { text: "Object areas and administration", link: "/adr/0039-object-areas-and-administration" },
-            { text: "Entitlements and open-core boundary", link: "/adr/0006-entitlements-and-open-core-boundary" },
-            { text: "Entitlements: the features a workspace may use", link: "/adr/0049-entitlements" }
           ]
         }
       ],
@@ -449,43 +354,11 @@ export default {
             { text: "Versions and releases", link: "/releases/" }
           ]
         }
-      ],
-      "/roadmap/": [
-        {
-          text: "Roadmap",
-          items: [
-            { text: "Active roadmap", link: "/roadmap/README" }
-          ]
-        }
-      ],
-      "/spikes/": [
-        {
-          text: "Background",
-          items: [
-            { text: "Documentation platform evaluation", link: "/spikes/docs-platform-evaluation" }
-          ]
-        }
       ]
     },
     search: {
-      provider: "local",
-      options: {
-        // Decision records are long and were most of the index. Search finds
-        // each one by its title; the page itself holds the rest.
-        _render(src: string, env: { relativePath?: string }, md: { render(src: string, env: unknown): string }) {
-          if (!env.relativePath?.startsWith("adr/")) return md.render(src, env);
-          const title = src.split("\n").find((line) => line.startsWith("# "));
-          return title ? md.render(title, env) : "";
-        }
-      }
+      provider: "local"
     },
-    editLink: {
-      pattern: "https://github.com/buchochelliq-labs/limiara-core/edit/main/docs/:path",
-      text: "Edit this page on GitHub"
-    },
-    socialLinks: [
-      { icon: "github", link: "https://github.com/buchochelliq-labs/limiara-core" }
-    ],
     footer: {
       message: "Repository-owned documentation for the Limiara community.",
       copyright: "Limiara contributors"

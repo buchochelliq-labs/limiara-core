@@ -22,7 +22,7 @@ in this repository. Decide with that in mind what you put in it.
 - **Every request is checked again:** the member's permissions, the sharing of
   the record, and the access to each field. A hidden field is hidden in search,
   reports, history and formulas too.
-  ([Sharing](../adr/0016-record-sharing.md),
+  ([ADR 0016](../adr/0016-record-sharing.md),
   [field access](../api/objects.md#field-permissions))
 - **Changes leave a trace.** Changes to records, access and plugins write an
   audit entry that the running server can neither alter nor delete.

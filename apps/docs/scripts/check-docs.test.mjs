@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { checkDocumentation } from "./docs-checks.mjs";
+import { checkDocumentation, withheldPageFailures } from "./docs-checks.mjs";
 
 function fixture({ markdown = "# Home\n", path = "/health/live", visibility = "public", json } = {}) {
   const root = mkdtempSync(join(tmpdir(), "limiara-docs-"));
@@ -97,5 +97,33 @@ test("rejects an ungoverned Markdown page", () => {
     assert.match(result.failures.join("\n"), /orphan\.md has no entry in inventory\.json/);
   } finally {
     rmSync(value.root, { recursive: true, force: true });
+  }
+});
+
+test("names every built file that gives away a page kept off the site", () => {
+  const root = mkdtempSync(join(tmpdir(), "limiara-docs-built-"));
+  try {
+    const write = (name, text) => {
+      writeFileSync(join(root, name), text);
+      return join(root, name);
+    };
+    mkdirSync(join(root, "adr"));
+    const files = [
+      write("index.html", "<p>ADR 0001</p>"),
+      write("theme.js", '{"path":"adr/0001-first.md"}'),
+      write("adr_0001-first.md.js", ""),
+      write("adr/plan.svg", "<svg/>"),
+    ];
+    const entries = [
+      { path: "index.md", publication: "public" },
+      { path: "adr/0001-first.md", publication: "repository-only" },
+    ];
+    assert.deepEqual(withheldPageFailures(files, root, entries), [
+      "theme.js names adr/0001-first, which is not on the site",
+      "adr_0001-first.md.js names adr/0001-first, which is not on the site",
+      "adr/plan.svg comes from a folder that is not on the site",
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

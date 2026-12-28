@@ -125,5 +125,5 @@ or *Who*, shows an **Activity** section after the related lists.
   appears on the record it points at.
 
 Not yet: tabs on the record page, completing a task from the section, and
-emails. See the [roadmap](../roadmap/README.md).
+emails.
 

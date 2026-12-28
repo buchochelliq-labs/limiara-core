@@ -13,7 +13,8 @@ The Zensical site is built from the same Markdown as the VitePress site
    and links that start at the site root (`/guide/...`) into relative
    links to the Markdown file; and adds to every page but the home page
    the status line and the "looked after by" line the VitePress theme
-   shows, in the same words;
+   shows, in the same words. A link to a page the inventory keeps off the
+   site becomes its words alone;
 3. writes `build/zensical.toml`: `zensical.toml` with a `nav` taken from
    the VitePress sidebar, so both sites list pages in the same order. A
    public page the sidebar leaves out is added to its folder's section
@@ -205,6 +206,25 @@ def convert_links(text: str, page: str) -> str:
     )
 
 
+def plain_withheld_links(text: str, page: str, pages: dict[str, str]) -> str:
+    """Links to pages that exist but are not public, as their words alone."""
+
+    def plain(match: re.Match) -> str:
+        target = match[2].partition("#")[0]
+        if not target.endswith(".md") or ":" in target:
+            return match[0]
+        path = os.path.normpath(os.path.join(os.path.dirname(page), target))
+        return match[1] if path not in pages and (DOCS / path).is_file() else match[0]
+
+    # The text may hold code or one level of brackets, and may span lines.
+    link = r"(?<!!)\[((?:`[^`]*`|\[[^\[\]]*\]|[^\[\]`])*)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)"
+    fences = r"(^[ \t]*```.*?^[ \t]*```[ \t]*$)"
+    parts = re.split(fences, text, flags=re.S | re.M)
+    return "".join(
+        part if index % 2 else re.sub(link, plain, part) for index, part in enumerate(parts)
+    )
+
+
 def convert_containers(text: str, page: str) -> str:
     out: list[str] = []
     lines = text.split("\n")
@@ -305,9 +325,19 @@ def stage(pages: dict[str, str]) -> None:
             shutil.copy2(item, SRC / item.name)
     shutil.copytree(APP / "stylesheets", SRC / "stylesheets")
     status = status_lines()
+    folders = {page.split("/")[0] for page in pages if "/" in page}
+    texts = {file.relative_to(DOCS).as_posix(): file.read_text(encoding="utf-8") for file in DOCS.rglob("*.md")}
+    shown = "\n".join(text for page, text in texts.items() if page in pages)
+    withheld = "\n".join(text for page, text in texts.items() if page not in pages)
     for source in sorted(DOCS.rglob("*")):
         relative = source.relative_to(DOCS)
         if relative.parts[0] in SKIPPED or source.is_dir():
+            continue
+        # A folder without a public page is off the site, with every file in it.
+        if len(relative.parts) > 1 and relative.parts[0] not in folders:
+            continue
+        # Nor is a file that only pages off the site mention.
+        if source.suffix != ".md" and source.name in withheld and source.name not in shown:
             continue
         target = SRC / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -321,6 +351,7 @@ def stage(pages: dict[str, str]) -> None:
             top, foot = status.get(page, ("", ""))
             text = top + text.rstrip("\n") + foot if foot else text
             text = convert_links(convert_containers(text, page), page)
+            text = plain_withheld_links(text, page, pages)
             target.write_text(text, encoding="utf-8")
         else:
             shutil.copy2(source, target)

@@ -58,4 +58,3 @@ features:
 
 - [Set up and check a change](guide/getting-started.md#contribute)
 - [Improve these pages](contributing/documentation.md)
-- [Decisions](adr/0001-modular-monolith-first.md) and the [roadmap](roadmap/README.md)

@@ -34,8 +34,7 @@ access, run the automations that act before saving, check the rules, write the
 record with its history and change log, run the automations that act after
 saving, and write the events.
 
-[Metadata-driven objects](../adr/0015-metadata-driven-objects.md) has the
-decision; [Objects API](../api/objects.md) has the detail.
+[ADR 0015](../adr/0015-metadata-driven-objects.md) has the decision; [Objects API](../api/objects.md) has the detail.
 
 Contacts came before the engine and has tables of its own. A server keeps using
 them until its operator
@@ -76,8 +75,7 @@ A workspace on a device is one of two kinds:
   server;
 - a **synced workspace** is a copy of what the member may see on a server.
 
-[Limiara on the phone](../adr/0024-limiara-on-device.md) has the decision, and
-the [Device API](../api/device.md) lists what each kind can do.
+[ADR 0024](../adr/0024-limiara-on-device.md) has the decision, and the [Device API](../api/device.md) lists what each kind can do.
 
 ## Sync
 
@@ -105,4 +103,3 @@ must cope with a repeat. See [Events](../api/events.md).
 - [How screens are built from metadata](metadata-driven-ui.md)
 - [Customisation](customisation-model.md),
   [public ids](id-design.md) and [persistence](persistence-and-indexing.md)
-- [Decisions](../adr/0001-modular-monolith-first.md): why, one page each

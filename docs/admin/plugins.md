@@ -48,7 +48,7 @@ on for the first time approves what that version declares. If a later version
 asks for more events, they wait until someone with `platform.plugins.manage`
 approves them, with a reason, through
 `POST .../plugins/{plugin}/capabilities`
-([how it works](../adr/0040-plugin-capability-grants.md)).
+([ADR 0040](../adr/0040-plugin-capability-grants.md)).
 
 ### Which plugins a server offers
 
