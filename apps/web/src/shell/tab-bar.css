@@ -15,6 +15,8 @@
 .tab-bar__tab {
   min-height: max(var(--tab-bar-height), var(--target-min));
   display: grid;
+  /* The column is the tab's width, not its name's, so a long name is cut inside its own tab. */
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   align-content: center;
   gap: .125rem;

@@ -313,6 +313,27 @@ describe('one-press actions on the record page: confirming, refusals and focus',
   });
 });
 
+describe('what a refusal and a synced device show on the record page', () => {
+  it('names the field a one-press action needs', async () => {
+    const client = await withActions();
+    vi.spyOn(client, 'runQuickAction').mockRejectedValueOnce(new ObjectsApiError('invalid', 'validation.failed', [{field: 'custom:code', code: 'records.value_required', detail: 'Code is required'}]));
+    await page(client, apollo);
+    await act(async () => { button('Win')?.click(); });
+    await settle();
+    expect(container.querySelector('[role="alert"]')?.textContent?.replace(/[\u2068\u2069]/g, '')).toContain('Code: This field is required.');
+  });
+
+  it('offers Archive where it can be done, and not on a device whose server decides', async () => {
+    const client = createFixtureObjectsClient();
+    await page(client, apollo);
+    expect(buttons()).toContain('Archive');
+    await act(async () => { root.render(<ObjectRecordPage client={client} apiName="custom:project" recordId={apollo} onNavigate={vi.fn()} synced />); });
+    await settle();
+    expect(buttons()).not.toContain('Archive');
+    expect(buttons()).toContain('Edit');
+  });
+});
+
 describe('a path step a rule refuses', () => {
   it('shows the rule\'s message, keeps the record as it is, and reads it again', async () => {
     const client = createFixtureObjectsClient();

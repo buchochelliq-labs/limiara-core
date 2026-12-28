@@ -96,14 +96,14 @@
 .meta-highlights > .meta-display-fields { grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); padding-top: var(--space-4); border-top: var(--border-width) solid var(--border-subtle); }
 .meta-path ol { display: flex; margin: 0; padding: 0; list-style: none; overflow: hidden; border: var(--border-width) solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-raised); }
 .meta-path li { flex: 1 1 0; min-height: var(--target-min); display: flex; align-items: center; justify-content: center; padding: var(--space-2) var(--space-3); color: var(--text-secondary); font-size: var(--text-sm); font-weight: 700; text-align: center; }
-.meta-path li + li { border-left: var(--border-width) solid var(--border-subtle); }
+.meta-path li + li { border-inline-start: var(--border-width) solid var(--border-subtle); }
 .meta-path li[data-complete="true"] { color: var(--text-selected); background: var(--surface-selected); }
 .meta-path li[data-complete="true"]::before { content: "✓ "; }
 .meta-path li[aria-current="step"] { color: var(--text-on-accent); background: var(--action-primary); }
 .meta-path__note { margin: var(--space-2) 0 0; color: var(--text-muted); font-size: var(--text-sm); }
 .meta-timeline ol { display: grid; margin: 0; padding: 0; list-style: none; }
 .meta-timeline li { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-3); padding-bottom: var(--space-4); }
-.meta-timeline li::before { content: ""; position: absolute; top: 1rem; bottom: 0; left: .45rem; border-left: 2px solid var(--border-subtle); }
+.meta-timeline li::before { content: ""; position: absolute; top: 1rem; bottom: 0; inset-inline-start: .45rem; border-inline-start: 2px solid var(--border-subtle); }
 .meta-timeline li:last-child::before { display: none; }
 .meta-timeline__marker { position: relative; z-index: 1; width: 1rem; height: 1rem; margin-top: .25rem; border: 3px solid var(--surface-raised); border-radius: 50%; background: var(--action-primary); }
 .meta-timeline li:not(:first-child) .meta-timeline__marker { background: var(--border-default); }

@@ -9,7 +9,7 @@ import type {DeviceMapClient} from '../device/map';
 import {DeviceMapContext} from '../device/mapContext';
 import {ObjectsApiError, type ObjectDescription, type ObjectSummary, type Report, type ValidationIssue} from '../objects/api';
 import {telHref} from '../objects/callTarget';
-import {issueMessage} from '../objects/issues';
+import {fieldIssueMessage, issueMessage} from '../objects/issues';
 import {messageNotices, PreparedMessageNotice, useMessagesOpen, usePreparedMessage, type PreparedMessages, type PrepareMessage} from '../objects/PreparedMessage';
 import {routeObject} from '../shell/apps';
 import {formatCell} from '../objects/QueryConsole';
@@ -1003,12 +1003,12 @@ function TodayCard({card, client, lookups, unanswered, memory, onNavigate, onMis
       <p id={errorId} role="status">{t('today.card.failed')}</p>
       <Button size="small" variant="secondary" aria-describedby={errorId} onClick={retry}>{t('common.try_again')}</Button>
     </div>}
-    {state.status === 'ready' && !locked && <CardBodyView map={hasMap === undefined ? undefined : hasMap ? deviceMap : null} card={card} shown={state.shown} client={client} work={work} onNavigate={onNavigate} onChanged={changed} />}
+    {state.status === 'ready' && !locked && <CardBodyView describe={lookups.describe} map={hasMap === undefined ? undefined : hasMap ? deviceMap : null} card={card} shown={state.shown} client={client} work={work} onNavigate={onNavigate} onChanged={changed} />}
     {mapOpen && deviceMap && listed?.map && <TodayMap client={deviceMap} map={listed.map} records={listed.records} locked={locked} describe={lookups.describe} onNavigate={onNavigate} onChanged={changed} onClose={() => setMapOpen(false)} />}
   </section>;
 }
 
-function CardBodyView({map, card, shown, client, work, onNavigate, onChanged}: {/** The device's maps, `null` where it has none; undefined in a browser. */ map: DeviceMapClient | null | undefined; card: AppCardContribution; shown: ShownCard; client: DashboardCardsClient; work: NextWork; onNavigate: Navigate; onChanged: () => void}) {
+function CardBodyView({map, card, shown, client, work, describe, onNavigate, onChanged}: {describe: CardLookups['describe']; /** The device's maps, `null` where it has none; undefined in a browser. */ map: DeviceMapClient | null | undefined; card: AppCardContribution; shown: ShownCard; client: DashboardCardsClient; work: NextWork; onNavigate: Navigate; onChanged: () => void}) {
   const t = useT();
   switch (shown.presentation) {
     case 'count':
@@ -1018,7 +1018,7 @@ function CardBodyView({map, card, shown, client, work, onNavigate, onChanged}: {
       </div>;
     case 'next':
       return <>
-        {shown.record ? <NextRecord key={shown.record.id} record={shown.record} actions={shown.actions} checklist={shown.checklist} journey={shown.journey} map={map} client={client} work={work} onNavigate={onNavigate} onChanged={onChanged} /> : <p className="today-card__empty">{t('today.card.empty_next')}</p>}
+        {shown.record ? <NextRecord key={shown.record.id} record={shown.record} actions={shown.actions} checklist={shown.checklist} journey={shown.journey} map={map} client={client} work={work} describe={describe} onNavigate={onNavigate} onChanged={onChanged} /> : <p className="today-card__empty">{t('today.card.empty_next')}</p>}
         <p className="sr-only" aria-live="polite">{work.said}</p>
       </>;
     case 'list':
@@ -1068,7 +1068,21 @@ function Fields({record}: {record: ShownRecord}) {
 }
 
 /** Why running an action or ticking an item failed, said in the member's language, with the engine's issues. */
-type Refusal = {message: string; issues: ValidationIssue[]};
+type Refusal = {message: string; issues: ValidationIssue[]; /** The object the refused record is of. */ object?: string};
+
+/** What a refusal says of each field, by the field's own label once its object is described. */
+function RefusedFields({refusal, describe}: {refusal: Refusal; describe: CardLookups['describe']}) {
+  const t = useT();
+  const [described, setDescribed] = useState<ObjectDescription | null>(null);
+  const {object, issues} = refusal;
+  useEffect(() => {
+    let over = false;
+    if (object && issues.length > 0) void describe(object).then(found => { if (!over) setDescribed(found); });
+    return () => { over = true; };
+  }, [object, issues, describe]);
+  if (issues.length === 0) return null;
+  return <ul>{issues.map(issue => <li key={`${issue.field}-${issue.code}`}>{described && described.apiName === object ? fieldIssueMessage(issue, described, t) : issueMessage(issue, t)}</li>)}</ul>;
+}
 
 function refusal(error: unknown, t: ReturnType<typeof useT>): Refusal {
   if (!(error instanceof ObjectsApiError)) return {message: t('today.next.failed'), issues: []};
@@ -1118,7 +1132,7 @@ function periodText(period: {start: string; end: string}, t: ReturnType<typeof u
  * ticks run as the member through the engine, which refuses what they may
  * not do; the card then reads its record again.
  */
-function NextRecord({record, actions, checklist, journey, map, client, work, onNavigate, onChanged}: {record: ShownRecord; actions: CardAction[]; checklist?: CardChecklist; journey?: CardJourney; map: DeviceMapClient | null | undefined; client: DashboardCardsClient; work: NextWork; onNavigate: Navigate; onChanged: () => void}) {
+function NextRecord({record, actions, checklist, journey, map, client, work, describe, onNavigate, onChanged}: {describe: CardLookups['describe']; record: ShownRecord; actions: CardAction[]; checklist?: CardChecklist; journey?: CardJourney; map: DeviceMapClient | null | undefined; client: DashboardCardsClient; work: NextWork; onNavigate: Navigate; onChanged: () => void}) {
   const t = useT();
   const newTabId = useId();
   const formId = useId();
@@ -1152,9 +1166,9 @@ function NextRecord({record, actions, checklist, journey, map, client, work, onN
   // focus (aria-disabled, not disabled) and cannot be pressed twice. An
   // answer read while the request is still out does not end it.
   useEffect(() => { if (!isOut(record.id)) update(record.id, {busy: null}); }, [record, checklist, update, isOut]);
-  const fail = (error: unknown, again = false) => {
+  const fail = (error: unknown, of?: string, again = false) => {
     const failure = again && isVersionConflict(error) ? {message: t('today.next.maybe_saved'), issues: []} : refusal(error, t);
-    change({busy: null, failed: failure});
+    change({busy: null, failed: {...failure, object: of}});
     // Another record has the card now: say whose it was.
     if (!work.isShowing(record.id)) work.say(t('today.next.failed_for', {record: record.name || t('today.card.unnamed'), reason: failure.message}));
     // A record that changed, or an action no longer offered: show it as it is now.
@@ -1204,7 +1218,7 @@ function NextRecord({record, actions, checklist, journey, map, client, work, onN
       });
       onChanged();
     } catch (error) {
-      fail(error, again);
+      fail(error, object, again);
     }
   };
   const tick = async (item: CardChecklist['items'][number], done: boolean) => {
@@ -1219,7 +1233,7 @@ function NextRecord({record, actions, checklist, journey, map, client, work, onN
       });
       onChanged();
     } catch (error) {
-      fail(error);
+      fail(error, tickable.object);
     }
   };
   // The way's screen follows what the device can do: without a map, it opens for the directions or the message, and not at all for neither.
@@ -1262,7 +1276,7 @@ function NextRecord({record, actions, checklist, journey, map, client, work, onN
   }, [wayOpen]);
   const failure = (id?: string) => failed && <div className="today-next__failure" id={id} role="alert">
     <p>{failed.message}</p>
-    {failed.issues.length > 0 && <ul>{failed.issues.map(issue => <li key={`${issue.field}-${issue.code}`}>{issueMessage(issue, t)}</li>)}</ul>}
+    <RefusedFields refusal={failed} describe={describe} />
   </div>;
   const setValue = (key: string, value: string) => update(record.id, current => ({values: {...current.values, [key]: value}}));
   const ticked = tickable?.items.filter(item => item.done).length ?? 0;
