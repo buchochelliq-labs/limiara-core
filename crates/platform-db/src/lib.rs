@@ -2825,7 +2825,7 @@ mod tests {
 
     #[test]
     fn plugin_ids_are_validated_before_setting_context() {
-        for valid in ["platform.contacts", "acme.field-service", "a1.b2"] {
+        for valid in ["platform.contacts", "acme.parcel-desk", "a1.b2"] {
             assert!(super::valid_plugin_id(valid), "{valid}");
         }
         for invalid in [

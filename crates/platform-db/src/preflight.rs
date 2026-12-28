@@ -1037,10 +1037,10 @@ mod tests {
     fn the_plugin_ids_a_policy_names_are_found() {
         let policies = "(current_setting('app.plugin_id'::text, true) = 'platform.contacts'::text) \
                         ((tenant_id)::text = current_setting('app.tenant_id'::text, true)) \
-                        (current_setting('app.plugin_id'::text, true) = ANY (ARRAY['acme.sales-pro'::text, 'Not.An.Id'::text, 'plain'::text]))";
+                        (current_setting('app.plugin_id'::text, true) = ANY (ARRAY['acme.parcel-hq'::text, 'Not.An.Id'::text, 'plain'::text]))";
         assert_eq!(
             plugin_ids_in(policies).into_iter().collect::<Vec<_>>(),
-            vec!["acme.sales-pro".to_owned(), "platform.contacts".to_owned()]
+            vec!["acme.parcel-hq".to_owned(), "platform.contacts".to_owned()]
         );
         assert!(plugin_ids_in("").is_empty());
         // An array literal names each of its elements.
@@ -1051,10 +1051,10 @@ mod tests {
         );
         // A quote in a quoted column name, or written twice inside an
         // earlier literal, does not shift which pieces are literals.
-        let escaped = "(\"it's\" <> 'it''s') OR (current_setting('app.plugin_id'::text, true) = 'acme.sales'::text)";
+        let escaped = "(\"it's\" <> 'it''s') OR (current_setting('app.plugin_id'::text, true) = 'acme.parcels'::text)";
         assert_eq!(
             plugin_ids_in(escaped).into_iter().collect::<Vec<_>>(),
-            vec!["acme.sales".to_owned()]
+            vec!["acme.parcels".to_owned()]
         );
     }
 
