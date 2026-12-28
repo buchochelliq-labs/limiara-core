@@ -151,7 +151,7 @@ Before building, the workflow checks that the certificate opens with its passwor
 
 ## 5. Run a build and find it in TestFlight
 
-First run the `ios` workflow by hand on the commit you will release (**Actions → ios → Run workflow**) and wait for it to pass. It otherwise runs only at night, and nothing in `testflight` checks that it passed.
+First run the `ios` workflow by hand on `main` (**Actions → ios → Run workflow**), wait for it to pass, and check that its commit is the one you will release. It otherwise runs only at night, and nothing in `testflight` checks that it passed.
 
 - **Manually:** **Actions → testflight → Run workflow** on `main`. The optional `build_number` input replaces the run number, for example to continue a numbering started elsewhere; it must be higher than every build already uploaded for that version. `keep_ipa` keeps the signed `.ipa` as a workflow artifact for 7 days, which is off by default.
 - **From a tag:** after raising `version` in `tauri.conf.json` on `main`, push a matching tag:

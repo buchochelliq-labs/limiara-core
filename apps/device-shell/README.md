@@ -81,8 +81,8 @@ cargo tauri ios dev      # or: cargo tauri ios build --debug --target aarch64-si
 simulator, runs the object engine's conformance suite and the
 `platform-device` tests inside an iOS Simulator, then packages, installs and
 launches the app there. Last, the UI tests in `ui-tests/` drive the app's
-screens by the names VoiceOver reads and look at what is drawn. The `ios` workflow runs it on a macOS runner when
-the device code changes.
+screens by the names VoiceOver reads and look at what is drawn. The `ios` workflow runs it on a macOS runner
+every night on `main`, and by hand on any branch.
 
 The same job measures a local workspace (ADR 0024, "Standalone
 workspaces"):
@@ -189,8 +189,8 @@ arm64-v8a and x86_64, the x86_64 test binaries and a debug APK;
 `bash scripts/test-device-android.sh device`, with an emulator attached, runs
 the object engine's conformance suite and the `platform-device` tests on it,
 then installs and launches the app and records its size and cold start. The
-`android` workflow runs both on an Ubuntu runner when the device code
-changes.
+`android` workflow runs both on an Ubuntu runner every night on
+`main`, and by hand on any branch.
 
 ## Phone sign-in
 

@@ -72,6 +72,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash scripts/test-place-lists.sh
+  script-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s scripts -p 'test_*.py'
   migration-numbers:
     # A migration a pull request adds is numbered above the newest on the
     # branch it merges into, and leaves that branch's migrations as they are.

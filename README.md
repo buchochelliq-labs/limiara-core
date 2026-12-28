@@ -105,8 +105,8 @@ browser for Playwright.
 
 CI runs on each pull request and on `main`, and a newer push stops the run
 before it. The `ios` and `android` workflows run on a simulator and an
-emulator every night on `main`. For a change to the device code, add the
-`device-tests` label to its pull request, or run them by hand on the branch.
+emulator every night on `main`. For a change to the device code, run
+them by hand on its branch as well.
 
 ## Documentation
 
