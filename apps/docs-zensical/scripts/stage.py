@@ -325,9 +325,13 @@ def stage(pages: dict[str, str]) -> None:
             shutil.copy2(item, SRC / item.name)
     shutil.copytree(APP / "stylesheets", SRC / "stylesheets")
     status = status_lines()
+    folders = {page.split("/")[0] for page in pages if "/" in page}
     for source in sorted(DOCS.rglob("*")):
         relative = source.relative_to(DOCS)
         if relative.parts[0] in SKIPPED or source.is_dir():
+            continue
+        # A folder without a public page is off the site, with every file in it.
+        if len(relative.parts) > 1 and relative.parts[0] not in folders:
             continue
         target = SRC / relative
         target.parent.mkdir(parents=True, exist_ok=True)

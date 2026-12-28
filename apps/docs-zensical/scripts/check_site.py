@@ -52,10 +52,14 @@ def main() -> int:
     withheld = [
         entry["path"].removesuffix(".md") for entry in entries if entry["publication"] != "public"
     ]
+    shown = {entry["path"].split("/")[0] for entry in entries if entry["publication"] == "public"}
+    withheld_folders = {path.split("/")[0] for path in withheld if "/" in path} - shown
     for file in SITE.rglob("*"):
         if not file.is_file():
             continue
         name = file.relative_to(SITE).as_posix()
+        if name.split("/")[0] in withheld_folders:
+            problems.append(f"{name} comes from a folder that is not on the site")
         text = f"{name}\n{file.read_text(encoding='utf-8', errors='replace')}"
         problems += [f"{name} names {path}, which is not on the site" for path in withheld if path in text]
     for problem in problems:

@@ -239,9 +239,13 @@ export function checkDocumentation({ docsRoot, policyRoot }) {
 /** Pages the inventory keeps off the site must not be built, listed or linked there. */
 export function withheldPageFailures(files, root, entries) {
   const names = entries.filter((entry) => entry.publication !== "public").map((entry) => entry.path.replace(/\.md$/, ""));
+  const folder = (path) => (path.includes("/") ? path.split("/")[0] : null);
+  const shown = new Set(entries.filter((entry) => entry.publication === "public").map((entry) => folder(entry.path)));
+  const withheldFolders = new Set(names.map(folder).filter((name) => name && !shown.has(name)));
   return files.flatMap((file) => {
     const name = relative(root, file).replaceAll("\\", "/");
     const text = `${name}\n${readFileSync(file, "utf8")}`;
+    if (withheldFolders.has(folder(name))) return [`${name} comes from a folder that is not on the site`];
     // A page's built script is named with underscores for slashes.
     return names
       .filter((page) => text.includes(page) || name.includes(page.replaceAll("/", "_")))

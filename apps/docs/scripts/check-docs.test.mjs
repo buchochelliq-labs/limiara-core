@@ -107,10 +107,12 @@ test("names every built file that gives away a page kept off the site", () => {
       writeFileSync(join(root, name), text);
       return join(root, name);
     };
+    mkdirSync(join(root, "adr"));
     const files = [
       write("index.html", "<p>ADR 0001</p>"),
       write("theme.js", '{"path":"adr/0001-first.md"}'),
       write("adr_0001-first.md.js", ""),
+      write("adr/plan.svg", "<svg/>"),
     ];
     const entries = [
       { path: "index.md", publication: "public" },
@@ -119,6 +121,7 @@ test("names every built file that gives away a page kept off the site", () => {
     assert.deepEqual(withheldPageFailures(files, root, entries), [
       "theme.js names adr/0001-first, which is not on the site",
       "adr_0001-first.md.js names adr/0001-first, which is not on the site",
+      "adr/plan.svg comes from a folder that is not on the site",
     ]);
   } finally {
     rmSync(root, { recursive: true, force: true });
