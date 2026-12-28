@@ -2,7 +2,7 @@
 
 [pippwin](https://github.com/buchochelliq-labs/pippwin) builds the Limiara iOS shell on a Windows PC, through the Windows Subsystem for Linux (WSL), and installs it on an iPhone connected by USB. You need no Mac and no Xcode. It wraps [xtool](https://github.com/xtool-org/xtool), an open-source replacement for Xcode's build and signing steps.
 
-This is for developers who want the app on their own phone. It is experimental, and it does not replace the supported iOS builds, which run on macOS: the `ios` workflow (simulator) and the [`testflight` workflow](testflight.md).
+This is for developers who work on Limiara, have access to its repository, `limiara-core`, and want the app on their own phone. It is experimental, and it does not replace the supported iOS builds, which run on macOS: the `ios` workflow (simulator) and the [`testflight` workflow](testflight.md).
 
 ## What you get
 
@@ -74,7 +74,7 @@ This runs `apps/device-shell/ios-xtool/prepare.sh` and then `xtool dev`, which b
 
 ## When the build fails
 
-The iOS build in this repository is documented in `apps/device-shell/ios-xtool/README.md`: what `prepare.sh` builds, how to run it by hand, and the likely first failures with what to try. Problems with pippwin itself belong in [pippwin's issues](https://github.com/buchochelliq-labs/pippwin/issues); problems with the app or its build belong in this repository.
+The iOS build in this repository is documented in `apps/device-shell/ios-xtool/README.md`: what `prepare.sh` builds, how to run it by hand, and the likely first failures with what to try. Problems with pippwin itself belong in [pippwin's issues](https://github.com/buchochelliq-labs/pippwin/issues); problems with the app or its build go to [Support](../support/index.md).
 
 ## Keeping `pippwin.toml` current
 

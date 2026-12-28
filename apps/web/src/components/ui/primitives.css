@@ -120,10 +120,10 @@ textarea.ui-field__control, select[multiple].ui-field__control { border-radius: 
 .ui-modal__body { padding: var(--space-5); }
 /* Not stretched: a stretched panel ends at the height of the screen, and a longer form runs on over the backdrop. */
 .ui-modal--side { place-items: start end; padding: 0; }
-.ui-modal--side .ui-modal__panel { display: flex; flex-direction: column; width: min(100%, 32rem); min-height: 100%; padding-top: var(--safe-top, 0px); border-width: 0 0 0 1px; border-radius: 0; }
+.ui-modal--side .ui-modal__panel { display: flex; flex-direction: column; width: min(100%, 32rem); min-height: 100%; padding-top: var(--safe-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); border-width: 0; border-inline-start-width: 1px; border-radius: 0; }
 .ui-modal--side .ui-modal__body { flex: 1; }
 @media (max-width: 40rem) { .ui-modal--side .ui-modal__panel { border-width: 0; } }
-@media (max-width: 40rem) { .ui-modal { padding: 0; } .ui-modal__panel { min-height: 100%; padding-top: var(--safe-top, 0px); border-radius: 0; } }
+@media (max-width: 40rem) { .ui-modal { padding: 0; } .ui-modal__panel { min-height: 100%; padding-top: var(--safe-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); border-radius: 0; } }
 
 @media (prefers-reduced-motion: reduce) {
   .ui-skeleton__avatar, .ui-skeleton__line, .ui-spin { animation: none; }

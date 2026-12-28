@@ -283,7 +283,7 @@ function FieldValue({field, value, related, relatedObjects = {}, onNavigate}: {f
 /** A record's photos and signatures (ADR 0055): in a development build only (`captureScreens`; written out, so that a release build leaves the import out). */
 const RecordFiles = import.meta.env.MODE !== 'production' ? lazy(() => import('./files/RecordFiles')) : null;
 
-export function ObjectRecordPage({client, apiName, recordId, onNavigate, headingRef, draftId, memberName = ''}: {client: ObjectsClient; apiName: string; recordId: string; onNavigate: Navigate; headingRef?: RefObject<HTMLHeadingElement | null>; draftId?: string; memberName?: string}) {
+export function ObjectRecordPage({client, apiName, recordId, onNavigate, headingRef, draftId, memberName = '', synced = false}: {client: ObjectsClient; apiName: string; recordId: string; onNavigate: Navigate; headingRef?: RefObject<HTMLHeadingElement | null>; draftId?: string; memberName?: string; /** A device whose server decides: it cannot archive a record. */ synced?: boolean}) {
   const [objectLoad, retryObject] = useObject(client, apiName);
   const [load, setLoad] = useState<Load<ObjectRecord>>({status: 'loading'});
   const [attempt, setAttempt] = useState(0);
@@ -483,7 +483,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
       const stale = reason instanceof ObjectsApiError && reason.reason === 'conflict';
       setError(reason instanceof ObjectsApiError && reason.code === 'quick_actions.not_offered' ? t('objects.action.not_offered')
         : stale ? t('objects.action.changed')
-        : reason instanceof ObjectsApiError && reason.issues.length ? reason.issues.map(issue => issueMessage(issue, t)).join(' ')
+        : reason instanceof ObjectsApiError && reason.issues.length ? reason.issues.map(issue => fieldIssueMessage(issue, object, t)).join(' ')
         : t('objects.action.failed'));
       // Show the record as it is now: what changed it, or why the action went.
       if (stale) await refreshRecord();
@@ -507,7 +507,7 @@ export function ObjectRecordPage({client, apiName, recordId, onNavigate, heading
         </React.Fragment>
         : <Button key={action.name} variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setRunning(action); }}>{action.label}</Button>)}
       {canEdit && <Button variant="secondary" aria-haspopup="dialog" onClick={() => { setError(''); setEditing(true); }}>{t('objects.record.edit')}</Button>}
-      {canEdit && <Button variant="secondary" disabled={archiving} aria-busy={archiving || undefined} onClick={() => void toggleArchive()}>{t(record.archivedAt ? 'objects.record.unarchive' : 'objects.record.archive')}</Button>}
+      {canEdit && !synced && <Button variant="secondary" disabled={archiving} aria-busy={archiving || undefined} onClick={() => void toggleArchive()}>{t(record.archivedAt ? 'objects.record.unarchive' : 'objects.record.archive')}</Button>}
       {canDelete && <Button variant="danger" onClick={() => setConfirmDelete(true)}>{t('common.delete')}</Button>}
     </PageHeader>
     <div className="sr-only" aria-live="polite">{notice}</div>

@@ -119,7 +119,7 @@
 /* Positioned, so the steps' screen-reader text scrolls with them instead of widening the page. */
 .record-path__steps { position: relative; display: flex; margin: 0; padding: 0; list-style: none; overflow-x: auto; scroll-snap-type: x proximity; border: var(--border-width) solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-raised); }
 .record-path__steps li { flex: 1 0 auto; min-width: 7rem; display: flex; scroll-snap-align: center; }
-.record-path__steps li + li { border-left: var(--border-width) solid var(--border-subtle); }
+.record-path__steps li + li { border-inline-start: var(--border-width) solid var(--border-subtle); }
 .record-path__step { flex: 1; min-height: var(--target-min); display: flex; align-items: center; justify-content: center; padding: var(--space-2) var(--space-3); border: 0; color: var(--text-secondary); background: transparent; font: inherit; font-size: var(--text-sm); font-weight: 700; text-align: center; white-space: nowrap; }
 button.record-path__step { cursor: pointer; }
 button.record-path__step:hover { color: var(--text-primary); background: var(--surface-subtle); }

@@ -1272,6 +1272,25 @@ describe('My day: quick actions on the next card (ADR 0041 §8)', () => {
     expect(done()?.getAttribute('aria-describedby')).toBe(alert?.id);
   });
 
+  it('names the field an action still needs, in the member\'s language', async () => {
+    const refusal = new ObjectsApiError('invalid', 'validation.failed', [{field: 'platform.fieldservice:status', code: 'records.value_required', detail: 'Status is required'}]);
+    const client = host([started()], {runAction: vi.fn(async () => { throw refusal; })});
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(<LanguageProvider preferred={['pt-PT']}><TodayCards cards={[card('next_visit', 'next')]} client={client} describe={describeVisit} userName={userName} onNavigate={vi.fn()} layouts={unserved()} /></LanguageProvider>);
+    });
+    for (let index = 0; index < 400 && !container.textContent?.includes('Navegar'); index += 1) await settle();
+    const done = () => next()?.querySelector<HTMLButtonElement>('.today-next__quick button');
+    await act(async () => { done()?.click(); });
+    await act(async () => { done()?.click(); });
+    await settle();
+    const status = visitDescription.fields.find(field => field.apiName === 'platform.fieldservice:status')?.label;
+    expect(status).toBeTruthy();
+    expect(plain(next()?.querySelector('[role="alert"] li')?.textContent)).toBe(`${status}: Este campo é obrigatório.`);
+  });
+
   it('keeps what was typed for the same record while the phone was locked for a moment, out of sight', async () => {
     const answers: {now: CardBody | DashboardCardsError} = {now: started()};
     const client = {...host([started()]), card: vi.fn(async () => { if (answers.now instanceof Error) throw answers.now; return answers.now; })};

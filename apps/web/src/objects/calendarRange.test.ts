@@ -248,7 +248,9 @@ describe('entries that end (ADR 0041 §4)', () => {
   const ending = calendarFixtureObject(false, true);
   const start = ending.fields.find(item => item.apiName === STARTS_AT) as ObjectField;
   const end = ending.fields.find(item => item.apiName === ENDS_AT) as ObjectField;
-  const range = {start: new Date(2026, 11, 7), end: new Date(2026, 11, 14)};
+  // Made once the zone above is set: a date made while the tests are collected is midnight in the machine's own zone.
+  let range: {start: Date; end: Date};
+  beforeAll(() => { range = {start: new Date(2026, 11, 7), end: new Date(2026, 11, 14)}; });
   const entry = (from: Date, to?: Date, id = 'vis1') => entryFromRow(start, {id, name: id, version: 1, [VALUE_KEY]: from.toISOString(), ...(to ? {[END_KEY]: to.toISOString()} : {})}) as NonNullable<ReturnType<typeof entryFromRow>>;
 
   it('pair the scheduled start with its end, and nothing else', () => {

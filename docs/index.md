@@ -4,7 +4,7 @@ layout: home
 hero:
   name: Limiara
   text: Your customers, jobs and day in one place
-  tagline: Run it on your own server, or start on one phone with no server and no account. Open source, and in active development.
+  tagline: Run it on your own server, or start on one phone with no server and no account. In active development.
   actions:
     - theme: brand
       text: What Limiara does
@@ -55,6 +55,8 @@ features:
 - [Objects API](api/objects.md)
 
 ### I want to contribute
+
+You need access to the Limiara repository.
 
 - [Set up and check a change](guide/getting-started.md#contribute)
 - [Improve these pages](contributing/documentation.md)

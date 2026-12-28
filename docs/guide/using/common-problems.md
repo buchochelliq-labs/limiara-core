@@ -140,6 +140,6 @@ on the web. Nothing changed.
 
 ## Still stuck?
 
-[Get help or report a problem](../../support/index.md). **What you write there is
-public.** Leave out your customers' names, numbers and addresses, pictures of the
-screen that show them, and your recovery key.
+[Get help or report a problem](../../support/index.md). Leave out your
+customers' names, numbers and addresses, and pictures of the screen that show
+them. **Never send your recovery key.**

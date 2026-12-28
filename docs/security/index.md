@@ -117,7 +117,7 @@ phone. That index is protected by the phone, not by the workspace's key.
 | Running code of plugins you do not trust | Not possible yet. Every native plugin is fully trusted |
 | Checking signatures and dependencies of plugins | Partly: the server checks each plugin's origin and fingerprint, not its signature ([Supply chain](../plugins/supply-chain.md)) |
 | A content security policy for the web app | The device app has one. The web container here sets none: add one in your proxy |
-| A private way for anyone to report a weakness | Not set up yet. See [Support](../support/index.md) |
+| A private way for anyone to report a weakness | By email only. See [Support](../support/index.md) |
 
 The [threat model](../threat-model/phase-1.md) goes through the same ground
 threat by threat, and [Privacy and data protection](gdpr-and-privacy.md) says

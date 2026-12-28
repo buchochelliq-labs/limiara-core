@@ -7,13 +7,9 @@ Choose what you came for:
 - [Build a plugin](#build-a-plugin)
 - [Contribute](#contribute)
 
-There is no download page yet. Each way starts from a copy of the
-repository:
-
-```sh
-git clone https://github.com/buchochelliq-labs/limiara-core.git
-cd limiara-core
-```
+There is no download page yet. Each way starts in your copy of the Limiara
+repository, `limiara-core`. If you have no access to it, write to
+[support](https://buchochelliq-labs.com/limiara-app/support/).
 
 ## Use it without a server
 
@@ -22,9 +18,8 @@ On Android and on a computer, a workspace kept on the device cannot be backed up
 On Linux its key is kept only until you log out, or about three days where there is no login session, and the workspace is lost with it. Do not keep real data there.
 :::
 
-You need the app. Build it as its
-[README](https://github.com/buchochelliq-labs/limiara-core/blob/main/apps/device-shell/README.md)
-says, or, if you work on the project, install a
+You need the app. Build it by following `apps/device-shell/README.md`, or, if you
+work on the project, install a
 [test build for iPhone](../operations/testflight.md).
 
 1. Open the app. The sign-in screen lists the local workspaces on this device.
@@ -115,7 +110,7 @@ pnpm --filter docs dev
 ```
 
 Before you propose a change, run the checks listed in the
-[README](https://github.com/buchochelliq-labs/limiara-core/blob/main/README.md#check-a-change).
+repository's `README.md`, under **Check a change**.
 For documentation alone:
 
 ```sh

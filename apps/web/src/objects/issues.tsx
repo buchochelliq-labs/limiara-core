@@ -35,13 +35,14 @@ export function issueMessage(issue: ValidationIssue, t: Translate): string {
  * An issue on its own, away from its field: the shell's words name no
  * field ("This field is required."), so the field's label goes before them,
  * as in the form's list. The server's own detail, a rule's message for
- * example, is already a whole sentence, and stands as it is.
+ * example, is already a whole sentence, and stands as it is. A field the
+ * description leaves out, which the member may not read, is not named.
  */
 export function fieldIssueMessage(issue: ValidationIssue, object: Pick<ObjectDescription, 'fields' | 'nameLabel'>, t: (id: MessageId, values?: MessageValues) => string): string {
   const words = issueMessage(issue, t);
   if (issue.field === 'record' || !Object.hasOwn(ISSUE_MESSAGES, issue.code)) return words;
-  const label = object.fields.find(field => field.apiName === issue.field)?.label ?? (issue.field === 'name' ? object.nameLabel : issue.field);
-  return t('common.label_value', {label, value: words});
+  const label = object.fields.find(field => field.apiName === issue.field)?.label ?? (issue.field === 'name' ? object.nameLabel : undefined);
+  return label === undefined ? words : t('common.label_value', {label, value: words});
 }
 
 /** A failed save as a summary message and the issues to list under it. */

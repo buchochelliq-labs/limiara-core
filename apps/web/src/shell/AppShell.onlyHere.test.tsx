@@ -56,6 +56,13 @@ describe('a record page in a workspace kept only on this device', () => {
     expect(headings()).toContain('Sharing');
   });
 
+  it.each([[undefined, true], ['local', true], ['replica', false]] as const)('offers Archive where it can be done (%s)', async (mode, offered) => {
+    const {client, route} = await project();
+    await show(mode, route, client);
+    expect(button('Edit')).toBeDefined();
+    expect(button('Archive') !== undefined).toBe(offered);
+  });
+
   it('points to the day in the recycle bin before a delete, and promises no number of days', async () => {
     const {client, route} = await project();
     await show('local', route, client);
