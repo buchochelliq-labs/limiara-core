@@ -442,7 +442,8 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     // --- Plugins declare it, and an upgrade renames ------------------------
     let plugin = "example.people";
     let mut manifest =
-        Manifest::parse_toml(include_str!("../../../../plugins/sales/plugin.toml")).expect("base");
+        Manifest::parse_toml(include_str!("../../../../plugins/activities/plugin.toml"))
+            .expect("base");
     manifest.id = plugin.into();
     manifest.reports = Vec::new();
     manifest.objects = serde_json::from_value(json!([{

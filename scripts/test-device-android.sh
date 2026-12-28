@@ -56,10 +56,12 @@ build() {
       jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .executable != null) | .executable'
   }
   conformance=$(test_binaries -p platform-objects --test store_sqlite)
+  carried=$(test_binaries -p carried-plugin-tests --test store_sqlite)
   device=$(test_binaries -p platform-device)
   [[ -n "$conformance" ]] || fail "the conformance suite was not built"
+  [[ -n "$carried" ]] || fail "the carried plugins' tests were not built"
   grep -q '/bridge-' <<<"$device" || fail "the platform-device bridge tests were not built"
-  printf '%s\n%s\n' "$conformance" "$device" >"$tests_list"
+  printf '%s\n%s\n%s\n' "$conformance" "$carried" "$device" >"$tests_list"
 
   log "packaging the app shell as an x86_64 APK"
   pnpm --filter web build

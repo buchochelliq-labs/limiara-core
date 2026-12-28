@@ -76,10 +76,12 @@ test_binaries() {
     jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .executable != null) | .executable'
 }
 conformance=$(test_binaries -p platform-objects --test store_sqlite)
+carried=$(test_binaries -p carried-plugin-tests --test store_sqlite)
 device=$(test_binaries -p platform-device)
 [[ -n "$conformance" ]] || { echo "the conformance suite was not built" >&2; exit 1; }
+[[ -n "$carried" ]] || { echo "the carried plugins' tests were not built" >&2; exit 1; }
 grep -q '/bridge-' <<<"$device" || { echo "the platform-device bridge tests were not built" >&2; exit 1; }
-tests=$(printf '%s\n%s\n' "$conformance" "$device")
+tests=$(printf '%s\n%s\n%s\n' "$conformance" "$carried" "$device")
 while IFS= read -r binary; do
   log "simulator: $(basename "$binary")"
   # The simulator shares the Mac's file system, so a host directory serves

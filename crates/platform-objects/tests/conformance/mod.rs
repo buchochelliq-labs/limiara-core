@@ -7,9 +7,7 @@ pub mod action_messages;
 pub mod activity;
 pub mod addresses;
 pub mod app_cards;
-pub mod apps;
 pub mod archive;
-pub mod arrival_prompts;
 pub mod assistant_policy;
 pub mod assistant_policy_replicas;
 pub mod automations;
@@ -31,52 +29,44 @@ pub mod dashboard_cards;
 pub mod dashboard_layouts;
 pub mod definitions;
 pub mod device_exports;
-pub mod device_pins;
 pub mod draft_settings;
 pub mod extensible;
 pub mod extension_fields;
 pub mod field_permissions;
 pub mod field_rules;
-pub mod field_service;
 pub mod field_types;
 pub mod formulas;
 pub mod governance;
 pub mod guided_creates;
 pub mod hierarchy;
 pub mod import;
-pub mod job_customer;
 pub mod jobs;
 pub mod lease;
 pub mod names;
 pub mod notes;
 pub mod numbered_names;
 pub mod one_bin;
-pub mod optional_dependencies;
 pub mod paths;
 pub mod personal_widgets;
 pub mod phones;
 pub mod plugin_objects;
 pub mod plugin_settings;
 pub mod previous_lookups;
-pub mod progress_activities;
 pub mod push;
 pub mod query;
 pub mod quick_action_replicas;
 pub mod quick_actions;
 pub mod read_only;
 pub mod record_filters;
-pub mod record_places;
 pub mod recycle_bin;
 pub mod related;
 pub mod related_actions;
 pub mod related_to;
 pub mod relationships;
-pub mod reminders;
 pub mod replica;
 pub mod reports;
 pub mod rollups;
 pub mod rules;
-pub mod sales;
 pub mod search;
 pub mod shown_for;
 pub mod sources;
@@ -84,7 +74,6 @@ pub mod sync;
 pub mod text_lists;
 pub mod timeline;
 pub mod translations;
-pub mod who_and_where;
 pub mod workspace_settings;
 
 use platform_objects::service::ListRecords;
@@ -149,7 +138,7 @@ pub fn context() -> MutationContext {
     MutationContext::new(Uuid::now_v7())
 }
 
-fn body(value: Value) -> Map<String, Value> {
+pub fn body(value: Value) -> Map<String, Value> {
     value.as_object().cloned().expect("object body")
 }
 

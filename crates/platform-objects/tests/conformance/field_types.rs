@@ -91,7 +91,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     // limit brings it back to the default.
     let plugin = "example.mail";
     let mut manifest = plugin_contract::Manifest::parse_toml(include_str!(
-        "../../../../plugins/sales/plugin.toml"
+        "../../../../plugins/activities/plugin.toml"
     ))
     .expect("base");
     manifest.id = plugin.into();
