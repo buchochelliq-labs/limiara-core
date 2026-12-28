@@ -5,7 +5,7 @@
 
 use super::context;
 use super::sample_plugin::*;
-use chrono::{DateTime, Duration, NaiveTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use platform_objects::arrival_prompts::{ArrivalAnswer, ArrivalCandidate, MAX_ARRIVAL_RECORDS};
 use platform_objects::*;
 use serde_json::{json, Value};
@@ -14,11 +14,6 @@ use uuid::Uuid;
 
 const HOME: (f64, f64) = (38.7223, -9.1393);
 const SHOP: (f64, f64) = (38.7101, -9.1427);
-
-/// A time of today, `minute` after it began, whatever the time is now.
-fn today(minute: i64) -> DateTime<Utc> {
-    Utc::now().date_naive().and_time(NaiveTime::MIN).and_utc() + Duration::minutes(minute)
-}
 
 async fn due(
     member: &ObjectService,
@@ -67,17 +62,17 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid, other: Uuid) {
     let rui = json!({"name": "Rui", own("home_address"): vague.clone()});
     let rui = here.recipient(rui).await;
     let nil = here.recipient(json!({"name": "Nil"})).await;
-    let at_home = due(&here.ana, "At home", today(20), &rosa, Value::Null).await;
+    let at_home = due(&here.ana, "At home", here.today(20), &rosa, Value::Null).await;
     let shop = address("Rua da Loja 2", Some(SHOP));
-    let at_shop = due(&here.ana, "At a shop", today(10), &rosa, shop.clone()).await;
+    let at_shop = due(&here.ana, "At a shop", here.today(10), &rosa, shop.clone()).await;
     // An address without coordinates is told apart, and the recipient's,
     // which is another place, does not stand in for it.
-    due(&here.ana, "Vague", today(30), &rosa, vague).await;
-    due(&here.ana, "Vague home", today(40), &rui, Value::Null).await;
-    due(&here.ana, "Nowhere", today(45), &nil, Value::Null).await;
-    let tomorrow = today(0) + Duration::days(1);
+    due(&here.ana, "Vague", here.today(30), &rosa, vague).await;
+    due(&here.ana, "Vague home", here.today(40), &rui, Value::Null).await;
+    due(&here.ana, "Nowhere", here.today(45), &nil, Value::Null).await;
+    let tomorrow = here.today(0) + Duration::days(1);
     due(&here.ana, "Tomorrow", tomorrow, &rosa, shop.clone()).await;
-    due(&here.ben, "Ben's", today(15), &rosa, shop.clone()).await;
+    due(&here.ben, "Ben's", here.today(15), &rosa, shop.clone()).await;
     let answer = asked(&here.ana).await;
     assert_eq!(answer.prompts, [prompt.as_str()]);
     let candidate = |record: &Record, minute, (latitude, longitude)| ArrivalCandidate {
@@ -87,8 +82,8 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid, other: Uuid) {
         name: record.name.clone(),
         version: record.version,
         action: "arrive".into(),
-        starts: today(minute),
-        ends: Some(today(minute + 60)),
+        starts: here.today(minute),
+        ends: Some(here.today(minute + 60)),
         latitude,
         longitude,
     };
@@ -109,7 +104,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid, other: Uuid) {
     // --- Another workspace's are its own --------------------------------------
     let there = here.beside(other).await;
     let abroad = there.recipient(json!({"name": "Abroad"})).await;
-    due(&there.ana, "Theirs", today(5), &abroad, shop.clone()).await;
+    due(&there.ana, "Theirs", here.today(5), &abroad, shop.clone()).await;
     assert_eq!(placed(&here.ana).await, ["At a shop", "At home"]);
     assert_eq!(placed(&there.ana).await, ["Theirs"]);
 
@@ -127,7 +122,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid, other: Uuid) {
     let reader = here
         .member_with(&[(DELIVERY, READS), (RECIPIENT, READS)])
         .await;
-    let read_only = due(&here.office, "Read only", today(50), &rosa, shop).await;
+    let read_only = due(&here.office, "Read only", here.today(50), &rosa, shop).await;
     let read_only = here.hand_to(&reader, &read_only).await;
     assert_eq!(asked(&reader).await, nothing_due);
     here.hand_to(&here.ana, &read_only).await;
@@ -171,7 +166,14 @@ pub async fn run_cap(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let most = i64::from(MAX_ARRIVAL_RECORDS);
     for minute in (0..=most).rev() {
         let shop = address("Rua da Loja 2", Some(SHOP));
-        due(&here.ana, &minute.to_string(), today(minute), &rosa, shop).await;
+        due(
+            &here.ana,
+            &minute.to_string(),
+            here.today(minute),
+            &rosa,
+            shop,
+        )
+        .await;
     }
     let first: Vec<_> = (0..most).map(|minute| minute.to_string()).collect();
     assert_eq!(placed(&here.ana).await, first);

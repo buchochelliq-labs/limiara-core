@@ -6,7 +6,7 @@
 
 use super::sample_plugin::*;
 use super::{context, field};
-use chrono::{DateTime, Duration, NaiveTime, Utc};
+use chrono::{DateTime, Utc};
 use platform_objects::record_places::{AddressPath, RecordAddress, RecordPlace};
 use platform_objects::*;
 use serde_json::{json, Value};
@@ -15,12 +15,6 @@ use uuid::Uuid;
 
 const HOME: (f64, f64) = (38.7223, -9.1393);
 const SHOP: (f64, f64) = (38.7101, -9.1427);
-
-/// Noon, `days` from today.
-fn noon(days: i64) -> DateTime<Utc> {
-    let today = Utc::now().date_naive().and_time(NaiveTime::MIN).and_utc();
-    today + Duration::days(days) + Duration::hours(12)
-}
 
 fn home() -> AddressPath {
     AddressPath {
@@ -39,11 +33,17 @@ fn mapped() -> String {
     format!("{}|{}", shop().key(), home().key())
 }
 
-async fn due(member: &ObjectService, name: &str, recipient: &Record, address: Value) -> Record {
+async fn due(
+    member: &ObjectService,
+    name: &str,
+    at: DateTime<Utc>,
+    recipient: &Record,
+    address: Value,
+) -> Record {
     let values = json!({
         "name": name,
         own("recipient"): recipient.public_id,
-        own("due_at"): noon(0).to_rfc3339(),
+        own("due_at"): at.to_rfc3339(),
         own("address"): address,
     });
     create(member, DELIVERY, values).await
@@ -94,21 +94,32 @@ async fn looked_up(
 
 pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid, other: Uuid) {
     let here = Workspace::new(&store, tenant).await;
-    let week = (noon(0), 7);
+    let noon = here.noon(0);
+    let week = (noon, 7);
     let rosa = json!({"name": "Rosa", own("home_address"): address("Rua do Lar 1", Some(HOME))});
     let rosa = here.recipient(rosa).await;
     let rui = here.recipient(json!({"name": "Rui"})).await;
     let shop_address = address("Rua da Loja 2", Some(SHOP));
-    let at_shop = due(&here.ana, "At a shop", &rosa, shop_address.clone()).await;
-    let at_home = due(&here.ana, "At home", &rosa, Value::Null).await;
-    let vague = due(&here.ana, "Vague", &rosa, address("Rua sem ponto", None)).await;
-    let nowhere = due(&here.ana, "Nowhere", &rui, Value::Null).await;
-    let bens = due(&here.ben, "Ben's", &rosa, shop_address.clone()).await;
+    let at_shop = due(&here.ana, "At a shop", noon, &rosa, shop_address.clone()).await;
+    let at_home = due(&here.ana, "At home", noon, &rosa, Value::Null).await;
+    let vague = due(
+        &here.ana,
+        "Vague",
+        noon,
+        &rosa,
+        address("Rua sem ponto", None),
+    )
+    .await;
+    let nowhere = due(&here.ana, "Nowhere", noon, &rui, Value::Null).await;
+    // One whose owner may not read deliveries.
+    let nobodys = due(&here.office, "Nobody's", noon, &rosa, shop_address.clone()).await;
+    let nobodys = here.hand_to(&here.nobody, &nobodys).await;
+    let bens = due(&here.ben, "Ben's", noon, &rosa, shop_address.clone()).await;
     // Public ids are counted in each workspace: this one has the id of the
     // first delivery here.
     let there = here.beside(other).await;
     let abroad = there.recipient(json!({"name": "Abroad"})).await;
-    let theirs = due(&there.ana, "Theirs", &abroad, Value::Null).await;
+    let theirs = due(&there.ana, "Theirs", noon, &abroad, Value::Null).await;
     assert_eq!(theirs.public_id, at_shop.public_id);
 
     // The key is the one the plugin's own card gives its map.
@@ -159,7 +170,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid, other: Uuid) {
     ] {
         not_found(try_places(&here.ana, object, &address, &[&at_shop]).await);
     }
-    not_found(try_places(&here.nobody, DELIVERY, &mapped(), &[&at_shop]).await);
+    not_found(try_places(&here.nobody, DELIVERY, &mapped(), &[&nobodys]).await);
 
     // --- The way to one: the address its map places it at ---------------------
     let to_home = Some((home(), address("Rua do Lar 1", Some(HOME))));
@@ -171,7 +182,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid, other: Uuid) {
     assert_eq!(leads_to(&here.ana, &nowhere).await, None);
     assert_eq!(leads_to(&here.ana, &bens).await, None);
     assert_eq!(leads_to(&there.ana, &at_shop).await, None);
-    assert_eq!(leads_to(&here.nobody, &at_home).await, None);
+    assert_eq!(leads_to(&here.nobody, &nobodys).await, None);
 
     // --- One address, for a device that looks it up ---------------------------
     let found = looked_up(&here.ana, &vague, &shop(), week).await;
@@ -185,7 +196,7 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid, other: Uuid) {
     assert_eq!(looked_up(&here.ana, &nowhere, &shop(), week).await, None);
     assert_eq!(looked_up(&here.ana, &bens, &shop(), week).await, None);
     assert_eq!(looked_up(&there.ana, &at_shop, &shop(), week).await, None);
-    assert_eq!(looked_up(&here.nobody, &vague, &shop(), week).await, None);
+    assert_eq!(looked_up(&here.nobody, &nobodys, &shop(), week).await, None);
     // Nor an address the plugin declares for no map and no prompt.
     here.office
         .create_field(DELIVERY, field("parking", FieldType::Address), context())
@@ -197,10 +208,10 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid, other: Uuid) {
     assert_eq!(looked_up(&here.ana, &vague, &parking, week).await, None);
     // To come: from today, for as many days as were asked about.
     for (when, coming) in [
-        ((noon(1), 7), false),
-        ((noon(0), 1), true),
-        ((noon(-6), 7), true),
-        ((noon(-7), 7), false),
+        ((here.noon(1), 7), false),
+        ((here.noon(0), 1), true),
+        ((here.noon(-6), 7), true),
+        ((here.noon(-7), 7), false),
     ] {
         let found = looked_up(&here.ana, &vague, &shop(), when).await;
         let found = found.expect("hers");
@@ -212,7 +223,11 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid, other: Uuid) {
     }
     let over = json!({own("status"): "called_off"});
     let vague = here.change(DELIVERY, &vague, over).await;
-    for (now, of_today) in [(noon(0), true), (noon(1), false), (noon(-1), false)] {
+    for (now, of_today) in [
+        (here.noon(0), true),
+        (here.noon(1), false),
+        (here.noon(-1), false),
+    ] {
         let found = looked_up(&here.ana, &vague, &shop(), (now, 7)).await;
         let found = found.expect("hers");
         assert_eq!(

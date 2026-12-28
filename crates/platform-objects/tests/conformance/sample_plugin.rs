@@ -1,9 +1,10 @@
 //! The plugin the engine's own suites are tried on (`fixtures/plugins/deliveries`):
 //! recipients, the deliveries taken to them, their parcels, and follow-ups.
 //! It declares what a device does with a member's records, so these suites
-//! need no plugin the apps carry beside them (ADR 0013 §6).
+//! need neither Sales nor Field Service beside them (ADR 0013 §6).
 
 use super::{body, caller, context, service, ADMIN_PERMISSIONS};
+use chrono::{DateTime, Duration, DurationRound, Timelike, Utc};
 use platform_objects::*;
 use plugin_contract::{Manifest, PermissionDecl};
 use serde_json::{json, Value};
@@ -78,10 +79,25 @@ pub fn address(line: &str, at: Option<(f64, f64)>) -> Value {
     address
 }
 
+/// The time now in whole seconds, so what is written is what is read back.
+pub fn whole_now() -> DateTime<Utc> {
+    DateTime::from_timestamp(Utc::now().timestamp(), 0).expect("now")
+}
+
+/// The time zone in which the hour that began at `noon` is the one after
+/// midday, whatever the machine's own is.
+fn zone_at_noon(noon: DateTime<Utc>) -> String {
+    // Named the other way about: `Etc/GMT+5` is five hours behind.
+    format!("Etc/GMT{:+}", i64::from(noon.hour()) - 12)
+}
+
 /// A workspace with the sample plugin in service, and who works there.
 pub struct Workspace {
     pub store: Arc<dyn ObjectStore>,
     pub tenant: Uuid,
+    /// Today's noon where the workspace is, less than an hour before it was
+    /// made: its day, which `TODAY` is, has eleven hours or more to go.
+    noon: DateTime<Utc>,
     /// The role of the members who make deliveries.
     pub couriers: Uuid,
     /// An administrator.
@@ -94,7 +110,8 @@ pub struct Workspace {
 
 impl Workspace {
     pub async fn new(store: &Arc<dyn ObjectStore>, tenant: Uuid) -> Self {
-        Self::with(store, tenant, Uuid::now_v7(), Uuid::now_v7()).await
+        let noon = Utc::now().duration_trunc(Duration::hours(1)).expect("hour");
+        Self::with(store, tenant, noon, Uuid::now_v7(), Uuid::now_v7()).await
     }
 
     /// Another workspace, where the same Ana is a courier too: whatever
@@ -103,17 +120,25 @@ impl Workspace {
         Self::with(
             &self.store,
             tenant,
+            self.noon,
             self.ana.caller().user_id(),
             self.couriers,
         )
         .await
     }
 
-    async fn with(store: &Arc<dyn ObjectStore>, tenant: Uuid, ana: Uuid, couriers: Uuid) -> Self {
+    async fn with(
+        store: &Arc<dyn ObjectStore>,
+        tenant: Uuid,
+        noon: DateTime<Utc>,
+        ana: Uuid,
+        couriers: Uuid,
+    ) -> Self {
         let member = |user, roles: &[Uuid]| service(store, caller(tenant, user, &[], roles));
         let workspace = Self {
             store: store.clone(),
             tenant,
+            noon,
             couriers,
             office: service(
                 store,
@@ -123,6 +148,7 @@ impl Workspace {
             ben: member(Uuid::now_v7(), &[couriers]),
             nobody: member(Uuid::now_v7(), &[]),
         };
+        workspace.settle().await;
         workspace.install(&deliveries()).await;
         workspace
             .installer()
@@ -133,6 +159,30 @@ impl Workspace {
             workspace.allow(object, couriers, access).await;
         }
         workspace
+    }
+
+    /// Sets the workspace's time zone, or `TODAY` is the machine's.
+    async fn settle(&self) {
+        let settings = self.office.workspace_settings().await.expect("settings");
+        let change = UpdateWorkspaceSettings {
+            time_zone: Some(Some(zone_at_noon(self.noon))),
+            expected_version: settings.version,
+            ..UpdateWorkspaceSettings::default()
+        };
+        self.office
+            .update_workspace_settings(change, context())
+            .await
+            .expect("time zone");
+    }
+
+    /// Noon where the workspace is, `days` from its today.
+    pub fn noon(&self, days: i64) -> DateTime<Utc> {
+        self.noon + Duration::days(days)
+    }
+
+    /// A time of the workspace's today, `minute` after it began.
+    pub fn today(&self, minute: i64) -> DateTime<Utc> {
+        self.noon - Duration::hours(12) + Duration::minutes(minute)
     }
 
     pub fn installer(&self) -> ObjectService {

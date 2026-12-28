@@ -13,11 +13,6 @@ use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
 
-fn ago(minutes: i64) -> DateTime<Utc> {
-    let now = DateTime::from_timestamp(Utc::now().timestamp(), 0).expect("now");
-    now - Duration::minutes(minutes)
-}
-
 /// A delivery being handed over since `since`.
 async fn arrived(member: &ObjectService, since: DateTime<Utc>) -> Record {
     let values = json!({
@@ -58,6 +53,8 @@ fn ids(records: &[&Record]) -> Vec<String> {
 
 pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid, other: Uuid) {
     let here = Workspace::new(&store, tenant).await;
+    let now = whole_now();
+    let ago = |minutes| now - Duration::minutes(minutes);
     let activity = own("delivery_in_progress");
     let offer = ProgressOffer {
         activity: activity.clone(),
@@ -155,6 +152,8 @@ pub async fn run(store: Arc<dyn ObjectStore>, tenant: Uuid, other: Uuid) {
 /// nothing in progress, and the last set off to are the ones kept.
 pub async fn run_cap(store: Arc<dyn ObjectStore>, tenant: Uuid) {
     let here = Workspace::new(&store, tenant).await;
+    let now = whole_now();
+    let ago = |minutes| now - Duration::minutes(minutes);
     let working = arrived(&here.ana, ago(1)).await;
     let most = usize::from(MAX_PROGRESS_RECORDS);
     // The first set off to is made first: its id must not keep it.

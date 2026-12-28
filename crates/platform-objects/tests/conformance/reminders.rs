@@ -12,11 +12,6 @@ use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// Whole seconds, so what is written is what is read back.
-fn whole_now() -> DateTime<Utc> {
-    DateTime::from_timestamp(Utc::now().timestamp(), 0).expect("now")
-}
-
 async fn due(member: &ObjectService, status: &str, at: DateTime<Utc>) -> Record {
     let values = json!({"name": status, own("status"): status, own("due_at"): at.to_rfc3339()});
     create(member, DELIVERY, values).await
