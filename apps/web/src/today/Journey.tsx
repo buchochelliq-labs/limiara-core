@@ -50,8 +50,6 @@ function useBack(opened: boolean): boolean {
 
 type T = ReturnType<typeof useT>;
 const clock = (t: T, at: number) => t.intl.formatTime(new Date(at), {hour: '2-digit', minute: '2-digit'});
-/** A time to put in a sentence, with its hour: Portuguese takes another article at one o'clock. */
-const at = (t: T, time: number) => ({time: clock(t, time), hour: new Date(time).getHours()});
 function duration(t: T, seconds: number): string {
   const minutes = Math.max(1, Math.round(seconds / 60));
   return minutes < 60 ? t('today.way.minutes', {minutes}) : t('today.way.hours', {hours: Math.floor(minutes / 60), minutes: minutes % 60});
@@ -64,7 +62,7 @@ function distance(t: T, metres: number): string {
 
 /** About when the member arrives, until that has passed. */
 export function aboutArrival(t: T, way: Way | undefined, now: number): string | null {
-  return way?.arrivesAt !== undefined && way.arrivesAt > now ? t('today.way.about', at(t, way.arrivesAt)) : null;
+  return way?.arrivesAt !== undefined && way.arrivesAt > now ? t('today.way.about', {time: clock(t, way.arrivesAt)}) : null;
 }
 
 /** On the next card, while the member is on the way: opens the route again, with about when they arrive. */
@@ -283,7 +281,7 @@ export function Journey({map: drawing, texts, journey, record, period, ways, lef
       </dl> : way?.leftAt !== undefined ? <p className="today-map__where">{t('today.way.since', {time: clock(t, way.leftAt)})}</p> : null}
       {asked?.status === 'asking' && <p className="today-map__where">{t('today.way.asking')}</p>}
       {street && <p className="today-map__where">{t('today.way.to_street')}</p>}
-      <p className="sr-only" role="status">{found && `${known && way?.arrivesAt !== undefined ? t('today.way.found', {...at(t, way.arrivesAt), duration: duration(t, found.seconds), distance: far ?? ''}) : `${duration(t, found.seconds)}. ${t('today.way.by_car', {distance: far ?? ''})}.`}${street ? ` ${t('today.way.to_street')}` : ''}`}</p>
+      <p className="sr-only" role="status">{found && `${known && way?.arrivesAt !== undefined ? t('today.way.found', {time: clock(t, way.arrivesAt), duration: duration(t, found.seconds), distance: far ?? ''}) : `${duration(t, found.seconds)}. ${t('today.way.by_car', {distance: far ?? ''})}.`}${street ? ` ${t('today.way.to_street')}` : ''}`}</p>
       {lookup && <LookupOff onTurnedOn={() => { lookAgain(); ask(); }} />}
       {consent && <div className="today-map__lookup"><p>{t('today.way.consent', {company: yes?.company ?? ''})}</p>
         {notKept && <p role="alert">{t('navigation.settings.not_kept')}</p>}

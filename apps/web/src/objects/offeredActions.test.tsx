@@ -323,6 +323,16 @@ describe('what a refusal and a synced device show on the record page', () => {
     expect(container.querySelector('[role="alert"]')?.textContent?.replace(/[\u2068\u2069]/g, '')).toContain('Code: This field is required.');
   });
 
+  it('names no field the member cannot see', async () => {
+    const client = await withActions();
+    vi.spyOn(client, 'runQuickAction').mockRejectedValueOnce(new ObjectsApiError('invalid', 'validation.failed', [{field: 'custom:hidden_reason', code: 'records.value_required', detail: 'Reason is required'}]));
+    await page(client, apollo);
+    await act(async () => { button('Win')?.click(); });
+    await settle();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('This field is required.');
+    expect(container.textContent).not.toContain('hidden_reason');
+  });
+
   it('offers Archive where it can be done, and not on a device whose server decides', async () => {
     const client = createFixtureObjectsClient();
     await page(client, apollo);

@@ -1161,6 +1161,9 @@ function NextRecord({record, actions, checklist, journey, map, client, work, des
   // Only what this host can run, on a record whose version the card read.
   const offered = client.runAction && object && version !== undefined ? actions : [];
   const tickable = client.tick ? checklist : undefined;
+  // Known before a tick can be refused, so that the refusal is said once, with its field's label.
+  const tickedObject = tickable?.object;
+  useEffect(() => { if (tickedObject) void describe(tickedObject); }, [tickedObject, describe]);
   const opened = offered.find(action => action.name === open);
   // A press stays busy until the card's new answer is in: the button keeps
   // focus (aria-disabled, not disabled) and cannot be pressed twice. An
