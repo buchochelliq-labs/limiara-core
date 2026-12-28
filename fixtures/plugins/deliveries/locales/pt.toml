@@ -1,0 +1,64 @@
+# The sample plugin's names in European Portuguese (ADR 0042 §4).
+description = "Entregas de um bairro"
+
+[objects.recipient]
+label = "Destinatário"
+plural_label = "Destinatários"
+name_label = "Nome"
+description = "Alguém a quem se fazem entregas"
+
+[objects.recipient.fields]
+phone = { label = "Telefone" }
+home_address = { label = "Morada de casa" }
+carer = { label = "Cuidador" }
+source = { label = "Origem", options = { web = "Web", referral = "Recomendação" } }
+
+[objects.delivery]
+label = "Entrega"
+plural_label = "Entregas"
+description = "Uma ida a um destinatário"
+
+[objects.delivery.fields]
+recipient = { label = "Destinatário" }
+due_at = { label = "Prevista para" }
+due_until = { label = "Prevista até" }
+status = { label = "Estado", options = { planned = "Prevista", on_the_way = "A caminho", handing_over = "A entregar", delivered = "Entregue", called_off = "Anulada" } }
+address = { label = "Morada" }
+contact_name = { label = "Nome do contacto" }
+contact_phone = { label = "Telefone do contacto" }
+left_at = { label = "Saída às" }
+arrived_at = { label = "Chegada às" }
+
+[objects.delivery.quick_actions]
+arrive = { label = "Cheguei" }
+
+[objects.parcel]
+label = "Volume"
+plural_label = "Volumes"
+description = "Algo que se leva numa entrega"
+
+[objects.parcel.fields]
+delivery = { label = "Entrega" }
+
+[objects.follow_up]
+label = "Seguimento"
+plural_label = "Seguimentos"
+description = "Algo a tratar depois"
+
+[objects.follow_up.fields]
+about = { label = "Sobre" }
+
+[objects.follow_up.related_actions]
+follow_up = { label = "Dar seguimento" }
+
+[reports.delivered_this_year]
+label = "Entregues este ano"
+description = "Quantas entregas previstas para este ano foram feitas"
+
+[dashboard_cards.todays_deliveries]
+label = "Entregas de hoje"
+description = "As suas entregas de hoje, por ordem"
+
+[apps.deliveries]
+label = "Entregas do bairro"
+description = "Os destinatários e o que lhes é levado"

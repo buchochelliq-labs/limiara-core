@@ -2107,3 +2107,119 @@ fn sqlite_store_passes_the_translations_conformance_suite() {
         }
     });
 }
+
+/// A store of its own for one of the suites on the sample plugin.
+fn sample_store(directory: &tempfile::TempDir) -> Arc<dyn ObjectStore> {
+    let databases = SqliteTenantDatabases::new(directory.path(), SQLITE_MIGRATIONS);
+    Arc::new(SqliteObjectStore::new(Arc::new(databases)))
+}
+
+#[test]
+fn sqlite_store_passes_the_device_pins_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let store = sample_store(&directory);
+        let tenant = uuid::Uuid::now_v7();
+        conformance::device_pins::run(store, tenant, uuid::Uuid::now_v7()).await;
+    });
+}
+
+#[test]
+fn sqlite_store_passes_the_device_pins_limit_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let store = sample_store(&directory);
+        let tenant = uuid::Uuid::now_v7();
+        conformance::device_pins::run_cap(store, tenant).await;
+    });
+}
+
+#[test]
+fn sqlite_store_passes_the_reminders_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let store = sample_store(&directory);
+        let tenant = uuid::Uuid::now_v7();
+        conformance::reminders::run(store, tenant, uuid::Uuid::now_v7()).await;
+    });
+}
+
+#[test]
+fn sqlite_store_passes_the_reminders_limit_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let store = sample_store(&directory);
+        let tenant = uuid::Uuid::now_v7();
+        conformance::reminders::run_cap(store, tenant).await;
+    });
+}
+
+#[test]
+fn sqlite_store_passes_the_arrival_prompts_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let store = sample_store(&directory);
+        let tenant = uuid::Uuid::now_v7();
+        conformance::arrival_prompts::run(store, tenant, uuid::Uuid::now_v7()).await;
+    });
+}
+
+#[test]
+fn sqlite_store_passes_the_arrival_prompts_limit_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let store = sample_store(&directory);
+        let tenant = uuid::Uuid::now_v7();
+        conformance::arrival_prompts::run_cap(store, tenant).await;
+    });
+}
+
+#[test]
+fn sqlite_store_passes_the_progress_activities_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let store = sample_store(&directory);
+        let tenant = uuid::Uuid::now_v7();
+        conformance::progress_activities::run(store, tenant, uuid::Uuid::now_v7()).await;
+    });
+}
+
+#[test]
+fn sqlite_store_passes_the_progress_activities_limit_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let store = sample_store(&directory);
+        let tenant = uuid::Uuid::now_v7();
+        conformance::progress_activities::run_cap(store, tenant).await;
+    });
+}
+
+#[test]
+fn sqlite_store_passes_the_record_places_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let store = sample_store(&directory);
+        let tenant = uuid::Uuid::now_v7();
+        conformance::record_places::run(store, tenant, uuid::Uuid::now_v7()).await;
+    });
+}
+
+#[test]
+fn sqlite_store_passes_the_record_calls_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let store = sample_store(&directory);
+        let tenant = uuid::Uuid::now_v7();
+        conformance::record_calls::run(store, tenant, uuid::Uuid::now_v7()).await;
+    });
+}
+
+#[test]
+fn sqlite_store_passes_the_optional_dependencies_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let store = sample_store(&directory);
+        let tenant = uuid::Uuid::now_v7();
+        conformance::optional_dependencies::run(store, tenant, uuid::Uuid::now_v7()).await;
+    });
+}

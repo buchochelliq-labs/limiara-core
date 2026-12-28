@@ -439,11 +439,11 @@ This page is the roadmap's index: each bullet links the GitHub issues that track
 
 ## Under way: the engine without the plugins the apps carry
 
-The engine and its tests should build and pass with no Sales or Field Service beside them, so that the engine can stand on its own ([ADR 0006](../adr/0006-entitlements-and-open-core-boundary.md)). The suites that install those plugins are in `crates/carried-plugin-tests`. Left to do:
+The engine and its tests should build and pass with no Sales or Field Service beside them, so that the engine can stand on its own ([ADR 0006](../adr/0006-entitlements-and-open-core-boundary.md)). The suites that install those plugins are in `crates/carried-plugin-tests`; the engine's own, by which ADR 0013 §6 judges a store, installs neither. Left to do:
 
-- Suites of the engine's own, with a fixture plugin such as `fixtures/plugins/tracker`, for what only a carried plugin uses today: records kept on the device, reminders, arrival prompts, progress activities, record places, whom Call dials, and an optional dependency that comes and goes. ADR 0013 §6 judges a store by the engine's suite.
-- `translations` in the engine's suite still installs Sales.
-- Tests in `plugin-contract`, `plugin-registry`, `platform-sync` and `platform-device`, the device shell's fixture, `config/default.yml` and `scripts/test-objects-acceptance.sh` still name the two plugins.
+- What a `next` card shows of the record it is for (fields through a lookup, a name that stands in for another, the way there, and its checklist) is tried on a store only through Field Service, in `job_customer`, `who_and_where` and `field_service`, the checklist in the last alone. `fixtures/plugins/deliveries`, the engine's sample plugin, could declare it.
+- That an object's device pin is in the definition a device is sent (`RemoteObject`) is asserted on a store only in the carried `device_pins`; the engine's suite of that name could assert it too.
+- Tests in `plugin-contract`, `plugin-registry`, `platform-sync`, `platform-device`, the API, the device shell and the web app, the device shell's fixture, `config/default.yml` and the acceptance scripts still name the two plugins.
 - The workspace and the scripts that run `carried-plugin-tests` need a form without it.
 
 ## Cross-roadmap non-goals until explicitly promoted

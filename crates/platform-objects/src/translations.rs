@@ -448,7 +448,7 @@ mod tests {
             target: target.into(),
             key: key.into(),
             language: language.into(),
-            plugin_id: "platform.sales".into(),
+            plugin_id: "example.deliveries".into(),
             plugin_version: "0.1.0".into(),
             source_text: "Leads".into(),
             text: text.into(),

@@ -10,7 +10,10 @@ reports and device sync. When a workspace enables the plugin, the kernel
 creates or migrates the objects there. The fixture `fixtures/plugins/tracker`
 declares a Milestone and a Ticket that looks one up, and the first-party
 plugin `plugins/activities` declares Task and Event with a Log a call
-related action ([Activities](../product/activities.md)).
+related action ([Activities](../product/activities.md)). The fixture
+`fixtures/plugins/deliveries` declares what a device does with a member's
+records: the ones it keeps, reminders, arrival prompts, activities in
+progress, maps and calls.
 
 ## Declaring objects and fields
 

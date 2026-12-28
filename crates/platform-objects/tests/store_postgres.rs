@@ -3266,3 +3266,118 @@ async fn translations_suite() {
         .await
         .is_err());
 }
+
+/// The store, and two workspaces of their own for one of the suites on the
+/// sample plugin.
+async fn sample_store() -> (Arc<dyn ObjectStore>, Uuid, Uuid) {
+    let app = pool("PLATFORM_TEST_DATABASE_URL").await;
+    let migrator = pool("PLATFORM_TEST_MIGRATOR_DATABASE_URL").await;
+    let (tenant, other) = (Uuid::now_v7(), Uuid::now_v7());
+    for id in [tenant, other] {
+        sqlx::query("INSERT INTO tenants (id, display_name) VALUES ($1, 'Sample plugin')")
+            .bind(id)
+            .execute(&migrator)
+            .await
+            .expect("tenant");
+    }
+    (Arc::new(PostgresObjectStore::new(app)), tenant, other)
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_passes_the_device_pins_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let (store, tenant, other) = sample_store().await;
+        conformance::device_pins::run(store, tenant, other).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_passes_the_device_pins_limit_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let (store, tenant, _) = sample_store().await;
+        conformance::device_pins::run_cap(store, tenant).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_passes_the_reminders_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let (store, tenant, other) = sample_store().await;
+        conformance::reminders::run(store, tenant, other).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_passes_the_reminders_limit_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let (store, tenant, _) = sample_store().await;
+        conformance::reminders::run_cap(store, tenant).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_passes_the_arrival_prompts_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let (store, tenant, other) = sample_store().await;
+        conformance::arrival_prompts::run(store, tenant, other).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_passes_the_arrival_prompts_limit_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let (store, tenant, _) = sample_store().await;
+        conformance::arrival_prompts::run_cap(store, tenant).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_passes_the_progress_activities_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let (store, tenant, other) = sample_store().await;
+        conformance::progress_activities::run(store, tenant, other).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_passes_the_progress_activities_limit_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let (store, tenant, _) = sample_store().await;
+        conformance::progress_activities::run_cap(store, tenant).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_passes_the_record_places_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let (store, tenant, other) = sample_store().await;
+        conformance::record_places::run(store, tenant, other).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_passes_the_record_calls_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let (store, tenant, other) = sample_store().await;
+        conformance::record_calls::run(store, tenant, other).await;
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-plugin-runtime.sh PostgreSQL fixture"]
+fn postgres_store_passes_the_optional_dependencies_conformance_suite() {
+    conformance::on_large_stack(|| async {
+        let (store, tenant, other) = sample_store().await;
+        conformance::optional_dependencies::run(store, tenant, other).await;
+    });
+}
