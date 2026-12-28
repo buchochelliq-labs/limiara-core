@@ -142,22 +142,22 @@ mod tests {
     fn a_theme_id_is_the_built_in_theme_or_a_plugins_theme() {
         for id in [
             "original",
-            "platform.themes:tuga",
-            "acme-looks_2:night_shift",
+            "example.themes:harbour",
+            "acme-looks_2:late_shift",
         ] {
             assert!(valid_theme_id(id), "{id}");
         }
-        let long = format!("{}:tuga", "p".repeat(300));
+        let long = format!("{}:harbour", "p".repeat(300));
         for id in [
             "",
-            "tuga",
-            ":tuga",
-            "platform.themes:",
-            "platform.themes:Tuga",
-            "Platform.themes:tuga",
-            "platform.themes:tuga;color:red",
-            "platform themes:tuga",
-            "<script>:tuga",
+            "harbour",
+            ":harbour",
+            "example.themes:",
+            "example.themes:Harbour",
+            "Example.themes:harbour",
+            "example.themes:harbour;color:red",
+            "example themes:harbour",
+            "<script>:harbour",
             long.as_str(),
         ] {
             assert!(!valid_theme_id(id), "{id}");
@@ -172,10 +172,10 @@ mod tests {
         );
         assert_eq!(
             body(Some(MemberAppearance {
-                theme: Some("platform.themes:mae".into()),
+                theme: Some("example.themes:meadow".into()),
                 mode: "dark".into()
             })),
-            json!({"chosen": true, "theme": "platform.themes:mae", "mode": "dark"})
+            json!({"chosen": true, "theme": "example.themes:meadow", "mode": "dark"})
         );
     }
 
@@ -295,11 +295,11 @@ mod tests {
         assert_eq!(body, unchosen);
 
         // Ada chooses in the first workspace, and reads it back.
-        let tuga = json!({"theme": "platform.themes:tuga", "mode": "dark"});
-        let (status, cache, body) = call(ada, first, Some(tuga)).await;
+        let harbour = json!({"theme": "example.themes:harbour", "mode": "dark"});
+        let (status, cache, body) = call(ada, first, Some(harbour)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(cache.as_deref(), Some("no-store"));
-        let chosen = json!({"chosen": true, "theme": "platform.themes:tuga", "mode": "dark"});
+        let chosen = json!({"chosen": true, "theme": "example.themes:harbour", "mode": "dark"});
         assert_eq!(body, chosen);
         assert_eq!(call(ada, first, None).await.2, chosen);
 
@@ -316,8 +316,8 @@ mod tests {
 
         // A bad choice is refused with a stable code and keeps nothing.
         for bad in [
-            json!({"theme": "platform.themes:tuga", "mode": "sepia"}),
-            json!({"theme": "tuga;color:red", "mode": "dark"}),
+            json!({"theme": "example.themes:harbour", "mode": "sepia"}),
+            json!({"theme": "harbour;color:red", "mode": "dark"}),
             json!({"theme": 7, "mode": "dark"}),
             json!({"mode": "dark", "theme": null, "user_id": grace}),
             json!({"theme": "original"}),
@@ -389,13 +389,13 @@ mod tests {
         let (status, body) = bearer(device_token.clone(), None).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body, unchosen);
-        let mae = json!({"theme": "platform.themes:mae", "mode": "dark"});
-        let (status, body) = bearer(device_token.clone(), Some(mae)).await;
+        let meadow = json!({"theme": "example.themes:meadow", "mode": "dark"});
+        let (status, body) = bearer(device_token.clone(), Some(meadow)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         // Her browser now reads what her phone chose.
         assert_eq!(
             call(grace, first, None).await.2,
-            json!({"chosen": true, "theme": "platform.themes:mae", "mode": "dark"})
+            json!({"chosen": true, "theme": "example.themes:meadow", "mode": "dark"})
         );
         let (status, body) = bearer("not-a-token".into(), None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");

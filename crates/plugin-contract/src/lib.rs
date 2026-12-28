@@ -4009,72 +4009,71 @@ open = { field = "stage", equals = "open" }"#;
         assert_eq!(round_trip.objects, parsed.objects);
     }
 
-    /// Original, as a plugin would declare it (ADR 0047 §1).
+    /// A theme as a plugin declares it (ADR 0047 §1).
     const THEME: &str = r##"
 [[themes]]
-name = "original"
-label = "Original"
-description = "The forest-green tile, the glow of the bulb and the violet elephant."
-type = { display = "plus_jakarta_sans", text = "plus_jakarta_sans", display_weight = 800 }
-shape = { control = 12, card = 16, hero = 22 }
+name = "harbour"
+label = "Harbour"
+description = "Greys and one blue."
+type = { display = "figtree", text = "figtree", display_weight = 700 }
+shape = { control = 6, card = 8, hero = 8 }
 density = "comfortable"
 motion = "gentle"
-ornament = "elephant"
+ornament = "rings"
 
 [themes.light]
 canvas = "#ffffff"
-surface = "#f6f8f6"
-surface_muted = "#e4ece7"
-text = "#0f1f19"
-text_muted = "#4b5b54"
-line = "#d6e0da"
-line_strong = "#6e7f77"
-primary = "#0b4f3a"
+surface = "#f5f6f7"
+surface_muted = "#e6e8eb"
+text = "#16181d"
+text_muted = "#4d535e"
+line = "#d5d8dd"
+line_strong = "#6d7480"
+primary = "#1d4ed8"
 on_primary = "#ffffff"
-hero = "#0b4f3a"
-on_hero = "#fff6dc"
-link = "#5b3fb0"
-positive = "#1a7a4f"
-positive_text = "#136641"
-caution = "#c98a1a"
-caution_text = "#7a5200"
+hero = "#1f2937"
+on_hero = "#ffffff"
+link = "#1d4ed8"
+positive = "#187a45"
+positive_text = "#13633a"
+caution = "#b87a14"
+caution_text = "#775000"
 danger = "#b42318"
-danger_text = "#9b1c14"
-rail = "#0b4f3a"
+danger_text = "#971d14"
+rail = "#1f2937"
 on_rail = "#ffffff"
 
 [themes.dark]
-canvas = "#0b1612"
-surface = "#12211b"
-surface_muted = "#1b2e26"
-text = "#eef5f1"
-text_muted = "#a7bab1"
-line = "#26392f"
-line_strong = "#6f8679"
-primary = "#f8e3b8"
-on_primary = "#0b1612"
-hero = "#0b4f3a"
-on_hero = "#fff6dc"
-link = "#b8a4f0"
-positive = "#4fd39a"
-positive_text = "#79e0b3"
-caution = "#f8c46b"
-caution_text = "#f9d28e"
+canvas = "#111317"
+surface = "#1a1d23"
+surface_muted = "#262a32"
+text = "#eef0f3"
+text_muted = "#a9b0bb"
+line = "#30353e"
+line_strong = "#78818f"
+primary = "#9dbcff"
+on_primary = "#111317"
+hero = "#1f2937"
+on_hero = "#ffffff"
+link = "#9dbcff"
+positive = "#55cf92"
+positive_text = "#7bdcab"
+caution = "#f0bf69"
+caution_text = "#f4cf8e"
 danger = "#ff8a80"
-danger_text = "#ffb4ab"
-rail = "#06100c"
+danger_text = "#ffb0a8"
+rail = "#0b0d10"
 on_rail = "#ffffff"
 "##;
 
     #[test]
     fn themes_are_validated_when_the_manifest_is_read() {
-        let parsed =
-            Manifest::parse_toml(&base_manifest(THEME)).expect("Original is a valid theme");
+        let parsed = Manifest::parse_toml(&base_manifest(THEME)).expect("a valid theme");
         assert_eq!(parsed.themes.len(), 1);
-        assert_eq!(parsed.themes[0].label, "Original");
+        assert_eq!(parsed.themes[0].label, "Harbour");
         let stored = serde_json::to_value(&parsed).expect("json");
-        assert_eq!(stored["themes"][0]["type"]["display"], "plus_jakarta_sans");
-        assert_eq!(stored["themes"][0]["dark"]["primary"], "#f8e3b8");
+        assert_eq!(stored["themes"][0]["type"]["display"], "figtree");
+        assert_eq!(stored["themes"][0]["dark"]["primary"], "#9dbcff");
         let round_trip: Manifest =
             serde_json::from_value(stored).expect("stored manifests read back");
         assert_eq!(round_trip.themes, parsed.themes);
@@ -4090,21 +4089,21 @@ on_rail = "#ffffff"
         };
         // The audit's field border (ADR 0047): refused with the pair and its ratio.
         assert_eq!(
-            refused(&THEME.replace("line_strong = \"#6e7f77\"", "line_strong = \"#bac1c7\"")),
-            "original: contrast at light.line_strong:canvas (1.82:1)"
+            refused(&THEME.replace("line_strong = \"#6d7480\"", "line_strong = \"#bac1c7\"")),
+            "harbour: contrast at light.line_strong:canvas (1.82:1)"
         );
         assert_eq!(
-            refused(&THEME.replace("ornament = \"elephant\"", "ornament = \"skull\"")),
-            "original: unknown_ornament at ornament"
+            refused(&THEME.replace("ornament = \"rings\"", "ornament = \"skull\"")),
+            "harbour: unknown_ornament at ornament"
         );
         // At most eight a plugin, each named once.
         let nine: String = (0..9)
-            .map(|index| THEME.replace("name = \"original\"", &format!("name = \"theme_{index}\"")))
+            .map(|index| THEME.replace("name = \"harbour\"", &format!("name = \"theme_{index}\"")))
             .collect();
         assert_eq!(refused(&nine), "themes: too_many (at most 8)");
         assert_eq!(
             refused(&format!("{THEME}{THEME}")),
-            "original: invalid_name at name (declared twice)"
+            "harbour: invalid_name at name (declared twice)"
         );
         // A theme is data only: a key the contract does not know is refused when the manifest is parsed.
         let styled = THEME.replace(

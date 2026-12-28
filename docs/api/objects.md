@@ -1609,7 +1609,7 @@ theme `workspace.settings.manage`, address lookup
 {
   "time_zone": "Europe/Lisbon",
   "effective_time_zone": "Europe/Lisbon",
-  "default_theme": "platform.themes:tuga",
+  "default_theme": "example.themes:harbour",
   "address_lookup": {"ios": true},
   "contacts_export_ios": false,
   "version": 1,
@@ -2518,13 +2518,13 @@ routes; a synced device answers `403 sync.server_only`.
 
 `GET /api/v1/workspaces/{workspace_id}/me/appearance` returns the theme and
 the mode the calling member chose in the workspace, and `PUT` on the same
-path with `{"theme": "platform.themes:tuga", "mode": "dark"}` keeps a new
+path with `{"theme": "example.themes:harbour", "mode": "dark"}` keeps a new
 choice ([ADR 0047](../adr/0047-themes.md) §8). The web shell saves a
 member's choice from Settings → Appearance here as well as in the browser,
 so another browser follows it until the member chooses there.
 
 ```json
-{"chosen": true, "theme": "platform.themes:tuga", "mode": "dark"}
+{"chosen": true, "theme": "example.themes:harbour", "mode": "dark"}
 ```
 
 - `theme` is a theme id, `original` or `<plugin>:<name>`, or `null` for the

@@ -35,7 +35,7 @@ async fn a_copy_to_a_bare_file_name_is_made() {
             tenant,
             std::path::Path::new("backup.sqlite"),
             &DatabaseKey::generate(),
-            r#"{"workspace":"Tuga"}"#,
+            r#"{"workspace":"Harbour"}"#,
         )
         .await
         .expect("exported");
