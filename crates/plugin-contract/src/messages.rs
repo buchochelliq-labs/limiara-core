@@ -16,12 +16,12 @@
 //! namespace of the object it is on, as a plugin's own fields do.
 //!
 //! A merge field may end in `|first_word`, which keeps the value's first
-//! word: `{{record.job.client_name|first_word}}`. Of whoever the message is
+//! word: `{{record.recipient.name|first_word}}`. Of whoever the message is
 //! to, it says how they are called ([`RecipientNameDecl`]).
 //!
 //! A part in double square brackets is *optional*: it is left out when a
 //! merge field in it has nothing to show, so a text reads well without it:
-//! `Hi[[ {{record.job.client_name|first_word}}]].` gives `Hi Maria.` or
+//! `Hi[[ {{record.recipient.name|first_word}}]].` gives `Hi Maria.` or
 //! `Hi.`. An optional part holds at least one merge field and no other
 //! optional part.
 //!

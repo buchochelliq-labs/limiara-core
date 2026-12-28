@@ -1,4 +1,4 @@
-//! Kernel extension field service endpoints (ADR 0012).
+//! Endpoints of the kernel service for extension fields (ADR 0012).
 //!
 //! These routes are domain-neutral: they describe and plan extension fields
 //! for any host resource. Hosts mount their own value-writing routes and call

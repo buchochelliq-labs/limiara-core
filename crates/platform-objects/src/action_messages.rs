@@ -18,12 +18,12 @@
 //! (`crate::record_paths`), *as the member*: a field they cannot read is
 //! left empty, a record they cannot read gives nothing, and the number is
 //! only ever a phone field they can read. Whoever it greets is the one whose
-//! number it goes to, and no one else: a customer without a number is not
-//! greeted at the number of the contact typed on the job. The engine has no masked values today; when it gains
-//! them, a masked value is left out here as a hidden one is. What comes
-//! back is the number, reduced to a leading `+` and digits, and the merged
-//! text, with control, format and bidirectional characters removed and cut
-//! to [`MAX_MESSAGE_CHARS`](plugin_contract::messages::MAX_MESSAGE_CHARS)
+//! number it goes to, and no one else: a recipient without a number is not
+//! greeted at the number of the contact typed on the delivery. The engine
+//! has no masked values today; when it gains them, a masked value is left
+//! out here as a hidden one is. What comes back is the number, reduced to a
+//! leading `+` and digits, and the merged text, with control, format and
+//! bidirectional characters removed and cut to [`MAX_MESSAGE_CHARS`](plugin_contract::messages::MAX_MESSAGE_CHARS)
 //! characters. The caller builds the link from those two alone.
 
 use crate::address::is_refused_char;

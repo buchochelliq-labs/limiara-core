@@ -9,9 +9,9 @@
 //!   not exist;
 //! - an object or an address field they cannot read answers `NotFound`;
 //! - a record whose own address is empty is where the address its map falls
-//!   back to is ([`PlaceAddress`]), its job's for a visit. Its own always
-//!   wins, also one without coordinates: the other may be another place.
-//!   Each place says which of the two it is at;
+//!   back to is ([`PlaceAddress`]), its recipient's for a delivery.
+//!   Its own always wins, also one without coordinates: the other may be
+//!   another place. Each place says which of the two it is at;
 //! - coordinates are the ones saved with the address. An address without
 //!   them has no place here: nothing is looked up or guessed from its text.
 //!

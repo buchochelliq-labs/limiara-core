@@ -9,7 +9,7 @@
 //!
 //! An item names one of:
 //!
-//! - an object: `object = "lead"` for the plugin's own, or
+//! - an object: `object = "task"` for the plugin's own, or
 //!   `object = "<dependency id>:<name>"` for a dependency's;
 //! - a view of an object: the same, with `view = "list"`, `"board"` or
 //!   `"calendar"`;

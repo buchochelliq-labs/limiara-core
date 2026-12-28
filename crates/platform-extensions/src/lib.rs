@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Kernel extension field service (ADR 0012).
+//! Kernel service for extension fields (ADR 0012).
 //!
 //! Plugins may add simple, typed fields to record resources owned by other
 //! plugins. This crate is the only place that decides which extension fields

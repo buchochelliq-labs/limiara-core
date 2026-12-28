@@ -345,8 +345,8 @@ pub struct PicklistOption {
     /// Whether the value closes the record, and how (ADR 0037 §1).
     #[serde(default)]
     pub outcome: OptionOutcome,
-    /// A percentage, 0 to 100, the value carries: a deal stage's
-    /// probability, say (ADR 0037 §1).
+    /// A percentage, 0 to 100, the value carries: how likely a record
+    /// there is to end well, say (ADR 0037 §1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight: Option<u8>,
     /// A value the workspace added to a plugin's extensible picklist (ADR
@@ -358,8 +358,8 @@ pub struct PicklistOption {
 
 /// What a picklist value means for the record's progress (ADR 0037 §1). A
 /// value other than `open` is closed: the path groups it last and the
-/// board hides it unless asked. The names are domain-neutral; sales calls
-/// them won and lost, support resolved and rejected.
+/// board hides it unless asked. The names are domain-neutral: a delivery
+/// may call them delivered and called off, a ticket resolved and rejected.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OptionOutcome {

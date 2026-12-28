@@ -108,7 +108,7 @@ pub struct GuidedStepDecl {
     pub fallback_fields: Vec<String>,
     /// `optional_record`: the optional record's lookup to the record being
     /// made. The optional record is then made after it and points at it;
-    /// it is one of the plugin's own objects (a job's first visit).
+    /// it is one of the plugin's own objects (a project's first task).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main_field: Option<String>,
 }
