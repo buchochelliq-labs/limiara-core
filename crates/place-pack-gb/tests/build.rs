@@ -319,3 +319,12 @@ fn a_source_that_is_not_what_it_should_be_is_refused() {
         ));
     }
 }
+
+/// The file in the store was made by the format's first version, and is
+/// named by its digest: the same source must go on giving the same bytes.
+#[test]
+fn the_bytes_are_those_of_the_first_version() {
+    let (draft, _) = build(source(&rows()).as_bytes(), "2026-10").expect("built");
+    let digest = "64c4539a4fd89320073deb6418f4c8b6ac81e5679ad9aed29118b0da2b8b9de0";
+    assert_eq!(Pack::digest(&write(&draft).expect("written")), digest);
+}

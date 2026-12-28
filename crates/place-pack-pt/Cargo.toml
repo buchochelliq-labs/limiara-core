@@ -1,0 +1,17 @@
+[package]
+name = "place-pack-pt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Builds the place pack for Portugal from the national address base and the official parish limits. A build tool: no app links it."
+
+[lints]
+workspace = true
+
+[dependencies]
+place-pack.workspace = true
+# Reads the statistics office's own files, which are GML. Already in the
+# workspace's lock file; it does not expand entities.
+quick-xml = "0.41"
+thiserror.workspace = true

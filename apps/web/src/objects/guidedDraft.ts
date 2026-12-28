@@ -22,6 +22,7 @@ export type RestoredGuided = {
   states: Record<string, RestoredStep>;
   names: Record<string, string>;
   countries: string[];
+  areas: NonNullable<GuidedDraft['areas']>;
   dropped: Dropped;
 };
 
@@ -79,6 +80,14 @@ function readStep(value: unknown): GuidedDraftStep | null {
   return null;
 }
 
+/** What is known of the second lines. Without it a line is the member's, so what does not read is left out and never refuses the draft. */
+function readAreas(value: unknown): NonNullable<GuidedDraft['areas']> {
+  const entries = isRecord(value) ? Object.entries(value) : [];
+  if (entries.length > MAX_FIELDS) return {};
+  return Object.fromEntries(entries.flatMap(([key, line]) => isText(key, 500) && isRecord(line) && isText(line.area, 200) && isText(line.place, 1_000) && isText(line.emptied, 1_000)
+    ? [[key, {area: line.area, place: line.place, emptied: line.emptied}]] : []));
+}
+
 /** Reads a draft's guided part, or `null` when it is missing or malformed. */
 export function readGuidedDraft(value: unknown): GuidedDraft | null {
   if (!isRecord(value) || !isText(value.id, 200) || !isText(value.step, 200)) return null;
@@ -99,7 +108,8 @@ export function readGuidedDraft(value: unknown): GuidedDraft | null {
     names[key] = name;
   }
   if (value.countries.length > MAX_FIELDS || !value.countries.every(key => isText(key, 500))) return null;
-  return {id: value.id, step: value.step, steps, names, countries: value.countries as string[]};
+  const areas = readAreas(value.areas);
+  return {id: value.id, step: value.step, steps, names, countries: value.countries as string[], ...(Object.keys(areas).length > 0 && {areas})};
 }
 
 /** Whether a typed value still fits a field as it is now. */
@@ -206,6 +216,7 @@ export async function restoreGuidedSteps({client, guided, described, saved, aske
     // Names and country choices are kept only for what was kept; the main record's are the caller's.
     names: Object.fromEntries(Object.entries(saved.names).filter(([key]) => keys.has(key) || key.startsWith(`${guided.object}:`))),
     countries: saved.countries,
+    areas: saved.areas ?? {},
     dropped,
   };
 }

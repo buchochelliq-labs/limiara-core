@@ -118,7 +118,9 @@ describe('finding an address step by step', () => {
     const answer = found('') as FoundPlace;
     expect(isListedPostcode(answer, mill, '84')).toBe(true);
     expect(isListedPostcode({...answer, street: 'Mill Ln'}, mill, '84')).toBe(true);
-    for (const wrong of [{postcode: ''}, {postcode: 'OP11 4NZ'}, {postcode: 'XX1 4NZ'}, {street: 'Old Mill Lane'}, {street: ''}, {number: ''}, {number: '2'}, {number: '84A'}]) expect(isListedPostcode({...answer, ...wrong}, mill, '84')).toBe(false);
+    for (const wrong of [{postcode: ''}, {postcode: 'OP11 4NZ'}, {postcode: 'XX1 4NZ'}, {street: 'Old Mill Lane'}, {street: ''}, {number: ''}, {number: '2'}, {number: '84A'}, {number: '8-4'}, {number: '8/4'}]) expect(isListedPostcode({...answer, ...wrong}, mill, '84')).toBe(false);
+    // Nor the other way round; a letter after the number is written in several ways.
+    expect(['8-4', '84-A', '84 a'].map(number => isListedPostcode({...answer, number: number === '8-4' ? '84' : '84A'}, mill, number))).toEqual([false, true, true]);
     expect(isListedPostcode(answer, {...mill, listed: {district: 'OP1', shared: false, twice: true}}, '84')).toBe(false);
     found = () => ({...answer, postcode: 'OP2 9ZZ'});
     await show();

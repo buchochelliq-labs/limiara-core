@@ -1,13 +1,14 @@
 import {Button} from '../components/ui';
 import {useT, type MessageId} from '../i18n';
-import type {PlaceRow, PlaceStep} from './addressLookup';
+import type {PlaceKind, PlaceRow, PlaceStep} from './addressLookup';
 
 /**
  * One place picked on the way to a street (ADR 0046 §4.5): the row's id
  * and the step it leads to. `line` says where it is, when its name is not
- * the only one. `whole` is all of the town, whatever the area.
+ * the only one. `whole` is all of the town, whatever the area; `area` says
+ * that it is an area itself.
  */
-export type Crumb = {name: string; line?: string; id: string; step: PlaceStep; whole?: boolean};
+export type Crumb = {name: string; line?: string; id: string; step: PlaceStep; whole?: boolean; area?: boolean};
 
 /** A row's name, with the one in its other language beside it. */
 export const rowName = ({title, other}: PlaceRow) => other ? `${title} (${other})` : title;
@@ -35,12 +36,15 @@ export function Trail({id, start, crumbs, disabled, onBack}: {id: string; start:
 }
 
 const leadsTo: Partial<Record<PlaceStep, MessageId>> = {area: 'address_lookup.steps.to_area', street: 'address_lookup.steps.to_street'};
+const kinds: Record<PlaceKind, MessageId> = {municipality: 'address_lookup.steps.municipality', parish: 'address_lookup.steps.parish_kind'};
 
-/** What stands under a row's name: where it is and, in the first step, what comes next. */
-export function useRowLine(first: boolean): (row: PlaceRow) => string {
+/** What stands under a row's name: what and where it is, by which name it was found and, in the first step, what comes next. */
+export function useRowLine(first: boolean, parishes: boolean): (row: PlaceRow) => string {
   const t = useT();
   return row => {
-    const next = first && row.leads ? leadsTo[row.leads.step] : undefined;
-    return [row.near ? t('address_lookup.steps.near', {place: row.line}) : row.line, next && t(next)].filter(Boolean).join(' · ');
+    const {leads, kind, foundBy} = row;
+    // What a parish leads to goes without saying where they are the areas.
+    const next = !first || !leads || kind === 'parish' ? undefined : parishes && leads.step === 'area' ? 'address_lookup.steps.to_parish' : leadsTo[leads.step];
+    return [kind && t(kinds[kind]), row.near ? t('address_lookup.steps.near', {place: row.line}) : row.line, foundBy && t('address_lookup.steps.found_by', {name: foundBy}), next && t(next)].filter(Boolean).join(' · ');
   };
 }

@@ -17,13 +17,20 @@ const MOST_LINE_CHARS = 200;
  * The street the member picked: the place found for it, and the words of
  * the suggestion they tapped. `listed` is what a list on the device says
  * of it; then the street is the list's, and only a postcode is taken from
- * the maps. `ofPostcode` says it was found by its postcode, which stays.
+ * the maps; `numbers` is its id for the list's own numbers, where it has
+ * them. `ofPostcode` says it was found by its postcode, which stays.
  */
-export type PickedStreet = {place: FoundPlace; title: string; listed?: Pick<ListedPlace, 'district' | 'shared' | 'twice'>; ofPostcode?: boolean};
+export type PickedStreet = {place: FoundPlace; title: string; listed?: Pick<ListedPlace, 'district' | 'shared' | 'twice' | 'area' | 'postcodes'> & {numbers?: string}; ofPostcode?: boolean};
 
-/** The street of a row picked from a list on the device. */
-export function listedStreet({street, locality, region, country, district, shared, twice}: ListedPlace): PickedStreet {
-  return {place: {line1: street, street, number: '', postcode: '', locality, region, country}, title: street, listed: {district, shared, twice}};
+/** The street of a row picked from a list on the device; `numbers` is what the list's numbers are asked under. */
+export function listedStreet({street, locality, region, country, district, shared, twice, area, postcodes}: ListedPlace, numbers?: string): PickedStreet {
+  return {place: {line1: street, street, number: '', postcode: '', locality, region, country}, title: street, listed: {district, shared, twice, ...(numbers !== undefined && {numbers, area, postcodes: postcodes ?? []})}};
+}
+
+/** The one postcode a listed street has, as far as the list knows; empty when it has several or the town has another street of its name. */
+export function onlyPostcode({listed}: PickedStreet): string {
+  const [only, ...others] = listed?.postcodes ?? [];
+  return only !== undefined && others.length === 0 && !listed?.shared && !listed?.twice ? only : '';
 }
 
 /**
@@ -33,24 +40,46 @@ export function listedStreet({street, locality, region, country, district, share
  */
 export function askedPlace({place, listed}: PickedStreet): FoundPlace {
   if (!listed) return place;
-  const district = listed.shared ? listed.district : '';
+  // Those of a street with several may begin in more than one way.
+  const district = listed.shared && (listed.postcodes ?? []).every(code => beginsWith(code, listed.district)) ? listed.district : '';
   return {...place, locality: [`${place.locality} ${district}`.trim(), place.region].filter(Boolean).join(', ')};
 }
 
-/** Whether a postcode may be of a listed street: it begins as the list says. */
+/** Whether a postcode is of the district that is the first part of it: "OP1" of "OP1 4NZ", not of "OP11 4NZ". */
+const beginsWith = (postcode: string, district: string) => postcode.toUpperCase().startsWith(district) && !/^[\p{L}\p{N}]/u.test(postcode.slice(district.length));
+
+/** Whether a postcode may be of a listed street: it is one of those the list has for it, or begins as the list says. */
 export function isInDistrict(postcode: string, {listed}: PickedStreet): boolean {
+  if (listed?.postcodes) return listed.postcodes.some(code => sameText(code, postcode));
   const district = listed?.district ?? '';
-  return postcode !== '' && (district === '' || postcode.toUpperCase().startsWith(`${district} `));
+  return postcode !== '' && (district === '' || beginsWith(postcode, district));
 }
 
 /** Whether a postcode the maps found may be of a number on a listed street: they name that number and street, it is where the list has it, and no other street there has the name. */
 export function isListedPostcode(found: FoundPlace, picked: PickedStreet, number: string): boolean {
-  return !picked.listed?.twice && sameText(found.number, number) && isOnStreet(found.street, picked.place.street, picked.place.country) && isInDistrict(found.postcode, picked);
+  const numbered = picked.listed?.numbers !== undefined;
+  return !picked.listed?.twice && sameDoor(found.number, number) && isOnStreet(found.street, picked.place.street, picked.place.country, numbered) && isInDistrict(found.postcode, picked);
 }
 
 /** Two texts with the same letters and digits: "sk4 4hy" and "SK44HY". */
 export function sameText(one: string, other: string): boolean {
   return one !== '' && words(one).join('') === words(other).join('');
+}
+
+/** Two ways of writing one door: "12-A" and "12a". Numbers are never joined: "2-4" is not 24. */
+export function sameDoor(one: string, other: string): boolean {
+  return one !== '' && words(one).join(' ') === words(other).join(' ');
+}
+
+/**
+ * An address without a street with the area it is in on its second line, by
+ * the name the list shows: empty where that is the town's name too, or
+ * already on the first line. `town` is the one picked, for an address that
+ * does not say it yet.
+ */
+export function withArea(address: FoundAddress, area = '', town = ''): FoundAddress {
+  const said = [address.locality, town, ...address.line1.split(',')].some(name => sameText(name, area));
+  return {...address, line2: said ? '' : area};
 }
 
 /** Whether a place is a street without a house number, from its parts and never from its text. */
@@ -159,6 +188,25 @@ function placesOf(whole: readonly string[], part: readonly string[]): number[] {
   return whole.flatMap((_, start) => part.every((word, offset) => sameWord(whole[start + offset], word)) ? [start] : []);
 }
 
+/**
+ * As {@link placesOf}, with where each ends, passing over the words of
+ * `whole` that only join two of `part`'s. What stands around it stays, so
+ * the E of number "12 E" does.
+ */
+function loosePlacesOf(whole: readonly string[], part: readonly string[]): [from: number, to: number][] {
+  const [first, ...rest] = part;
+  return whole.flatMap((word, start): [number, number][] => {
+    if (!sameWord(word, first)) return [];
+    let at = start + 1;
+    for (const wanted of rest) {
+      while (!sameWord(whole[at], wanted) && JOINING.includes(whole[at] ?? '')) at += 1;
+      if (!sameWord(whole[at], wanted)) return [];
+      at += 1;
+    }
+    return [[start, at]];
+  });
+}
+
 /** Where a lone N, S, E or W beside a street's name belongs to that name: "73 N Main St" is not on Main St. */
 const COMPASS_COUNTRIES = ['US', 'CA'];
 const COMPASS = ['n', 's', 'e', 'w'];
@@ -166,26 +214,33 @@ const COMPASS = ['n', 's', 'e', 'w'];
 /** A word of a house number: it holds a digit, or says "number". */
 const numberish = (word: string) => /\p{Nd}/u.test(word) || ['n', 'no', 'nº', 'º', 'num', 'numero', 'lote', 'lt', 'km'].includes(word);
 
+/** Words that only join the others of a street's name; the last one of a name joins nothing. */
+const JOINING = ['de', 'da', 'do', 'das', 'dos', 'e'];
+
 /**
  * What stands around `street` in a line such as "Rua Garrett 73, 2.º Esq",
  * or `null` when the line is of another street: one with more words, such
- * as "Rua Garrett Norte" or "Travessa da Rua Garrett", is another.
+ * as "Rua Garrett Norte" or "Travessa da Rua Garrett", is another. `loose`
+ * passes over joining words, which a list of official names may leave out:
+ * its "Rua São Bento" is "Rua de São Bento" on the maps.
  */
-function aroundStreet(line: string, street: string, country: string): string[] | null {
+function aroundStreet(line: string, street: string, country: string, loose = false): string[] | null {
   const compass = (word: string | undefined) => word !== undefined && COMPASS_COUNTRIES.includes(country) && COMPASS.includes(word);
-  const [said, wanted] = [tokens(line), words(street)];
-  for (const at of placesOf(said, wanted)) {
-    const [before, after] = [said[at - 1], said[at + wanted.length]];
+  const [said, name] = [tokens(line), words(street)];
+  const places = loose ? loosePlacesOf(said, name.filter((word, at) => at === name.length - 1 || !JOINING.includes(word)))
+    : placesOf(said, name).map((at): [number, number] => [at, at + name.length]);
+  for (const [at, end] of places) {
+    const [before, after] = [said[at - 1], said[end]];
     if (compass(before) || compass(after)) continue;
     const starts = before === undefined || before === ',' || numberish(before) || (before.length === 1 && numberish(said[at - 2] ?? ''));
-    if (starts && (after === undefined || after === ',' || numberish(after))) return [...said.slice(0, at), ...said.slice(at + wanted.length)].filter(word => word !== ',');
+    if (starts && (after === undefined || after === ',' || numberish(after))) return [...said.slice(0, at), ...said.slice(end)].filter(word => word !== ',');
   }
   return null;
 }
 
 /** Whether an address line is on `street`. */
-export function isOnStreet(line: string, street: string, country = ''): boolean {
-  return aroundStreet(line, street, country) !== null;
+export function isOnStreet(line: string, street: string, country = '', loose = false): boolean {
+  return aroundStreet(line, street, country, loose) !== null;
 }
 
 /** A postcode, with a short region before it or a short province after it, beside a town's name. */
@@ -221,7 +276,7 @@ export type NumberSuggestions = {
  * What does not hold the number as a house number is left out: "Rua 25 de
  * Abril" is not number 25 of anything.
  */
-export function numberSuggestions(suggestions: readonly AddressSuggestion[], {place, title}: PickedStreet, number: string): NumberSuggestions {
+export function numberSuggestions(suggestions: readonly AddressSuggestion[], {place, title, listed}: PickedStreet, number: string): NumberSuggestions {
   const wanted = words(number);
   const plain = plainNumber(number);
   const exact: AddressSuggestion[] = [];
@@ -234,7 +289,7 @@ export function numberSuggestions(suggestions: readonly AddressSuggestion[], {pl
     const named = parts.filter((part, at) => at === 0 || !isTown(part, place.locality));
     const inTown = place.locality === '' || named.length < parts.length || suggestion.subtitle.split(',').some(part => isTown(part, place.locality));
     const line = named.join(',');
-    const rests = [place.street, title].map(street => aroundStreet(line, street, place.country)).filter(rest => rest !== null);
+    const rests = [place.street, title].map(street => aroundStreet(line, street, place.country, listed?.numbers !== undefined)).filter(rest => rest !== null);
     const holds = (rest: string[]) => wanted.length === 0 ? /\p{Nd}/u.test(rest.join('')) : placesOf(rest, wanted).length > 0;
     const begins = (rest: string[]) => wanted.length > 0 && rest.join('').startsWith(wanted.join(''));
     if (inTown && rests.some(rest => wanted.length > 0 && rest.join(' ') === wanted.join(' '))) exact.push(suggestion);
