@@ -235,3 +235,16 @@ export function checkDocumentation({ docsRoot, policyRoot }) {
   failures.push(...inventory.failures);
   return { failures, markdownCount: markdownFiles.length, apiPathCount: api.pathCount, inventoryCount: inventory.entryCount };
 }
+
+/** Pages the inventory keeps off the site must not be built, listed or linked there. */
+export function withheldPageFailures(files, root, entries) {
+  const names = entries.filter((entry) => entry.publication !== "public").map((entry) => entry.path.replace(/\.md$/, ""));
+  return files.flatMap((file) => {
+    const name = relative(root, file).replaceAll("\\", "/");
+    const text = `${name}\n${readFileSync(file, "utf8")}`;
+    // A page's built script is named with underscores for slashes.
+    return names
+      .filter((page) => text.includes(page) || name.includes(page.replaceAll("/", "_")))
+      .map((page) => `${name} names ${page}, which is not on the site`);
+  });
+}

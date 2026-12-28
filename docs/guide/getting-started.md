@@ -124,5 +124,4 @@ pnpm --filter docs build
 ```
 
 [Contributing documentation](../contributing/documentation.md) has the rules
-for pages, and the [decisions](../adr/0001-modular-monolith-first.md) explain
-why things are built as they are.
+for pages. The records in `docs/adr` explain why things are built as they are.

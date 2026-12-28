@@ -81,9 +81,6 @@ See the [administrator's guide](../admin/index.md).
   being reviewed ([Languages](../admin/settings-and-languages.md#languages)).
 - On Android: the features listed for iPhone above, and push notifications.
 
-The [roadmap](../roadmap/README.md) has what comes next. It makes no promise
-of dates.
-
 ## Where next
 
 - [Using Limiara](../guide/using/index.md), step by step on an iPhone

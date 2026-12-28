@@ -4,8 +4,7 @@ Limiara's web app is translated through message catalogues, as
 [ADR 0042](../adr/0042-languages.md) describes. Adding a language takes its
 catalogue, its glossary and two reviews, with no code change. This page
 covers the web app's catalogues; the device's strings, plugin labels and
-API error messages follow the same model as their slices land (see the
-[roadmap](../roadmap/README.md)).
+API error messages follow the same model as their slices land.
 
 ## 1. Create the files
 

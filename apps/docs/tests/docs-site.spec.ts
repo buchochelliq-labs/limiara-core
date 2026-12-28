@@ -68,7 +68,7 @@ test("unknown routes render a navigable 404 page", async ({ page }) => {
 });
 
 const statusPages = [
-  { status: "planned", path: "/adr/0050-arrival-updates", notice: "Not built yet" },
+  { status: "planned", path: "/architecture/service-plugins", notice: "Not built yet" },
   { status: "experimental", path: "/architecture/odata", notice: "May still change" },
   { status: "historical", path: "/architecture/competitor-parity", notice: "Out of date, for background" },
   { status: "shipped", path: "/operations/migrations", notice: null },

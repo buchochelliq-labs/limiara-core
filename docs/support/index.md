@@ -15,4 +15,4 @@ Before you write, these may already help:
 - Remove tokens, cookies, personal data, tenant identifiers, proprietary plugin code, and full environment dumps.
 - Do not post how to exploit a weakness in a public issue. There is no private reporting channel yet; one must exist before a first release. Until then, open an issue that says only that you have found a security problem and asks how to send the details.
 
-Roadmap priority is tracked in the [roadmap](../roadmap/README.md). A GitHub issue is not a support entitlement or a delivery commitment.
+A GitHub issue is not a support entitlement or a delivery commitment.

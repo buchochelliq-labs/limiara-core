@@ -10,8 +10,7 @@
 
 The same storage tests run against PostgreSQL and SQLite, so the engine behaves
 the same on both. A server runs on PostgreSQL only.
-[Swappable storage backends](../adr/0013-swappable-storage-backends.md) has the
-decision.
+[ADR 0013](../adr/0013-swappable-storage-backends.md) has the decision.
 
 ## Indexes
 

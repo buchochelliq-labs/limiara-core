@@ -8,9 +8,6 @@
 site_name = "Limiara docs"
 site_description = "Documentation for the open, composable Limiara business platform."
 site_url = "https://docs.limiara.org/"
-repo_url = "https://github.com/buchochelliq-labs/limiara-core"
-repo_name = "limiara-core"
-edit_uri = "edit/main/docs/"
 copyright = "Limiara contributors"
 docs_dir = "src"
 site_dir = "site"
@@ -23,7 +20,6 @@ language = "en"
 logo = "architecture-overview.svg"
 favicon = "architecture-overview.svg"
 features = [
-  "content.action.edit",
   "content.code.copy",
   "navigation.footer",
   "navigation.indexes",

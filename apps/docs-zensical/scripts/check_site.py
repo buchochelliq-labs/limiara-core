@@ -2,7 +2,8 @@
 
 Run after `zensical build` in `build/`. It fails when the site has fewer
 pages than the inventory marks public, or when a page links or loads a
-local file that the build did not produce. The site's own 404 page is
+local file that the build did not produce, or when any file names a page
+the inventory keeps off the site. The site's own 404 page is
 skipped: it is served at any depth, so its links start at the site root.
 """
 
@@ -48,6 +49,15 @@ def main() -> int:
                 resolved = resolved / "index.html"
             if not resolved.exists():
                 problems.append(f"{page.relative_to(SITE)}: {target} does not exist")
+    withheld = [
+        entry["path"].removesuffix(".md") for entry in entries if entry["publication"] != "public"
+    ]
+    for file in SITE.rglob("*"):
+        if not file.is_file():
+            continue
+        name = file.relative_to(SITE).as_posix()
+        text = f"{name}\n{file.read_text(encoding='utf-8', errors='replace')}"
+        problems += [f"{name} names {path}, which is not on the site" for path in withheld if path in text]
     for problem in problems:
         print(f"check: {problem}", file=sys.stderr)
     if problems:
