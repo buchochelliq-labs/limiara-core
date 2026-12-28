@@ -360,7 +360,7 @@ export default {
       provider: "local"
     },
     footer: {
-      message: "Repository-owned documentation for the Limiara community.",
+      message: "Limiara documentation",
       copyright: "Limiara contributors"
     }
   }

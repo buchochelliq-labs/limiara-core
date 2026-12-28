@@ -16,5 +16,6 @@ Before you write, these may already help:
   For a server, also the commit, the operating system and the settings that matter.
 - **Never send your recovery key**, passwords, tokens or cookies.
 - Leave out your customers' details, and check screenshots for them.
-- **A security problem:** put **Security** in the subject. Please do not post it in
-  public before we have had time to fix it.
+- **A security problem:** put **Security** in the subject. Start with a short
+  summary, without anyone's details, and we agree how to send the rest. Please do
+  not post it in public before we have had time to fix it.

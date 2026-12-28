@@ -18,9 +18,8 @@ On Android and on a computer, a workspace kept on the device cannot be backed up
 On Linux its key is kept only until you log out, or about three days where there is no login session, and the workspace is lost with it. Do not keep real data there.
 :::
 
-You need the app. Build it as its
-README, `apps/device-shell/README.md`,
-says, or, if you work on the project, install a
+You need the app. Build it by following `apps/device-shell/README.md`, or, if you
+work on the project, install a
 [test build for iPhone](../operations/testflight.md).
 
 1. Open the app. The sign-in screen lists the local workspaces on this device.
