@@ -9,7 +9,7 @@ import {BrowserDraftDatabase} from '../drafts/browserStore';
 import {DraftsContext, type DraftRuntime} from '../drafts/runtime';
 import {activeText, LanguageProvider, loadMessages, type MessageId} from '../i18n';
 import {AddressFinder, AddressLookupContext} from '../workspace/AddressFinder';
-import type {AddressLookupState, FoundPlace, ListedPlace, PlaceQuestion, PlaceRow, PlaceRows} from '../workspace/addressLookup';
+import {AddressLookupError, type AddressLookupState, type FoundPlace, type ListedPlace, type PlaceQuestion, type PlaceRow, type PlaceRows} from '../workspace/addressLookup';
 import {addressApiValue, addressText, directionsTarget, draftPart, mapsDirectionsUrl, withTypedPart} from './address';
 import {createFixtureObjectsClient, type ObjectDescription, type ObjectField, type ObjectRecord, type ObjectsClient} from './api';
 import {withFoundAddress} from './foundAddress';
@@ -241,6 +241,45 @@ describe.each(['en', 'pt-PT'])('an address without a street, in %s', language =>
     expect(await without(['Beach'], [code('', 'Beach')])).toEqual(['Casa Velha', 'Beach', 'Oldport', '']);
   });
 
+  describe('while the list is asked for the town', () => {
+    const own = client.list;
+    let answer: () => void;
+    let change: () => void;
+    beforeEach(() => {
+      client.list = async question => {
+        if (question.text === 'zzz') await new Promise<void>((_, reject) => { change = () => reject(new AddressLookupError('list_changed')); });
+        if (question.step === 'postcode') await new Promise<void>(resolve => { answer = resolve; });
+        const {rows, total} = await own(question);
+        // A street that is only near does not say the town.
+        return question.step === 'street' ? {rows: rows.map(row => ({...row, near: true})), total} : {rows, total};
+      };
+    });
+    afterEach(() => { client.list = own; });
+
+    it('lets a street picked meanwhile stand', async () => {
+      await find('old', 'Oldport', 'Beach');
+      await press(say('address_lookup.steps.no_street'));
+      await press('Rua Castelo');
+      await act(async () => answer());
+      await wait(10);
+      expect(part('line1')).toBe('Rua Castelo');
+      expect(field(say('address_lookup.number.label'))).toBeTruthy();
+    });
+
+    it('starts again when the list has changed meanwhile', async () => {
+      await find('old', 'Oldport', 'Beach');
+      await type(say('address_lookup.steps.street', {place: 'Beach'}), 'zzz');
+      await press(say('address_lookup.steps.no_street'));
+      await act(async () => change());
+      await wait(10);
+      expect(status()).toContain(say('address_lookup.steps.changed'));
+      await act(async () => answer());
+      await wait(10);
+      expect(status()).toContain(say('address_lookup.steps.changed'));
+      expect(part('locality')).toBe('');
+    });
+  });
+
   it('keeps the town picked when the list says no more of it', async () => {
     const own = answers['postcode:Beach'];
     answers['postcode:Beach'] = [];
@@ -249,6 +288,12 @@ describe.each(['en', 'pt-PT'])('an address without a street, in %s', language =>
       await type(say('address_lookup.steps.street', {place: 'Beach'}), 'zzz');
       await press(say('address_lookup.steps.no_street'));
       expect([part('line2'), part('locality')]).toEqual(['Beach', 'Oldport']);
+      await press(say('address_lookup.steps.no_postcode'));
+      // A parish found in the first box is no town.
+      await find('beach', 'Beach');
+      await type(say('address_lookup.steps.street', {place: 'Beach'}), 'zzz');
+      await press(say('address_lookup.steps.no_street'));
+      expect([part('line2'), part('locality')]).toEqual(['Beach', '']);
     } finally {
       answers['postcode:Beach'] = own ?? [];
     }

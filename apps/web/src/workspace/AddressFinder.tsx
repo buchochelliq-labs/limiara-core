@@ -245,9 +245,9 @@ export function AddressFinder({address: draft, onFound, areaLine, onAreaLine}: {
     : street ? (numbersOf === undefined ? null : {step: 'number', under: numbersOf, text: door.number})
     : crumb ? {step: crumb.step, under: crumb.id, text: wanted}
       : text.length >= lists.minChars ? {step: firstStep, text} : null;
-  const places = usePlaceList({client, question, onChanged: () => { setUndecided(null); setStreet(null); setTrail([]); setFilter(''); setProblem('list_changed'); focusNext.current = inputId; },
+  const places = usePlaceList({client, question, onChanged: () => { pending.current?.abort(); setUndecided(null); setStreet(null); setTrail([]); setFilter(''); setProblem('list_changed'); focusNext.current = inputId; },
     // In the first step the maps go on by themselves; further on, the places picked are gone, and the town typed before is not sent for that.
-    onGone: () => { if (crumb) { setProblem('no_list'); setTyped(''); focusNext.current = inputId; } setUndecided(null); setStreet(null); setTrail([]); setFilter(''); read(); }});
+    onGone: () => { pending.current?.abort(); if (crumb) { setProblem('no_list'); setTyped(''); focusNext.current = inputId; } setUndecided(null); setStreet(null); setTrail([]); setFilter(''); read(); }});
   const [firstCrumb] = trail;
   const town = firstCrumb?.name ?? '';
   // The town an area was picked in; one found in the first box does not say its own.
@@ -367,6 +367,7 @@ export function AddressFinder({address: draft, onFound, areaLine, onAreaLine}: {
   const crumbOf = (row: PlaceRow & {place: null}, from?: Crumb['step']): Crumb => ({name: row.title, ...(row.shared && {line: row.line}), ...((from === 'area' || row.kind === 'parish') && {area: true}), ...row.leads});
   const pick = (row: PlaceRow) => {
     if (row.place) {
+      pending.current?.abort();
       const picked = listedStreet(row.place, row.leads?.id);
       const own = isInDistrict(carried, picked);
       take(own ? {...picked, place: {...picked.place, postcode: carried}, ofPostcode: true} : picked, latest.current);
@@ -679,7 +680,7 @@ export function AddressFinder({address: draft, onFound, areaLine, onAreaLine}: {
   const mayLackStreet = crumb?.step === 'street' && lists?.steps.includes('postcode') === true;
   const shownRows = mayLackStreet && !allRows ? places.rows.slice(0, FEW_ROWS) : places.rows;
   const inArea = crumb?.step === 'street' && firstCrumb?.step !== 'street' && !crumb.whole;
-  const searchMaps = () => { focusNext.current = filledId; setAsked(wanted); };
+  const searchMaps = () => { pending.current?.abort(); focusNext.current = filledId; setAsked(wanted); };
   return <section ref={section} className="address-finder" aria-label={t('address_lookup.find.label')}>
     {shownTrail}
     <TextField
