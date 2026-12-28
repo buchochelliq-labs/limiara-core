@@ -1,38 +1,26 @@
 name: android
 # #213: the device crates and the app shell built for Android, with the
 # object engine's conformance suite and the platform-device tests run on an
-# x86_64 emulator. It runs when the device code changes.
+# x86_64 emulator. It runs every night
+# on `main`, by hand on any branch, and on a pull request while that has
+# the `device-tests` label.
 on:
-  pull_request:
-    paths:
-      - crates/platform-objects/**
-      - crates/platform-storage/**
-      - crates/platform-sync/**
-      - crates/platform-device/**
-      - crates/platform-objects-http/**
-      - crates/place-pack/**
-      - apps/device-shell/**
-      - apps/web/**
-      - Cargo.lock
-      - scripts/test-device-android.sh
-      - .github/workflows/android.yml
-  push:
-    branches: [main]
-    paths:
-      - crates/platform-objects/**
-      - crates/platform-storage/**
-      - crates/platform-sync/**
-      - crates/platform-device/**
-      - crates/platform-objects-http/**
-      - crates/place-pack/**
-      - apps/device-shell/**
-      - apps/web/**
-      - Cargo.lock
-      - scripts/test-device-android.sh
-      - .github/workflows/android.yml
+  schedule:
+    - cron: "47 1 * * *"
   workflow_dispatch:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled]
+# A newer push stops the run before it. Another label does not: it gets a
+# group of its own, and its run does nothing.
+concurrency:
+  group: android-${{ github.event.action == 'labeled' && github.event.label.name != 'device-tests' && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   android-emulator:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (contains(github.event.pull_request.labels.*.name, 'device-tests') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'device-tests'))
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:

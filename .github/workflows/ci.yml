@@ -1,5 +1,14 @@
 name: ci
-on: [push, pull_request]
+# Once for each pull request and once for `main`; a branch without a pull
+# request can be run by hand. A newer push stops the run before it.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   rust:
     runs-on: ubuntu-latest

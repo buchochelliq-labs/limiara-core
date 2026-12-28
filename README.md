@@ -103,6 +103,11 @@ pnpm docs:check
 CI uses Rust 1.95.0, Node.js 22 and pnpm 9.12.0. `pnpm docs:check` needs a
 browser for Playwright.
 
+CI runs on each pull request and on `main`, and a newer push stops the run
+before it. The `ios` and `android` workflows run on a simulator and an
+emulator every night on `main`. For a change to the device code, add the
+`device-tests` label to its pull request, or run them by hand on the branch.
+
 ## Documentation
 
 Everything is in [`docs/`](docs/index.md):
