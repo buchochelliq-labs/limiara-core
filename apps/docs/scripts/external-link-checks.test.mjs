@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkExternalLink, classifyStatus, redactUrl } from "./external-link-checks.mjs";
+import { checkExternalLink, classifyStatus, isExampleUrl, linksIn, redactUrl } from "./external-link-checks.mjs";
 
 const policy = { attempts: 2, backoffMs: 1 };
 const base = {
@@ -84,4 +84,35 @@ test("release-critical links fail closed on transient errors", async () => {
 
 test("redacts query values and fragments", () => {
   assert.equal(redactUrl(base.url), "https://example.test/guide");
+});
+
+test("leaves out the backtick that ends inline code, and the fragment", () => {
+  assert.deepEqual(
+    [...linksIn("Open `https://docs.rs/serde`, or [this](https://docs.rs/serde#top). See https://doc.rust-lang.org/std/.")],
+    ["https://docs.rs/serde", "https://doc.rust-lang.org/std/"]
+  );
+});
+
+test("knows the addresses that only stand in examples", () => {
+  for (const url of [
+    "http://localhost:3000/auth/oidc/login",
+    "http://auth.localhost:8081/admin/",
+    "http://127.0.0.1:8080/metrics",
+    "http://[::1]:8080/",
+    "https://server/workspaces/{id}",
+    "https://api.example.com/oauth/token",
+    "https://identity.example/realms/company",
+    "https://phone.test/"
+  ]) assert.equal(isExampleUrl(url), true, url);
+});
+
+test("still checks real sites whose names only look like examples", () => {
+  for (const url of [
+    "https://docs.rs/example",
+    "https://myexample.com/",
+    "https://example.com.evil.io/",
+    "https://latest.dev/",
+    "https://1.1.1.1/",
+    "https://[2606:4700::1111]/"
+  ]) assert.equal(isExampleUrl(url), false, url);
 });

@@ -1,3 +1,30 @@
+// Names that no public site can have (RFC 2606 and RFC 6761), as the examples in the
+// documentation use them: nothing answers there, so there is nothing to check.
+const EXAMPLE_HOST = /(?:^|\.)(?:localhost|example|test|invalid|example\.(?:com|net|org))$/;
+const LOOPBACK_HOST = /^(?:127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1?\])$/;
+
+export function isExampleUrl(value) {
+  const { hostname } = new URL(value);
+  if (hostname.startsWith("[")) return LOOPBACK_HOST.test(hostname);
+  return !hostname.includes(".") || LOOPBACK_HOST.test(hostname) || EXAMPLE_HOST.test(hostname);
+}
+
+/** Every web address in a Markdown text, without its fragment. */
+export function linksIn(source) {
+  const links = new Set();
+  // A backtick ends the inline code an address stands in and is never part of it.
+  for (const match of source.matchAll(/https?:\/\/[^\s<>"')\]`]+/g)) {
+    try {
+      const url = new URL(match[0].replace(/[.,;:]$/, ""));
+      url.hash = "";
+      links.add(url.toString());
+    } catch {
+      // Malformed links are handled by the Markdown source checker where applicable.
+    }
+  }
+  return links;
+}
+
 const TRANSIENT_HTTP_STATUSES = new Set([408, 425, 429]);
 const ACCEPTED_HTTP_STATUSES = new Set([401, 403]);
 
