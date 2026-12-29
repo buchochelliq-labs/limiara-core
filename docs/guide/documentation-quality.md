@@ -20,7 +20,7 @@ pnpm docs:check
 - Images require useful alternative text. Vendor-specific GitBook blocks and trailing whitespace are rejected.
 - Preferred terminology is stored in `apps/docs/policies/terminology.json`; additions should correct a recurring ambiguity rather than encode personal prose preferences.
 - CSpell checks en-GB prose offline. Project and product names belong in `apps/docs/policies/words.txt`; do not add ordinary misspellings merely to silence the gate.
-- Relative links must resolve in the repository. External links receive bounded attempts with the timeout, backoff, concurrency, release-critical patterns, and documented exceptions in `apps/docs/policies/external-links.json`.
+- Relative links must resolve in the repository. External links receive bounded attempts with the timeout, backoff, concurrency, release-critical patterns, and documented exceptions in `apps/docs/policies/external-links.json`. Addresses that only stand in examples, such as `localhost`, loopback addresses and `example.com`, are not opened.
 - Stable external failures such as HTTP 404 fail required PR checks. Transient DNS, TLS, socket, timeout, rate-limit, and server failures are reported with their source page but do not make unrelated PRs flaky.
 - A scheduled or manually dispatched live-link audit uses strict transient handling. It reports third-party availability separately from required PR checks.
 - Add an `ignored` entry only when automation cannot access a reviewed link, and include a reason. Add a `critical` URL pattern when temporary unavailability must fail both PR and live audits. Diagnostics strip query strings and fragments so secrets cannot be printed.

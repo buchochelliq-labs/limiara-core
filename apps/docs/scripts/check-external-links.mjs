@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { extname, relative, resolve } from "node:path";
 import { filesBelow } from "./docs-checks.mjs";
-import { checkExternalLink } from "./external-link-checks.mjs";
+import { checkExternalLink, isExampleUrl, linksIn } from "./external-link-checks.mjs";
 
 const docsRoot = resolve(import.meta.dirname, "../../../docs");
 const policy = JSON.parse(readFileSync(resolve(import.meta.dirname, "../policies/external-links.json"), "utf8"));
@@ -10,22 +10,15 @@ const rawLinks = new Map();
 
 for (const file of filesBelow(docsRoot).filter((path) => extname(path) === ".md")) {
   const source = readFileSync(file, "utf8");
-  for (const match of source.matchAll(/https?:\/\/[^\s<>"')\]]+/g)) {
-    try {
-      const url = new URL(match[0].replace(/[.,;:]$/, ""));
-      url.hash = "";
-      const value = url.toString();
-      const sources = rawLinks.get(value) ?? new Set();
-      sources.add(relative(resolve(docsRoot, ".."), file).replaceAll("\\", "/"));
-      rawLinks.set(value, sources);
-    } catch {
-      // Malformed links are handled by the Markdown source checker where applicable.
-    }
+  for (const link of linksIn(source)) {
+    const sources = rawLinks.get(link) ?? new Set();
+    sources.add(relative(resolve(docsRoot, ".."), file).replaceAll("\\", "/"));
+    rawLinks.set(link, sources);
   }
 }
 
 const links = [...rawLinks.entries()]
-  .filter(([url]) => !ignored.some((entry) => entry.expression.test(url)))
+  .filter(([url]) => !isExampleUrl(url) && !ignored.some((entry) => entry.expression.test(url)))
   .sort(([left], [right]) => left.localeCompare(right));
 const strictTransient = process.argv.includes("--strict-transient");
 const critical = (policy.critical ?? []).map((pattern) => new RegExp(pattern));
@@ -74,4 +67,4 @@ if (failures.length) {
   process.exit(1);
 }
 
-console.log(`External documentation link checks passed (${links.length} checked, ${rawLinks.size - links.length} allowlisted, ${warnings.length} transient warnings).`);
+console.log(`External documentation link checks passed (${links.length} checked, ${rawLinks.size - links.length} allowlisted or examples, ${warnings.length} transient warnings).`);
